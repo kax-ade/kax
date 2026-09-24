@@ -35,6 +35,7 @@ import { normalize } from "../fs/sandbox.js";
 import { CADRE_SCHEME, CadreFileSystemProvider, toCadreUri } from "./fsProvider.js";
 import type { WorkspaceRootSpec } from "./roots.js";
 import { applyTabHeight } from "./chrome.js";
+import { clearWorkbenchProblem, reportWorkbenchProblem } from "./problems.js";
 import { registerFileDecorations } from "./fileDecorations.js";
 import {
   markWorkbenchStarted,
@@ -359,9 +360,19 @@ export function syncWorkspaceRoots(): Promise<boolean> {
   return run;
 }
 
+/** The workbench problem a failed reconcile raises, and a later successful one clears. */
+export const WORKSPACE_ROOTS_FAILED = "The workspace folders could not be updated";
+
 async function reconcileWorkspaceRoots(): Promise<boolean> {
   try {
     await workbenchReady();
+  } catch (err) {
+    // Not surfaced: a workbench that never started already has its own card ("The editor could not
+    // start", `main.tsx`), and a second one saying its folders did not update would be noise.
+    console.error("[cadre] could not reconcile the workspace roots: the workbench has not started", err);
+    return false;
+  }
+  try {
     const desired = await desiredFolders();
     const [{ getService, IWorkspaceContextService }, { IWorkspaceEditingService }] = await Promise.all([
       import("@codingame/monaco-vscode-api"),
@@ -465,13 +476,33 @@ async function reconcileWorkspaceRoots(): Promise<boolean> {
       if (at === -1) continue;
       await editingService.updateFolders(at, 1, [next], true);
     }
+    rootsFailing = false;
+    clearWorkbenchProblem(WORKSPACE_ROOTS_FAILED);
     return true;
   } catch (err) {
-    // Logged, not thrown: the workspace holding the wrong roots is a degradation,
-    // not a reason to break whatever store update triggered this.
-    console.error("[cadre] could not reconcile the workspace roots", err);
+    // Not thrown: the workspace holding the wrong roots is a degradation, not a reason to break
+    // whatever store update triggered this. But said (#750), with the retry: otherwise the explorer
+    // silently shows the wrong checkouts and nothing explains why.
+    //
+    // **Once per failure streak.** A failed sync is retried on every store change (`main.tsx` leaves
+    // `syncedRoots` unset on purpose), which is every transcript line; re-reporting each time would
+    // bring a dismissed card straight back and log a line per event. The streak ends at the next
+    // success, and a failure after that is new and is said again.
+    if (!rootsFailing) {
+      rootsFailing = true;
+      reportWorkbenchProblem(WORKSPACE_ROOTS_FAILED, err, { retry: () => { void syncWorkspaceRoots(); } });
+    }
     return false;
   }
+}
+
+/** Whether the last reconcile failed and has already been reported. See the catch above. */
+let rootsFailing = false;
+
+/** Test seam: behave as if the workbench had started, so the reconcile's own failures are reachable. */
+export function markWorkbenchStartedForTests(): void {
+  started = Promise.resolve();
+  rootsFailing = false;
 }
 
 /** Test/inspection seam: the workspace roots, as `cadre://` URI strings. */

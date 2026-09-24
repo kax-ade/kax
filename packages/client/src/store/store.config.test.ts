@@ -319,6 +319,60 @@ describe("writing settings to the machine", () => {
     error.mockRestore();
   });
 
+  /** #750: the launch fallback to this window's own copy used to be a console warning only. */
+  it("says so when the machine settings store could not be opened at launch", async () => {
+    const { resetWorkbenchProblems, workbenchProblems } = await import("../workbench/problems.js");
+    const { CONFIG_STORE_UNAVAILABLE } = await import("./store.js");
+    resetWorkbenchProblems();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const store: ConfigStore = {
+      external: true,
+      async read() { throw new Error("cadre config read exited with 2"); },
+      async write() {},
+      async list() { return []; },
+      async remove() {},
+      async importLegacyThemes() { return 0; },
+    };
+    adoptConfig(await resolveSettings(store), store);
+    const problem = workbenchProblems().find((held) => held.id === CONFIG_STORE_UNAVAILABLE);
+    expect(problem, JSON.stringify(workbenchProblems())).toBeDefined();
+    warn.mockRestore();
+    error.mockRestore();
+    resetWorkbenchProblems();
+  });
+
+  /** #750 row 1: said on screen, not only logged, and taken down by the next write that lands. */
+  it("raises a card for a failed settings write and clears it once a write lands", async () => {
+    const { resetWorkbenchProblems, workbenchProblems } = await import("../workbench/problems.js");
+    const { SETTINGS_WRITE_FAILED } = await import("./store.js");
+    resetWorkbenchProblems();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    let failing = true;
+    const store: ConfigStore = {
+      external: true,
+      async read() { return undefined; },
+      async write() { if (failing) throw new Error("disk full"); },
+      async list() { return []; },
+      async remove() {},
+      async importLegacyThemes() { return 0; },
+    };
+    const settings = adoptConfig(await resolveSettings(store), store);
+    const session = createSessionStore({ settings });
+
+    session.getState().setThemeId("warm-refined");
+    await flushConfigWritesForTests();
+    const problem = workbenchProblems().find((held) => held.id === SETTINGS_WRITE_FAILED);
+    expect(problem?.detail).toContain("disk full");
+
+    failing = false;
+    session.getState().setThemeId("cool-refined");
+    await flushConfigWritesForTests();
+    expect(workbenchProblems().find((held) => held.id === SETTINGS_WRITE_FAILED)).toBeUndefined();
+    error.mockRestore();
+    resetWorkbenchProblems();
+  });
+
   /**
    * The migration's ordering, end to end: once the machine holds the accounts, the config document
    * must not carry them - they are the device secret key and the `usk`, and they belong in

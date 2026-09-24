@@ -28,6 +28,7 @@ import { SubagentStrip } from "./SubagentStrip.js";
 import { AutomationStrip } from "./transcript/AutomationStrip.js";
 import { McpStrip } from "./transcript/McpStrip.js";
 import { openMcpPane } from "../workbench/openMcp.js";
+import { clearWorkbenchProblem, reportWorkbenchProblem } from "../workbench/problems.js";
 import { lifecycleKnown, sessionActivity } from "./transcript/activity.js";
 import { createStagingAttachmentAdapter, placeable } from "./transcript/attachmentAdapter.js";
 import { PROMPT_SCOPE_ATTR, PermissionPrompt } from "./PermissionPrompt.js";
@@ -300,6 +301,11 @@ function TakeKeyboardConfirm({
   );
 }
 
+/** The workbench problem a failed older-history page raises (#750), one per session. */
+export function olderHistoryFailed(session: string): string {
+  return `Older messages of "${session}" could not be loaded`;
+}
+
 /**
  * `onOpenView` is injected rather than imported: `panes.tsx` imports this
  * component, so reaching back into it for `openSessionEditor` would be a cycle.
@@ -412,24 +418,43 @@ export function SessionPanel({
    * write would only be a re-render per scroll.
    */
   const fetchingOlder = useRef(false);
-  const loadOlder = useCallback(() => {
+  /**
+   * Set when a page failed, and cleared by the card's Retry (or a remount). While set, reaching the
+   * top does not ask again: the transcript fires `onReachedStart` on every scroll event, and a
+   * failure that is immediate -- no connection, no machine -- would otherwise re-raise the card and
+   * log a line many times a second, making Dismiss useless.
+   */
+  const olderFailed = useRef(false);
+  const sessionName = useSessionState((s) => s.sessions.get(sessionId)?.name);
+  const loadOlder = useCallback((fromRetry = false) => {
     if (fetchingOlder.current) return;
+    if (olderFailed.current && !fromRetry) return;
     fetchingOlder.current = true;
+    olderFailed.current = false;
+    const what = olderHistoryFailed(sessionName || sessionId);
     void controller
       .loadOlderHistory(sessionId)
       /*
-        Swallowed rather than surfaced, and deliberately so for now: the failures reachable here are
-        a daemon that predates `session.history` (which answers nothing, so this is a timeout) and a
-        machine that cannot find the transcript. Neither is something the reader asked for -- they
-        scrolled -- and a banner on a scroll is worse than a scrollback that simply stops where it
-        used to. The seam marker that will say so properly is Track C's, which needs the same one
-        for a tail-first archive read.
+        Said, not swallowed (#750). The failures reachable here are a daemon that predates
+        `session.history` (which answers nothing, so this is a timeout), a machine that cannot find
+        the transcript, and no connection at all; either way the scrollback stops, and without a
+        reason that reads as the conversation having no more history. The card names this session
+        and belongs to it alone, so another panel's success cannot take it down.
       */
-      .catch(() => {})
+      .then(
+        () => { clearWorkbenchProblem(what); },
+        (error: unknown) => {
+          olderFailed.current = true;
+          reportWorkbenchProblem(what, error, { retry: () => { loadOlderRef.current(true); } });
+        },
+      )
       .finally(() => {
         fetchingOlder.current = false;
       });
-  }, [controller, sessionId]);
+  }, [controller, sessionId, sessionName]);
+  /** The retry's handle on the current `loadOlder`, which changes with the session. */
+  const loadOlderRef = useRef(loadOlder);
+  loadOlderRef.current = loadOlder;
   const status = useSessionState((s) => s.sessions.get(sessionId)?.status);
   /**
    * Read-only is a **consequence**, not a category: this conversation is unwritable exactly while a
@@ -1720,7 +1745,7 @@ export function SessionPanel({
         viewerUserId={userId}
         ownsUnattributed={ownsUnattributed}
         unattributedAuthor={unattributedAuthor}
-        onReachedStart={loadOlder}
+        onReachedStart={() => { loadOlder(); }}
         logLevel={logLevel}
       >
         {/*

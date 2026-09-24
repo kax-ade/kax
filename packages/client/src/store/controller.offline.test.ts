@@ -418,3 +418,49 @@ describe("the fan-out while the relay is unreachable", () => {
     controller.dispose?.();
   });
 });
+
+/**
+ * #750 row 6: the relay transport's telemetry reaches the app instead of `console.error`, which is
+ * "a place nobody can look" in a packaged build. Asserted on the transport the controller actually
+ * built, because the wiring is a spread at the construction site and nothing else would notice it
+ * going missing.
+ */
+describe("relay transport telemetry", () => {
+  it("hands every relay client the app's log sink", async () => {
+    const store = relayStore();
+    const engine = fakeEngine();
+    const lines: string[] = [];
+    const controller = createController(store, engine as never, {
+      fsTimeoutMs: 60_000,
+      reconnect: { enabled: false },
+      orgRetry: { enabled: false },
+      fetchImpl: (async () => ({ ok: false, status: 500, json: async () => ({}) })) as unknown as typeof fetch,
+      onRelayLog: (line) => lines.push(line),
+    });
+    await controller.connectRelayFanout();
+    const pool = engine.connectWithCalls[0] as unknown as { options: { log?: (line: string) => void } };
+    expect(pool.options.log).toBeTypeOf("function");
+    pool.options.log?.("[cadre:relay] chunk dropped: test");
+    expect(lines).toEqual(["[cadre:relay] chunk dropped: test"]);
+    await controller.disconnect();
+  });
+
+  it("hands the single-machine relay client the same sink", async () => {
+    const store = relayStore();
+    const engine = fakeEngine();
+    const lines: string[] = [];
+    const controller = createController(store, engine as never, {
+      fsTimeoutMs: 60_000,
+      reconnect: { enabled: false },
+      orgRetry: { enabled: false },
+      fetchImpl: (async () => ({ ok: false, status: 500, json: async () => ({}) })) as unknown as typeof fetch,
+      onRelayLog: (line) => lines.push(line),
+    });
+    await controller.connectRelay(REMOTE);
+    const client = engine.connectWithCalls[0] as unknown as { options: { log?: (line: string) => void } };
+    expect(client.options.log).toBeTypeOf("function");
+    client.options.log?.("[cadre:relay] refused to send a 1-byte x frame");
+    expect(lines).toEqual(["[cadre:relay] refused to send a 1-byte x frame"]);
+    await controller.disconnect();
+  });
+});

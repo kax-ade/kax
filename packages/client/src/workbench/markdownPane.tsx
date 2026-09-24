@@ -491,6 +491,10 @@ async function resolveServices() {
 
 type MarkdownServices = Awaited<ReturnType<typeof resolveServices>>;
 
+/** The workbench problem a failed view-mode registration raises (#750). */
+export const MARKDOWN_VIEW_MODES_UNAVAILABLE =
+  "Markdown preview modes are unavailable: the Source / Preview / Side by side controls did not load";
+
 /**
  * Register the markdown preview editor, its input, its serializer, the title-bar toggle and the
  * pair supervisor.
@@ -1478,8 +1482,9 @@ export function registerMarkdownEditor(): Promise<Disposable> {
     })().catch((err: unknown) => {
       // These are affordances; losing them must not surface as an unhandled rejection with no
       // context. The pane, the resolver and the serializer are already registered by here, so the
-      // preview still works - the toggle and the sync are what is missing.
-      console.error("[cadre] could not register the markdown preview view modes", err);
+      // preview still works - the toggle and the sync are what is missing, and a user looking for
+      // the Source/Preview buttons is owed the reason they are not there (#750).
+      reportWorkbenchProblem(MARKDOWN_VIEW_MODES_UNAVAILABLE, err, { offerReload: true });
     });
 
     /**

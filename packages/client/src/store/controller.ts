@@ -1064,6 +1064,12 @@ export interface ControllerOptions {
    */
   onKeyAccessLog?: (line: string) => void;
   /**
+   * The relay transport's own telemetry lines (#750) -- chunk drops, refused frames, data-path
+   * changes. Handed to every `RelayTransportClient` as its `log` sink, which otherwise defaults to
+   * `console.error`: a place nobody can look in a packaged build. Absent keeps that default.
+   */
+  onRelayLog?: (line: string) => void;
+  /**
    * Redial policy after a connection drops on its own. Test hook; the defaults are
    * {@link RECONNECT_BASE_MS} / {@link RECONNECT_MAX_MS}.
    */
@@ -1730,6 +1736,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     (line) => options.onKeyAccessLog?.(line),
     (machineId, reason) => store.getState().setMachineKeyRefusal(machineId, reason),
   );
+  /** Every relay client's telemetry sink. See {@link ControllerOptions.onRelayLog}. */
+  const relayLog = options.onRelayLog ? { log: options.onRelayLog } : {};
 
   /**
    * Why a command addressed to this machine cannot arrive, in the reader's language, or nothing.
@@ -4395,6 +4403,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
         relayOnly: server.relayOnly,
         ...keyAccess,
+        ...relayLog,
       }));
       if (!isCurrent()) return;
       connectSucceeded(() => connectRelayMachine(machineId));
@@ -4483,6 +4492,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           });
         },
         ...keyAccess,
+        ...relayLog,
       });
       fanoutTransport = pool;
       await engine.connectWith(pool);

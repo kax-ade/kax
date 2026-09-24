@@ -66,6 +66,7 @@ import {
   type SelectionMemory,
 } from "./selectionMemory.js";
 import { readPluginWidgetPrefs, type PluginWidgetPrefs } from "../workbench/pluginWidgets.js";
+import { clearWorkbenchProblem, reportWorkbenchProblem } from "../workbench/problems.js";
 import {
   clearDraft,
   draftIsDurable,
@@ -1669,6 +1670,48 @@ let drainingConfig = false;
  */
 let configGeneration = 0;
 
+/** The workbench problem a failed settings write raises, and clears once a later write lands. */
+export const SETTINGS_WRITE_FAILED = "Your settings could not be saved, so they will not survive a restart";
+
+/** Raised at launch when the machine's config store could not be read (#750). */
+export const CONFIG_STORE_UNAVAILABLE =
+  "This machine's settings store could not be opened, so settings changed here stay in this window";
+
+/** Raised at launch when the machine's credential store could not be read (#750). */
+export const CREDENTIAL_STORE_UNAVAILABLE =
+  "This machine's credential store could not be opened, so sign-ins and sign-outs here are not saved to it";
+
+/**
+ * The workbench problem a failed credential-store write raises, per operation and per account
+ * (`writeThrough`).
+ *
+ * Worded for the consequence rather than the mechanism: a failed sign-out leaves the *machine*
+ * signed in, which is the one outcome a user would otherwise never discover. Keyed per account, so
+ * one account's success cannot take down another's failure, and so a user holding several can tell
+ * which one it is.
+ */
+export function credentialWriteFailed(operation: string, account: string): string {
+  switch (operation) {
+    case "a sign-out":
+      return `Signing out of ${account} could not be saved on this machine, so it may still be signed in`;
+    case "an account":
+      return `Signing in to ${account} could not be saved on this machine, so it will not be remembered after a restart`;
+    default:
+      return `Saving ${operation} for ${account} on this machine failed`;
+  }
+}
+
+/** How an account is named on a card: who, and on which relay host. */
+function accountLabel(relayUrl: string, userId: string, displayName?: string): string {
+  let host = relayUrl;
+  try {
+    host = new URL(relayUrl).host || relayUrl;
+  } catch {
+    /* keep the URL as given */
+  }
+  return `${displayName && displayName.length > 0 ? displayName : userId} on ${host}`;
+}
+
 /**
  * Queue `body`, and start draining if nothing else is.
  *
@@ -1691,14 +1734,21 @@ function queueConfigWrite(store: ConfigStore, body: string): void {
         queuedConfigBody = undefined;
         try {
           await store.write(SETTINGS_DOC, next);
-          if (generation === configGeneration) lastConfigWriteFailed = false;
+          if (generation === configGeneration) {
+            lastConfigWriteFailed = false;
+            clearWorkbenchProblem(SETTINGS_WRITE_FAILED);
+          }
         } catch (error: unknown) {
           // Not thrown: the in-memory state is already correct and the caller - a click, or a
-          // keystroke - cannot act on the failure. It surfaces as a preference that did not survive a
-          // restart, which is worth a log line rather than a broken interaction. The flag is what
-          // lets the *migration* act on it.
-          if (generation === configGeneration) lastConfigWriteFailed = true;
-          console.error("[cadre] settings could not be written to the machine config store", error);
+          // keystroke - cannot act on the failure. But it is *said* (#750): otherwise the only sign
+          // is a preference that quietly did not survive a restart. The card clears itself on the
+          // next write that lands. The flag is what lets the *migration* act on it.
+          if (generation === configGeneration) {
+            lastConfigWriteFailed = true;
+            reportWorkbenchProblem(SETTINGS_WRITE_FAILED, error);
+          } else {
+            console.error("[cadre] a settings write for a store since replaced failed", error);
+          }
         }
       }
     } finally {
@@ -1804,6 +1854,8 @@ export function adoptConfig(resolved: ResolvedSettings, config: ConfigStore): Pe
     // beats one that refuses to start. Worth seeing, though - it means config will not persist to
     // the machine and this window is running on the webview copy.
     console.warn(`[cadre] the machine config store could not be used (${resolved.problem}) -- falling back to localStorage`);
+    // Said, too (#750): a window running on its own copy will not share settings with the machine.
+    reportWorkbenchProblem(CONFIG_STORE_UNAVAILABLE, resolved.problem);
   }
   return resolved.settings;
 }
@@ -1873,6 +1925,9 @@ export function adoptCredentials(resolved: ResolvedCredentials): JoinedServer[] 
     // better than one that refuses to start. Worth seeing, though - it means the machine store is
     // unreachable and this window is running on the older, plaintext copy.
     console.warn(`[cadre] the machine credential store could not be used (${resolved.problem}) -- falling back to localStorage`);
+    // Said, too (#750): every sign-in and sign-out in this window now skips the machine's store, so
+    // an account signed out here stays signed in there, with nothing else to say so.
+    reportWorkbenchProblem(CREDENTIAL_STORE_UNAVAILABLE, resolved.problem);
   }
   return resolved.servers;
 }
@@ -2236,7 +2291,11 @@ export function createSessionStore(options: {
    * not persist rather than as a broken click.
    */
   let pending: Promise<unknown> = Promise.resolve();
-  const writeThrough = (operation: string, run: () => Promise<unknown>): void => {
+  const writeThrough = (
+    operation: string,
+    account: { relayUrl: string; userId: string; displayName?: string },
+    run: () => Promise<unknown>,
+  ): void => {
     if (!credentials?.external) return;
     /*
      * Chained, not merely fired.
@@ -2246,11 +2305,22 @@ export function createSessionStore(options: {
      * the machine ends up signed *in* to an account this client has already dropped. Serialising makes
      * the last write the last intent. Raised by an independent review.
      */
+    const label = accountLabel(account.relayUrl, account.userId, account.displayName);
+    const what = credentialWriteFailed(operation, label);
     pending = pending
       .then(run)
-      .catch((error: unknown) => {
-        console.error(`[cadre] ${operation} could not be written to the machine credential store`, error);
-      });
+      .then(
+        () => {
+          clearWorkbenchProblem(what);
+          // Signing back in makes "may still be signed in" the intended state, not a warning.
+          if (operation === "an account") clearWorkbenchProblem(credentialWriteFailed("a sign-out", label));
+        },
+        // Said, not only logged (#750). A failed sign-out is the one that matters most: the machine
+        // can stay signed in to an account this app has already dropped, and nothing else says so.
+        (error: unknown) => { reportWorkbenchProblem(what, error); },
+      )
+      // The chain must stay settled whatever a handler above does, or every later write is skipped.
+      .catch((error: unknown) => { console.error("[cadre] credential write bookkeeping failed", error); });
   };
   const localContext = emptyContext("local", "local");
   const contexts = new Map<ContextId, RelayContext>([["local", localContext]]);
@@ -2810,7 +2880,7 @@ export function createSessionStore(options: {
       const stored = get().servers.find((existing) => (
         existing.relayUrl === server.relayUrl && existing.userId === server.userId
       )) ?? get().servers.find((existing) => sameAccount(existing, server));
-      if (stored) writeThrough("an account", () => credentials!.upsert(stored));
+      if (stored) writeThrough("an account", stored, () => credentials!.upsert(stored));
     },
     setRelayOnly: (serverId, relayOnly) => {
       const current = get();
@@ -2822,7 +2892,7 @@ export function createSessionStore(options: {
       });
       saveSettings(currentSettings(get));
       const updated = get().servers.find((server) => server.serverId === serverId);
-      if (updated) writeThrough("a relay-only preference", () => credentials!.upsert(updated));
+      if (updated) writeThrough("a relay-only preference", updated, () => credentials!.upsert(updated));
       get().patchContext(serverId, (ctx) => {
         if (ctx.identity) ctx.identity = { ...ctx.identity, relayOnly };
       });
@@ -2850,7 +2920,7 @@ export function createSessionStore(options: {
       }));
       saveSettings(currentSettings(get));
       if (leaving) {
-        writeThrough("a sign-out", () => credentials!.signOut(leaving.relayUrl, leaving.userId));
+        writeThrough("a sign-out", leaving, () => credentials!.signOut(leaving.relayUrl, leaving.userId));
       }
     },
     ensureContextForServer: (server) => {

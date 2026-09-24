@@ -100,10 +100,11 @@ async fn resolve(app: &tauri::AppHandle) -> Result<Option<tauri_plugin_updater::
 
 /// Is there a newer version? Called on launch and on a timer by the page.
 ///
-/// Errors are returned rather than swallowed, but the page treats them as *quiet* — a feed that is
-/// unreachable because the user is on a plane is not something to interrupt them about. The one
-/// place this must not be silent is the release that fixes a bug they are hitting, and a banner they
-/// see next launch is a good enough answer to that.
+/// Errors are returned rather than swallowed, and the page shows them *quietly*: one muted,
+/// dismissible line that names the reason and says offline is the likely cause (#750). Not an alarm
+/// — a feed that is unreachable because the user is on a plane is not worth interrupting them for —
+/// but no longer silence either, because a broken feed that read as "no update" left people on an
+/// old build with nothing to say why.
 #[tauri::command]
 pub async fn cadre_update_check(app: tauri::AppHandle) -> Result<UpdateStatus, String> {
     if feed().is_none() {
