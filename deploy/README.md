@@ -414,7 +414,9 @@ What is verified, and what is not:
 - [x] `deploy-drill.yml`'s last step: through the edge's :443, SNI `drill.localhost` reaches
       caddy (through the PROXY protocol wrapper) and answers, and SNI `turn.drill.localhost`
       completes a TLS handshake that verifies against caddy's root for that name without
-      reaching caddy - which only coturn, holding the installed certificate, can do.
+      reaching caddy - which only coturn, holding the installed certificate, can do. Green in
+      run [36069302844](https://github.com/AlayaGear/gear-cadre/actions/runs/36069302844),
+      2026-09-24.
 - [ ] A TURN allocation over TLS from a network that really blocks UDP. Nothing here has
       one; the drill proves the path, not a corporate firewall.
 - [ ] The desktop daemon's own WebRTC stack (`webrtc-rs`) using a `turns:` URL. Browsers do;
