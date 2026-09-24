@@ -130,6 +130,10 @@ var CredentialPaths = []string{
 	// work on an anonymous route, and it is the natural place to start if you are looking for
 	// solved challenges to farm. It costs a legitimate user one request per registration.
 	"/auth/altcha/challenge",
+	// Self-service account deletion (#747): it verifies the account password with argon2, so it
+	// is the same work, and the same guess at a secret, that `/auth/login` is. The limiter does not
+	// look at the method, so the DELETE is covered.
+	AccountDeletionPath,
 }
 
 // ExemptPaths are the paths no bucket applies to, and there is exactly one.
