@@ -24,6 +24,9 @@ _Written by hand when 0.3.0 is cut._
 - The local daemon socket requires its token by default (from 0.2.16). A client that dials
   `ws://127.0.0.1:<port>` without the token from `daemon.lock` is refused. `ws://localhost` and
   `ws://[::1]` are not handed the token; use `127.0.0.1`.
+- Relays report `minClientVersion` 0.2.16. A relay rebuilt from this tree refuses sign-in from
+  any desktop build below it, including builds made from source before the in-tree version moved
+  to 0.2.16. Operators of self-hosted relays should update their users first.
 
 ### Known issues
 
