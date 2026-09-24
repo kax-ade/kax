@@ -1062,8 +1062,42 @@ jobs:
       # Pin where Playwright unpacks Chromium so the cache path is one literal
       # instead of `~/.cache/ms-playwright` on Linux and `%LOCALAPPDATA%` here.
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.playwright-browsers
+    # For the **web** sign-in e2e (`packages/web/e2e`), which drives a real `cadre-api` and so needs a
+    # real Postgres. Here rather than in a job of its own because everything else it needs -- Go,
+    # the built workspace, and above all the Chromium install and library check below -- this job
+    # already pays for, and the suite itself takes ~15s. Same image, same probe and the same
+    # container-port-only mapping as `go-db`, for the reasons given there (#341): `5432/tcp` asks
+    # Docker for a free host port rather than claiming one a stranded container could hold.
+    #
+    # `cadre_web_e2e_ci` is only connected to in order to `CREATE DATABASE`; the suite makes its own
+    # per run and drops it (packages/web/e2e/global-setup.ts).
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: cadre
+          POSTGRES_PASSWORD: cadre
+          POSTGRES_DB: cadre_web_e2e_ci
+        ports: ['5432/tcp']
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U cadre -d cadre_web_e2e_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      # The host port Docker picked for the service above. Empty is a failure here, not a fallback to
+      # 5432, for the reason `go-db`'s identical step gives: an unset context would otherwise reach
+      # the suite as `127.0.0.1:` and fail deep inside a connection attempt.
+      - name: Resolve the Postgres port the runner published
+        env:
+          POSTGRES_HOST_PORT: "${{ job.services.postgres.ports['5432'] }}"
+        run: |
+          if [ -z "${POSTGRES_HOST_PORT:-}" ]; then
+            echo "::error::the services context published no host port for postgres"
+            exit 1
+          fi
+          echo "postgres answers on 127.0.0.1:$POSTGRES_HOST_PORT"
+          echo "WEB_E2E_DATABASE_URL=postgresql://cadre:cadre@127.0.0.1:$POSTGRES_HOST_PORT/cadre_web_e2e_ci" >> "$GITHUB_ENV"
 
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
@@ -1360,6 +1394,21 @@ jobs:
           CADRE_TEST_BINARY: ${{ runner.temp }}/cadre-bin/cadre
         run: pnpm --filter @cadre/client test:e2e
 
+      # The browser sign-in pages against a real `cadre-api` (#745, #751): registration with ALTCHA
+      # on and off, email verification, log in, and device approval, plus the axe pass. It shares
+      # this job's Chromium (same Playwright version, same PLAYWRIGHT_BROWSERS_PATH) and builds
+      # `cadre-api` itself from this checkout, so what it tests is the server in this commit.
+      #
+      # `success() || failure()` so a red client suite above does not hide this one's verdict --
+      # they test different packages, and a skipped step reads as a pass in the summary. Not
+      # `always()`: a cancelled run should stop.
+      - name: Web sign-in e2e (real cadre-api)
+        if: success() || failure()
+        timeout-minutes: 10
+        env:
+          DATABASE_URL: ${{ env.WEB_E2E_DATABASE_URL }}
+        run: pnpm --filter @cadre/web test:e2e
+
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -1367,6 +1416,8 @@ jobs:
           path: |
             packages/client/playwright-report
             packages/client/test-results
+            packages/web/playwright-report
+            packages/web/test-results
           retention-days: 7
 
       # Playwright reaps its own web server on a normal exit; this is for the exits that are not

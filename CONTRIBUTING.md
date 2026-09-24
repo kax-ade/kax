@@ -86,6 +86,23 @@ helpers, and reads a regex cannot follow — an alias, a computed key, a gate de
 helper — are outside it. The script's header states this in full; a green run means *a gate added
 the ordinary way cannot skip in silence*, not *this repo has no unsatisfied gates*.
 
+The browser sign-in pages (`packages/web`) have a Playwright suite that drives a **real
+`cadre-api`**, because the question it answers -- does registration from a browser complete
+against a relay with `ALTCHA_HMAC_KEY` set? (#745) -- is one a stubbed `fetch` cannot answer. It
+needs the same throwaway Postgres as above, Go on `PATH`, and a Playwright Chromium. It is not
+part of `pnpm test`, and it **fails** rather than skips without `DATABASE_URL`:
+
+```sh
+export DATABASE_URL="postgresql://cadre:<POSTGRES_PASSWORD>@127.0.0.1:15433/postgres"
+pnpm --filter @cadre/web test:e2e
+
+# or reuse a cadre-api you built from this tree, skipping the `go build`
+CADRE_API_BIN=/path/to/cadre-api pnpm --filter @cadre/web test:e2e
+```
+
+It creates and drops its own `cadre_web_e2e_*` database, as the Go suites do. CI runs it as a
+step of the `client e2e (playwright)` job, which provides the Postgres service.
+
 `pnpm test` runs the packages one at a time on purpose. Run unbounded, pnpm
 starts every suite at once and each spawns a Vitest worker thread per
 core; on Node 26 that reliably crashes Node's own ESM/CJS module loader

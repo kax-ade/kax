@@ -18,7 +18,7 @@ import { RelayStep } from "../components/signin/RelayStep.js";
 import { ShowRecoveryCode, RecoverWithCode } from "../components/signin/RecoveryStep.js";
 import { AwaitApproval } from "../components/signin/AwaitApproval.js";
 import type { AltchaDeps } from "../altcha/useAltcha.js";
-import type { AltchaChallenge } from "../altcha/solve.js";
+import type { AltchaChallenge } from "@cadre/crypto/altcha";
 import type { JoinedServer } from "../store/context.js";
 
 /** A `fetch` that answers the sign-in routes from a table of paths. */

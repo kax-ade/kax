@@ -22,6 +22,23 @@ const en = {
     logIn: "Log in",
     register: "Register",
   },
+  /* Failures, keyed the way `api-errors.ts` maps a relay response onto a sentence. */
+  error: {
+    // The three proof-of-work refusals. Sentinel strings are the wire contract; these are what a
+    // person is told, and each says what to do rather than naming the mechanism.
+    // All three end the same way because the page does the same thing for all three: it fetches a
+    // fresh challenge on its own, so the only thing left for the user is to press the button again.
+    altchaRequired: "This relay asks new accounts to complete a verification check. One is being prepared; try again in a moment.",
+    altchaInvalid: "The verification check was not accepted. A new one is being prepared; try again in a moment.",
+    altchaExpired: "The verification check expired. A new one is being prepared; try again in a moment.",
+    unauthorized: "That email and password do not match an account.",
+    emailTaken: "An account already exists for that email address. Log in instead.",
+    emailNotVerified: "Check your email and confirm your address before logging in.",
+    tooManyRequests: "Too many attempts. Wait a moment and try again.",
+    tooManyRequestsWait: "Too many attempts. Try again in {{seconds}} seconds.",
+    server: "This relay is having trouble right now. Try again in a moment.",
+    offline: "Could not reach the relay. Check your connection and try again.",
+  },
   login: {
     title: "Log in",
     lede: "Use your relay account to continue.",
@@ -43,6 +60,15 @@ const en = {
     backToLogin: "Back to login",
     checkEmail: "Check your email to verify your account.",
     failed: "registration failed",
+    confirmPassword: "Confirm password",
+    passwordHint: "At least {{minimum}} characters.",
+    passwordMismatch: "The two passwords do not match.",
+    passwordTooShort: "Use at least {{minimum}} characters.",
+    proofPending: "Preparing a verification check...",
+    proofFailed: "The verification check could not be completed.",
+    proofRetry: "Try again",
+    createdLogIn: "Your account was created. Log in to continue.",
+    invalid: "Check the email address and display name, then try again.",
   },
   verify: {
     title: "Verify email",
@@ -50,6 +76,7 @@ const en = {
     missingToken: "Missing verification token.",
     verified: "Email verified. You can now log in.",
     failed: "verification failed",
+    invalidToken: "This confirmation link has already been used or has expired. Log in if your address was confirmed.",
     logIn: "Log in",
   },
   device: {
@@ -59,6 +86,7 @@ const en = {
     approving: "Approving...",
     approved: "Device approved. You can return to the app.",
     failed: "approval failed",
+    invalidCode: "That code is not valid any more. Start the sign-in again from your device for a new one.",
     missingCode: "Missing device code.",
   },
 };
@@ -72,6 +100,18 @@ const zhCN: typeof en = {
     tagline: "登录以批准设备或管理你的中继账户。",
     logIn: "登录",
     register: "注册",
+  },
+  error: {
+    altchaRequired: "此中继要求新账户完成验证校验。正在准备，请稍后重试。",
+    altchaInvalid: "验证校验未被接受。正在准备新的校验，请稍后重试。",
+    altchaExpired: "验证校验已过期。正在准备新的校验，请稍后重试。",
+    unauthorized: "邮箱和密码与任何账户都不匹配。",
+    emailTaken: "该邮箱已注册过账户，请直接登录。",
+    emailNotVerified: "请先查收邮件并确认你的邮箱地址，然后再登录。",
+    tooManyRequests: "尝试次数过多，请稍后重试。",
+    tooManyRequestsWait: "尝试次数过多，请在 {{seconds}} 秒后重试。",
+    server: "此中继暂时出现故障，请稍后重试。",
+    offline: "无法连接到中继，请检查网络后重试。",
   },
   login: {
     title: "登录",
@@ -94,6 +134,15 @@ const zhCN: typeof en = {
     backToLogin: "返回登录",
     checkEmail: "请查收邮件以验证你的账户。",
     failed: "注册失败",
+    confirmPassword: "确认密码",
+    passwordHint: "至少 {{minimum}} 个字符。",
+    passwordMismatch: "两次输入的密码不一致。",
+    passwordTooShort: "请至少使用 {{minimum}} 个字符。",
+    proofPending: "正在准备验证校验...",
+    proofFailed: "无法完成验证校验。",
+    proofRetry: "重试",
+    createdLogIn: "账户已创建，请登录以继续。",
+    invalid: "请检查邮箱地址和显示名称后重试。",
   },
   verify: {
     title: "验证邮箱",
@@ -101,6 +150,7 @@ const zhCN: typeof en = {
     missingToken: "缺少验证令牌。",
     verified: "邮箱已验证，现在可以登录。",
     failed: "验证失败",
+    invalidToken: "此确认链接已被使用或已过期。如果邮箱已确认，请直接登录。",
     logIn: "登录",
   },
   device: {
@@ -110,6 +160,7 @@ const zhCN: typeof en = {
     approving: "正在批准...",
     approved: "设备已批准，可以返回应用。",
     failed: "批准失败",
+    invalidCode: "该代码已失效。请在设备上重新发起登录以获取新代码。",
     missingCode: "缺少设备代码。",
   },
 };

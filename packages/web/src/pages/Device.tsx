@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { approveDevice, getToken } from "../api.js";
+import { ApiError, approveDevice, getToken, setToken } from "../api.js";
+import { describeFailure } from "../api-errors.js";
 import { useT } from "../i18n.js";
 
 export function Device({ navigate }: { navigate: (path: string) => void }): JSX.Element {
@@ -9,11 +10,11 @@ export function Device({ navigate }: { navigate: (path: string) => void }): JSX.
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const loginPath = `/login?next=${encodeURIComponent(`/device?user_code=${encodeURIComponent(userCode)}`)}`;
+
   useEffect(() => {
-    if (!getToken()) {
-      navigate(`/login?next=${encodeURIComponent(`/device?user_code=${userCode}`)}`);
-    }
-  }, [navigate, userCode]);
+    if (!getToken()) navigate(loginPath);
+  }, [navigate, loginPath]);
 
   async function approve(): Promise<void> {
     setBusy(true);
@@ -23,8 +24,18 @@ export function Device({ navigate }: { navigate: (path: string) => void }): JSX.
       await approveDevice(userCode);
       setMessage(t("device.approved"));
     } catch (err) {
-      // The relay's own message is passed through untranslated; see Login.tsx.
-      setError(err instanceof Error ? err.message : t("device.failed"));
+      if (err instanceof ApiError && err.failure.status === 401) {
+        // The stored access token has expired -- they live five minutes (`DefaultAccessTokenTTL`)
+        // and this page keeps no refresh token. The remedy is to sign in again and come back to
+        // this code, which is exactly what the login page's `next` does; saying "unauthorized"
+        // and leaving them here would strand them with a dead token.
+        setToken(null);
+        navigate(loginPath);
+        return;
+      }
+      // `invalid request` (400) is the route's one answer for an unknown, expired and already-used
+      // code alike, so it is not an oracle for which codes exist; it gets its own sentence.
+      setError(describeFailure(t, err, { generic: "device.failed", badRequest: "device.invalidCode" }));
     } finally {
       setBusy(false);
     }
@@ -39,10 +50,12 @@ export function Device({ navigate }: { navigate: (path: string) => void }): JSX.
             <p>{t("device.confirm")}</p>
             {/* Not translated: the pairing code itself. */}
             <p className="code">{userCode}</p>
-            {message ? <div className="success">{message}</div> : null}
-            {error ? <div className="error">{error}</div> : null}
+            {message ? <div className="success" role="status">{message}</div> : null}
+            {error ? <div className="error" role="alert">{error}</div> : null}
             <div className="actions">
-              <button type="button" onClick={approve} disabled={busy}>{busy ? t("device.approving") : t("device.approve")}</button>
+              <button type="button" onClick={approve} disabled={busy || message !== null}>
+                {busy ? t("device.approving") : t("device.approve")}
+              </button>
             </div>
           </>
         ) : (

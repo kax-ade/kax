@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { verifyEmail } from "../api.js";
+import { describeFailure } from "../api-errors.js";
 import { useT } from "../i18n.js";
 
 export function Verify({ navigate }: { navigate: (path: string) => void }): JSX.Element {
@@ -21,15 +22,20 @@ export function Verify({ navigate }: { navigate: (path: string) => void }): JSX.
 
     verifyEmail(token)
       .then(() => setStatus(t("verify.verified")))
-      // The relay's own message is passed through untranslated; see Login.tsx.
-      .catch((err) => setStatus(err instanceof Error ? err.message : t("verify.failed")));
+      // `invalid or expired token` is a 400, and it is the answer to a used link as well as a
+      // stale one -- the sentence has to cover both without claiming to know which.
+      .catch((err: unknown) =>
+        setStatus(describeFailure(t, err, { generic: "verify.failed", badRequest: "verify.invalidToken" })),
+      );
   }, [t]);
 
   return (
     <main className="shell">
       <section className="panel">
         <h1>{t("verify.title")}</h1>
-        <p>{status}</p>
+        {/* Polite and always mounted: the text changes from "Verifying..." to the outcome after a
+            round trip, with focus nowhere near it. */}
+        <p role="status" aria-live="polite">{status}</p>
         <div className="actions">
           <button type="button" onClick={() => navigate("/login")}>{t("verify.logIn")}</button>
         </div>
