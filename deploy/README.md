@@ -349,26 +349,67 @@ host over a fresh database built from the goose baseline:
   same proxying, but the challenge itself is untested.
 - **HTTP/3.** `443/udp` is published and Caddy serves h3 by default; nothing has
   connected over it.
-- **TURN over TLS.** Still off - see below.
+- **TURN over TLS** from a real UDP-blocked network - see
+  [TURN over TLS on 443](#turn-over-tls-on-443) for what is verified.
 
-## TURN over TLS: still deferred
+## TURN over TLS on 443
 
-`coturn/turnserver.conf` keeps the stanza commented, and now says why in the file. The
-short version:
+Clients on networks that block UDP - corporate networks, some hotel and conference Wi-Fi -
+cannot use plain TURN, and what those networks pass is TCP to :443. `docker-compose.turn-tls.yml`
+serves TURN over TLS there, **beside the relay on the same address**, which a single-host
+deployment cannot otherwise do: caddy holds :443.
 
-- The port that matters is **:443**, because the networks this feature exists for are
-  the ones that block UDP and pass only what looks like HTTPS. Caddy binds :443 to
-  terminate TLS for the relay, and coturn runs on `network_mode: host`, so on a
-  single-host deployment they cannot both have it. Moving TURN-TLS to 5349 puts it back
-  behind the firewalls it was meant to get through.
-- coturn reads `cert`/`pkey` once at startup and does not watch them, so pointing it at
-  Caddy's ACME store works until the first renewal and then serves an expired
-  certificate until someone restarts the container.
+```
+:443/tcp -> edge (nginx stream: reads the TLS server name, decrypts nothing)
+              SNI = CADRE_TURN_DOMAIN -> coturn's TLS listener (5349, on the host)
+              anything else           -> caddy:443, with a PROXY protocol header
+:443/udp -> caddy (HTTP/3)          :80 -> caddy (ACME, redirects)
+```
 
-Enabling it is a deployment decision - a separate host, a second IP, or a TLS
-multiplexer in front of both - plus a real UDP-blocked network to validate against.
-DESIGN.md §11 lists it as "configured but untested"; that is still accurate, and no test
-in this change touched it.
+To turn it on:
+
+1. A second DNS name for this host, e.g. `turn.example.com`, with the same address as
+   `CADRE_RELAY_DOMAIN`.
+2. In `.env`: `CADRE_TURN_DOMAIN=turn.example.com` and
+   `TURN_TLS_URL=turns:turn.example.com:443?transport=tcp` (the relay then hands it to
+   clients beside `TURN_URL`).
+3. Allow 5349/tcp from the Docker bridge to the host in the host firewall - the edge reaches
+   coturn through the host gateway, since coturn runs on the host's network. Opening it
+   publicly is fine too; 5349 is the registered TURNS port.
+4. `docker compose -f docker-compose.yml -f docker-compose.turn-tls.yml up -d`, and use the
+   same `-f` pair (`CADRE_COMPOSE_FILES`) for `backup.sh` and `restore.sh`.
+
+The two reasons this used to stay off, and how the override answers them:
+
+- **Who gets :443.** The edge splits it by SNI, so both have it. Browsers' libwebrtc sends
+  SNI for a `turns:` URL, from its host. caddy still sees each client's real address - the
+  edge prefixes a PROXY protocol header, and `caddy/turn-tls/global.caddy` believes one only
+  from the edge network (`CADRE_EDGE_SUBNET`) - so `TRUST_PROXY=1` and the rate limiters are
+  unaffected. coturn does not speak PROXY protocol and sees the edge as its TLS clients'
+  address; its per-user quotas key on the credential and still hold.
+- **Renewal.** caddy obtains and renews the TURN name's certificate (a site block that
+  exists only for that, `caddy/turn-tls/site.caddy`). `coturn/turn-tls-entrypoint.sh` copies
+  it out of caddy's store, starts coturn with it, drops coturn to `nobody`, and every hour
+  compares the store with what it installed: on a change it installs the new pair and sends
+  SIGUSR2, which makes coturn re-read it without dropping allocations.
+
+The cost is one more local hop for every HTTPS connection, through nginx, which terminates
+nothing.
+
+What is verified, and what is not:
+
+- [x] `deploy/turn-tls.test.sh` (every pull request, no Docker): coturn is started with
+      caddy's certificate, a renewed certificate is installed and signalled with SIGUSR2
+      without a restart, a missing one fails with the name it waited for, and a stop reaches
+      coturn.
+- [x] `deploy-drill.yml`'s last step: through the edge's :443, SNI `drill.localhost` reaches
+      caddy (through the PROXY protocol wrapper) and answers, and SNI `turn.drill.localhost`
+      completes a TLS handshake that verifies against caddy's root for that name without
+      reaching caddy - which only coturn, holding the installed certificate, can do.
+- [ ] A TURN allocation over TLS from a network that really blocks UDP. Nothing here has
+      one; the drill proves the path, not a corporate firewall.
+- [ ] The desktop daemon's own WebRTC stack (`webrtc-rs`) using a `turns:` URL. Browsers do;
+      whether `webrtc-rs` 0.17 can is unverified.
 
 ## Configuration
 
@@ -1436,16 +1477,16 @@ firewall rule above) and raise `total-quota` with it**: 41 ports is a handful of
 It also refuses to relay to private, link-local, CGNAT, metadata and NAT64 addresses and
 turns off TCP relaying, because coturn runs with `network_mode: host` and would otherwise
 let any signed-in user reach the host's internal network through it. This means
-`external-ip` **must** be set on a NAT'd cloud host (TURN does not work for outside clients
+`external-ip` (`TURN_EXTERNAL_IP` in `.env`) **must** be set on a NAT'd cloud host (TURN does not work for outside clients
 without it anyway). A deployment whose peers only reach each other over a LAN or an overlay
 may need to comment out the matching `denied-peer-ip` range, or add an `allowed-peer-ip`.
 
 The file is bind-mounted into every deployment, so these limits apply on the next
 `docker compose up` regardless of `CADRE_API_DEPLOYMENT`.
 
-`TURN_TLS_URL` is still the odd one out: the relay will hand it to clients if you set it,
-but nothing in this stack serves it. See
-[TURN over TLS: still deferred](#turn-over-tls-still-deferred).
+`TURN_TLS_URL` is served only with `docker-compose.turn-tls.yml`: the relay will hand it to
+clients whenever it is set, so set it together with that override. See
+[TURN over TLS on 443](#turn-over-tls-on-443).
 
 ## Pairing a machine
 

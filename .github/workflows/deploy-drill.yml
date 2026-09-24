@@ -179,6 +179,8 @@ jobs:
           CADRE_OFFSITE_S3_SECRET_ACCESS_KEY=cadre-drill-offsite-secret
           CADRE_OFFSITE_PASSPHRASE_FILE=$CADRE_DRILL_DIR/offsite.pass
           CADRE_OFFSITE_DOCKER_NETWORK=${CADRE_DRILL_PROJECT}_default
+          CADRE_TURN_DOMAIN=turn.drill.localhost
+          CADRE_TURN_TLS_UPSTREAM=coturn:5349
           ENV
           # No S3_* at all: archive storage is off in the drill, because the MinIO image the
           # compose file pins can no longer be pulled (see docker-compose.drill.yml). A partial
@@ -406,6 +408,62 @@ jobs:
           echo "cadre_drill after the second restore: $got"
           [ "$got" = "1:before-the-backup" ] \
             || { echo "::error::the second restore did not converge: got '$got'"; exit 1; }
+
+      # TURN over TLS on :443 (docker-compose.turn-tls.yml), layered onto the running stack last so
+      # every step above ran against the default shape. What it proves, all through the edge's
+      # :443 and with TLS *verified* against caddy's own root rather than `-k`:
+      #
+      #   - the default route: SNI drill.localhost reaches caddy through the PROXY protocol
+      #     wrapper and answers as the relay does;
+      #   - the TURN route: SNI turn.drill.localhost completes a TLS handshake whose certificate
+      #     is valid for that name - which only coturn, holding the certificate caddy issued and
+      #     the entrypoint installed, can present on that route - and does not reach caddy;
+      #   - the edge's own log agrees about where each went.
+      #
+      # It does not prove a TURN allocation over TLS from a real UDP-blocked network; the README
+      # says so.
+      - name: TURN over TLS through the SNI edge
+        working-directory: deploy
+        run: |
+          set -euo pipefail
+          files="$CADRE_COMPOSE_FILES -f docker-compose.turn-tls.yml -f docker-compose.turn-tls.drill.yml"
+          # Logs and Teardown have to see the edge service and network too.
+          echo "CADRE_COMPOSE_FILES=$files" >> "$GITHUB_ENV"
+          # shellcheck disable=SC2086
+          docker compose --env-file "$CADRE_ENV_FILE" $files up -d --wait --wait-timeout 300
+          for svc in edge caddy coturn; do
+            # shellcheck disable=SC2086
+            status="$(docker compose --env-file "$CADRE_ENV_FILE" $files ps --format '{{.Status}}' "$svc")"
+            case "$status" in *"(healthy)"*) ;; *) echo "::error::$svc is not healthy: '${status:-not running}'"; exit 1;; esac
+          done
+          # shellcheck disable=SC2086
+          docker compose --env-file "$CADRE_ENV_FILE" $files exec -T caddy \
+            cat /data/caddy/pki/authorities/local/root.crt > "$CADRE_DRILL_DIR/caddy-root.crt"
+          via_edge() {
+            docker run --rm --network "${CADRE_DRILL_PROJECT}_edge" \
+              -v "$CADRE_DRILL_DIR/caddy-root.crt:/root.crt:ro" curlimages/curl:8.22.0 \
+              -sS --cacert /root.crt --max-time 10 "$@"
+          }
+          code="$(via_edge -o /dev/null -w '%{http_code}' --connect-to drill.localhost:443:edge:443 https://drill.localhost/version)"
+          [ "$code" = 200 ] || { echo "::error::the default route through the edge answered $code"; exit 1; }
+          set +e
+          body="$(via_edge --connect-to turn.drill.localhost:443:edge:443 https://turn.drill.localhost/ 2>"$CADRE_DRILL_DIR/turn-curl.err")"
+          status=$?
+          set -e
+          cat "$CADRE_DRILL_DIR/turn-curl.err" || true
+          # 35 is a failed handshake and 60 a certificate that does not verify for this name;
+          # anything else means TLS completed with a valid certificate for turn.drill.localhost.
+          case "$status" in 35|60) echo "::error::TLS to the TURN name through the edge failed (curl $status)"; exit 1;; esac
+          if printf '%s' "$body" | grep -q "serves TURN over TLS"; then
+            echo "::error::the TURN name reached caddy, not coturn"; exit 1
+          fi
+          # shellcheck disable=SC2086
+          edge_log="$(docker compose --env-file "$CADRE_ENV_FILE" $files logs --no-color edge)"
+          printf '%s\n' "$edge_log" | grep -q 'sni=turn.drill.localhost -> 127.0.0.1:15349' \
+            || { echo "::error::the edge did not route the TURN name to its TURN leg"; printf '%s\n' "$edge_log"; exit 1; }
+          printf '%s\n' "$edge_log" | grep -qE 'sni=drill.localhost -> [0-9.]+:443' \
+            || { echo "::error::the edge did not route the relay name to caddy"; printf '%s\n' "$edge_log"; exit 1; }
+          echo "TURN over TLS: both SNI routes on :443 verified (curl exit $status on the TURN leg, as expected for a non-HTTP server)"
 
       - name: Logs
         if: failure()

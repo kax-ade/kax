@@ -1,0 +1,21 @@
+# Mounted at /etc/caddy/global.d/ by docker-compose.turn-tls.yml, and inside the Caddyfile's
+# global options block.
+#
+# In that shape caddy's :443 is not published: the `edge` service owns 443/tcp and hands every
+# connection whose SNI is not the TURN name to caddy, prefixed with a PROXY protocol header
+# carrying the real client address. Without this wrapper caddy would see the edge's address
+# for every request, X-Forwarded-For would name it, and the services' rate limiters would put
+# every user on earth in one bucket.
+#
+# `allow` is the edge network's subnet and nothing else: a PROXY header is believed only from
+# there, so nothing that can reach caddy some other way can name its own client address.
+# HTTP/3 (443/udp) does not pass through the edge and is unaffected.
+servers :443 {
+	listener_wrappers {
+		proxy_protocol {
+			timeout 5s
+			allow {$CADRE_EDGE_SUBNET}
+		}
+		tls
+	}
+}

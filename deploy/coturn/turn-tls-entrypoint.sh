@@ -1,0 +1,96 @@
+#!/bin/bash
+#
+# coturn with a TLS listener whose certificate caddy obtains and renews (#748). The entrypoint
+# docker-compose.turn-tls.yml gives the coturn service.
+#
+# The two problems that kept TURN-over-TLS switched off, and how this answers them:
+#
+# * **Renewal.** coturn reads cert and pkey at startup and again only on SIGUSR2. So this
+#   script stays as the parent: it installs the certificate, starts turnserver, and every
+#   CADRE_TURN_CERT_POLL seconds (default an hour) compares caddy's current certificate for
+#   the TURN name with the one installed. On a change it installs the new pair and sends
+#   SIGUSR2. Caddy renews 30 days before expiry, so an hour of lag is irrelevant.
+# * **Permissions.** caddy writes its keys 0600, as root. coturn should not run as root, so
+#   this starts as root (the compose override sets `user: 0:0`), copies the pair into a tmpfs
+#   with the key readable by group nogroup, and turnserver drops to nobody:nogroup after
+#   binding (`--proc-user`/`--proc-group`). A reload after that reads the copies as nobody.
+#
+# caddy's store is mounted read-only at /caddy. Certificates live at
+# certificates/<issuer>/<name>/<name>.crt, and the issuer directory differs by CA (Let's
+# Encrypt, ZeroSSL, or `local` for the internal CA), so the newest match across issuers wins.
+
+set -euo pipefail
+
+domain="${CADRE_TURN_DOMAIN:?CADRE_TURN_DOMAIN is required}"
+: "${TURN_SECRET:?TURN_SECRET is required}"
+store="${CADRE_TURN_CERT_STORE:-/caddy/caddy/certificates}"
+out="${CADRE_TURN_TLS_DIR:-/run/coturn-tls}"
+poll="${CADRE_TURN_CERT_POLL:-3600}"
+wait_limit="${CADRE_TURN_CERT_WAIT:-600}"
+step=$(( poll < 10 ? poll : 10 ))
+case "$domain" in *[!a-zA-Z0-9.-]*) echo "CADRE_TURN_DOMAIN is not a DNS name" >&2; exit 1;; esac
+
+log() { echo "turn-tls: $*" >&2; }
+
+newest_cert() {
+  local newest="" candidate
+  for candidate in "$store"/*/"$domain"/"$domain".crt; do
+    [ -f "$candidate" ] || continue
+    if [ -z "$newest" ] || [ "$candidate" -nt "$newest" ]; then newest="$candidate"; fi
+  done
+  printf '%s' "$newest"
+}
+
+install_pair() {
+  local crt="$1" key="${1%.crt}.key"
+  [ -f "$key" ] || { log "no key beside $crt"; return 1; }
+  install -m 0644 "$crt" "$out/cert.pem.new"
+  install -m 0640 -g nogroup "$key" "$out/key.pem.new"
+  mv -f "$out/cert.pem.new" "$out/cert.pem"
+  mv -f "$out/key.pem.new" "$out/key.pem"
+  sha256sum "$crt" | cut -d' ' -f1
+}
+
+mkdir -p "$out"
+waited=0
+crt="$(newest_cert)"
+# On a first boot caddy has not issued the certificate yet; it does so within a minute or two
+# once :80 answers. CADRE_TURN_CERT_WAIT (ten minutes), then fail, so compose's restart policy retries and the log
+# says why rather than coturn running without the listener this override exists for.
+until [ -n "$crt" ]; do
+  if [ "$waited" -ge "$wait_limit" ]; then
+    log "caddy has not issued a certificate for $domain after ${wait_limit}s; is $domain in DNS and :80 reachable?"
+    exit 1
+  fi
+  log "waiting for caddy to issue a certificate for $domain"
+  sleep "$step"
+  waited=$((waited + step))
+  crt="$(newest_cert)"
+done
+current="$(install_pair "$crt")"
+log "installed the certificate for $domain from ${crt#"$store"/}"
+
+args=(-c /etc/coturn/turnserver.conf --log-file=stdout "--static-auth-secret=$TURN_SECRET"
+  --tls-listening-port=5349 "--cert=$out/cert.pem" "--pkey=$out/key.pem"
+  --no-tlsv1 --no-tlsv1_1 --proc-user=nobody --proc-group=nogroup)
+if [ -n "${TURN_EXTERNAL_IP:-}" ]; then args+=("--external-ip=$TURN_EXTERNAL_IP"); fi
+
+turnserver "${args[@]}" &
+pid=$!
+# This script is PID 1, so it forwards the stop signal itself; `docker stop` would otherwise
+# wait out its timeout and SIGKILL coturn mid-allocation.
+trap 'kill -TERM "$pid" 2>/dev/null || true; wait "$pid"; exit $?' TERM INT
+
+while kill -0 "$pid" 2>/dev/null; do
+  # `sleep & wait` rather than a bare sleep, so a TERM runs the trap immediately.
+  sleep "$poll" & wait $! || true
+  crt="$(newest_cert)"
+  [ -n "$crt" ] || continue
+  next="$(sha256sum "$crt" | cut -d' ' -f1)"
+  if [ "$next" != "$current" ]; then
+    if current="$(install_pair "$crt")"; then
+      kill -USR2 "$pid" && log "reloaded the renewed certificate for $domain"
+    fi
+  fi
+done
+wait "$pid"
