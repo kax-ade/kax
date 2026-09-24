@@ -36,6 +36,7 @@ import (
 	"github.com/AlayaGear/gear-cadre/services/api/internal/altcha"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/schema"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/secrets"
 )
 
 // Defaults. The audience names and their env var names are the relay's
@@ -657,6 +658,33 @@ func Load(env Env) (*Config, error) {
 	}
 	redisPrefix := read(EnvRedisPrefix)
 
+	// --- placeholder and weak secrets (#748) ---------------------------------------------
+	//
+	// `deploy/.env.example` ships a value for each of these, and a stack brought up from an
+	// unedited copy used to run on them without a word. cadre-relay applies the same rules to
+	// the same variables, so the two binaries cannot disagree about whether a value is usable.
+	// internal/secrets says what counts as weak, why loopback DSNs are exempt, and why no
+	// message quotes a value. The ALTCHA key keeps its own length check above; this adds the
+	// placeholder half, below. SMTP_URL's password is the provider's to choose, so only a placeholder
+	// is refused there.
+	for _, problem := range []string{
+		secrets.CheckURLPassword(EnvDatabaseURL, databaseURL, secrets.MinPassword),
+		secrets.CheckURLPassword(EnvRedisURL, redisURL, secrets.MinPassword),
+		secrets.Check(EnvS3Secret, read(EnvS3Secret), secrets.MinPassword),
+		smtpPasswordProblem(smtpURL),
+	} {
+		if problem != "" {
+			fail("%s", problem)
+		}
+	}
+
+	// Only past the length floor, which the ALTCHA block above already reports on its own.
+	if len(altchaHMACKeyRaw) >= minAltchaKeyLen {
+		if problem := secrets.Check(EnvAltchaHMACKey, altchaHMACKeyRaw, minAltchaKeyLen); problem != "" {
+			fail("%s", problem)
+		}
+	}
+
 	// --- signing key ------------------------------------------------------------------
 	seed, keyProblems := loadSigningKey(read(EnvSigningKey), read(EnvSigningKeyFile))
 	problems = append(problems, keyProblems...)
@@ -700,6 +728,20 @@ func Load(env Env) (*Config, error) {
 		RedisURL:                 redisURL,
 		RedisPrefix:              redisPrefix,
 	}, nil
+}
+
+// smtpPasswordProblem refuses a placeholder password in SMTP_URL. The URL's own shape is
+// validated elsewhere; an unparseable one is reported there, not here.
+func smtpPasswordProblem(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	password, _ := parsed.User.Password()
+	return secrets.CheckPlaceholder("the password in "+EnvSMTPURL, password)
 }
 
 // mailboxShaped is the relay's `/[^@\s]@[^@\s]/`, and is as shallow as that on purpose.

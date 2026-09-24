@@ -12,6 +12,7 @@ import (
 
 	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/schema"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/secrets"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
@@ -450,6 +451,26 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 	problems = append(problems, trustProblems...)
 
 	ice := loadIceConfig(read, fail)
+
+	// Placeholder and weak secrets are refused here rather than trusted to the operator (#748):
+	// `deploy/.env.example` ships a value for each of these, and a stack brought up from an
+	// unedited copy used to run on them without a word. internal/secrets says what counts as
+	// weak, why loopback DSNs are exempt, and why no message quotes a value.
+	for _, problem := range []string{
+		secrets.CheckURLPassword(EnvDatabaseURL, databaseURL, secrets.MinPassword),
+		secrets.CheckURLPassword(EnvRedisURL, redisURL, secrets.MinPassword),
+		secrets.Check(EnvS3Secret, read(EnvS3Secret), secrets.MinPassword),
+		secrets.Check(EnvTurnSecret, ice.TurnSecret, secrets.MinHMAC),
+	} {
+		if problem != "" {
+			fail("%s", problem)
+		}
+	}
+	if epochURL != databaseURL {
+		if problem := secrets.CheckURLPassword(EnvEpochURL, epochURL, secrets.MinPassword); problem != "" {
+			fail("%s", problem)
+		}
+	}
 
 	// Read as stated (zero = unset), checked only where *both* halves of a pair were stated, then
 	// defaulted: an unset inner bound is clamped to an explicit outer one by WithDefaults, so

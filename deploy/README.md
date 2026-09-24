@@ -59,7 +59,9 @@ Neither applies if you are only testing locally; see
 
 ## Run
 
-1. `cp .env.example .env` and fill in real values. Four matter before anything will
+1. `cp .env.example .env` and fill in real values. **Every secret the example ships is
+   refused at boot** (see [Secrets are checked, not trusted](#secrets-are-checked-not-trusted)),
+   so replace them all. Four matter before anything will
    start: `CADRE_RELAY_DOMAIN` and `WEB_BASE_URL` (the same host), `POSTGRES_PASSWORD`,
    and **`CADRE_API_SIGNING_KEY`** -- the Ed25519 key every token is signed with, 32
    base64 bytes from `openssl rand -base64 32`. There is deliberately no fallback for it:
@@ -445,6 +447,42 @@ the two mail lines back to `CADRE_API_REQUIRE_EMAIL_VERIFICATION=false` and
 Independent of the switch and always on: the request limiter
 (`rate-limit-store=redis` when Redis is configured, so the limit holds across replicas)
 and the relay's per-address socket cap (`sockets=`). See `.env.example` for both.
+
+### Secrets are checked, not trusted
+
+Every secret `.env.example` ships a value for is **refused at boot** by the binary that reads
+it, so a stack brought up from an unedited copy stops with a list of what to replace instead
+of running on `change-me` (#748). The rule is in `services/api/internal/secrets` and both
+binaries apply it to the same variables:
+
+| Secret | Read by | Minimum |
+| --- | --- | --- |
+| the password inside `DATABASE_URL` (compose builds it from `POSTGRES_PASSWORD`) | both | 16 characters |
+| the password inside `CADRE_RELAY_REDIS_URL` | both | 16 characters |
+| `S3_SECRET_ACCESS_KEY` | both | 16 characters |
+| `TURN_SECRET` | `cadre-relay` | 32 characters |
+| `ALTCHA_HMAC_KEY` | `cadre-api` | 32 characters |
+| the password inside `SMTP_URL` | `cadre-api` | placeholders only: the provider chooses its length |
+| `CADRE_API_SIGNING_KEY` | `cadre-api` | exactly 32 base64 bytes, as before |
+
+Refused on top of the length: every placeholder the example file has shipped, anything
+containing a marker such as `change-me`, `changeme`, `replace-me`, `placeholder`, `example`
+or `openssl`, and values with fewer than six distinct characters. Generate each one with the
+command beside it in `.env.example` (`openssl rand -hex 32` for all but the signing key). A
+refusal names the variable and never prints the value:
+
+```
+cadre-relay configuration is invalid (1 problems):
+  - TURN_SECRET is a placeholder (it contains "change_me"); generate a real one (see
+    deploy/.env.example for the command) (value not shown)
+```
+
+**A loopback database or Redis URL is exempt.** A password on `127.0.0.1`, `::1`,
+`localhost` or a unix socket never crosses a network, and that is the shape of every test
+harness and CI job in this repository (`postgresql://cadre:cadre@127.0.0.1/...`). Compose's
+`postgres:5432` and `redis:6379`, and any managed database's hostname, are checked. Unset
+optional secrets are still unset rather than weak: the check applies to a value that is
+present, and whether one is required stays each variable's own rule.
 
 ### The browser UI
 
