@@ -188,7 +188,7 @@ func TestEnvExampleSecretsAreRefused(t *testing.T) {
 	if err := scanner.Err(); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"POSTGRES_PASSWORD", "S3_SECRET_ACCESS_KEY", "TURN_SECRET"} {
+	for _, key := range []string{"POSTGRES_PASSWORD", "REDIS_PASSWORD", "S3_SECRET_ACCESS_KEY", "TURN_SECRET"} {
 		if !seen[key] {
 			t.Errorf("deploy/.env.example no longer sets %s; update this guard with it", key)
 		}

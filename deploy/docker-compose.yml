@@ -1,3 +1,27 @@
+# ---------------------------------------------------------------------------------------
+# Log rotation and resource limits, shared by every service (#748).
+#
+# Without a `logging:` block Docker's default `json-file` driver grows without bound, one
+# file per container, until the disk fills - and a full disk takes Postgres down with it.
+# Rotating at 10 MiB x 5 files caps each container at 50 MiB of logs. Both are
+# overridable from .env, and `docker compose logs` still reads the rotated files.
+#
+# Limits are per service below, each overridable from .env (the variable name is beside
+# the value). They are not a performance budget: they are the bound that stops one
+# runaway process - a leak, a socket flood, a pathological query - from OOM-killing its
+# neighbours or the host. `deploy.resources.limits` is honoured by `docker compose up`
+# without swarm (compose v2 maps it onto the container's cgroup), and `pids`
+# bounds fork bombs and thread leaks the memory limit would notice too late. No CPU
+# default is above 1, because Docker refuses to start a container whose limit exceeds the
+# host's CPU count - a default of 2 would make the stack unstartable on a 1-vCPU VM. Raise
+# them on a bigger host; deploy/README.md, "Resource limits", has the table.
+# ---------------------------------------------------------------------------------------
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "${CADRE_LOG_MAX_SIZE:-10m}"
+    max-file: "${CADRE_LOG_MAX_FILE:-5}"
+
 services:
   # TLS terminator and path-splitting gateway, and the only service that publishes a
   # port (issue #5). See caddy/Caddyfile for the routing table, for why Caddy rather
@@ -37,6 +61,26 @@ services:
     # answering 502 while a service boots is the truthful answer and costs nothing.
     depends_on: [cadre-api, cadre-relay, web]
     restart: unless-stopped
+    logging: *logging
+    deploy:
+      resources:
+        limits: { cpus: "${CADRE_CADDY_CPUS:-1}", memory: "${CADRE_CADDY_MEMORY:-256m}", pids: 256 }
+    # Every proxied WebSocket holds two descriptors here (client side, upstream side), so
+    # this has to clear twice the relay's CADRE_RELAY_MAX_SOCKETS with room for HTTP.
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    # Liveness of the process, from its admin API - which Caddy serves on localhost:2019 by
+    # default and which this Caddyfile does not turn off. Deliberately not a request through
+    # the site: that would go red whenever an upstream is down or a certificate is not yet
+    # issued, and a caddy restarted for either reason stops answering the :80 ACME
+    # challenge, which is the one thing that could fix the certificate. `--proxy=off` for
+    # the reason the cadre-api healthcheck gives.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--proxy=off", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
   # -----------------------------------------------------------------------------------
   # cadre-api: identity, accounts, tokens, devices, recovery, and the org model.
@@ -103,7 +147,9 @@ services:
       # sockets on cadre-relay. Unset is a supported and *degraded* deployment - the
       # mutations commit and nobody is told until the relay's backstop sweep notices - and
       # `/health` reports `orgbus: "disabled"` with `status: "degraded"` when it is.
-      CADRE_RELAY_REDIS_URL: redis://redis:6379
+      # With the password REDIS_PASSWORD sets on the redis service below. Hex, because it is
+      # spliced into a URL unescaped; both services refuse a placeholder or a short one.
+      CADRE_RELAY_REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
       CADRE_RELAY_REDIS_PREFIX: ${CADRE_RELAY_REDIS_PREFIX}
       # The archive credentials are here for one question only: whether this deployment
       # has an object store at all. cadre-api never talks to S3 - it makes
@@ -118,6 +164,12 @@ services:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
     restart: unless-stopped
+    logging: *logging
+    # argon2 is the memory to plan for: ~19 MiB per hash, at most 8 at once
+    # (internal/password's MaxConcurrentHashes), so ~150 MiB of the default is hashing.
+    deploy:
+      resources:
+        limits: { cpus: "${CADRE_API_CPUS:-1}", memory: "${CADRE_API_MEMORY:-512m}", pids: 512 }
     # busybox wget, from the alpine runtime stage - the image ships no curl and adding
     # one to ask a question of localhost is the wrong trade. `GET /health` is liveness,
     # so this goes red only when the process cannot answer at all; the dependency state
@@ -201,7 +253,7 @@ services:
       no_proxy: cadre-api,cadre-relay,web
       RELAY_TOKEN_AUDIENCE: ${RELAY_TOKEN_AUDIENCE}
       RELAY_UPLINK_AUDIENCE: ${RELAY_UPLINK_AUDIENCE}
-      CADRE_RELAY_REDIS_URL: redis://redis:6379
+      CADRE_RELAY_REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
       CADRE_RELAY_REDIS_PREFIX: ${CADRE_RELAY_REDIS_PREFIX}
       CADRE_RELAY_VISIBILITY_INTERVAL: ${CADRE_RELAY_VISIBILITY_INTERVAL}
       TRUST_PROXY: ${TRUST_PROXY:-1}
@@ -267,6 +319,14 @@ services:
       # profile rather than rely on this edge being soft.
       minio: { condition: service_healthy }
     restart: unless-stopped
+    logging: *logging
+    # Memory scales with open sockets: CADRE_RELAY_MAX_SOCKETS (default 20000) is the node's
+    # ceiling, and a gigabyte covers it with headroom. Raise both together.
+    deploy:
+      resources:
+        limits: { cpus: "${CADRE_RELAY_CPUS:-1}", memory: "${CADRE_RELAY_MEMORY:-1g}", pids: 512 }
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
     # Liveness, exactly like cadre-api's above, and deliberately **not** an assertion on
     # the body. `/health` here answers 200 with `status: "degraded"` in several supported
     # configurations - no Redis, no object store, the GC sweep off - so a check that
@@ -288,6 +348,10 @@ services:
     build: { context: .., dockerfile: deploy/web.Dockerfile }
     expose: ["8080"]
     restart: unless-stopped
+    logging: *logging
+    deploy:
+      resources:
+        limits: { cpus: "${CADRE_WEB_CPUS:-0.5}", memory: "${CADRE_WEB_MEMORY:-64m}", pids: 256 }
     healthcheck:
       test: ["CMD", "wget", "-q", "--proxy=off", "-O", "-", "http://127.0.0.1:8080/index.html"]
       interval: 30s
@@ -300,9 +364,19 @@ services:
       POSTGRES_USER: cadre
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: cadre
-    ports: ["127.0.0.1:15433:5432"]  # 5432 is taken by a native Windows postgres; the services still use postgres:5432 internally
+    # No `ports:`. The services reach it as postgres:5432 on the compose network, and
+    # backup.sh / restore.sh go through `docker compose exec`, so a host port serves only
+    # local tooling - which is what docker-compose.dev.yml publishes it for, on
+    # 127.0.0.1:15433. On a production host, `docker compose exec postgres psql -U cadre`.
     volumes: ["pgdata:/var/lib/postgresql/data"]
     restart: unless-stopped
+    logging: *logging
+    deploy:
+      resources:
+        limits: { cpus: "${CADRE_POSTGRES_CPUS:-1}", memory: "${CADRE_POSTGRES_MEMORY:-1g}" }
+    # The container default for /dev/shm is 64 MiB, which parallel query workers exhaust
+    # long before the memory limit ("could not resize shared memory segment").
+    shm_size: 256m
     # -h is load-bearing, not decoration. On a first boot the image's entrypoint runs a
     # temporary server with `listen_addresses=''` (verified in docker-entrypoint.sh) to
     # apply initdb: it answers on the unix socket, so a socket-mode pg_isready reports
@@ -317,7 +391,43 @@ services:
 
   redis:
     image: redis:7-alpine
+    # A password even on the private network (#748): every container on this network can
+    # reach it, and it carries the org projection bus that tells a live socket its user was
+    # removed - a forged message there is an authorization decision. `requirepass` rather
+    # than an ACL file because there is one client identity.
+    #
+    # No volume, deliberately. Everything here is ephemeral by design - rate-limit counters,
+    # pub/sub, presence - and is rebuilt within a window of a restart, so persistence would
+    # only add a second copy of nothing to back up. `--save ""` and `--appendonly no` say so
+    # explicitly rather than inheriting the image default (an RDB snapshot to a container
+    # layer nobody reads).
+    #
+    # maxmemory sits under the container limit so Redis refuses writes (and the services fall
+    # back to per-process limiting, see .env.example) instead of being OOM-killed.
+    # volatile-lru evicts only keys with a TTL, which the rate-limit windows all carry.
+    #
+    # Argv rather than a shell, so the image's entrypoint still drops to the `redis` user.
+    command:
+      - redis-server
+      - --requirepass
+      - "${REDIS_PASSWORD:?REDIS_PASSWORD is required: openssl rand -hex 32 (see .env.example)}"
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - "${CADRE_REDIS_MAXMEMORY:-192mb}"
+      - --maxmemory-policy
+      - volatile-lru
+    environment:
+      # redis-cli reads this, so the healthcheck below authenticates without putting the
+      # password on its own command line.
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
     restart: unless-stopped
+    logging: *logging
+    deploy:
+      resources:
+        limits: { cpus: "${CADRE_REDIS_CPUS:-1}", memory: "${CADRE_REDIS_MEMORY:-256m}", pids: 64 }
     # The reply is checked, not just the exit code: `redis-cli ping` exits 0 on an error
     # reply, so a server answering "NOAUTH Authentication required" reads as healthy
     # (measured against redis:7-alpine). grep -q PONG is what makes the check mean it.
@@ -332,8 +442,58 @@ services:
     image: coturn/coturn:4
     network_mode: host  # TURN needs the real interfaces + relay port range
     volumes: ["./coturn/turnserver.conf:/etc/coturn/turnserver.conf:ro"]
-    command: ["-c", "/etc/coturn/turnserver.conf", "--static-auth-secret=${TURN_SECRET}"]
+    # An entrypoint of our own rather than arguments to the image's. That one runs every
+    # argument through `eval "echo $i"` (docker/coturn/rootfs/usr/local/bin/
+    # docker-entrypoint.sh), so the secret compose used to splice into the command line was
+    # *shell-evaluated*: a `$` or a backtick in TURN_SECRET would have been expanded or run.
+    # Here it arrives as an environment variable and goes into a copy of the config file,
+    # mode 0600 in the container's /tmp, rather than onto turnserver's command line - where
+    # any user on the host could read it with `ps`, since a container's processes are
+    # visible from the host. An empty secret still starts coturn (a stack with TURN unset is
+    # supported) and says so, since every credential will then be refused.
+    #
+    # `--log-file=stdout` is the image's own default CMD, which a `command:` replaces - so
+    # the old line silently moved coturn's log into a file inside the container, outside
+    # both `docker compose logs` and the rotation below.
+    #
+    # TURN_EXTERNAL_IP is optional: set it on a host behind 1:1 NAT (most clouds), as
+    # `<public>` or `<public>/<private>`, or coturn advertises its private address as the
+    # relayed one and outside clients cannot use it.
+    entrypoint:
+      - /bin/bash
+      - -c
+      - |
+        set -euo pipefail
+        umask 077
+        conf=/tmp/turnserver.conf
+        cp /etc/coturn/turnserver.conf "$$conf"
+        if [ -n "$$TURN_SECRET" ]; then
+          printf '\nstatic-auth-secret=%s\n' "$$TURN_SECRET" >> "$$conf"
+        else
+          echo "coturn: TURN_SECRET is empty, so every TURN credential will be refused" >&2
+        fi
+        args=(-c "$$conf" --log-file=stdout)
+        if [ -n "$${TURN_EXTERNAL_IP:-}" ]; then args+=("--external-ip=$$TURN_EXTERNAL_IP"); fi
+        exec turnserver "$${args[@]}"
+    environment:
+      TURN_SECRET: ${TURN_SECRET}
+      TURN_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-}
     restart: unless-stopped
+    logging: *logging
+    deploy:
+      resources:
+        limits: { cpus: "${CADRE_COTURN_CPUS:-1}", memory: "${CADRE_COTURN_MEMORY:-512m}", pids: 256 }
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    # A STUN binding request to itself, with the client tool the image ships. STUN needs no
+    # credential, so this proves the listener answers without minting one. On the host's
+    # loopback, because this service shares the host's network namespace.
+    healthcheck:
+      test: ["CMD", "turnutils_stunclient", "-p", "3478", "127.0.0.1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
   minio:
     # Pinned to an exact release rather than a floating `latest` (issue #25).
@@ -436,12 +596,16 @@ services:
           mkdir -p "/data/$$S3_BUCKET"
         fi
         exec minio server /data --console-address :9001
-    ports:
-      - "127.0.0.1:9000:9000"   # S3 API
-      - "127.0.0.1:9001:9001"   # console (dev only)
+    # No `ports:` here: the relay reaches it as minio:9000 and backup.sh tars its volume.
+    # The S3 API and the console are published on loopback by docker-compose.dev.yml, for
+    # local tooling only.
     volumes:
       - "miniodata:/data"
     restart: unless-stopped
+    logging: *logging
+    deploy:
+      resources:
+        limits: { cpus: "${CADRE_MINIO_CPUS:-1}", memory: "${CADRE_MINIO_MEMORY:-512m}" }
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:9000/minio/health/ready"]
       interval: 10s
