@@ -17,6 +17,10 @@ fn build() -> Build {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Gear Zero Sync is macOS-only; its Unix semantics fail on Windows, see #783"
+)]
 fn rules_skip_untracked_generated_directories_and_stats_count_whole_ignored_trees() {
     let dir = tempfile::tempdir().unwrap();
     for path in [

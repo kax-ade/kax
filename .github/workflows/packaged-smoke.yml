@@ -1,0 +1,194 @@
+name: Packaged smoke
+
+# Install the builds users actually download, on all three platforms, and prove they start (#754).
+#
+# `release.yml` lives in the public `AlayaGear/gear-cadre-releases` repository and publishes a
+# `.dmg`, an `.AppImage` and an NSIS `-setup.exe`. Nothing launched any of them after the build:
+# `installer.yml` here builds its own Windows installer on dispatch, which says nothing about the
+# artefact the releases repository published. This workflow downloads the published assets -
+# public URLs, no credential - installs each on a clean GitHub-hosted image, and runs
+# `scripts/smoke-packaged.mjs`: the app starts, it starts its own daemon through the bundled
+# sidecar, and that daemon answers `daemon.info` through the bundled CLI.
+#
+# ## "After each release build", from this side of the repository boundary
+#
+# The tight version is a last job in `release.yml` that dispatches this workflow. That needs a
+# token able to dispatch workflows in this private repository stored in the *public* one's
+# secrets, which is an owner decision (#754 records it) and not something this file can make. So
+# until then:
+#
+#   - **daily**, a cheap job on the free self-hosted fleet asks whether the newest release
+#     (prereleases included, so an alpha is not skipped) was published in the last 49 hours, and
+#     only then runs the three hosted legs. 49 rather than 25 because GitHub delays scheduled runs,
+#     sometimes by hours, and a window that exactly matches the cadence can let a release fall
+#     between two runs. The price is that a release is usually smoked twice; a quiet day still
+#     costs no hosted minutes;
+#   - **on demand**, with any tag, which is how to smoke a release the moment it is published.
+#
+# ## Why hosted runners, and never the self-hosted fleet
+#
+# The desktop app always asks for the daemon's default port, 7878. A self-hosted machine is
+# somebody's computer (the Mac mini) or a pool shared with other jobs, where that port may belong
+# to a real daemon - and the script refuses to run when it is taken. Hosted images are clean and
+# destroyed afterwards. The cost is one short macOS job (10x) and one Windows job (2x) per release.
+on:
+  schedule:
+    - cron: '41 9 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag in AlayaGear/gear-cadre-releases to smoke (e.g. v0.2.15)'
+        required: false
+        default: latest
+
+concurrency:
+  group: packaged-smoke
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  RELEASES_REPO: AlayaGear/gear-cadre-releases
+
+jobs:
+  pick:
+    name: which release
+    runs-on: [self-hosted, Linux, X64, build]
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+      run: ${{ steps.pick.outputs.run }}
+    steps:
+      # `github-script` rather than `gh`: the self-hosted fleet has no `gh`. The releases
+      # repository is public, so the job's own token reads it.
+      - id: pick
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        with:
+          script: |
+            const [owner, repo] = process.env.RELEASES_REPO.split('/');
+            const wanted = process.env.INPUT_TAG || 'latest';
+            // `latest` is the rolling alias release; the versioned one beside it is what we name.
+            // `latest` means the newest *versioned* published release, prereleases included:
+            // `getLatestRelease` skips prereleases, and the rolling `latest` alias release is a copy.
+            let release;
+            if (wanted === 'latest') {
+              const { data: all } = await github.rest.repos.listReleases({ owner, repo, per_page: 30 });
+              release = all.find((r) => !r.draft && /^v\d/.test(r.tag_name));
+              if (!release) throw new Error(`no published v* release in ${owner}/${repo}`);
+            } else {
+              ({ data: release } = await github.rest.repos.getReleaseByTag({ owner, repo, tag: wanted }));
+            }
+            const ageHours = (Date.now() - Date.parse(release.published_at)) / 3.6e6;
+            const scheduled = context.eventName === 'schedule';
+            const run = !scheduled || ageHours < 49;
+            core.info(`${release.tag_name} (${release.name}) published ${ageHours.toFixed(1)}h ago; run=${run}`);
+            core.setOutput('tag', release.tag_name);
+            core.setOutput('run', String(run));
+
+  smoke:
+    needs: pick
+    if: needs.pick.outputs.run == 'true'
+    name: smoke ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-x64
+            runner: windows-latest
+          - os: macos-arm64
+            runner: macos-14
+          # 22.04, the glibc floor the AppImage is built against, rather than `ubuntu-latest`.
+          - os: linux-x64
+            runner: ubuntu-22.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          sparse-checkout: scripts/smoke-packaged.mjs
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+
+      - name: Download the published asset
+        env:
+          TAG: ${{ needs.pick.outputs.tag }}
+          OS: ${{ matrix.os }}
+        run: |
+          set -euo pipefail
+          case "$OS" in
+            windows-x64) pattern='_x64-setup\.exe$' ;;
+            macos-arm64) pattern='_aarch64\.dmg$' ;;
+            linux-x64)   pattern='_amd64\.AppImage$' ;;
+          esac
+          api="https://api.github.com/repos/$RELEASES_REPO/releases/tags/$TAG"
+          url=$(curl -fsSL -H "Authorization: Bearer ${{ github.token }}" "$api" \
+            | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const r=JSON.parse(s);const a=r.assets.find(a=>new RegExp(process.argv[1]).test(a.name));if(!a){console.error("no asset matches "+process.argv[1]+" in "+r.assets.map(a=>a.name).join(", "));process.exit(1)}console.log(a.browser_download_url)})' "$pattern")
+          echo "downloading $url"
+          mkdir -p "$RUNNER_TEMP/asset"
+          curl -fsSL -o "$RUNNER_TEMP/asset/$(basename "$url")" "$url"
+          echo "ASSET=$RUNNER_TEMP/asset/$(basename "$url")" >> "$GITHUB_ENV"
+          echo "### $OS: \`$(basename "$url")\` from $TAG" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install (windows)
+        if: matrix.os == 'windows-x64'
+        shell: pwsh
+        run: |
+          $run = Start-Process -FilePath $env:ASSET -ArgumentList '/S' -Wait -NoNewWindow -PassThru
+          if ($run.ExitCode -ne 0) { throw "the installer exited $($run.ExitCode)" }
+          $app = Join-Path $env:LOCALAPPDATA 'Gear Cadre\cadre-desktop.exe'
+          if (-not (Test-Path $app)) { throw "the installer succeeded but produced no app at $app" }
+          "CADRE_PACKAGED_APP=$app" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # Copied out of the image the way a user drags it to /Applications. `curl` sets no quarantine
+      # attribute, so Gatekeeper's first-launch block (unsigned build, #743) is not exercised here;
+      # that step stays in the manual golden path (`docs/golden-path.md`).
+      - name: Install (macos)
+        if: matrix.os == 'macos-arm64'
+        run: |
+          set -euo pipefail
+          mount=$(hdiutil attach -nobrowse -readonly "$ASSET" | awk -F'\t' '/\/Volumes\//{print $NF}')
+          cp -R "$mount/Gear Cadre.app" "$RUNNER_TEMP/"
+          hdiutil detach "$mount"
+          echo "CADRE_PACKAGED_APP=$RUNNER_TEMP/Gear Cadre.app/Contents/MacOS/cadre-desktop" >> "$GITHUB_ENV"
+
+      # Extracted rather than mounted, so no FUSE is needed and the bundled `cadre` has a path the
+      # smoke can name. `AppRun` is what the AppImage itself would execute. Xvfb because WebKitGTK
+      # needs a display.
+      - name: Install (linux)
+        if: matrix.os == 'linux-x64'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          # libEGL/libGL/libGLES are what any desktop already has (Mesa) and what the AppImage
+          # expects from the host rather than bundling: measured, `cadre-desktop` exits 127 with
+          # "libEGL.so.1: cannot open shared object file" on the bare hosted image without them.
+          sudo apt-get install -y -qq xvfb libegl1 libgl1 libgles2
+          chmod +x "$ASSET"
+          cd "$RUNNER_TEMP"
+          "$ASSET" --appimage-extract > /dev/null
+          {
+            # WebKitGTK on a GPU-less virtual display can crash in its compositor before the app
+            # does anything; this is the documented switch for that, and harmless otherwise.
+            echo "WEBKIT_DISABLE_COMPOSITING_MODE=1"
+            echo "CADRE_PACKAGED_APP=$RUNNER_TEMP/squashfs-root/AppRun"
+            echo "CADRE_PACKAGED_CLI=$RUNNER_TEMP/squashfs-root/usr/bin/cadre"
+          } >> "$GITHUB_ENV"
+
+      - name: Smoke
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.os }}" = linux-x64 ]; then
+            xvfb-run -a node scripts/smoke-packaged.mjs --app "$CADRE_PACKAGED_APP" --cli "$CADRE_PACKAGED_CLI"
+          else
+            node scripts/smoke-packaged.mjs --app "$CADRE_PACKAGED_APP"
+          fi

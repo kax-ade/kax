@@ -213,11 +213,13 @@ minimal subset. Skip only the e2e run when your change cannot reach the GUI.
 
 Two things about the Rust suite that are worth knowing before you read its output:
 
-- **It is red by default.** The tests in `crates/cadre-relay-client/tests/live_relay.rs` fail hard
-  when `CADRE_GO_RELAY_BIN` is unset, by design, because a suite that silently skips is worse than
-  one that shouts. Either build the relay (`cd services/api && go build -o /tmp/cadre-relay
-  ./cmd/cadre-relay`) and point the variable at it, or set `CADRE_LIVE_RELAY=skip` to opt out on
-  purpose. Those failures are not your change breaking something.
+- **It is red by default.** The live-relay tests in `crates/cadre-relay-client/tests/live_relay.rs`
+  and `crates/cadre-forwarder/tests/live_relay.rs` fail hard when `CADRE_GO_RELAY_BIN` is unset, by
+  design, because a suite that silently skips is worse than one that shouts. Either build the
+  relay (`cd services/api && go build -o /tmp/cadre-relay ./cmd/cadre-relay`) and point the
+  variable at it, or set `CADRE_LIVE_RELAY=skip` to opt out on purpose. Those failures are not your
+  change breaking something. With `skip` they report `ok` while checking nothing, so it is for a
+  local inner loop only; no CI job sets it.
 - **The build dominates, not the tests.** Editing `cadre-protocol` rebuilds most of the workspace
   before a single test runs. If an inner loop feels slow, it is the compiler, and `-p <crate>` is
   what helps.

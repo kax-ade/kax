@@ -62,14 +62,16 @@ name: Vendor drift
 # entire product.
 
 on:
-  # Manual only. This is a `windows-latest` job on a private repository, where Windows
-  # bills at twice the Linux rate, and the whole Linux suite has moved to the
-  # organisation's self-hosted runners.
+  # Weekly again (#754), now that it runs on the organisation's self-hosted Linux runners and costs
+  # no GitHub minutes. It was manual-only while it was a `windows-latest` job on a private
+  # repository, which bills Windows at twice the Linux rate - and for that whole time nothing
+  # noticed a vendor moving until somebody remembered to run it. Monday, and not on the hour, where
+  # GitHub's scheduled queue is longest; the ninth minute keeps it clear of `go-toolchain-drift`.
   #
-  # What that costs, stated plainly: nothing now notices a vendor moving until somebody
-  # runs this. The checks are credential-free and take under a second of vendor time, so
-  # run it whenever `claude` or `codex` updates, and before trusting a frozen fixture.
-  # Restoring the weekly cron is a two-line edit.
+  # Still worth running by hand whenever `claude` or `codex` updates, and before trusting a frozen
+  # fixture.
+  schedule:
+    - cron: '9 5 * * 1'
   workflow_dispatch:
 
 concurrency:
@@ -82,13 +84,11 @@ permissions:
 jobs:
   drift:
     name: vendor drift (credential-free live checks)
-    # windows-latest, and this is a measurement rather than a preference: every check below was run
-    # against the `npm` builds on Windows before this file existed, including the unauthenticated
-    # handshake. The `crates` job in `ci.yml` is on Windows for its own reasons and this matches it.
-    # ubuntu would be half the minutes and would cover a second platform; it is one measurement
-    # away, and shipping it unmeasured risks the thing this file must not be - a job that is red or
-    # skipped for infrastructural reasons and therefore ignored.
-    runs-on: windows-latest
+    # Self-hosted Linux, which bills nothing. It was `windows-latest` because every check below was
+    # first measured against the `npm` builds on Windows, and this file said moving it was "one
+    # measurement away". That measurement is the dispatch of this file from the #754 branch; the
+    # checks are protocol checks, and neither vendor's wire differs by OS.
+    runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 45
     permissions:
       contents: read
@@ -130,37 +130,39 @@ jobs:
       # than something it hopes is on PATH. Both packages resolve a platform-specific optional
       # dependency for the real binary and neither asks for a credential to install.
       #
-      # The `.cmd` shims are the Windows entry points; `.bin/claude` next to them is a shell script
-      # Windows cannot execute. If this job ever moves to ubuntu, drop the extension.
+      # Under `$RUNNER_TEMP`, not `$HOME`: this is a self-hosted runner whose home outlives the job
+      # and is shared with its siblings, so a fixed path there would be one run's install read by
+      # another's (`scripts/check-workflow-shared-state.mjs`).
       #
-      # A shim is fine *here* and nowhere else, which is worth saying because `docs/troubleshooting.md`
-      # documents CADRE refusing exactly this: its vendor resolver rejects a `.cmd` rather than
-      # pretend. None of the three checks below goes through that resolver — each hands the path
-      # straight to a `Command`, and Rust's `Command` does spawn a `.cmd` on Windows (measured: all
-      # four checks pass against these shims). What this job cannot therefore tell you is anything
-      # about resolution; it tests the protocol, not the lookup.
+      # None of the checks below goes through CADRE's vendor resolver - each hands the path straight
+      # to a `Command` - so this job tests the protocol, not the lookup.
       - name: Install the vendor CLIs
         run: |
           set -euo pipefail
-          vendor="$HOME/cadre-vendor-cli"
+          vendor="$RUNNER_TEMP/cadre-vendor-cli-$GITHUB_RUN_ID"
           mkdir -p "$vendor"
           echo '{"name":"cadre-vendor-cli","private":true}' > "$vendor/package.json"
           npm install --prefix "$vendor" \
             @anthropic-ai/claude-code@latest \
             @openai/codex@latest
 
-          # Absolute Windows paths: the tests pass these straight to `Command::new`, and cargo runs
-          # from `crates/`, so a bash-style or relative path would not resolve.
+          # Absolute paths: the tests pass these straight to `Command::new`, and cargo runs from
+          # `crates/`, so a relative path would not resolve.
           {
-            echo "CADRE_CLAUDE_PATH=$(cygpath -w "$vendor/node_modules/.bin/claude.cmd")"
-            echo "CADRE_CODEX_PATH=$(cygpath -w "$vendor/node_modules/.bin/codex.cmd")"
+            echo "CADRE_CLAUDE_PATH=$vendor/node_modules/.bin/claude"
+            echo "CADRE_CODEX_PATH=$vendor/node_modules/.bin/codex"
           } >> "$GITHUB_ENV"
 
           # An empty config dir, so the run means the same thing every week and cannot be changed by
           # anything the CLI wrote on a previous one. `setting_sources(vec![])` in the test options
           # covers the settings tiers; this covers the rest of the profile.
-          mkdir -p "$HOME/cadre-empty-claude-config"
-          echo "CLAUDE_CONFIG_DIR=$(cygpath -w "$HOME/cadre-empty-claude-config")" >> "$GITHUB_ENV"
+          #
+          # `CODEX_HOME` likewise: on a self-hosted machine `~/.codex` may belong to a person.
+          mkdir -p "$vendor/empty-claude-config" "$vendor/empty-codex-home"
+          {
+            echo "CLAUDE_CONFIG_DIR=$vendor/empty-claude-config"
+            echo "CODEX_HOME=$vendor/empty-codex-home"
+          } >> "$GITHUB_ENV"
 
       # Both sides of every comparison, in the summary, before anything can fail. A red run whose
       # log says only "assertion failed" costs an afternoon; one that names the build that changed
@@ -203,7 +205,7 @@ jobs:
       # `timeout-minutes` on the step, for the reason ci.yml's `node` job spells out: a job killed by
       # its own limit is *cancelled*, publishes no log, and runs no `if: failure()` step - so the
       # drift report would be lost exactly when it is needed. A step that dies first fails, and a
-      # failed step lets the rest of the job react. 35 minutes against a cold Windows build of two
+      # failed step lets the rest of the job react. 35 minutes against a cold build of two
       # crates' test targets.
       - name: Build the test binaries
         timeout-minutes: 35
@@ -243,15 +245,15 @@ jobs:
           # a red run that says far less than it could, which is half of what #146 is about.
           set +e
           failed=0
-          logs=$(mktemp -d)
+          logs=$(mktemp -d "$RUNNER_TEMP/vendor-drift-logs.XXXXXX")
           run_one() {
             label="$1"
             name="$2"
             shift 2
             echo "::group::$label"
             # `:` and `/` out of the test name: `version::tests::…` is a valid Rust path and not a
-            # valid Windows filename. A `tee` that cannot open its file would land in the "did not
-            # run" branch below - red rather than falsely green, but red for the wrong reason.
+            # portable filename. A `tee` that cannot open its file would land in the "did not run"
+            # branch below - red rather than falsely green, but red for the wrong reason.
             log="$logs/$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '_').log"
             cargo test "$@" --locked -- --ignored --exact "$name" --nocapture 2>&1 | tee "$log"
             status=${PIPESTATUS[0]}
@@ -318,40 +320,49 @@ jobs:
       # is already failing either way.
       - name: Report that the check is red
         if: failure() && github.event_name == 'schedule'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          title='weekly vendor-drift check is red'
-          body=$(printf '%s\n' \
-            "The scheduled vendor-drift run failed: $RUN_URL" \
-            "" \
-            "That run is the only thing in CI that can notice Claude Code or Codex changing their" \
-            "protocols (issue #146). It installs \`@latest\` of both and re-runs the \`#[ignore]\`d" \
-            "live checks, so a failure means one of three things - and this report cannot tell them" \
-            "apart, so start with the step summary:" \
-            "" \
-            "1. **The vendor moved.** Read the step summary for the installed version against the" \
-            "   crate's \`RECORDED_AGAINST\`, then re-measure and re-record - the failing" \
-            "   assertion names which contract broke." \
-            "2. **A check stopped running.** \"did not run\" in the summary means a test was" \
-            "   renamed, moved or deleted and the job's own filter no longer matches it." \
-            "3. **Nothing to do with the vendor at all** - a cold build error, a toolchain or" \
-            "   lockfile problem, or an npm outage. The summary has no check rows when the build" \
-            "   failed. Re-run it; nothing here depends on a secret." \
-            "" \
-            "This blocks no merge. It is closed by a commit that either re-records the contract or" \
-            "explains why the new vendor behaviour needs no change.")
-          # `in:title` and an exact-match filter: a substring search would find this issue's own
-          # comments quoting the title and reuse an unrelated report.
-          existing=$(gh issue list --repo "$REPO" --state open --limit 50 \
-            --search "$title in:title" --json number,title \
-            | jq -r --arg t "$title" '[.[] | select(.title == $t) | .number] | first // empty')
-          if [ -n "$existing" ]; then
-            gh issue comment "$existing" --repo "$REPO" --body "$body"
-            echo "commented on #$existing"
-          else
-            gh issue create --repo "$REPO" --title "$title" --body "$body"
-          fi
+        # `github-script` rather than `gh`: the self-hosted fleet has no `gh`
+        # (`scripts/check-workflow-runner-tools.mjs`).
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const title = 'weekly vendor-drift check is red';
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const body = [
+              `The scheduled vendor-drift run failed: ${run}`,
+              '',
+              'That run is the only thing in CI that can notice Claude Code or Codex changing their',
+              'protocols (issue #146). It installs `@latest` of both and re-runs the `#[ignore]`d',
+              'live checks, so a failure means one of three things - and this report cannot tell them',
+              'apart, so start with the step summary:',
+              '',
+              '1. **The vendor moved.** Read the step summary for the installed version against the',
+              "   crate's `RECORDED_AGAINST`, then re-measure and re-record - the failing",
+              '   assertion names which contract broke. If the new build is outside the supported',
+              '   range in `docs/vendor-versions.md`, update that range in the same commit.',
+              '2. **A check stopped running.** "did not run" in the summary means a test was',
+              "   renamed, moved or deleted and the job's own filter no longer matches it.",
+              '3. **Nothing to do with the vendor at all** - a cold build error, a toolchain or',
+              '   lockfile problem, or an npm outage. The summary has no check rows when the build',
+              '   failed. Re-run it; nothing here depends on a secret.',
+              '',
+              'This blocks no merge. It is closed by a commit that either re-records the contract or',
+              'explains why the new vendor behaviour needs no change.',
+            ].join('\n');
+            // Exact title match: a substring search would find this issue's own comments quoting
+            // the title and reuse an unrelated report.
+            // Every page, for the reason `nightly.yml` gives: one page misses it and files a duplicate.
+            const open = await github.paginate(github.rest.issues.listForRepo, {
+              owner: context.repo.owner, repo: context.repo.repo, state: 'open', per_page: 100,
+            });
+            const existing = open.find((i) => i.title === title && !i.pull_request);
+            if (existing) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner, repo: context.repo.repo, issue_number: existing.number, body,
+              });
+              core.info(`commented on #${existing.number}`);
+            } else {
+              const { data: created } = await github.rest.issues.create({
+                owner: context.repo.owner, repo: context.repo.repo, title, body,
+              });
+              core.info(`filed #${created.number}`);
+            }

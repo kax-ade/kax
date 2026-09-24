@@ -647,6 +647,10 @@ async fn ignored_download_retries_with_fixed_rules_and_never_requests_recordings
 }
 
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "Gear Zero Sync is macOS-only; its Unix semantics fail on Windows, see #783"
+)]
 async fn interrupted_pull_publishes_original_changes_only_after_recovery_and_retry() {
     let temp = tempfile::tempdir().unwrap();
     let (router, cloud) = fixture(

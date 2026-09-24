@@ -252,6 +252,9 @@ impl VersionReport {
             VendorVersion::Known { raw, version } => {
                 object.insert("version".into(), json!(version.to_string()));
                 object.insert("raw".into(), json!(raw));
+                if let Some(sentence) = self.unsupported_sentence(*version) {
+                    object.insert("reason".into(), json!(sentence));
+                }
             }
             VendorVersion::Unreadable { raw } => {
                 object.insert("raw".into(), json!(raw));
@@ -265,6 +268,36 @@ impl VersionReport {
             }
         }
         data
+    }
+}
+
+impl VersionReport {
+    /// The sentence a person reads when the installed build is **older than the supported range**.
+    ///
+    /// The supported range is stated in `docs/vendor-versions.md`: the build the contract was
+    /// recorded against, or newer (issue #754). Newer is `Ahead`, which is normal and says nothing;
+    /// older is `Behind`, and that is the one verdict that means "a shape CADRE relies on may not
+    /// exist in this build yet". The session still starts - the module docs give the reasons a
+    /// version number must never refuse one - but the transcript says, in words and at `warn`
+    /// (`levels.ts` already ranks `behind` there), what is wrong and what to do. It rides as
+    /// `reason`: the client draws `reason` inline on the row, while `detail` is a payload kept one
+    /// click away (`convert.ts`, `statusProse`).
+    fn unsupported_sentence(&self, found: Version) -> Option<String> {
+        if self.drift != Drift::Behind {
+            return None;
+        }
+        let minimum = Version::find_in(self.recorded_against)?;
+        let product = match self.vendor {
+            "claude" => "Claude Code",
+            "codex" => "Codex CLI",
+            other => other,
+        };
+        Some(format!(
+            "{product} {found} is older than {minimum}, the oldest {product} build this version of \
+             CADRE supports. The session will start, but features may be missing or misbehave. \
+             Update {product} and start a new session; the supported range is in \
+             docs/vendor-versions.md."
+        ))
     }
 }
 
@@ -597,6 +630,52 @@ mod tests {
         let report =
             VersionReport::new("codex", probe.of("/usr/bin/codex").await, "codex-cli 0.147.0");
         assert_eq!(report.drift, Drift::Behind);
+    }
+
+    #[tokio::test]
+    async fn an_older_build_says_in_words_that_it_is_below_the_supported_range() {
+        // Issue #754: "check it at spawn with a clear message". `behind` alone is a verdict a person
+        // has to decode; the sentence names both builds and the action.
+        let probe = VersionProbe::scripted(|_| Ok("codex-cli 0.133.0".into()), stamped(1));
+        let report =
+            VersionReport::new("codex", probe.of("/usr/bin/codex").await, "codex-cli 0.147.0");
+        // `reason`, not `detail`: only `reason` and `message` are drawn inline on the row.
+        let detail = report.status_event()["reason"].as_str().map(str::to_owned);
+        let detail = detail.expect("an unsupported build carries a sentence");
+        assert!(detail.contains("0.133.0"), "{detail}");
+        assert!(detail.contains("0.147.0"), "{detail}");
+        assert!(detail.contains("docs/vendor-versions.md"), "{detail}");
+    }
+
+    #[tokio::test]
+    async fn a_supported_build_carries_no_warning_sentence() {
+        // `ahead` is the normal state after any vendor release; a sentence there would open every
+        // session with a warning nobody can act on.
+        for line in ["codex-cli 0.147.0", "codex-cli 0.150.1"] {
+            let owned = line.to_owned();
+            let probe = VersionProbe::scripted(move |_| Ok(owned.clone()), stamped(1));
+            let report =
+                VersionReport::new("codex", probe.of("/usr/bin/codex").await, "codex-cli 0.147.0");
+            assert!(report.status_event().get("reason").is_none(), "{line}");
+        }
+    }
+
+    /// The supported range is stated in prose for people, and here for the build. Both halves name
+    /// the same builds or this fails - so re-recording a contract without updating the doc (or the
+    /// reverse) cannot land quietly.
+    #[test]
+    fn the_documented_supported_range_is_the_recorded_one() {
+        let doc = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/vendor-versions.md"),
+        )
+        .expect("docs/vendor-versions.md states the supported vendor range");
+        for recorded in [CLAUDE_RECORDED_AGAINST, crate::codex_app_server::contract::RECORDED_AGAINST] {
+            let minimum = Version::find_in(recorded).expect("a recording names a version");
+            assert!(
+                doc.contains(&format!("`{minimum}`")),
+                "docs/vendor-versions.md does not state {minimum} (from `{recorded}`) as a minimum"
+            );
+        }
     }
 
     #[tokio::test]
