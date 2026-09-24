@@ -139,7 +139,8 @@ to all of them.
 
 By default the session is a **shared queue**: anyone may send at any time, and the engine orders
 messages as they arrive. An experimental **turn-lock** mode, which gives one person the
-keyboard at a time, exists but is not offered in this alpha.
+keyboard at a time, is under **Settings › Experiments › Turn lock**. It is off by default, and the
+choice is per device.
 
 ### Sharing is desktop-app-first
 
