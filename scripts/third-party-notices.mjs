@@ -21,7 +21,32 @@
  * on are listed separately, since they are still redistributed by a public repository.
  *
  * Third-party *source* checked into `plugins/` (identified by the `LICENSE` file it carries) is
- * reproduced in a final section.
+ * reproduced in a later section.
+ *
+ * # Rust crates admitted by a licence exception
+ *
+ * The Rust graphs are licence-checked by `cargo deny` against `crates/deny.toml`, whose `allow`
+ * list is permissive-only. A crate that ships under anything else is let in by name through that
+ * file's `[licenses] exceptions`, and those are the crates whose licence obliges us to do more than
+ * the permissive ones do — MPL-2.0 (#740) requires telling the recipient where the source of each
+ * covered crate is and giving them the licence. So this file lists **exactly the exception
+ * crates**, read from `deny.toml` itself, at the version each `Cargo.lock` pins, with the
+ * crates.io source archive for that exact version and the licence text from `licenses/`. Reading
+ * both files, and nothing from the local cargo registry, keeps `--check` identical on every
+ * machine. It fails rather than writes when an exception names a crate no lockfile contains (a
+ * stale exception) or a licence with no text under `licenses/`.
+ *
+ * It does **not** inventory the several hundred permissively licensed Rust crates. Their licences
+ * (MIT, BSD, Apache-2.0 and the rest) still ask for their notices to travel with binary copies,
+ * and nothing here reproduces them yet; that gap predates this section and is recorded in the
+ * generated text rather than implied away.
+ *
+ * Because the file pins each exception crate's exact version, a lockfile bump of one of them
+ * (Dependabot's included) turns `--check` red until someone runs this script and commits the
+ * result. That is the intended coupling, not a flake: the notice has to name what actually ships.
+ *
+ * `--check` also fails unless `tauri.conf.json` bundles this file into the installer, since a
+ * notice that stays in the repository does not reach anyone who installed the binary.
  *
  * # What it does not do
  *
@@ -140,8 +165,9 @@ function render() {
     "from the vendored tarballs themselves rather than maintained by hand, so a version bump or a new",
     "vendored package shows up here as a diff.",
     "",
-    "**Scope.** One entry per vendored tarball a plugin depends on, plus third-party source kept in",
-    "`plugins/`. Transitive dependencies are **not enumerated here, but some of them do ship**: a",
+    "**Scope.** One entry per vendored tarball a plugin depends on, third-party source kept in",
+    "`plugins/`, and every Rust crate admitted under a non-permissive licence (the last section).",
+    "Transitive npm dependencies are **not enumerated here, but some of them do ship**: a",
     "plugin whose `Ships` line names `plugin-bundles/` is installed with its whole production",
     "dependency tree into that directory, native per-platform binaries included, and that tree is",
     "redistributed in the installer. Their licence files travel inside each package in",
@@ -169,7 +195,101 @@ function render() {
     "",
     ...inTree.flatMap(({ path, text }) => [`### \`${path}\``, "", "```", text.trim(), "```", ""]),
   ].join("\n");
-  return header + entries.map((e) => describe(e.tarball, e.id)).join("\n") + "\n" + inTreeText;
+  return header + entries.map((e) => describe(e.tarball, e.id)).join("\n") + "\n" + inTreeText + "\n" + rustExceptionSection();
+}
+
+/** The two Cargo workspaces, and what ships from each. */
+const CARGO_LOCKS = [
+  { lock: "crates/Cargo.lock", ships: "the `cadre` daemon/CLI binary (also bundled as the desktop app's sidecar)" },
+  { lock: "packages/client/src-tauri/Cargo.lock", ships: "the desktop app binary (the Tauri shell)" },
+];
+
+/**
+ * `[licenses] exceptions` in `crates/deny.toml`, as `{ crate, allow }`. `deny.toml` keeps one inline
+ * table per line (its comment says so); anything in the block that is not that shape is an error
+ * rather than a silently skipped entry.
+ */
+function licenceExceptions() {
+  const toml = lf(readFileSync("crates/deny.toml", "utf8"));
+  const block = toml.match(/^exceptions = \[\n([\s\S]*?)^\]/m);
+  if (!block) {
+    // Another spelling (`[[licenses.exceptions]]`, or the array on one line) would otherwise drop
+    // every entry from this file without a word.
+    if (/^\s*(\[\[licenses\.exceptions\]\]|exceptions\s*=)/m.test(toml)) {
+      throw new Error("crates/deny.toml: licence exceptions are not in the one-inline-table-per-line shape this script parses");
+    }
+    return [];
+  }
+  return block[1].split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")).map((line) => {
+    const m = line.match(/^\{ crate = "([^"@]+)", allow = \[((?:"[^"]+"(?:, )?)+)\] \},?$/);
+    if (!m) throw new Error(`crates/deny.toml: unparsed licence exception line: ${line}`);
+    return { crate: m[1], allow: [...m[2].matchAll(/"([^"]+)"/g)].map((x) => x[1]) };
+  });
+}
+
+/**
+ * Every `[[package]]` of a crates.io crate in a `Cargo.lock`, as `{ name, version }`. Only
+ * registry-sourced entries count, which is what makes the generated "Modified: no" true rather than
+ * asserted: a `[patch]` to a path or a git fork has no crates.io `source`, drops out here, and then
+ * fails the "no Cargo.lock contains it" check below.
+ */
+function lockedCrates(lock) {
+  return lf(readFileSync(lock, "utf8")).split("\n[[package]]\n").slice(1).map((entry) => ({
+    name: entry.match(/^name = "([^"]+)"/m)?.[1],
+    version: entry.match(/^version = "([^"]+)"/m)?.[1],
+    registry: /^source = "registry\+https:\/\/github\.com\/rust-lang\/crates\.io-index"/m.test(entry),
+  })).filter((p) => p.registry);
+}
+
+function rustExceptionSection() {
+  const exceptions = licenceExceptions();
+  const locks = CARGO_LOCKS.map((l) => ({ ...l, crates: lockedCrates(l.lock) }));
+  const licences = [...new Set(exceptions.flatMap((e) => e.allow))].sort();
+  for (const id of licences) {
+    if (!existsSync(join("licenses", `${id}.txt`))) {
+      throw new Error(`crates/deny.toml allows ${id} by exception, but licenses/${id}.txt does not exist`);
+    }
+  }
+  const entries = exceptions.flatMap((e) => {
+    const found = locks.flatMap((l) => l.crates.filter((c) => c.name === e.crate).map((c) => ({ ...c, ships: l.ships, lock: l.lock })));
+    if (found.length === 0) {
+      throw new Error(`crates/deny.toml has a licence exception for ${e.crate}, which no Cargo.lock contains; remove it`);
+    }
+    return found.map((c) => [
+      `### ${c.name} ${c.version}`,
+      "",
+      `- **Licence:** ${e.allow.join(", ")} (admitted by name in \`crates/deny.toml\`)`,
+      `- **Dependency of:** ${c.ships}, pinned in \`${c.lock}\``,
+      `- **Modified:** not patched in this repository (no \`[patch]\`; the lockfile resolves it from crates.io)`,
+      `- **Source (this exact version):** https://static.crates.io/crates/${c.name}/${c.name}-${c.version}.crate`,
+      `- **Upstream:** https://crates.io/crates/${c.name}/${c.version}`,
+      "",
+    ].join("\n"));
+  }).sort();
+  return [
+    "## Rust crates under a non-permissive licence",
+    "",
+    "Every Rust crate that ships in a CADRE binary is licence-checked by `cargo deny` against",
+    "`crates/deny.toml`, which allows permissive licences only. The crates below are the exceptions,",
+    "admitted by name. None is patched here, and each is compiled into the binary on its `Dependency of`",
+    "line, except a build-time-only crate (a proc-macro such as `cssparser-macros`), which runs during",
+    "the build and is not itself linked in. The complete source of each, at that exact version, is the",
+    "crates.io archive on its `Source` line; the licence it is distributed under follows the list.",
+    "",
+    "**Not covered yet.** The permissively licensed Rust crates in the same binaries (MIT, BSD,",
+    "Apache-2.0 and similar) are not inventoried here, although their licences also ask for their",
+    "notices to accompany binary copies. That predates this section and is tracked in #738.",
+    "",
+    ...entries,
+    ...licences.flatMap((id) => [
+      `### ${id} licence text`,
+      "",
+      "```",
+      lf(readFileSync(join("licenses", `${id}.txt`), "utf8")).trim(),
+      "```",
+      "",
+    ]),
+  ].join("\n");
 }
 
 /** `LICENSE` files tracked under `plugins/` (vendored tarballs excluded; they are handled above). */
@@ -181,7 +301,14 @@ function inTreeLicences() {
     .map((path) => ({ path, text: lf(readFileSync(path, "utf8")) }));
 }
 
+/** The installer resource that carries this file to people who install the binary. */
+const BUNDLED_AS = "../../../THIRD_PARTY_NOTICES";
+
 const text = render();
+if (!RESOURCES.includes(BUNDLED_AS)) {
+  console.error(`packages/client/src-tauri/tauri.conf.json: bundle.resources must include "${BUNDLED_AS}", or ${OUT} never reaches an installed app.`);
+  process.exit(1);
+}
 if (process.argv.includes("--check")) {
   let current = "";
   try { current = lf(readFileSync(OUT, "utf8")); } catch { /* missing counts as stale */ }

@@ -33,7 +33,8 @@
       "plugin-bundles/ui-studio/": "plugin-bundles/ui-studio/",
       "plugin-bundles/gear-zero-help/": "plugin-bundles/gear-zero-help/",
       "plugin-bundles/gear-zero-sync/": "plugin-bundles/gear-zero-sync/",
-      "plugin-bundles/gear-zero-shared/": "plugin-bundles/gear-zero-shared/"
+      "plugin-bundles/gear-zero-shared/": "plugin-bundles/gear-zero-shared/",
+      "../../../THIRD_PARTY_NOTICES": "THIRD_PARTY_NOTICES"
     },
     "macOS": {
       "minimumSystemVersion": "13.0"

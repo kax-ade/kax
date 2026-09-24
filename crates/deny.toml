@@ -23,7 +23,9 @@ ignore = [
 [licenses]
 # Permissive licences only. The workspace itself is MIT; anything copyleft (GPL/LGPL/AGPL/MPL)
 # would change what a redistributed `cadre` binary obliges us to ship, so it must fail here and
-# be decided on deliberately rather than arrive as a transitive bump.
+# be decided on deliberately rather than arrive as a transitive bump. The one deliberate decision
+# so far is the MPL-2.0 `exceptions` list below, scoped to named crates rather than allowed
+# globally.
 allow = [
   "MIT",
   "Apache-2.0",
@@ -38,6 +40,23 @@ allow = [
   "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.9
+
+# MPL-2.0, allowed per crate and for nothing else (#740). These five reach the desktop app through
+# Tauri's HTML/CSS stack (`tauri-utils` -> `dom_query` -> `cssparser`/`selectors`, and `dirs` ->
+# `option-ext`); none is in the `crates/` workspace graph. MPL-2.0 is file-level copyleft:
+# shipping these crates **unmodified** inside the MIT-licensed binary is permitted, provided the
+# recipient is told where each one's source is and gets the licence text. `THIRD_PARTY_NOTICES`
+# does both, and `scripts/third-party-notices.mjs` reads this list to generate it, so a crate
+# added here without regenerating that file fails CI. Patching one of these crates (a `[patch]`
+# or a fork) would oblige us to publish the modified files, so do not do that without revisiting
+# this. Keep one inline table per line: the generator parses exactly this shape.
+exceptions = [
+  { crate = "cssparser", allow = ["MPL-2.0"] },
+  { crate = "cssparser-macros", allow = ["MPL-2.0"] },
+  { crate = "dtoa-short", allow = ["MPL-2.0"] },
+  { crate = "option-ext", allow = ["MPL-2.0"] },
+  { crate = "selectors", allow = ["MPL-2.0"] },
+]
 
 [licenses.private]
 # The workspace's own crates are not published; do not require them to satisfy the list above.
