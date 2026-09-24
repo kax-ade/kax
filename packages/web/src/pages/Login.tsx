@@ -1,10 +1,8 @@
 import { FormEvent, useState } from "react";
 import { loginEmail, setToken } from "../api.js";
+import { describeFailure } from "../api-errors.js";
 import { useT } from "../i18n.js";
-
-function nextPath(): string {
-  return new URLSearchParams(location.search).get("next") ?? "/";
-}
+import { nextPath } from "../next.js";
 
 export function Login({ navigate }: { navigate: (path: string) => void }): JSX.Element {
   const t = useT();
@@ -18,17 +16,24 @@ export function Login({ navigate }: { navigate: (path: string) => void }): JSX.E
     setBusy(true);
     setError(null);
     try {
-      const result = await loginEmail({ email, password });
+      const result = await loginEmail({ email: email.trim(), password });
       setToken(result.token);
-      navigate(nextPath());
     } catch (err) {
-      // Only the fallback is translated. `err.message` comes from the relay, which does not know
-      // the viewer's language; translating it here would mean keeping a copy of the server's error
-      // strings in the page, which would rot silently the first time the server changed one.
-      setError(err instanceof Error ? err.message : t("login.failed"));
-    } finally {
+      // Every refusal is a sentence from the catalog, never the relay's own wire value: the relay
+      // does not know the viewer's language, and "unauthorized" is not an instruction. See
+      // api-errors.ts for the table and why the passthrough this replaced was wrong.
+      setError(describeFailure(t, err, { generic: "login.failed" }));
       setBusy(false);
+      return;
     }
+    // Cleared before navigating rather than left to an unmount: `next` may name this very page, and
+    // the router would then keep this component -- and a button stuck on "Logging in...".
+    setBusy(false);
+    // **Outside the `try`**, and validated. `navigate` is `pushState`, which throws on an
+    // off-origin URL -- and it used to throw here, after the token was stored, into the `catch`
+    // above, so a user who had just signed in was shown "login failed" (#751). `nextPath` falls
+    // back to `/` for anything that is not this app's own path.
+    navigate(nextPath());
   }
 
   return (
@@ -39,13 +44,13 @@ export function Login({ navigate }: { navigate: (path: string) => void }): JSX.E
         <form onSubmit={submit}>
           <label>
             {t("login.email")}
-            <input autoComplete="email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} required />
+            <input autoFocus autoComplete="email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} required />
           </label>
           <label>
             {t("login.password")}
             <input autoComplete="current-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} required />
           </label>
-          {error ? <div className="error">{error}</div> : null}
+          {error ? <div className="error" role="alert">{error}</div> : null}
           <button type="submit" disabled={busy}>{busy ? t("login.submitting") : t("login.submit")}</button>
         </form>
         <div className="actions">
