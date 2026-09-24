@@ -30,6 +30,9 @@ type Target struct {
 	// from here (an in-process relay, or one on another host), and the report says so rather than
 	// printing zeros.
 	PID int
+	// InProcess says the relay runs inside this process (the package's own tests), so the harness's
+	// CPU and memory figures include the relay's.
+	InProcess bool
 }
 
 // Thresholds are what makes a run a failure. Correctness failures -- a misrouted frame, a frame
@@ -70,6 +73,10 @@ type Result struct {
 	Misrouted uint64 `json:"misrouted"`
 	// OutsiderFrames counts frames delivered to a connection that joined nothing.
 	OutsiderFrames uint64 `json:"outsiderFrames"`
+	// Surplus counts deliveries beyond what a receiver should have had -- a duplicate, or a frame
+	// the relay routed to a receiver it happened to fit. Checked per receiver, so one receiver's
+	// surplus cannot cancel another's loss.
+	Surplus uint64 `json:"surplus"`
 	// ControlMessages counts everything else receivers saw: presence, registry events, acks.
 	ControlMessages uint64 `json:"controlMessages"`
 	// Disconnects are connections that died before the run closed them -- on this relay, most
@@ -89,6 +96,11 @@ type Result struct {
 
 	Failures []string `json:"failures"`
 	Passed   bool     `json:"passed"`
+	// HostContended is set when the host's 1-minute load average exceeded its logical CPU count at
+	// the start or the end of the run. The relay and the harness were then queueing for CPU behind
+	// other work, and a failure may be the host's rather than the relay's; Caveats says so in words.
+	HostContended bool     `json:"hostContended"`
+	Caveats       []string `json:"caveats,omitempty"`
 }
 
 // ConnectResult is the ramp.
@@ -115,7 +127,15 @@ type FlowResult struct {
 	DeliveriesPerSec float64 `json:"deliveriesPerSec"`
 	// BytesPerSec is delivered WebSocket payload bytes per second (the JSON envelope, not TCP).
 	BytesPerSec float64 `json:"bytesPerSec"`
-	Latency     Summary `json:"latency"`
+	// Latency is receive time minus the moment the frame was written.
+	Latency Summary `json:"latency"`
+	// ScheduledLatency is receive time minus the moment the frame was *due*. The two differ by the
+	// time a sender spent behind schedule -- blocked on a full uplink, or not scheduled at all -- so
+	// this is the figure that cannot hide backpressure (coordinated omission), and the one the p99
+	// threshold is applied to.
+	ScheduledLatency Summary `json:"scheduledLatency"`
+	// Shortfall is the sum over receivers of deliveries they should have had and did not.
+	Shortfall uint64 `json:"shortfall"`
 }
 
 // ProcResult is one process's cost.
@@ -158,6 +178,7 @@ type peer struct {
 	ack    chan bool
 
 	latency   Histogram
+	scheduled Histogram
 	delivered uint64
 	bytes     uint64
 	misrouted uint64
@@ -408,8 +429,24 @@ func Run(ctx context.Context, target Target, identity *Identity, scenario Scenar
 	result.HostLoadEnd = LoadAverage()
 
 	// ---- reduce ----
-	var downHist, upHist Histogram
+	var downHist, upHist, downSched, upSched Histogram
 	disconnectSamples := newSampleSet(5)
+	// What each receiver should have had. A viewer: every measured frame its session's machine sent.
+	// A machine: every measured frame its own viewers sent.
+	perMachineViewers := scenario.SessionsPerMachine * scenario.ViewersPerSession
+	expectedFor := func(p *peer) uint64 {
+		switch p.kind {
+		case kindViewer:
+			return downSent[p.session]
+		case kindMachine:
+			var total uint64
+			for v := p.machine * perMachineViewers; v < (p.machine+1)*perMachineViewers; v++ {
+				total += upSent[v]
+			}
+			return total
+		}
+		return 0
+	}
 	for _, p := range peers {
 		result.Misrouted += p.misrouted
 		result.ControlMessages += p.control
@@ -417,31 +454,41 @@ func Run(ctx context.Context, target Target, identity *Identity, scenario Scenar
 			result.Disconnects++
 			disconnectSamples.add(fmt.Sprintf("%s: %v", p.id, p.died))
 		}
+		var flow *FlowResult
 		switch p.kind {
 		case kindViewer:
+			flow = &result.Downstream
 			downHist.Merge(&p.latency)
-			result.Downstream.Delivered += p.delivered
-			result.Downstream.BytesPerSec += float64(p.bytes)
+			downSched.Merge(&p.scheduled)
 		case kindMachine:
+			flow = &result.Upstream
 			upHist.Merge(&p.latency)
-			result.Upstream.Delivered += p.delivered
-			result.Upstream.BytesPerSec += float64(p.bytes)
+			upSched.Merge(&p.scheduled)
 		case kindOutsider:
 			result.OutsiderFrames += p.delivered
+			continue
+		}
+		expected := expectedFor(p)
+		flow.Expected += expected
+		flow.Delivered += p.delivered
+		flow.BytesPerSec += float64(p.bytes)
+		switch {
+		case p.delivered > expected:
+			result.Surplus += p.delivered - expected
+		case p.delivered < expected:
+			flow.Shortfall += expected - p.delivered
 		}
 	}
 	result.DisconnectSamples = disconnectSamples.list()
-	for si, sent := range downSent {
+	for _, sent := range downSent {
 		result.Downstream.FramesSent += sent
-		result.Downstream.Expected += sent * uint64(joinedPerSession[si])
 	}
 	for _, sent := range upSent {
 		result.Upstream.FramesSent += sent
-		result.Upstream.Expected += sent
 	}
 	window := scenario.Duration.Seconds()
-	finishFlow(&result.Downstream, &downHist, window)
-	finishFlow(&result.Upstream, &upHist, window)
+	finishFlow(&result.Downstream, &downHist, &downSched, window)
+	finishFlow(&result.Upstream, &upHist, &upSched, window)
 	var lagHist Histogram
 	for _, h := range lagHists {
 		lagHist.Merge(h)
@@ -463,8 +510,8 @@ func Run(ctx context.Context, target Target, identity *Identity, scenario Scenar
 	result.Harness = procResult(selfBase, selfConnected, selfMeasureStart, selfMeasureEnd,
 		selfSampler.PeakRSS(result.StartedAt, runEnd), connections, deliveries)
 	result.Harness.Note = "the load generator itself; it shares the host with the relay"
-	if target.PID == 0 {
-		result.Harness.Note += " (and here the relay is in this process, so this is both)"
+	if target.InProcess {
+		result.Harness.Note = "the load generator and the relay together: the relay runs in this process"
 	}
 
 	result.judge()
@@ -486,14 +533,11 @@ func procResult(base, connected, start, end ProcSample, peak uint64, connections
 	return r
 }
 
-func finishFlow(flow *FlowResult, hist *Histogram, window float64) {
+func finishFlow(flow *FlowResult, hist, scheduled *Histogram, window float64) {
 	flow.Latency = hist.Summarize()
+	flow.ScheduledLatency = scheduled.Summarize()
 	if flow.Expected > 0 {
-		missing := float64(0)
-		if flow.Expected > flow.Delivered {
-			missing = float64(flow.Expected - flow.Delivered)
-		}
-		flow.LossRatio = missing / float64(flow.Expected)
+		flow.LossRatio = float64(flow.Shortfall) / float64(flow.Expected)
 	}
 	if window > 0 {
 		flow.FramesPerSec = float64(flow.FramesSent) / window
@@ -515,6 +559,9 @@ func (r *Result) judge() {
 	if r.OutsiderFrames > 0 {
 		add("correctness: %d frames reached a connection that joined nothing", r.OutsiderFrames)
 	}
+	if r.Surplus > 0 {
+		add("correctness: %d deliveries beyond what their receivers were sent (duplicated or cross-routed)", r.Surplus)
+	}
 	if r.Disconnects > 0 {
 		add("disconnects: %d connections died mid-run", r.Disconnects)
 	}
@@ -527,8 +574,8 @@ func (r *Result) judge() {
 	if r.Upstream.LossRatio > r.Thresholds.MaxLoss {
 		add("loss: upstream %.4f%% of deliveries missing (limit %.4f%%)", 100*r.Upstream.LossRatio, 100*r.Thresholds.MaxLoss)
 	}
-	if r.Downstream.Latency.Count > 0 && r.Downstream.Latency.P99 > r.Thresholds.MaxP99 {
-		add("latency: downstream p99 %s over the %s limit", r.Downstream.Latency.P99.Round(time.Microsecond), r.Thresholds.MaxP99)
+	if l := r.Downstream.ScheduledLatency; l.Count > 0 && l.P99 > r.Thresholds.MaxP99 {
+		add("latency: downstream p99 from schedule %s over the %s limit", l.P99.Round(time.Microsecond), r.Thresholds.MaxP99)
 	}
 	if total := r.SendLag.Count; total > 0 && float64(r.LateSends)/float64(total) > r.Thresholds.MaxLateFraction {
 		add("schedule: %d of %d sends started over %s late (relay backpressure or a CPU-bound harness; see cpu)", r.LateSends, total, LateAfter)
@@ -538,6 +585,18 @@ func (r *Result) judge() {
 	}
 	r.Failures = failures
 	r.Passed = len(failures) == 0
+
+	var caveats []string
+	for _, when := range []struct{ name, load string }{{"start", r.HostLoadStart}, {"end", r.HostLoadEnd}} {
+		if load, err := strconv.ParseFloat(firstField(when.load), 64); err == nil && r.HostCPUs > 0 && load > float64(r.HostCPUs) {
+			r.HostContended = true
+			caveats = append(caveats, fmt.Sprintf("host load %.1f at the %s exceeded its %d CPUs", load, when.name, r.HostCPUs))
+		}
+	}
+	if r.HostContended && !r.Passed {
+		caveats = append(caveats, "this failure may be the host's rather than the relay's: rerun on a quiet host before reading it as a relay limit")
+	}
+	r.Caveats = caveats
 }
 
 // ---- the wire ----
@@ -674,63 +733,82 @@ func (p *peer) onFrame(raw []byte, received time.Time, scenario Scenario) {
 		p.delivered++
 		return
 	}
-	phase, subject, sentAt, ok := parseNonce(raw)
+	n, ok := parseNonce(raw)
 	if !ok {
 		p.misrouted++
 		return
 	}
 	switch p.kind {
 	case kindViewer:
-		if subject != p.session {
+		// A viewer receives downstream frames for the one session it joined, and nothing else --
+		// not another session's, and not an upstream frame echoed back into its room.
+		if n.direction != dirDown || n.subject != p.session {
 			p.misrouted++
 			return
 		}
 	case kindMachine:
-		// An upstream frame names the viewer that sent it; that viewer's machine must be this one.
+		// A machine receives upstream frames from its own viewers, and each must carry the
+		// relay-stamped sender that viewer authenticated as.
 		perMachine := scenario.SessionsPerMachine * scenario.ViewersPerSession
-		if perMachine == 0 || subject/perMachine != p.machine {
+		if n.direction != dirUp || n.subject < 0 || n.subject >= scenario.Viewers() || n.subject/perMachine != p.machine {
+			p.misrouted++
+			return
+		}
+		if !bytes.Contains(raw, []byte(`"senderUserId":"`+viewerIDFor(scenario, n.subject)+`"`)) {
 			p.misrouted++
 			return
 		}
 	}
-	if phase != 'm' {
+	if n.phase != 'm' {
 		return
 	}
 	p.delivered++
 	p.bytes += uint64(len(raw))
-	p.latency.Record(received.Sub(time.Unix(0, sentAt)))
+	p.latency.Record(received.Sub(time.Unix(0, n.sentAt)))
+	p.scheduled.Record(received.Sub(time.Unix(0, n.dueAt)))
 }
 
-// parseNonce reads `<phase>.<subject>.<unixNanos>` out of a frame envelope.
-func parseNonce(raw []byte) (phase byte, subject int, sentAt int64, ok bool) {
+const (
+	dirDown = 'd'
+	dirUp   = 'u'
+)
+
+type nonce struct {
+	direction, phase byte
+	subject          int
+	sentAt, dueAt    int64
+}
+
+// parseNonce reads `<direction><phase>.<subject>.<sentUnixNanos>.<dueUnixNanos>` out of a frame
+// envelope. The subject is a global session index downstream and a global viewer index upstream,
+// which is why the direction travels with it: without it one could be mistaken for the other.
+func parseNonce(raw []byte) (nonce, bool) {
 	at := bytes.Index(raw, nonceKey)
 	if at < 0 {
-		return 0, 0, 0, false
+		return nonce{}, false
 	}
 	rest := raw[at+len(nonceKey):]
 	end := bytes.IndexByte(rest, '"')
-	if end < 3 {
-		return 0, 0, 0, false
+	if end < 4 {
+		return nonce{}, false
 	}
-	nonce := rest[:end]
-	phase = nonce[0]
-	if nonce[1] != '.' {
-		return 0, 0, 0, false
+	value := rest[:end]
+	n := nonce{direction: value[0], phase: value[1]}
+	if (n.direction != dirDown && n.direction != dirUp) || value[2] != '.' {
+		return nonce{}, false
 	}
-	nonce = nonce[2:]
-	dot := bytes.IndexByte(nonce, '.')
-	if dot < 1 {
-		return 0, 0, 0, false
+	parts := bytes.Split(value[3:], []byte{'.'})
+	if len(parts) != 3 {
+		return nonce{}, false
 	}
-	s, err := strconv.Atoi(string(nonce[:dot]))
-	if err != nil {
-		return 0, 0, 0, false
+	var err1, err2, err3 error
+	n.subject, err1 = strconv.Atoi(string(parts[0]))
+	n.sentAt, err2 = strconv.ParseInt(string(parts[1]), 10, 64)
+	n.dueAt, err3 = strconv.ParseInt(string(parts[2]), 10, 64)
+	if err1 != nil || err2 != nil || err3 != nil {
+		return nonce{}, false
 	}
-	t, err := strconv.ParseInt(string(nonce[dot+1:]), 10, 64)
-	if err != nil {
-		return 0, 0, 0, false
-	}
-	return phase, s, t, true
+	return n, true
 }
 
 // ---- the senders ----
@@ -817,28 +895,32 @@ func (s *sender) run(ctx context.Context) {
 		if !now.Before(s.measureEnd) || ctx.Err() != nil {
 			return
 		}
-		lag := now.Sub(next)
-		s.lag.Record(lag)
-		if lag > LateAfter {
-			s.late.Add(1)
-		}
 		phase := byte('w')
 		if !now.Before(s.measureStart) {
 			phase = 'm'
+			// Only the measured window is judged: a warmup transient is what warmup is for.
+			lag := now.Sub(next)
+			s.lag.Record(lag)
+			if lag > LateAfter {
+				s.late.Add(1)
+			}
 		}
 
 		var session, subject int
 		var ciphertext string
+		direction := byte(dirDown)
 		if s.p.kind == kindMachine {
 			session = sessionIndex(s.scenario, s.p.machine, k%s.scenario.SessionsPerMachine)
 			subject = session
 			ciphertext = s.payloads.pick(s.rng)
 		} else {
+			direction = dirUp
 			session = s.p.session
 			subject = s.p.viewer
 			ciphertext = s.payloads.up
 		}
-		buf = appendFrame(buf[:0], machine, sessionIDFor(s.scenario, session), phase, subject, now.UnixNano(), ciphertext)
+		buf = appendFrame(buf[:0], machine, sessionIDFor(s.scenario, session), direction, phase, subject,
+			now.UnixNano(), next.UnixNano(), ciphertext)
 
 		writeCtx, cancel := context.WithTimeout(ctx, relay.WriteTimeout)
 		err := s.p.socket.Write(writeCtx, websocket.MessageText, buf)
@@ -863,16 +945,18 @@ func (s *sender) run(ctx context.Context) {
 // appendFrame writes a `frame` envelope by hand: every field is ASCII the harness chose, so there
 // is nothing to escape, and json.Marshal per send would be a per-frame allocation the relay is not
 // being measured for.
-func appendFrame(buf []byte, machine, session string, phase byte, subject int, sentAt int64, ciphertext string) []byte {
+func appendFrame(buf []byte, machine, session string, direction, phase byte, subject int, sentAt, dueAt int64, ciphertext string) []byte {
 	buf = append(buf, `{"type":"frame","data":{"type":"relay.frame","scope":"session","machineId":"`...)
 	buf = append(buf, machine...)
 	buf = append(buf, `","sessionId":"`...)
 	buf = append(buf, session...)
 	buf = append(buf, `","nonce":"`...)
-	buf = append(buf, phase, '.')
+	buf = append(buf, direction, phase, '.')
 	buf = strconv.AppendInt(buf, int64(subject), 10)
 	buf = append(buf, '.')
 	buf = strconv.AppendInt(buf, sentAt, 10)
+	buf = append(buf, '.')
+	buf = strconv.AppendInt(buf, dueAt, 10)
 	buf = append(buf, `","ciphertext":"`...)
 	buf = append(buf, ciphertext...)
 	buf = append(buf, `"}}`...)
@@ -881,6 +965,12 @@ func appendFrame(buf []byte, machine, session string, phase byte, subject int, s
 
 func sessionIDFor(scenario Scenario, global int) string {
 	return sessionID(global/scenario.SessionsPerMachine, global%scenario.SessionsPerMachine)
+}
+
+// viewerIDFor is viewerID from a global viewer index: session si*V+v, session si = m*S+j.
+func viewerIDFor(scenario Scenario, global int) string {
+	session, v := global/scenario.ViewersPerSession, global%scenario.ViewersPerSession
+	return viewerID(session/scenario.SessionsPerMachine, session%scenario.SessionsPerMachine, v)
 }
 
 // sleepUntil sleeps to a deadline, returning false if ctx ended first.

@@ -38,7 +38,7 @@ func inProcessRelay(t *testing.T, identity *Identity, scenario Scenario) Target 
 	}
 	httpServer := httptest.NewServer(server.Handler(relay.NewHealthReporter(relay.HealthConfig{}), nil, nil))
 	t.Cleanup(httpServer.Close)
-	return Target{URL: "ws" + strings.TrimPrefix(httpServer.URL, "http") + relay.Path}
+	return Target{URL: "ws" + strings.TrimPrefix(httpServer.URL, "http") + relay.Path, InProcess: true}
 }
 
 func smallScenario() Scenario {
@@ -73,8 +73,8 @@ func TestASmallRunDeliversEverythingToExactlyTheRightPeers(t *testing.T) {
 	if result.Connect.Succeeded != scenario.Connections() || result.Connect.Failed != 0 {
 		t.Fatalf("connected %d of %d (%v)", result.Connect.Succeeded, scenario.Connections(), result.Connect.ErrorSamples)
 	}
-	if result.Misrouted != 0 || result.OutsiderFrames != 0 {
-		t.Fatalf("misrouted %d, outsider frames %d", result.Misrouted, result.OutsiderFrames)
+	if result.Misrouted != 0 || result.OutsiderFrames != 0 || result.Surplus != 0 {
+		t.Fatalf("misrouted %d, outsider frames %d, surplus %d", result.Misrouted, result.OutsiderFrames, result.Surplus)
 	}
 	d := result.Downstream
 	if d.FramesSent == 0 {
@@ -83,11 +83,15 @@ func TestASmallRunDeliversEverythingToExactlyTheRightPeers(t *testing.T) {
 	if want := d.FramesSent * uint64(scenario.ViewersPerSession); d.Expected != want {
 		t.Fatalf("expected deliveries %d, want frames x viewers = %d", d.Expected, want)
 	}
-	if d.Delivered != d.Expected {
-		t.Fatalf("downstream delivered %d of %d", d.Delivered, d.Expected)
+	if d.Delivered != d.Expected || d.Shortfall != 0 {
+		t.Fatalf("downstream delivered %d of %d (shortfall %d)", d.Delivered, d.Expected, d.Shortfall)
 	}
 	if d.Latency.Count != d.Delivered || d.Latency.P50 <= 0 {
 		t.Fatalf("latency histogram holds %d samples (p50 %s) for %d deliveries", d.Latency.Count, d.Latency.P50, d.Delivered)
+	}
+	// Measured from the moment each frame was due, so it can only be the later of the two.
+	if d.ScheduledLatency.Count != d.Delivered || d.ScheduledLatency.P50 < d.Latency.P50 {
+		t.Fatalf("scheduled latency %+v against send latency %+v", d.ScheduledLatency, d.Latency)
 	}
 	u := result.Upstream
 	if u.FramesSent == 0 || u.Delivered != u.Expected {

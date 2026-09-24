@@ -27,8 +27,8 @@ func (r *Result) WriteText(w io.Writer) {
 	if r.Upstream.FramesSent > 0 {
 		writeFlow(w, "upstream  ", r.Upstream)
 	}
-	fmt.Fprintf(w, "   correctness: misrouted %d, outsider frames %d; disconnects %d; send errors %d; control msgs %d\n",
-		r.Misrouted, r.OutsiderFrames, r.Disconnects, r.SendErrors, r.ControlMessages)
+	fmt.Fprintf(w, "   correctness: misrouted %d, outsider frames %d, surplus %d; disconnects %d; send errors %d; control msgs %d\n",
+		r.Misrouted, r.OutsiderFrames, r.Surplus, r.Disconnects, r.SendErrors, r.ControlMessages)
 	fmt.Fprintf(w, "   schedule: send lag p50 %s p99 %s max %s; %d late (>%s) of %d\n",
 		round(r.SendLag.P50), round(r.SendLag.P99), round(r.SendLag.Max), r.LateSends, LateAfter, r.SendLag.Count)
 	writeProc(w, "relay  ", r.Relay)
@@ -42,15 +42,22 @@ func (r *Result) WriteText(w io.Writer) {
 	for _, failure := range r.Failures {
 		fmt.Fprintf(w, "   FAILED %s\n", failure)
 	}
+	for _, caveat := range r.Caveats {
+		fmt.Fprintf(w, "   CAVEAT %s\n", caveat)
+	}
 }
 
 func writeFlow(w io.Writer, name string, f FlowResult) {
 	l := f.Latency
 	fmt.Fprintf(w, "   %s: %s frames/s -> %s deliveries/s (%s/s); loss %.4f%% (%d/%d)\n",
 		name, si(f.FramesPerSec), si(f.DeliveriesPerSec), bytesSI(f.BytesPerSec), 100*f.LossRatio,
-		f.Expected-min(f.Expected, f.Delivered), f.Expected)
-	fmt.Fprintf(w, "   %s  latency p50 %s p90 %s p99 %s p99.9 %s max %s\n",
-		strings.Repeat(" ", len(name)), round(l.P50), round(l.P90), round(l.P99), round(l.P999), round(l.Max))
+		f.Shortfall, f.Expected)
+	pad := strings.Repeat(" ", len(name))
+	fmt.Fprintf(w, "   %s  latency from send     p50 %s p90 %s p99 %s p99.9 %s max %s\n",
+		pad, round(l.P50), round(l.P90), round(l.P99), round(l.P999), round(l.Max))
+	d := f.ScheduledLatency
+	fmt.Fprintf(w, "   %s  latency from schedule p50 %s p90 %s p99 %s p99.9 %s max %s\n",
+		pad, round(d.P50), round(d.P90), round(d.P99), round(d.P999), round(d.Max))
 }
 
 func writeProc(w io.Writer, name string, p *ProcResult) {
@@ -73,7 +80,7 @@ func writeProc(w io.Writer, name string, p *ProcResult) {
 
 // WriteSummaryRow prints one row of a sweep table.
 func WriteSummaryHeader(w io.Writer) {
-	fmt.Fprintln(w, "| machines | viewers/session | sockets | frames/s | deliveries/s | MB/s | p50 | p99 | p99.9 | loss | relay cpu (cores) | relay us/delivery | relay rss | per socket | host load (start/end) | verdict |")
+	fmt.Fprintln(w, "| machines | viewers/session | sockets | frames/s | deliveries/s | MB/s | p50* | p99* | p99.9* | loss | relay cpu (cores) | relay us/delivery | relay rss | per socket | host load (start/end) | verdict |")
 	fmt.Fprintln(w, "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|")
 }
 
@@ -94,9 +101,12 @@ func (r *Result) WriteSummaryRow(w io.Writer) {
 	if !r.Passed {
 		verdict = "FAIL: " + strings.Join(r.Failures, "; ")
 	}
+	if r.HostContended {
+		verdict += " (host contended)"
+	}
 	fmt.Fprintf(w, "| %d | %d | %d | %s | %s | %.1f | %s | %s | %s | %.3f%% | %s | %s | %s | %s | %s / %s | %s |\n",
 		s.Machines, s.ViewersPerSession, s.Connections(), si(d.FramesPerSec), si(d.DeliveriesPerSec),
-		d.BytesPerSec/1e6, round(d.Latency.P50), round(d.Latency.P99), round(d.Latency.P999),
+		d.BytesPerSec/1e6, round(d.ScheduledLatency.P50), round(d.ScheduledLatency.P99), round(d.ScheduledLatency.P999),
 		100*d.LossRatio, cpu, per, rss, sock, firstField(r.HostLoadStart), firstField(r.HostLoadEnd), verdict)
 }
 

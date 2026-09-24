@@ -30,6 +30,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -170,19 +171,31 @@ func runCommand(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	f := scenarioFlags(fs)
 	relayBin := fs.String("relay-bin", "", "cadre-relay binary to spawn, fresh, for every run")
-	url := fs.String("url", "", "an already-running relay's /relay/v1 URL (started from `prepare`'s files)")
+	target := fs.String("url", "", "an already-running relay's /relay/v1 URL (started from `prepare`'s files)")
 	relayPID := fs.Int("relay-pid", 0, "with -url: the relay's pid, so its CPU and RSS can be sampled")
 	relayProcs := fs.Int("relay-gomaxprocs", 0, "with -relay-bin: cap the relay at N cores (GOMAXPROCS), standing in for an N-vCPU box; 0 leaves it uncapped")
 	sweep := fs.String("sweep", "", "step one dimension until a run fails: machines=10,100,1000 | viewers=... | sessions=... | rate=... | outsiders=...")
 	keepGoing := fs.Bool("keep-going", false, "with -sweep: run every step even after one fails")
 	jsonOut := fs.String("json", "", "write every result as a JSON array to this file")
 	quiet := fs.Bool("quiet", false, "no progress lines")
+	allowRemote := fs.Bool("allow-remote", false, "with -url: permit a relay that is not on loopback")
 	_ = fs.Parse(args)
 	if err := f.finish(); err != nil {
 		return err
 	}
-	if (*relayBin == "") == (*url == "") {
+	if (*relayBin == "") == (*target == "") {
 		return errors.New("give exactly one of -relay-bin (spawn a relay) or -url (target a running one)")
+	}
+	if *target != "" {
+		if err := checkTarget(*target, *allowRemote); err != nil {
+			return err
+		}
+		if *sweep != "" {
+			// One long-lived relay across steps would carry heap from earlier steps into later
+			// baselines, understating per-socket memory, and a step larger than the fixture it was
+			// prepared with would fail every join. A sweep gets a fresh relay per step or none.
+			return errors.New("-sweep needs -relay-bin, so that every step gets a fresh relay")
+		}
 	}
 	identity, err := loadgen.NewIdentity()
 	if err != nil {
@@ -208,6 +221,18 @@ func runCommand(args []string) error {
 
 	printHost(os.Stdout)
 	var results []*loadgen.Result
+	// Written after every step, so a step that cannot run -- a relay that never became healthy --
+	// does not take the steps before it with it.
+	save := func() error {
+		if *jsonOut == "" {
+			return nil
+		}
+		encoded, err := json.MarshalIndent(results, "", "  ")
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(*jsonOut, encoded, 0o644)
+	}
 	for i, scenario := range steps {
 		if ctx.Err() != nil {
 			break
@@ -215,11 +240,17 @@ func runCommand(args []string) error {
 		if sweepKey != "" {
 			logf("step %d/%d: %s", i+1, len(steps), describe(scenario))
 		}
-		result, err := runOne(ctx, *relayBin, *url, *relayPID, *relayProcs, identity, scenario, f.thresholds, logf)
+		result, err := runOne(ctx, *relayBin, *target, *relayPID, *relayProcs, identity, scenario, f.thresholds, logf)
 		if err != nil {
-			return err
+			if saveErr := save(); saveErr != nil {
+				logf("cannot write %s: %v", *jsonOut, saveErr)
+			}
+			return fmt.Errorf("step %d (%s): %w", i+1, describe(scenario), err)
 		}
 		results = append(results, result)
+		if err := save(); err != nil {
+			return err
+		}
 		result.WriteText(os.Stdout)
 		fmt.Println()
 		if !result.Passed && sweepKey != "" && !*keepGoing {
@@ -234,6 +265,7 @@ func runCommand(args []string) error {
 		for _, r := range results {
 			r.WriteSummaryRow(os.Stdout)
 		}
+		fmt.Println("* latency from each frame's scheduled send time, so a sender held back by the relay is not hidden.")
 		lastPass, firstFail := -1, -1
 		for i, r := range results {
 			if r.Passed && firstFail < 0 {
@@ -252,17 +284,33 @@ func runCommand(args []string) error {
 			fmt.Printf("failure point: passed at %s, failed at %s (%s)\n", describe(results[lastPass].Scenario),
 				describe(results[firstFail].Scenario), strings.Join(results[firstFail].Failures, "; "))
 		}
-	}
-	if *jsonOut != "" {
-		encoded, err := json.MarshalIndent(results, "", "  ")
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(*jsonOut, encoded, 0o644); err != nil {
-			return err
+		if firstFail >= 0 && len(results[firstFail].Caveats) > 0 {
+			fmt.Printf("caveat: %s\n", strings.Join(results[firstFail].Caveats, "; "))
 		}
 	}
 	return nil
+}
+
+// checkTarget refuses a relay that is not on loopback unless told otherwise. The harness is a
+// connection storm by design; pointing it at a shared relay by accident is the mistake this makes
+// deliberate. (A real deployment would refuse the harness's tokens anyway -- different issuer and
+// audiences -- so it would measure nothing, but it would still be the storm.)
+func checkTarget(raw string, allowRemote bool) error {
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "ws" && parsed.Scheme != "wss") || parsed.Host == "" {
+		return fmt.Errorf("-url %q is not a ws:// or wss:// URL", raw)
+	}
+	if allowRemote {
+		return nil
+	}
+	host := parsed.Hostname()
+	if host == "localhost" {
+		return nil
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("-url %q is not on loopback; pass -allow-remote if you mean it (never the hosted relay)", raw)
 }
 
 func describe(s loadgen.Scenario) string {
@@ -311,9 +359,9 @@ func expandSweep(spec string, base loadgen.Scenario) (string, []loadgen.Scenario
 	return key, steps, nil
 }
 
-func runOne(ctx context.Context, relayBin, url string, relayPID, relayProcs int, identity *loadgen.Identity, scenario loadgen.Scenario, thresholds loadgen.Thresholds, logf func(string, ...any)) (*loadgen.Result, error) {
-	if url != "" {
-		return loadgen.Run(ctx, loadgen.Target{URL: url, PID: relayPID}, identity, scenario, thresholds, logf)
+func runOne(ctx context.Context, relayBin, target string, relayPID, relayProcs int, identity *loadgen.Identity, scenario loadgen.Scenario, thresholds loadgen.Thresholds, logf func(string, ...any)) (*loadgen.Result, error) {
+	if target != "" {
+		return loadgen.Run(ctx, loadgen.Target{URL: target, PID: relayPID}, identity, scenario, thresholds, logf)
 	}
 	spawned, err := spawnRelay(ctx, relayBin, relayProcs, identity, scenario)
 	if err != nil {
@@ -343,6 +391,12 @@ func spawnRelay(ctx context.Context, bin string, procs int, identity *loadgen.Id
 	if err != nil {
 		return nil, err
 	}
+	started := false
+	defer func() {
+		if !started {
+			_ = os.RemoveAll(dir)
+		}
+	}()
 	addr, err := freeLoopbackAddr()
 	if err != nil {
 		return nil, err
@@ -376,10 +430,11 @@ func spawnRelay(ctx context.Context, bin string, procs int, identity *loadgen.Id
 		_ = logFile.Close()
 		return nil, fmt.Errorf("start %s: %w", bin, err)
 	}
+	started = true // from here on s.stop owns the directory
 	s := &spawnedRelay{cmd: cmd, url: "ws://" + addr + relay.Path, dir: dir, logPath: logPath, log: logFile}
 	if err := waitHealthy(ctx, "http://"+addr+"/health", 20*time.Second); err != nil {
-		s.stop()
 		tail, _ := os.ReadFile(logPath)
+		s.stop()
 		return nil, fmt.Errorf("the relay did not become healthy: %w\n%s", err, lastLines(string(tail), 20))
 	}
 	return s, nil
