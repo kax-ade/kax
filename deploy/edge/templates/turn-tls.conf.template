@@ -1,0 +1,51 @@
+# Rendered by the nginx image's envsubst step. CADRE_TURN_DOMAIN and CADRE_TURN_TLS_UPSTREAM
+# come from docker-compose.turn-tls.yml.
+
+log_format edge '$remote_addr [$time_local] sni=$ssl_preread_server_name -> $upstream_addr '
+                '$status sent=$bytes_sent received=$bytes_received $session_time';
+access_log /dev/stdout edge;
+
+# Docker's embedded DNS, re-resolved every 10s: caddy's address changes when its container
+# is recreated, and an nginx that resolved it once at startup would forward to a dead address
+# until it was restarted.
+resolver 127.0.0.11 valid=10s ipv6=off;
+
+# ACME first: the TLS-ALPN-01 challenge for the TURN name arrives with ALPN `acme-tls/1`, and
+# only caddy can answer it, so it goes to caddy whatever the server name. Without this the
+# challenge would land on coturn and fail, spending Let's Encrypt's failed-validation allowance
+# before caddy fell back to HTTP-01.
+map $ssl_preread_alpn_protocols $cadre_acme {
+    ~acme-tls/1  1;
+    default      0;
+}
+
+# The split. Exact match on the server name; anything else - including a ClientHello with no
+# SNI, which no browser sends for HTTPS - goes to caddy. A TURN client must send SNI, and
+# browsers' libwebrtc does, from the host in the `turns:` URL.
+map "$cadre_acme:$ssl_preread_server_name" $cadre_backend {
+    "0:${CADRE_TURN_DOMAIN}"  127.0.0.1:15349;
+    default                   caddy:443;
+}
+
+server {
+    listen 443;
+    ssl_preread on;
+    proxy_pass $cadre_backend;
+    # The real client address, to both backends. caddy reads it (caddy/turn-tls/global.caddy
+    # allows it from this network only); coturn cannot, so the TURN leg unwraps it below.
+    proxy_protocol on;
+    proxy_connect_timeout 5s;
+    # Idle timeout on an established connection. TURN refreshes its allocation every few
+    # minutes and the relay's WebSocket pings, so an hour only ever reaps the dead.
+    proxy_timeout 1h;
+}
+
+# coturn does not speak the PROXY protocol, so the TURN leg lands here first and is forwarded
+# without it. coturn therefore sees this edge as the client address: per-user quotas still
+# hold (they key on the credential's username), per-address ones do not.
+server {
+    listen 127.0.0.1:15349 proxy_protocol;
+    proxy_pass ${CADRE_TURN_TLS_UPSTREAM};
+    proxy_connect_timeout 5s;
+    proxy_timeout 1h;
+}
