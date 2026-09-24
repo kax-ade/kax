@@ -269,7 +269,13 @@ jobs:
             || { echo "::error::the relay refused a token cadre-api just issued"; exit 1; }
           printf '%s' "$ice" | jq -e '[.. | .credential? // empty] | length > 0' >/dev/null \
             || { echo "::error::/ice-servers minted no TURN credential: $ice"; exit 1; }
-          echo "signed up, signed in, and the relay accepted the token and minted a TURN credential"
+          # Readiness through the gateway (#749): the two routes an uptime monitor is pointed at,
+          # each answering 200 only while its service's Postgres and Redis are reachable.
+          for ready in /ready/api /ready/relay; do
+            code="$(curl_in -o /dev/null -w '%{http_code}' "https://drill.localhost$ready")"
+            [ "$code" = "200" ] || { echo "::error::$ready answered $code"; exit 1; }
+          done
+          echo "signed up, signed in, the relay accepted the token and minted a TURN credential, and both services report ready"
 
       # A table created *before* the backup and a row written *after* it. After the restore the
       # table must exist and the row must not: a restore that silently did nothing leaves the
