@@ -93,6 +93,33 @@ type Listener = Arc<dyn Fn(&[u8]) + Send + Sync>;
 /// Subscribers, by the id `on_data` hands back through its [`Subscription`].
 type Listeners = Arc<Mutex<Vec<(u64, Listener)>>>;
 
+/// The most a terminal holds for a subscriber that has not arrived yet. See [`Backlog`].
+///
+/// The gap it covers is the one between `spawn_pty` returning and its caller's first `on_data` —
+/// normally microseconds in the daemon — so this is sized to be generous for a burst of start-up
+/// output rather than to be scrollback. When it overflows the **oldest** bytes go, because what a
+/// late viewer needs is the current screen rather than the first line. The cut is at a byte offset,
+/// so after an overflow the first bytes delivered can begin mid-sequence; a terminal emulator
+/// resynchronises on the next escape, and an overflow means the subscriber was already very late.
+const BACKLOG_LIMIT: usize = 64 * 1024;
+
+/// Bytes read before anybody subscribed, held for the **first** subscriber (issue #735).
+///
+/// The reader thread starts inside [`spawn_pty`], so a child that writes at once — `echo`, a shell
+/// prompt, a CLI that fails on start-up — can be read before the caller has had a chance to call
+/// `on_data`. Dispatching those bytes to an empty listener list dropped them, and every caller in
+/// the tree subscribes after the spawn returns (the daemon's `PtyBridge` included), so the loss was
+/// a product bug that CI saw as a flaky test.
+///
+/// `Some` until the first [`PtyChannel::on_data`] and `None` for ever after: once somebody has
+/// listened, replay to later viewers is the daemon ring's job, and holding a second copy here would
+/// double it. [`PtyChannel::on_live_data`] does not claim it — a byte counter is not a viewer.
+///
+/// **The lock is also the dispatch turn.** The reader holds it across a whole chunk's dispatch, and
+/// the first `on_data` holds it while it hands the backlog over, so a chunk is either in the backlog
+/// or dispatched live — never both, never neither, never ahead of the backlog.
+type Backlog = Arc<Mutex<Option<Vec<u8>>>>;
+
 /// What to launch, and in what terminal.
 #[derive(Clone, Debug)]
 pub struct SpawnPtyOptions {
@@ -302,6 +329,14 @@ pub struct PtyProcess {
     writer: Arc<Mutex<Box<dyn std::io::Write + Send>>>,
     listeners: Listeners,
     next_listener: AtomicU64,
+    /// See [`Backlog`].
+    backlog: Backlog,
+    /// `true` while [`Self::backlog`] may still be `Some`. Read before the backlog lock is taken
+    /// so that a subscription made from inside a listener — on the reader thread, which is holding
+    /// that lock for the dispatch — never tries to take it: a listener can only be running once the
+    /// backlog has been handed over, and this is cleared in the same critical section as the
+    /// handover.
+    backlog_open: AtomicBool,
     /// Published size, updated by `resize` and read by `cols`/`rows`.
     ///
     /// Read back through `MasterPty::get_size` would be the more faithful "ask the process"; it is
@@ -326,6 +361,28 @@ impl std::fmt::Debug for PtyProcess {
     }
 }
 
+impl PtyProcess {
+    /// Register a listener for live output only.
+    fn on_live_data_arc(&self, id: u64, listener: Listener) -> Subscription {
+        self.listeners
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((id, listener));
+        self.subscription(id)
+    }
+
+    /// The guard `on_data` hands back: dropping it removes listener `id`.
+    fn subscription(&self, id: u64) -> Subscription {
+        let for_drop = Arc::clone(&self.listeners);
+        Subscription::new(move || {
+            for_drop
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .retain(|(other, _)| *other != id);
+        })
+    }
+}
+
 impl PtyChannel for PtyProcess {
     fn cols(&self) -> u16 {
         self.cols.load(Ordering::Relaxed)
@@ -341,18 +398,36 @@ impl PtyChannel for PtyProcess {
 
     fn on_data(&self, listener: DataListener) -> Subscription {
         let id = self.next_listener.fetch_add(1, Ordering::SeqCst);
-        let listeners = Arc::clone(&self.listeners);
-        listeners
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((id, Arc::from(listener)));
-        let for_drop = Arc::clone(&self.listeners);
-        Subscription::new(move || {
-            for_drop
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .retain(|(other, _)| *other != id);
-        })
+        let listener: Listener = Arc::from(listener);
+        // The first subscriber takes what the reader has held for it (see [`Backlog`]). The backlog
+        // lock is held from the take until the backlog has been delivered, so the reader cannot
+        // dispatch a newer chunk to this listener ahead of the older bytes.
+        if self.backlog_open.load(Ordering::SeqCst) {
+            let mut backlog =
+                self.backlog.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(held) = backlog.take() {
+                self.backlog_open.store(false, Ordering::SeqCst);
+                // Delivered **before** the listener is registered, still under the lock: the reader
+                // is waiting on it, so nothing newer can reach the listener first either way, and a
+                // listener that panics here was never registered — rather than registered with no
+                // `Subscription` anywhere to remove it.
+                if !held.is_empty() {
+                    listener(&held);
+                }
+                self.listeners
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push((id, listener));
+                drop(backlog);
+                return self.subscription(id);
+            }
+        }
+        self.on_live_data_arc(id, listener)
+    }
+
+    fn on_live_data(&self, listener: DataListener) -> Subscription {
+        let id = self.next_listener.fetch_add(1, Ordering::SeqCst);
+        self.on_live_data_arc(id, Arc::from(listener))
     }
 
     fn write(&self, data: &[u8]) -> bool {
@@ -430,6 +505,18 @@ pub fn batch_shim_refusal(file: &str, platform: Platform) -> Option<String> {
     })
 }
 
+/// `haystack` with the first occurrence of `needle` cut out, or `None` when it has none.
+///
+/// For the start-up DSR, which arrives inside whatever read the OS produced — possibly with output
+/// on either side of it that does belong to the viewer.
+fn without_first(haystack: &[u8], needle: &[u8]) -> Option<Vec<u8>> {
+    let at = haystack.windows(needle.len()).position(|w| w == needle)?;
+    let mut rest = Vec::with_capacity(haystack.len() - needle.len());
+    rest.extend_from_slice(&haystack[..at]);
+    rest.extend_from_slice(&haystack[at + needle.len()..]);
+    Some(rest)
+}
+
 /// Launch a program under a PTY.
 ///
 /// Two background threads come with it, and both now answer for themselves (issue #222): the reader
@@ -488,6 +575,7 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
         .map_err(|e| std::io::Error::other(e.to_string()))?;
 
     let listeners: Listeners = Arc::new(Mutex::new(Vec::new()));
+    let backlog: Backlog = Arc::new(Mutex::new(Some(Vec::new())));
     let paused = Arc::new((Mutex::new(false), Condvar::new()));
     let exited = Arc::new(AtomicBool::new(false));
 
@@ -498,6 +586,8 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
         writer: Arc::clone(&writer),
         listeners: Arc::clone(&listeners),
         next_listener: AtomicU64::new(0),
+        backlog: Arc::clone(&backlog),
+        backlog_open: AtomicBool::new(true),
         cols: AtomicU16::new(options.cols),
         rows: AtomicU16::new(options.rows),
         paused: Arc::clone(&paused),
@@ -543,15 +633,39 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
                         // The start-up handshake, before anything else looks at the bytes: until
                         // it is answered the child has not run, so there is nothing else to do
                         // with them. See `ANSWER_STARTUP_DSR`.
-                        if !answered_startup_dsr
-                            && buf[..n].windows(DSR_QUERY.len()).any(|w| w == DSR_QUERY)
-                        {
-                            answered_startup_dsr = true;
-                            let mut writer = answering
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            let _ = writer.write_all(DSR_REPLY);
-                            let _ = writer.flush();
+                        let mut answered: Option<Vec<u8>> = None;
+                        if !answered_startup_dsr {
+                            if let Some(rest) = without_first(&buf[..n], DSR_QUERY) {
+                                answered_startup_dsr = true;
+                                let mut writer = answering
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                let _ = writer.write_all(DSR_REPLY);
+                                let _ = writer.flush();
+                                // **Not passed on.** This layer answered it, so no viewer may: the
+                                // daemon licenses a viewer to answer every query its snapshot still
+                                // contains, and holding this one for the first subscriber (issue
+                                // #735) would otherwise put it in the ring, where a later viewer's
+                                // emulator answers it again — into the child, as typed input.
+                                answered = Some(rest);
+                            }
+                        }
+                        let chunk: &[u8] = answered.as_deref().unwrap_or(&buf[..n]);
+                        if chunk.is_empty() {
+                            continue;
+                        }
+                        // The dispatch turn (see [`Backlog`]): held across the whole chunk, so the
+                        // first subscriber's backlog handover cannot interleave with it. Until then
+                        // the chunk is held rather than handed to an empty list (issue #735).
+                        let mut turn =
+                            backlog.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if let Some(held) = turn.as_mut() {
+                            held.extend_from_slice(chunk);
+                            if held.len() > BACKLOG_LIMIT {
+                                let excess = held.len() - BACKLOG_LIMIT;
+                                held.drain(..excess);
+                            }
+                            continue;
                         }
                         // Cloned out of the lock before dispatch: a listener that re-subscribes (or
                         // unsubscribes) from inside its own callback would otherwise deadlock, and
@@ -563,8 +677,9 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
                             .map(|(_, f)| Arc::clone(f))
                             .collect();
                         for listener in snapshot {
-                            listener(&buf[..n]);
+                            listener(chunk);
                         }
+                        drop(turn);
                     }
                 }
             };
@@ -642,6 +757,18 @@ mod tests {
         assert!(err.to_string().contains("CVE-2024-24576"), "{err}");
     }
 
+    /// [`echo`], but only after `delay_ms` — for a test that must subscribe before the output exists.
+    fn echo_after(delay_ms: u64) -> SpawnPtyOptions {
+        let args = if cfg!(windows) {
+            // `ping -n N` waits about N-1 seconds; `cmd` has no sub-second sleep.
+            let pings = delay_ms.div_ceil(1000) + 1;
+            vec!["/c".to_string(), format!("ping -n {pings} 127.0.0.1 >NUL & echo cadre-pty-ok")]
+        } else {
+            vec!["-c".to_string(), format!("sleep {}; echo cadre-pty-ok", delay_ms as f64 / 1000.0)]
+        };
+        SpawnPtyOptions { args, ..echo() }
+    }
+
     /// A program every platform has, that writes something and exits.
     fn echo() -> SpawnPtyOptions {
         let (file, args) = if cfg!(windows) {
@@ -686,6 +813,115 @@ mod tests {
         }
         let text = String::from_utf8_lossy(&seen.lock().unwrap()).into_owned();
         assert!(text.contains("cadre-pty-ok"), "the PTY produced {text:?}");
+    }
+
+    /// **Issue #735.** Bytes the child wrote before anybody subscribed reach the first subscriber.
+    ///
+    /// The test above subscribes a few microseconds after `spawn_pty` returns, and on Linux the
+    /// child regularly won that race: `echo` wrote, the reader thread read it, dispatched it to an
+    /// empty listener list, and the marker was gone before `on_data` attached. The daemon's own
+    /// `PtyBridge` subscribes in the same order, so a fast child's first output — a shell prompt, a
+    /// CLI that fails on start-up — was lost there too.
+    ///
+    /// Here the race is not left to chance: the subscription is taken only after the child has
+    /// exited **and** the reader has reported the end of the stream, so every byte the child wrote
+    /// has already been read by the time anybody listens. Without the pre-subscription backlog this
+    /// is red on every run off Windows (established on macOS by running it against the unfixed
+    /// reader). On Windows the read ends only with the pseudoconsole, so a settle delay stands in
+    /// for that barrier and the test is a strong likelihood there rather than a certainty.
+    #[tokio::test]
+    async fn bytes_written_before_the_first_subscription_reach_the_first_subscriber() {
+        let (ended_tx, ended_rx) = std::sync::mpsc::channel::<()>();
+        let ended_tx = Mutex::new(ended_tx);
+        let mut options = echo();
+        options.on_reader_end = Some(ReaderEndSink::new(move |_| {
+            let _ = ended_tx.lock().expect("sender").send(());
+        }));
+        let handle = spawn_pty(&options).expect("a PTY and a shell");
+        let exit = tokio::time::timeout(std::time::Duration::from_secs(10), handle.wait())
+            .await
+            .expect("the child must exit");
+        assert_eq!(exit.exit_code, 0);
+        // On Unix the child's exit closes the last slave descriptor, so the read loop ends on its
+        // own and says so; waiting for that proves the bytes were read before the subscription.
+        // On Windows the read ends only with the pseudoconsole (see the #222 test below), so a
+        // settle delay stands in for it — see the doc comment for what that costs.
+        if cfg!(windows) {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        } else {
+            tokio::task::spawn_blocking(move || {
+                ended_rx.recv_timeout(std::time::Duration::from_secs(10))
+            })
+            .await
+            .expect("join")
+            .expect("the reader must report the end of the stream");
+        }
+
+        let seen = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let sink = Arc::clone(&seen);
+        let _sub = handle.channel().on_data(Box::new(move |chunk| {
+            sink.lock().unwrap().extend_from_slice(chunk);
+        }));
+        let text = String::from_utf8_lossy(&seen.lock().unwrap()).into_owned();
+        assert!(
+            text.contains("cadre-pty-ok"),
+            "output written before the first subscription was dropped; the subscriber got {text:?}"
+        );
+
+        // …and exactly once: a second subscriber is a later viewer, not a replay target. Replay to
+        // late viewers is the daemon ring's job, and a second copy here would double it.
+        let again = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let sink = Arc::clone(&again);
+        let _second = handle.channel().on_data(Box::new(move |chunk| {
+            sink.lock().unwrap().extend_from_slice(chunk);
+        }));
+        assert!(again.lock().unwrap().is_empty(), "the backlog was delivered twice");
+    }
+
+    /// **`on_live_data` does not take the backlog** — a byte counter subscribed before the
+    /// daemon's bridge must not leave the bridge with nothing (issue #735, raised by an independent
+    /// review of the first version, which let any first subscriber claim it).
+    #[tokio::test]
+    async fn a_live_only_subscriber_leaves_the_backlog_for_the_first_real_one() {
+        let (ended_tx, ended_rx) = std::sync::mpsc::channel::<()>();
+        let ended_tx = Mutex::new(ended_tx);
+        let mut options = echo();
+        options.on_reader_end = Some(ReaderEndSink::new(move |_| {
+            let _ = ended_tx.lock().expect("sender").send(());
+        }));
+        let handle = spawn_pty(&options).expect("a PTY and a shell");
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), handle.wait()).await;
+        if cfg!(windows) {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        } else {
+            tokio::task::spawn_blocking(move || ended_rx.recv_timeout(std::time::Duration::from_secs(10)))
+                .await
+                .expect("join")
+                .expect("the reader must report the end of the stream");
+        }
+        let counted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tally = Arc::clone(&counted);
+        let _counter = handle.channel().on_live_data(Box::new(move |chunk| {
+            tally.fetch_add(chunk.len(), Ordering::SeqCst);
+        }));
+        assert_eq!(counted.load(Ordering::SeqCst), 0, "a live-only subscriber was handed the backlog");
+        let seen = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let sink = Arc::clone(&seen);
+        let _viewer = handle.channel().on_data(Box::new(move |chunk| {
+            sink.lock().unwrap().extend_from_slice(chunk);
+        }));
+        let text = String::from_utf8_lossy(&seen.lock().unwrap()).into_owned();
+        assert!(text.contains("cadre-pty-ok"), "the first real subscriber lost the backlog: {text:?}");
+    }
+
+    /// The start-up DSR is cut out of the chunk it arrived in, and nothing else is.
+    #[test]
+    fn the_answered_startup_query_is_cut_out_of_its_chunk_and_the_rest_is_kept() {
+        assert_eq!(without_first(b"ab\x1b[6ncd", DSR_QUERY), Some(b"abcd".to_vec()));
+        assert_eq!(without_first(b"\x1b[6n", DSR_QUERY), Some(Vec::new()));
+        // Only the first: a second query in the same read is the application's, not ConPTY's.
+        assert_eq!(without_first(b"\x1b[6nx\x1b[6n", DSR_QUERY), Some(b"x\x1b[6n".to_vec()));
+        assert_eq!(without_first(b"no query here", DSR_QUERY), None);
     }
 
     /// An **interactive** shell, which reads its commands from the PTY rather than from argv.
@@ -741,8 +977,17 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_a_subscription_stops_delivery() {
-        let handle = spawn_pty(&echo()).expect("a PTY and a shell");
+        // A child that has not written yet, and a control subscriber that stays — it takes the
+        // pre-subscription backlog (issue #735), and it proves the output really did arrive live
+        // after the drop. Without both, this passes whenever the child is quick enough that
+        // everything it wrote was already in the backlog, whether or not a drop does anything.
+        let handle = spawn_pty(&echo_after(500)).expect("a PTY and a shell");
         let channel = handle.channel();
+        let control = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let sink = Arc::clone(&control);
+        let _control = channel.on_data(Box::new(move |chunk| {
+            sink.lock().unwrap().extend_from_slice(chunk);
+        }));
         let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen = Arc::clone(&count);
         let sub = channel.on_data(Box::new(move |_| {
@@ -750,7 +995,14 @@ mod tests {
         }));
         drop(sub);
         let _ = tokio::time::timeout(std::time::Duration::from_secs(30), handle.wait()).await;
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        for _ in 0..100 {
+            if String::from_utf8_lossy(&control.lock().unwrap()).contains("cadre-pty-ok") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let text = String::from_utf8_lossy(&control.lock().unwrap()).into_owned();
+        assert!(text.contains("cadre-pty-ok"), "the output never arrived, so nothing was tested: {text:?}");
         assert_eq!(count.load(Ordering::SeqCst), 0, "an unsubscribed listener still fired");
     }
 

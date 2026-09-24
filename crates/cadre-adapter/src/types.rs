@@ -207,7 +207,22 @@ pub trait PtyChannel: Send + Sync + std::fmt::Debug {
     /// The PTY child's process id, so a daemon can record which processes it owns (§2.2).
     fn pid(&self) -> u32;
     /// Subscribe to terminal output. Dropping the [`Subscription`] unsubscribes.
+    ///
+    /// **The first subscriber may be called before this returns, on the caller's thread** (issue
+    /// #735): a real PTY holds what its child wrote before anybody subscribed and hands it to the
+    /// first `on_data` from inside the call. So a caller must not hold, across this call, a lock its
+    /// own listener takes.
     fn on_data(&self, listener: DataListener) -> Subscription;
+    /// Subscribe to terminal output **from now on**, without claiming what the terminal held for its
+    /// first subscriber.
+    ///
+    /// For a listener that watches the byte stream rather than shows it — a byte counter, a probe.
+    /// Taking the start-up output would hand it to something that discards it, which is the loss
+    /// issue #735 fixed, moved one step along. Defaults to [`Self::on_data`] for a channel that holds
+    /// nothing back.
+    fn on_live_data(&self, listener: DataListener) -> Subscription {
+        self.on_data(listener)
+    }
     /// Keystrokes for the terminal. Raw bytes: a client may send a partial UTF-8 sequence.
     ///
     /// **`false` means these bytes were not all delivered, and issue #187 is why it is not `()`.** A

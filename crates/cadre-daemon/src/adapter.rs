@@ -384,6 +384,11 @@ pub trait PtyChannel: Send + Sync {
     /// The listener runs on whatever thread the channel reads on — for a real PTY that is a
     /// dedicated OS thread with no async runtime attached, which is why [`crate::pty::PtyBridge`]
     /// captures a runtime handle rather than assuming one is ambient.
+    ///
+    /// **Except the first time.** A real PTY holds what its child wrote before anybody subscribed
+    /// and hands it to the first subscriber from inside this call, on the caller's thread (issue
+    /// #735) — which is how `PtyBridge::new` gets a fast child's first output into its ring. So a
+    /// caller must not hold, across this call, a lock its own listener takes.
     fn on_data(&self, listener: PtyDataListener) -> PtySubscription;
 
     /// Keystrokes for the terminal. Raw bytes: a client may send a partial UTF-8 sequence.

@@ -993,7 +993,9 @@ impl PtySession {
         // about a live terminal would say it had produced nothing.
         self.bytes_since_send.store(0, Ordering::SeqCst);
         let counter = Arc::clone(&self.bytes_since_send);
-        let sub = self.channel.on_data(Box::new(move |chunk| {
+        // `on_live_data`: a counter is not a viewer, and must not take the start-up output the
+        // terminal holds for the daemon's bridge if a send lands before the bridge is installed.
+        let sub = self.channel.on_live_data(Box::new(move |chunk| {
             counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
         }));
         *self.byte_sub.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sub);
