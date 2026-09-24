@@ -7,14 +7,16 @@
 # for every request, X-Forwarded-For would name it, and the services' rate limiters would put
 # every user on earth in one bucket.
 #
-# `allow` is the edge network's subnet and nothing else: a PROXY header is believed only from
-# there, so nothing that can reach caddy some other way can name its own client address.
+# `allow` is the edge's own address and nothing else - not the edge network's subnet, which
+# also holds the bridge gateway (.1), so any process on the host could otherwise connect from
+# it and name its own client address to the rate limiters. docker-compose.turn-tls.yml pins
+# the edge to CADRE_EDGE_IP, outside the range Docker hands out to anything else.
 # HTTP/3 (443/udp) does not pass through the edge and is unaffected.
 servers :443 {
 	listener_wrappers {
 		proxy_protocol {
 			timeout 5s
-			allow {$CADRE_EDGE_SUBNET}
+			allow {$CADRE_EDGE_IP}/32
 		}
 		tls
 	}

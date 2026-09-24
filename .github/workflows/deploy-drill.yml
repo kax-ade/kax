@@ -447,13 +447,17 @@ jobs:
           code="$(via_edge -o /dev/null -w '%{http_code}' --connect-to drill.localhost:443:edge:443 https://drill.localhost/version)"
           [ "$code" = 200 ] || { echo "::error::the default route through the edge answered $code"; exit 1; }
           set +e
-          body="$(via_edge --connect-to turn.drill.localhost:443:edge:443 https://turn.drill.localhost/ 2>"$CADRE_DRILL_DIR/turn-curl.err")"
+          body="$(via_edge -v --connect-to turn.drill.localhost:443:edge:443 https://turn.drill.localhost/ 2>"$CADRE_DRILL_DIR/turn-curl.err")"
           status=$?
           set -e
           cat "$CADRE_DRILL_DIR/turn-curl.err" || true
-          # 35 is a failed handshake and 60 a certificate that does not verify for this name;
-          # anything else means TLS completed with a valid certificate for turn.drill.localhost.
-          case "$status" in 35|60) echo "::error::TLS to the TURN name through the edge failed (curl $status)"; exit 1;; esac
+          # The handshake has to have *completed and verified* for this name: curl says so in its
+          # verbose output, and then ends with 0, 52 (empty reply) or 56 (connection closed),
+          # because coturn is not an HTTP server. A timeout, a refused connection or a certificate
+          # for another name is any other exit, or no verification line.
+          case "$status" in 0|52|56) ;; *) echo "::error::TLS to the TURN name through the edge failed (curl $status)"; exit 1;; esac
+          grep -qE 'SSL certificate verify ok|subjectAltName: host "turn\.drill\.localhost" matched' "$CADRE_DRILL_DIR/turn-curl.err" \
+            || { echo "::error::no verified TLS handshake for turn.drill.localhost through the edge"; exit 1; }
           if printf '%s' "$body" | grep -q "serves TURN over TLS"; then
             echo "::error::the TURN name reached caddy, not coturn"; exit 1
           fi

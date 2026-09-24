@@ -10,12 +10,21 @@ access_log /dev/stdout edge;
 # until it was restarted.
 resolver 127.0.0.11 valid=10s ipv6=off;
 
+# ACME first: the TLS-ALPN-01 challenge for the TURN name arrives with ALPN `acme-tls/1`, and
+# only caddy can answer it, so it goes to caddy whatever the server name. Without this the
+# challenge would land on coturn and fail, spending Let's Encrypt's failed-validation allowance
+# before caddy fell back to HTTP-01.
+map $ssl_preread_alpn_protocols $cadre_acme {
+    ~acme-tls/1  1;
+    default      0;
+}
+
 # The split. Exact match on the server name; anything else - including a ClientHello with no
 # SNI, which no browser sends for HTTPS - goes to caddy. A TURN client must send SNI, and
 # browsers' libwebrtc does, from the host in the `turns:` URL.
-map $ssl_preread_server_name $cadre_backend {
-    ${CADRE_TURN_DOMAIN}  127.0.0.1:15349;
-    default               caddy:443;
+map "$cadre_acme:$ssl_preread_server_name" $cadre_backend {
+    "0:${CADRE_TURN_DOMAIN}"  127.0.0.1:15349;
+    default                   caddy:443;
 }
 
 server {

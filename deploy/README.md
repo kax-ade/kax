@@ -373,9 +373,13 @@ To turn it on:
 2. In `.env`: `CADRE_TURN_DOMAIN=turn.example.com` and
    `TURN_TLS_URL=turns:turn.example.com:443?transport=tcp` (the relay then hands it to
    clients beside `TURN_URL`).
-3. Allow 5349/tcp from the Docker bridge to the host in the host firewall - the edge reaches
-   coturn through the host gateway, since coturn runs on the host's network. Opening it
-   publicly is fine too; 5349 is the registered TURNS port.
+3. In the host firewall, allow TCP to port 5349 **from the edge network** (`CADRE_EDGE_SUBNET`,
+   default `198.18.253.0/28`) **to the Docker host gateway** (`docker0`, usually
+   `172.17.0.1`): the edge reaches coturn through `host.docker.internal`, since coturn runs on
+   the host's network. With ufw that is
+   `ufw allow from 198.18.253.0/28 to any port 5349 proto tcp`. Opening 5349/tcp publicly is
+   fine too - it is the registered TURNS port. coturn's DTLS listener is off (`--no-dtls`), so
+   nothing is opened on 5349/udp.
 4. `docker compose -f docker-compose.yml -f docker-compose.turn-tls.yml up -d`, and use the
    same `-f` pair (`CADRE_COMPOSE_FILES`) for `backup.sh` and `restore.sh`.
 
@@ -384,14 +388,19 @@ The two reasons this used to stay off, and how the override answers them:
 - **Who gets :443.** The edge splits it by SNI, so both have it. Browsers' libwebrtc sends
   SNI for a `turns:` URL, from its host. caddy still sees each client's real address - the
   edge prefixes a PROXY protocol header, and `caddy/turn-tls/global.caddy` believes one only
-  from the edge network (`CADRE_EDGE_SUBNET`) - so `TRUST_PROXY=1` and the rate limiters are
-  unaffected. coturn does not speak PROXY protocol and sees the edge as its TLS clients'
+  from the edge's own fixed address (`CADRE_EDGE_IP`), not from the rest of its network, which
+  includes the host's bridge gateway - so `TRUST_PROXY=1` and the rate limiters are
+  unaffected. ACME's TLS-ALPN-01 challenge (ALPN `acme-tls/1`) is sent to caddy whatever its
+  server name, so caddy can validate the TURN name on :443 as well as on :80. coturn does not speak PROXY protocol and sees the edge as its TLS clients'
   address; its per-user quotas key on the credential and still hold.
 - **Renewal.** caddy obtains and renews the TURN name's certificate (a site block that
   exists only for that, `caddy/turn-tls/site.caddy`). `coturn/turn-tls-entrypoint.sh` copies
   it out of caddy's store, starts coturn with it, drops coturn to `nobody`, and every hour
   compares the store with what it installed: on a change it installs the new pair and sends
-  SIGUSR2, which makes coturn re-read it without dropping allocations.
+  SIGUSR2, which makes coturn re-read it without dropping allocations. If coturn dies, the
+  entrypoint exits within seconds so the container restarts, as it would without the override;
+  the container keeps only the four capabilities that sequence needs, and its healthcheck
+  probes the TLS listener as well as STUN.
 
 The cost is one more local hop for every HTTPS connection, through nginx, which terminates
 nothing.
