@@ -1,0 +1,52 @@
+# Known issues in the alpha
+
+What we already know about, so you do not spend time reporting it. If something here hurts
+you more than we expected, **do** say so: comment on the linked issue, or add a line to
+your survey. How much a problem hurts is also a finding. Part of the
+[alpha tester programme](./README.md).
+
+**Kept current by the triage owner at each weekly bug bash.** Remove an entry in the same
+change that ships its fix, and name the build that fixed it.
+
+The general **known-limitations** section of the user docs is being written under #741.
+That is the long-lived list for every release. This page is the alpha's working copy: the
+same limitations, plus the rough edges of the current build. Once #741 lands, link its page
+here, and keep only the alpha-specific entries on this one.
+
+## By design for the alpha
+
+The owner decided these on #752. They are not bugs. Implementing them is a wave 0 gate
+([README.md](./README.md#into-wave-0)), so an alpha build matches this table. If yours does
+not, for example Delete is still shown greyed out, you are on a pre-alpha build: update it.
+
+| what | what it means for you | tracked in |
+|---|---|---|
+| **A lost daemon is a lost session.** The alpha runs `distributed` only: no server-side archives. | Session history exists only on the machine that ran it. | #169, #752 |
+| **Hidden:** terminal (PTY) mode, vendor-switch rebind of a live session, dynamic loops, session **Delete** | You will not find them in this build. | #752 |
+| **Experimental:** Gemini, and turn-lock (Settings). Shared-queue is the default. | They may change or go away. We want your opinion of turn-lock. | #752 |
+| **Studio plugins off by default**; no third-party plugin install | Only the bundled plugins run. | #752, #651, #667 |
+| **No `cadre users` / `cadre share`** | Sharing and user management are done in the desktop app. | #752 |
+| **Builds are not code-signed** | Gatekeeper and SmartScreen warn on install. Follow the override steps in `docs/install.md`, and check the SHA-256 checksum. | #743 (deferred) |
+
+## Limits you should know about
+
+| what | detail | tracked in |
+|---|---|---|
+| **Some metadata is plaintext on the relay** | Session content is end-to-end encrypted. Project names, the folder path of each opened project, and machine names are not, and neither are the other items listed in [onboarding.md](./onboarding.md#what-cadre-is). | #169 §0, #753 |
+| **Self-approving agent CLIs bypass approvals, undetected** | If Claude is configured to approve its own tool calls (`bypassPermissions`, `acceptEdits`), it never asks. CADRE has nothing to route, and nothing reports that. | DESIGN.md §10 |
+| **The agent runs as you** | The agent has your OS user's access to your machine, not only the folder you opened. | #617, #611; the local threat model due in DESIGN.md §10 (EPIC #757 §3E) |
+| **The Claude Desktop mirror may show a live session as ended** | Mirrors of sessions started in Claude Desktop can go quiet or read as ended while the session is still running. | #571 |
+| **A machine cannot be un-enrolled** | A machine enrolled by mistake stays in the roster as `offline`. | `docs/troubleshooting.md` |
+| **On Windows, nothing restarts a crashed daemon** | Task Scheduler starts it at login, but not after a crash. On macOS launchd restarts it, and on Linux systemd does. | `docs/troubleshooting.md` |
+| **UDP-blocked networks fall back to the relay** | TURN over TCP/TLS on port 443 is not enabled yet, so strict networks use the relay's socket. The chip reads **Relay**. It is slower, but it works. | #748, DESIGN.md §13 |
+| **The data path cannot be read from the CLI** | Only the desktop app's transport chip shows Direct, P2P or Relay. | `docs/troubleshooting.md` |
+| **Server errors carry no request id yet** | We may ask you for the time of the failure instead. | #749 |
+| **Leaving takes a few manual steps** | `cadre uninstall` is not in this build. Account deletion goes through the triage owner until the self-service version ships, which is a wave 1 gate. See [onboarding.md](./onboarding.md#leaving-the-alpha). | #750, #747 |
+
+## Found during the alpha
+
+_None yet. The triage owner adds one row per confirmed, still-open `alpha-feedback` issue
+that other testers are likely to hit._
+
+| what | workaround | issue | since build | fixed in |
+|---|---|---|---|---|
