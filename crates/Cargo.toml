@@ -76,7 +76,7 @@ subtle = "2"
 # in one vector assertion. So Argon2 is not an addition to the wishlist — it is the
 # dependency the pin was missing. `blake3` stays pinned for other crates; cadre-crypto does
 # not use it, because the TypeScript never did.
-argon2 = "0.5"
+argon2 = "0.6"
 # Mirrors `ed2curve.convertSecretKey`, which explicitly zeroes its 64-byte SHA-512 scratch
 # buffer before returning. A plain `[0u8; 64]` assignment in Rust is dead-store-eliminable,
 # so reproducing that hygiene needs a volatile wipe rather than good intentions.
