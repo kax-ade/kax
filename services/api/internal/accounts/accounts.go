@@ -668,6 +668,13 @@ func (s *Session) CurrentEpoch(ctx context.Context, store *lifecycle.Store, subj
 	return store.CurrentEpoch(ctx, s.tx, subject)
 }
 
+// Suspended reports whether the account is suspended (#747), read on the write transaction the
+// mint happens in, for CurrentEpoch's reason: a suspension committing between a separate read and
+// the mint would let one token through.
+func (s *Session) Suspended(ctx context.Context, store *lifecycle.Store, userID string) (bool, error) {
+	return store.Suspended(ctx, s.tx, lifecycle.KindUser, userID)
+}
+
 // isUniqueViolation reports whether an error is SQLSTATE 23505 on a named constraint.
 //
 // The constraint name is checked, not just the SQLSTATE: `User` and `Device` each carry more

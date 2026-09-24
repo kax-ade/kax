@@ -1431,10 +1431,28 @@ func decodeDeviceCertRequest(raw []byte) (deviceCertRequest, error) {
 // whether they stamp `aze` at all -- an unstamped token is one the relay drops the moment
 // anything is revoked for that user.
 func (h *accountWriteHandlers) mint(ctx context.Context, session *accounts.Session, userID string) (string, error) {
+	// The epoch first, then the suspension -- the order is the race fix, not style (#747). These
+	// are two READ COMMITTED statements and a suspension commits the row and the epoch bump
+	// together, so: a suspension committed before the second read is refused by it, and one
+	// committed after it stamps this token with the epoch it is about to bump, so the token is
+	// dead on arrival. Checked the other way round, a suspension landing between the reads would
+	// leave a token stamped with the *new* epoch and therefore valid.
+	//
+	// Here, in the one helper every user mint on this surface goes through (login, refresh, device
+	// poll), so a new mint path cannot forget it -- and after the credential check on each of them,
+	// so a wrong password is still 401 and the refusal is not an oracle for which accounts are
+	// suspended.
 	epoch, err := session.CurrentEpoch(ctx, h.routes.Lifecycle,
 		lifecycle.Subject{Kind: lifecycle.KindUser, ID: userID})
 	if err != nil {
 		return "", err
+	}
+	suspended, err := session.Suspended(ctx, h.routes.Lifecycle, userID)
+	if err != nil {
+		return "", err
+	}
+	if suspended {
+		return "", errRouteSuspended
 	}
 	return h.routes.Issuer.IssueAccessToken(tokens.Principal{
 		Kind: tokens.KindUser, ID: userID, Aze: &epoch,
@@ -1476,6 +1494,8 @@ func (h *accountWriteHandlers) write(w http.ResponseWriter, r *http.Request,
 		writeInvalidOrExpiredToken(w)
 	case errors.Is(err, errRouteInvalidRequest):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
+	case errors.Is(err, errRouteSuspended):
+		writeAccountSuspended(w)
 	default:
 		// A driver error, a failed commit, a missing generation row, an entropy failure. Fixed
 		// string with no detail: a driver error quotes the statement and sometimes the
@@ -1509,4 +1529,14 @@ func newBearerToken() (string, error) {
 func hashBearerToken(rawToken string) string {
 	digest := sha256.Sum256([]byte(rawToken))
 	return base64.RawURLEncoding.EncodeToString(digest[:])
+}
+
+// errRouteSuspended refuses a mint for a suspended account (#747).
+var errRouteSuspended = errors.New("account suspended")
+
+// writeAccountSuspended is the answer to a suspended account asking for a token: 403, so a client
+// shows it rather than retrying, and a fixed string that says nothing about why -- the reason is
+// the operator's note, not the account holder's.
+func writeAccountSuspended(w http.ResponseWriter) {
+	writeJSON(w, http.StatusForbidden, map[string]string{"error": errRouteSuspended.Error()})
 }

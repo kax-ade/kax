@@ -165,16 +165,7 @@ func (s *Session) DeleteAccount(ctx context.Context, store *lifecycle.Store, use
 	}
 
 	// Who must be told, read before the rows that say so are gone.
-	revoked, err := s.idList(ctx, `
-		SELECT DISTINCT id FROM (
-		  SELECT s."machineId" AS id FROM public."Share" s WHERE s."userId" = $1
-		  UNION
-		  SELECT m."id" FROM public."Machine" m
-		    JOIN public."WorkspaceMember" wm ON wm."workspaceId" = m."workspaceId"
-		   WHERE wm."userId" = $1
-		) reachable
-		WHERE id <> ALL($2::text[])
-		ORDER BY id`, userID, machines)
+	revoked, err := s.reachableMachines(ctx, userID, machines)
 	if err != nil {
 		return report, err
 	}
@@ -252,6 +243,13 @@ func (s *Session) DeleteAccount(ctx context.Context, store *lifecycle.Store, use
 		// And the account. UserRootWrap cascades; the avatar is on the row.
 		{"the account", `DELETE FROM public."User" WHERE "id" = $1`, []any{u}},
 	}); err != nil {
+		return report, err
+	}
+
+	// A suspension of the account goes with it: nothing is left for it to suspend, and the
+	// operator's free-text reason is not something to keep about an account that asked to be
+	// erased.
+	if _, err := store.Unsuspend(ctx, s.tx, userID); err != nil {
 		return report, err
 	}
 
