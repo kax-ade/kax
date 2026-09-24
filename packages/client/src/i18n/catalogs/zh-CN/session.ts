@@ -173,9 +173,6 @@ export const session = {
     archivedCount_other: "{{count}} 个已归档",
     archiveSessionAria: "归档会话 {{title}}",
     unarchiveSessionAria: "取消归档会话 {{title}}",
-    delete: "删除",
-    deleteSessionAria: "删除会话 {{title}}",
-    deleteUnavailable: "暂不支持删除会话",
     thisMachineBadge: "本机",
     thisMachine: "本机",
     thisMachineNotAdded: "尚未加入此服务器",
@@ -202,7 +199,7 @@ export const session = {
     },
     hint: {
       goal: "<条件> | clear | pause | resume",
-      loop: "[间隔] <提示> | clear | pause | resume",
+      loop: "<间隔> <提示> | clear | pause | resume",
       model: "[模型 ID]",
     },
     refusal: {
@@ -212,6 +209,7 @@ export const session = {
     refusedOnSend: "此处无法使用 /{{name}}。",
     unsupported: "此应用无法识别 /{{name}}。请更新应用，或在终端中运行该命令。",
     needsArgument: "/{{name}} 后面需要补充内容。",
+    needsInterval: "/{{name}} 需要在提示前写上间隔，例如 /{{name}} 10m check the build。",
     tooLong: "内容超过 {{limit}} 个字符。",
   },
 

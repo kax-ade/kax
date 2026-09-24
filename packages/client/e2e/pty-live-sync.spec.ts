@@ -271,14 +271,15 @@ async function bootAgainstRealDaemon(page: Page): Promise<void> {
     themeMode: "dark",
     servers: [],
     pinnedWorkspaces: [],
+    // The keyboard row this suite asserts on is the turn-lock experiment, off by default
+    // (Settings › Experiments, #752), so the stored settings switch it on.
+    turnLockExperiment: true,
   };
   await page.addInitScript(
     ([key, value]) => window.localStorage.setItem(key as string, value as string),
     ["cadre.settings", JSON.stringify(settings)] as const,
   );
-  // `features=turn-lock`: the keyboard row this suite asserts on is a deferred surface
-  // (`src/features.ts`), drawn only when the page is asked for it.
-  await page.goto(`${dist.origin}/index.html?features=turn-lock`);
+  await page.goto(`${dist.origin}/index.html`);
   await expect(page.getByRole("region", { name: "chats" }), "the CHATS view never rendered").toBeVisible({
     timeout: 60_000,
   });

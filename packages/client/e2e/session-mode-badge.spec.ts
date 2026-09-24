@@ -14,7 +14,7 @@ import { gotoScenario } from "./_ready";
  * pane hung off the left edge and lost the first four characters of every line. A paragraph moved
  * out of the way is fine; a paragraph cut in half is the information having been deleted.
  */
-const GATE = /gated off for the CADRE Preview/;
+const GATE = /not available in this release/;
 
 function badge(page: Page) {
   // By `data-testid`, not by the accessible name: the name is translated, and a selector on it is a

@@ -37,6 +37,8 @@ import {
   valueForItem,
 } from "../ui/select.js";
 import { cn } from "../../lib/utils.js";
+import { ExperimentalBadge } from "../ExperimentalBadge.js";
+import { EXPERIMENTAL_VENDORS } from "./sections.js";
 
 /**
  * Untranslated, for the reason `SessionPanel` gives about the same map: these are product names, and
@@ -753,6 +755,14 @@ export function ProvidersSection({
     <div className="flex flex-col gap-4 text-sm">
       <div className="flex flex-col text-xs text-muted-foreground">
         <p>{t("machine.providers.lead", { machine: machineName })}</p>
+        {/* #752: Claude and Codex are the alpha's agents. Said on the page itself, not only by the
+            chip in the rail, because this is where somebody sets Gemini up and then relies on it. */}
+        {EXPERIMENTAL_VENDORS.has(vendor) ? (
+          <p className="mt-1 flex items-center gap-1.5">
+            <ExperimentalBadge />
+            <span>{t("machine.providers.experimentalVendor", { vendor: VENDOR_LABELS[vendor] })}</span>
+          </p>
+        ) : null}
         {/* Once for the whole page when none of it can be changed: a greyed-out control with no
             sentence beside it reads as a bug rather than as a permission. */}
         <MachineAccessNotice machineId={machineId} />

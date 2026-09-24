@@ -7128,6 +7128,19 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "session-transcript-turn-lock",
+    title: "Session Transcript - turn-lock experiment on",
+    description:
+      "The same running session with Settings › Experiments › Turn lock switched on (#752): the "
+      + "keyboard row above the composer, free, offering Take the keyboard.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      store.setState({ turnLockExperiment: true });
+      const sessionId = seedActiveTranscript(store);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
     /**
      * **Every surface a file path reaches a reader through**, and the words that must *not* become
      * links. What to look at:
@@ -10518,9 +10531,12 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "multi-human-presence",
     title: "Multi-Human Presence",
-    description: "Presence viewers, role controls, and turn-lock state.",
+    description: "Presence viewers, role controls, and turn-lock state (with the turn-lock experiment on).",
     render() {
       const { store, controller } = createScenarioContext();
+      // The turn-lock row is an experiment, off by default (Settings › Experiments, #752). This
+      // scenario is about that row, so it is switched on - in memory, not in saved settings.
+      store.setState({ turnLockExperiment: true });
       const sessionId = seedActiveTranscript(store, "session-presence");
       seedPresence(store, sessionId, [
         { userId: "gui-scenario", name: "Scenario User", role: "owner", verified: true },
@@ -11167,6 +11183,17 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       return renderComponent(store, controller, <SettingsModal open initialSection="keybindings" onClose={() => {}} />);
+    },
+  },
+  {
+    id: "settings-experiments",
+    title: "Settings - Experiments",
+    description:
+      "Settings modal open on Experiments (#752): the turn lock, labelled Experimental and off, with "
+      + "the sentence saying shared-queue is what a session does without it.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      return renderComponent(store, controller, <SettingsModal open initialSection="experiments" onClose={() => {}} />);
     },
   },
   {

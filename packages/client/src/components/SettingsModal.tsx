@@ -6,9 +6,11 @@ import { AppearanceSettings } from "./settings/AppearanceSettings.js";
 import { EngineSettings } from "./settings/EngineSettings.js";
 import { KeybindingsSettings } from "./settings/KeybindingsSettings.js";
 import { AccountSettings } from "./settings/AccountSettings.js";
+import { ExperimentsSettings } from "./settings/ExperimentsSettings.js";
 import { AboutSettings } from "./settings/AboutSettings.js";
 import { MachineSectionBody } from "./machine/MachineSectionBody.js";
-import { DAEMON_SECTIONS, PROVIDER_VENDORS, VENDOR_LABELS, type MachineSettingsSection } from "./machine/sections.js";
+import { DAEMON_SECTIONS, EXPERIMENTAL_VENDORS, PROVIDER_VENDORS, VENDOR_LABELS, type MachineSettingsSection } from "./machine/sections.js";
+import { ExperimentalBadge } from "./ExperimentalBadge.js";
 import { Button } from "./ui/button.js";
 import { useT, type MessageKey } from "../i18n/index.js";
 import { useSessionState } from "../react/context.js";
@@ -31,7 +33,7 @@ import { useLocalMachineId } from "../store/localMachine.js";
  * See {@link normalizeSection}.
  */
 export type SettingsSection =
-  | "engine" | "machine" | "appearance" | "keybindings" | "account" | "about"
+  | "engine" | "machine" | "appearance" | "keybindings" | "account" | "experiments" | "about"
   | "connection" | "node" | "providers";
 
 /** The pages that really exist. The aliases are not among them. */
@@ -66,6 +68,7 @@ const SECTIONS = [
   { id: "appearance", labelKey: "settings.modal.appearance" },
   { id: "keybindings", labelKey: "settings.modal.keybindings" },
   { id: "account", labelKey: "settings.modal.account" },
+  { id: "experiments", labelKey: "settings.modal.experiments" },
   { id: "about", labelKey: "settings.modal.about" },
 ] as const satisfies readonly { id: SettingsPage; labelKey: MessageKey }[];
 
@@ -75,6 +78,7 @@ const LABELS: Record<Exclude<SettingsPage, "machine">, MessageKey> = {
   appearance: "settings.modal.appearance",
   keybindings: "settings.modal.keybindings",
   account: "settings.modal.account",
+  experiments: "settings.modal.experiments",
   about: "settings.modal.about",
 };
 
@@ -223,10 +227,12 @@ export function SettingsModal({
                           key={candidate}
                           type="button"
                           aria-current={here ? "page" : undefined}
-                          className={row(here, "nested")}
+                          className={cn(row(here, "nested"), "flex items-center gap-1.5")}
                           onClick={() => openMachine("providers", candidate)}
                         >
                           {VENDOR_LABELS[candidate]}
+                          {/* The space is for the accessible name ("Gemini Experimental"); flex drops it visually. */}
+                          {EXPERIMENTAL_VENDORS.has(candidate) ? <>{" "}<ExperimentalBadge /></> : null}
                         </button>
                       );
                     })}
@@ -298,6 +304,7 @@ export function SettingsModal({
             {page === "appearance" ? <AppearanceSettings /> : null}
             {page === "keybindings" ? <KeybindingsSettings /> : null}
             {page === "account" ? <AccountSettings /> : null}
+            {page === "experiments" ? <ExperimentsSettings /> : null}
             {page === "about" ? <AboutSettings /> : null}
           </div>
         </div>
