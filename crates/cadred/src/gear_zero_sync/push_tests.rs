@@ -823,6 +823,10 @@ async fn cloud_change_stops_push_before_any_remote_mutation() {
 }
 
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "Gear Zero Sync is macOS-only; its Unix semantics fail on Windows, see #783"
+)]
 async fn failed_build_never_uploads_stale_local_output() {
     let temp = tempfile::tempdir().unwrap();
     let (router, cloud, root, dir, mut state) = fixture(temp.path());
@@ -1046,6 +1050,10 @@ async fn retry_checks_all_web_files_before_any_upload() {
 }
 
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "Gear Zero Sync is macOS-only; its Unix semantics fail on Windows, see #783"
+)]
 async fn successful_build_command_cannot_reuse_tracked_old_web_output() {
     let temp = tempfile::tempdir().unwrap();
     let (router, cloud, root, dir, mut state) = fixture(temp.path());
