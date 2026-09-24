@@ -498,8 +498,15 @@ is built from it), and **`CADRE_API_SIGNING_KEY`** must be 32 base64 bytes
 is no fallback. The `/device` page itself is the `web` container; it is in the compose file
 by default, and a stack brought up without it answers 404 there while everything else works.
 
+The template ships **`CADRE_API_DEPLOYMENT=public`**, so `cadre-api` also refuses to start
+until registration is guarded: **`ALTCHA_HMAC_KEY`** (`openssl rand -hex 32`), and email
+verification over real SMTP (**`SMTP_URL`**, **`EMAIL_FROM`**; the template already sets
+`CADRE_API_REQUIRE_EMAIL_VERIFICATION=true` and `EMAIL_TRANSPORT=smtp`). A relay strangers
+cannot reach can set `private` instead; `deploy/README.md`, "A public deployment", has both.
+
 Adding a person is self-serve: they register at the relay's `/register` page (or
-`POST /auth/register`) and sign in with 6a.
+`POST /auth/register`), follow the verification link they are mailed (on a public
+deployment), and sign in with 6a.
 
 Adding a *machine* needs a workspace auth key, and you mint one with `cadre invite`. Sign
 in as a human first (6a) — that is what gives the CLI the identity it mints with — then,
