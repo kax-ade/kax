@@ -186,9 +186,13 @@ const testWebBaseURL = "https://cadre.example"
 
 // verificationTokenFrom pulls the raw token out of a link, which is the only place it exists:
 // the route keeps a hash and mails the token.
+//
+// The prefix is the web app's `/verify` page, not the API's `GET /auth/verify`: a browser that
+// opens the JSON route shows `{"ok":true}` and nothing else (#787). Every test that registers
+// goes through here, so each one asserts the mailed URL.
 func verificationTokenFrom(t *testing.T, message email.Message) string {
 	t.Helper()
-	const prefix = testWebBaseURL + "/auth/verify?token="
+	const prefix = testWebBaseURL + "/verify?token="
 	if !strings.HasPrefix(message.Text, prefix) {
 		t.Fatalf("the mail body %q does not carry a %s link", message.Text, prefix)
 	}
@@ -487,6 +491,11 @@ func TestRegisterCreatesAnUnverifiedAccountAndMailsTheLinkWhenVerificationIsRequ
 		t.Errorf("the mail is to=%q subject=%q, want the relay's", message.To, message.Subject)
 	}
 	token := verificationTokenFrom(t, message)
+	// The whole body is the link, and the link is the web page on the configured origin (#787).
+	// `GET /auth/verify` is the JSON route that page calls; a browser opening it sees raw JSON.
+	if want := testWebBaseURL + "/verify?token=" + token; message.Text != want {
+		t.Errorf("the mailed link is %q, want the web page %q", message.Text, want)
+	}
 	row := dbtest.ReadEmailVerification(t, h.dsn, hashBearerToken(token))
 	if !row.Found {
 		t.Fatal("no EmailVerification row is keyed by the hash of the mailed token, so the link " +

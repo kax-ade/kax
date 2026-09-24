@@ -590,9 +590,11 @@ func (h *accountWriteHandlers) register(w http.ResponseWriter, r *http.Request) 
 
 // sendVerification mails the link, and logs the failure it is about to answer 500 for.
 //
-// The link is `${webBaseUrl}/auth/verify?token=${rawToken}` and the subject is "Verify your
-// email" -- both the relay's, character for character, because the two services mail into the
-// same inbox and a user should not be able to tell which one wrote to them.
+// The link is `${webBaseUrl}/verify?token=${rawToken}` -- the web app's page, which reads the
+// token and redeems it against `GET /auth/verify` itself. It used to point at that JSON route
+// directly (the relay's link, kept byte-identical), so a user who clicked it saw `{"ok":true}`
+// and no page (#787). The JSON route stays for programmatic callers. The subject is still the
+// relay's "Verify your email".
 func (h *accountWriteHandlers) sendVerification(ctx context.Context, address, rawToken string) error {
 	if h.routes.Email == nil || h.routes.WebBaseURL == "" {
 		// Unreachable through a configured deployment: internal/config requires both the moment
@@ -603,7 +605,7 @@ func (h *accountWriteHandlers) sendVerification(ctx context.Context, address, ra
 	return h.routes.Email.Send(ctx, email.Message{
 		To:      address,
 		Subject: "Verify your email",
-		Text:    h.routes.WebBaseURL + "/auth/verify?token=" + rawToken,
+		Text:    h.routes.WebBaseURL + "/verify?token=" + rawToken,
 	})
 }
 
