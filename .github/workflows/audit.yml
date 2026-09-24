@@ -24,7 +24,8 @@
 # `pnpm audit` fails on **high** and **critical** only, which is the bar #740 set. Lower
 # severities are still printed in the log.
 #
-# The one step that reports and does not gate is the Tauri shell's licence check; see its note.
+# Licences gate too, in both Cargo workspaces. The one non-permissive licence accepted is MPL-2.0,
+# for five named Tauri-stack crates only (the `exceptions` in `crates/deny.toml`, decided on #740).
 #
 # ## Why it also runs on a schedule
 #
@@ -94,23 +95,14 @@ jobs:
         working-directory: crates
         run: cargo deny --locked check
 
-      - name: cargo deny (Tauri shell), advisories, bans and sources
+      # All four checks, gating like the workspace step above. The licence half used to report
+      # only, pending the MPL-2.0 decision on #740; that decision is the per-crate `exceptions`
+      # list in `deny.toml`, so an MPL-2.0 crate outside it, or any other non-allowed licence,
+      # now fails here. The crates workspace prints `license-exception-not-encountered` warnings
+      # for those five, because they are only in this graph; that is expected, not a failure.
+      - name: cargo deny (Tauri shell)
         working-directory: packages/client/src-tauri
-        run: cargo deny --locked --manifest-path Cargo.toml --config ../../../crates/deny.toml check advisories bans sources
-
-      # **Reports, does not gate.** Tauri's HTML/CSS stack pulls in five MPL-2.0 crates
-      # (`cssparser`, `cssparser-macros`, `selectors`, `dtoa-short`, and `option-ext` via `dirs`),
-      # which `deny.toml` does not allow. Whether MPL-2.0 is acceptable in the shipped desktop app
-      # is an owner decision recorded on #740; until it is made this step warns instead of
-      # failing, so the licence picture stays visible without blocking every PR. Resolve it by
-      # allowing MPL-2.0 (in `deny.toml`, or scoped to those crates with `exceptions`) and making
-      # this step gate like the others.
-      - name: cargo deny (Tauri shell), licences, report only
-        working-directory: packages/client/src-tauri
-        run: |
-          if ! cargo deny --locked --manifest-path Cargo.toml --config ../../../crates/deny.toml check licenses; then
-            echo "::warning title=Tauri shell licences::cargo deny rejects licences in packages/client/src-tauri (report-only until the MPL-2.0 decision on #740)"
-          fi
+        run: cargo deny --locked --manifest-path Cargo.toml --config ../../../crates/deny.toml check
 
   govulncheck:
     name: govulncheck

@@ -21,7 +21,20 @@
  * on are listed separately, since they are still redistributed by a public repository.
  *
  * Third-party *source* checked into `plugins/` (identified by the `LICENSE` file it carries) is
- * reproduced in a final section.
+ * reproduced in a later section.
+ *
+ * # Rust crates admitted by a licence exception
+ *
+ * The Rust graphs are licence-checked by `cargo deny` against `crates/deny.toml`, whose `allow`
+ * list is permissive-only. A crate that ships under anything else is let in by name through that
+ * file's `[licenses] exceptions`, and those are the crates whose licence carries a redistribution
+ * obligation beyond "keep the notice" — MPL-2.0 (#740) requires telling the recipient where the
+ * source of each covered crate is and giving them the licence. So this file lists **exactly the
+ * exception crates**, read from `deny.toml` itself, at the version each `Cargo.lock` pins, with the
+ * crates.io source archive for that exact version and the licence text from `licenses/`. Reading
+ * both files, and nothing from the local cargo registry, keeps `--check` identical on every
+ * machine. It fails rather than writes when an exception names a crate no lockfile contains (a
+ * stale exception) or a licence with no text under `licenses/`.
  *
  * # What it does not do
  *
@@ -140,8 +153,9 @@ function render() {
     "from the vendored tarballs themselves rather than maintained by hand, so a version bump or a new",
     "vendored package shows up here as a diff.",
     "",
-    "**Scope.** One entry per vendored tarball a plugin depends on, plus third-party source kept in",
-    "`plugins/`. Transitive dependencies are **not enumerated here, but some of them do ship**: a",
+    "**Scope.** One entry per vendored tarball a plugin depends on, third-party source kept in",
+    "`plugins/`, and every Rust crate admitted under a non-permissive licence (the last section).",
+    "Transitive npm dependencies are **not enumerated here, but some of them do ship**: a",
     "plugin whose `Ships` line names `plugin-bundles/` is installed with its whole production",
     "dependency tree into that directory, native per-platform binaries included, and that tree is",
     "redistributed in the installer. Their licence files travel inside each package in",
@@ -169,7 +183,97 @@ function render() {
     "",
     ...inTree.flatMap(({ path, text }) => [`### \`${path}\``, "", "```", text.trim(), "```", ""]),
   ].join("\n");
-  return header + entries.map((e) => describe(e.tarball, e.id)).join("\n") + "\n" + inTreeText;
+  return header + entries.map((e) => describe(e.tarball, e.id)).join("\n") + "\n" + inTreeText + "\n" + rustExceptionSection();
+}
+
+/** The two Cargo workspaces, and what ships from each. */
+const CARGO_LOCKS = [
+  { lock: "crates/Cargo.lock", ships: "the `cadre` daemon/CLI binary (also bundled as the desktop app's sidecar)" },
+  { lock: "packages/client/src-tauri/Cargo.lock", ships: "the desktop app binary (the Tauri shell)" },
+];
+
+/**
+ * `[licenses] exceptions` in `crates/deny.toml`, as `{ crate, allow }`. `deny.toml` keeps one inline
+ * table per line (its comment says so); anything in the block that is not that shape is an error
+ * rather than a silently skipped entry.
+ */
+function licenceExceptions() {
+  const toml = lf(readFileSync("crates/deny.toml", "utf8"));
+  const block = toml.match(/^exceptions = \[\n([\s\S]*?)^\]/m);
+  if (!block) {
+    // Another spelling (`[[licenses.exceptions]]`, or the array on one line) would otherwise drop
+    // every entry from this file without a word.
+    if (/^\s*(\[\[licenses\.exceptions\]\]|exceptions\s*=)/m.test(toml)) {
+      throw new Error("crates/deny.toml: licence exceptions are not in the one-inline-table-per-line shape this script parses");
+    }
+    return [];
+  }
+  return block[1].split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")).map((line) => {
+    const m = line.match(/^\{ crate = "([^"@]+)", allow = \[((?:"[^"]+"(?:, )?)+)\] \},?$/);
+    if (!m) throw new Error(`crates/deny.toml: unparsed licence exception line: ${line}`);
+    return { crate: m[1], allow: [...m[2].matchAll(/"([^"]+)"/g)].map((x) => x[1]) };
+  });
+}
+
+/**
+ * Every `[[package]]` of a crates.io crate in a `Cargo.lock`, as `{ name, version }`. Only
+ * registry-sourced entries count, which is what makes the generated "Modified: no" true rather than
+ * asserted: a `[patch]` to a path or a git fork has no crates.io `source`, drops out here, and then
+ * fails the "no Cargo.lock contains it" check below.
+ */
+function lockedCrates(lock) {
+  return lf(readFileSync(lock, "utf8")).split("\n[[package]]\n").slice(1).map((entry) => ({
+    name: entry.match(/^name = "([^"]+)"/m)?.[1],
+    version: entry.match(/^version = "([^"]+)"/m)?.[1],
+    registry: /^source = "registry\+https:\/\/github\.com\/rust-lang\/crates\.io-index"/m.test(entry),
+  })).filter((p) => p.registry);
+}
+
+function rustExceptionSection() {
+  const exceptions = licenceExceptions();
+  const locks = CARGO_LOCKS.map((l) => ({ ...l, crates: lockedCrates(l.lock) }));
+  const licences = [...new Set(exceptions.flatMap((e) => e.allow))].sort();
+  for (const id of licences) {
+    if (!existsSync(join("licenses", `${id}.txt`))) {
+      throw new Error(`crates/deny.toml allows ${id} by exception, but licenses/${id}.txt does not exist`);
+    }
+  }
+  const entries = exceptions.flatMap((e) => {
+    const found = locks.flatMap((l) => l.crates.filter((c) => c.name === e.crate).map((c) => ({ ...c, ships: l.ships, lock: l.lock })));
+    if (found.length === 0) {
+      throw new Error(`crates/deny.toml has a licence exception for ${e.crate}, which no Cargo.lock contains; remove it`);
+    }
+    return found.map((c) => [
+      `### ${c.name} ${c.version}`,
+      "",
+      `- **Licence:** ${e.allow.join(", ")} (admitted by name in \`crates/deny.toml\`)`,
+      `- **Dependency of:** ${c.ships}, pinned in \`${c.lock}\``,
+      `- **Modified:** no, built from the published crate as-is`,
+      `- **Source (this exact version):** https://static.crates.io/crates/${c.name}/${c.name}-${c.version}.crate`,
+      `- **Upstream:** https://crates.io/crates/${c.name}/${c.version}`,
+      "",
+    ].join("\n"));
+  }).sort((a, b) => a.localeCompare(b));
+  return [
+    "## Rust crates under a non-permissive licence",
+    "",
+    "Every Rust crate that ships in a CADRE binary is licence-checked by `cargo deny` against",
+    "`crates/deny.toml`, which allows permissive licences only. The crates below are the exceptions,",
+    "admitted by name. Each is used unmodified and is compiled into the binary on its `Dependency of`",
+    "line, except a build-time-only crate (a proc-macro such as `cssparser-macros`), which runs during",
+    "the build and is not itself linked in. The complete source of each, at that exact version, is the",
+    "crates.io archive on its `Source` line; the licence it is distributed under follows the list.",
+    "",
+    ...entries,
+    ...licences.flatMap((id) => [
+      `### ${id} licence text`,
+      "",
+      "```",
+      lf(readFileSync(join("licenses", `${id}.txt`), "utf8")).trim(),
+      "```",
+      "",
+    ]),
+  ].join("\n");
 }
 
 /** `LICENSE` files tracked under `plugins/` (vendored tarballs excluded; they are handled above). */
