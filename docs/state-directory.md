@@ -25,14 +25,14 @@ plain JSONL, readable by anything running as your user account.
 | `config.json`, `plugins.json`, `<plugin>.json`, `gui/`, `logs/`, `fence.json` | settings, logs and bookkeeping | no |
 
 The `recoverySecretKey` sits in the same file as the key it recovers. That is a known
-weakness, tracked in [#616](https://github.com/AlayaCapybara/gear-cadre/issues/616) and
-[#649](https://github.com/AlayaCapybara/gear-cadre/issues/649). Until it is decided, treat
+weakness, tracked in [#616](https://github.com/AlayaGear/gear-cadre/issues/616) and
+[#649](https://github.com/AlayaGear/gear-cadre/issues/649). Until it is decided, treat
 `accounts/` as the one thing that must never leave the machine unencrypted.
 
 ## What the daemon does about it
 
 On **every** start, not only the first, the daemon hardens the directory
-([#755](https://github.com/AlayaCapybara/gear-cadre/issues/755)):
+([#755](https://github.com/AlayaGear/gear-cadre/issues/755)):
 
 - **Unix (macOS, Linux):** the directory is `0700`, and every file and folder inside it
   has its group and other permission bits removed, so a `0644` file becomes `0600`. This
@@ -57,7 +57,7 @@ It is logged as `[cadred] state dir hardening: …`.
   file permissions cannot distinguish them from you. The daemon refuses the directory over
   its own file API, and it leaves a `CLAUDE.md` in it asking agents to stay out, but an
   agent with a shell can simply `cat` these files. Running the agent as a separate OS
-  account is [#617](https://github.com/AlayaCapybara/gear-cadre/issues/617), and until it
+  account is [#617](https://github.com/AlayaGear/gear-cadre/issues/617), and until it
   lands, **assume any agent session on this machine can read your account keys.**
 - **Anyone holding the disk.** Nothing here is encrypted at rest. A lost laptop, a stolen
   drive or an unencrypted backup gives the reader everything in the table above.
