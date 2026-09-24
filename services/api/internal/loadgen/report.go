@@ -1,0 +1,145 @@
+package loadgen
+
+import (
+	"fmt"
+	"io"
+	"strings"
+	"time"
+)
+
+// WriteText prints one result for a human.
+func (r *Result) WriteText(w io.Writer) {
+	s := r.Scenario
+	verdict := "PASS"
+	if !r.Passed {
+		verdict = "FAIL"
+	}
+	fmt.Fprintf(w, "== %s  machines=%d sessions/machine=%d viewers/session=%d outsiders=%d  (%d sockets)\n",
+		verdict, s.Machines, s.SessionsPerMachine, s.ViewersPerSession, s.Outsiders, s.Connections())
+	fmt.Fprintf(w, "   traffic: %.3g frames/s/session, sizes %s; upstream %.3g frames/s/viewer x %dB; window %s after %s warmup\n",
+		s.FrameRate, r.SizeMix, s.UpstreamRate, s.UpstreamBytes, s.Duration, s.Warmup)
+	fmt.Fprintf(w, "   host load: %s at start, %s at end (%d logical CPUs)\n", r.HostLoadStart, r.HostLoadEnd, r.HostCPUs)
+	c := r.Connect
+	fmt.Fprintf(w, "   connect: %d/%d in %s  handshake p50 %s p99 %s  join p50 %s p99 %s\n",
+		c.Succeeded, c.Attempted, round(c.Duration), round(c.Handshake.P50), round(c.Handshake.P99),
+		round(c.Join.P50), round(c.Join.P99))
+	writeFlow(w, "downstream", r.Downstream)
+	if r.Upstream.FramesSent > 0 {
+		writeFlow(w, "upstream  ", r.Upstream)
+	}
+	fmt.Fprintf(w, "   correctness: misrouted %d, outsider frames %d; disconnects %d; send errors %d; control msgs %d\n",
+		r.Misrouted, r.OutsiderFrames, r.Disconnects, r.SendErrors, r.ControlMessages)
+	fmt.Fprintf(w, "   schedule: send lag p50 %s p99 %s max %s; %d late (>%s) of %d\n",
+		round(r.SendLag.P50), round(r.SendLag.P99), round(r.SendLag.Max), r.LateSends, LateAfter, r.SendLag.Count)
+	writeProc(w, "relay  ", r.Relay)
+	writeProc(w, "harness", r.Harness)
+	for _, sample := range r.Connect.ErrorSamples {
+		fmt.Fprintf(w, "   connect error: %s\n", sample)
+	}
+	for _, sample := range r.DisconnectSamples {
+		fmt.Fprintf(w, "   disconnect: %s\n", sample)
+	}
+	for _, failure := range r.Failures {
+		fmt.Fprintf(w, "   FAILED %s\n", failure)
+	}
+}
+
+func writeFlow(w io.Writer, name string, f FlowResult) {
+	l := f.Latency
+	fmt.Fprintf(w, "   %s: %s frames/s -> %s deliveries/s (%s/s); loss %.4f%% (%d/%d)\n",
+		name, si(f.FramesPerSec), si(f.DeliveriesPerSec), bytesSI(f.BytesPerSec), 100*f.LossRatio,
+		f.Expected-min(f.Expected, f.Delivered), f.Expected)
+	fmt.Fprintf(w, "   %s  latency p50 %s p90 %s p99 %s p99.9 %s max %s\n",
+		strings.Repeat(" ", len(name)), round(l.P50), round(l.P90), round(l.P99), round(l.P999), round(l.Max))
+}
+
+func writeProc(w io.Writer, name string, p *ProcResult) {
+	if p == nil {
+		fmt.Fprintf(w, "   %s: not observed (no pid)\n", name)
+		return
+	}
+	if p.Note != "" && p.BaselineRSS == 0 {
+		fmt.Fprintf(w, "   %s: %s\n", name, p.Note)
+		return
+	}
+	capped := ""
+	if p.GOMAXPROCS > 0 {
+		capped = fmt.Sprintf(" of %d", p.GOMAXPROCS)
+	}
+	fmt.Fprintf(w, "   %s: cpu %.2f%s cores (%.2f us/delivery); rss %s idle -> %s connected (%s/socket) -> %s peak\n",
+		name, p.CPUCores, capped, p.CPUMicrosPerDelivery, bytesSI(float64(p.BaselineRSS)), bytesSI(float64(p.ConnectedRSS)),
+		bytesSI(p.PerConnectionBytes), bytesSI(float64(p.PeakRSS)))
+}
+
+// WriteSummaryRow prints one row of a sweep table.
+func WriteSummaryHeader(w io.Writer) {
+	fmt.Fprintln(w, "| machines | viewers/session | sockets | frames/s | deliveries/s | MB/s | p50 | p99 | p99.9 | loss | relay cpu (cores) | relay us/delivery | relay rss | per socket | host load (start/end) | verdict |")
+	fmt.Fprintln(w, "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|")
+}
+
+func (r *Result) WriteSummaryRow(w io.Writer) {
+	s := r.Scenario
+	d := r.Downstream
+	cpu, per, rss, sock := "-", "-", "-", "-"
+	if r.Relay != nil && r.Relay.BaselineRSS > 0 {
+		cpu = fmt.Sprintf("%.2f", r.Relay.CPUCores)
+		if r.Relay.GOMAXPROCS > 0 {
+			cpu += fmt.Sprintf(" / %d", r.Relay.GOMAXPROCS)
+		}
+		per = fmt.Sprintf("%.1f", r.Relay.CPUMicrosPerDelivery)
+		rss = bytesSI(float64(r.Relay.PeakRSS))
+		sock = bytesSI(r.Relay.PerConnectionBytes)
+	}
+	verdict := "pass"
+	if !r.Passed {
+		verdict = "FAIL: " + strings.Join(r.Failures, "; ")
+	}
+	fmt.Fprintf(w, "| %d | %d | %d | %s | %s | %.1f | %s | %s | %s | %.3f%% | %s | %s | %s | %s | %s / %s | %s |\n",
+		s.Machines, s.ViewersPerSession, s.Connections(), si(d.FramesPerSec), si(d.DeliveriesPerSec),
+		d.BytesPerSec/1e6, round(d.Latency.P50), round(d.Latency.P99), round(d.Latency.P999),
+		100*d.LossRatio, cpu, per, rss, sock, firstField(r.HostLoadStart), firstField(r.HostLoadEnd), verdict)
+}
+
+func round(d time.Duration) string {
+	switch {
+	case d == 0:
+		return "0"
+	case d < time.Millisecond:
+		return d.Round(time.Microsecond).String()
+	case d < time.Second:
+		return d.Round(10 * time.Microsecond).String()
+	default:
+		return d.Round(time.Millisecond).String()
+	}
+}
+
+func si(v float64) string {
+	switch {
+	case v >= 1e6:
+		return fmt.Sprintf("%.2fM", v/1e6)
+	case v >= 1e3:
+		return fmt.Sprintf("%.1fk", v/1e3)
+	default:
+		return fmt.Sprintf("%.0f", v)
+	}
+}
+
+func bytesSI(v float64) string {
+	switch {
+	case v >= 1<<30:
+		return fmt.Sprintf("%.2f GiB", v/(1<<30))
+	case v >= 1<<20:
+		return fmt.Sprintf("%.1f MiB", v/(1<<20))
+	case v >= 1<<10:
+		return fmt.Sprintf("%.1f KiB", v/(1<<10))
+	default:
+		return fmt.Sprintf("%.0f B", v)
+	}
+}
+
+func firstField(value string) string {
+	if fields := strings.Fields(value); len(fields) > 0 {
+		return fields[0]
+	}
+	return value
+}

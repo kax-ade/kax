@@ -1,0 +1,108 @@
+# The Go relay's fan-out load harness (issue #160), on demand.
+#
+# `services/api/cmd/cadre-loadgen` spawns a freshly built `cadre-relay` on loopback against a
+# generated authorization fixture, drives it, and reports latency percentiles, throughput, loss,
+# misrouting and the relay process's CPU and RSS. `docs/perf/relay-fanout.md` records what it
+# measured and what those numbers do and do not license.
+#
+# ## Why manual only
+#
+# It is a measurement, not a gate. Its numbers depend on the machine it lands on and on whatever
+# else that machine is running, so a threshold here would be red or green for reasons unrelated to
+# the diff. It runs on the existing build fleet because that is what exists; the numbers it produces
+# there are Linux x64 numbers from a *shared* build agent, which is closer to a production box than a
+# laptop and still not one. The run prints the host and its load average for that reason.
+#
+# It opens a few thousand loopback sockets and uses several cores for a few minutes. It never
+# touches a network service: the relay is spawned with a clean environment (no DATABASE_URL, no
+# Redis URL), so nothing on the agent is reachable from it.
+#
+# ## Reading it
+#
+# The step summary carries the full text report and the sweep table. `results.json` is uploaded as
+# an artifact with every field the table rounds away.
+
+name: Relay fan-out load
+
+on:
+  workflow_dispatch:
+    inputs:
+      sweep:
+        description: 'One dimension to step until a run fails, e.g. machines=100,500,1000,2000 (empty = one run)'
+        required: false
+        default: 'machines=100,500,1000,2000'
+      viewers:
+        description: 'Viewers per session'
+        required: false
+        default: '3'
+      rate:
+        description: 'Machine->session frames per second, per session'
+        required: false
+        default: '10'
+      duration:
+        description: 'Measured window per step (Go duration)'
+        required: false
+        default: '15s'
+
+concurrency:
+  group: relay-loadgen
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  fanout:
+    name: relay fan-out sweep
+    runs-on: [self-hosted, Linux, X64, build]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      # `cache: false` for the reason every setup-go in ci.yml gives: the fleet's module cache is
+      # shared and read-only, so a restore fails on what is already there.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: services/api/go.mod
+          cache: false
+
+      - name: Build the relay and the harness
+        working-directory: services/api
+        run: |
+          set -euo pipefail
+          go build -o "$RUNNER_TEMP/cadre-relay" ./cmd/cadre-relay
+          go build -o "$RUNNER_TEMP/cadre-loadgen" ./cmd/cadre-loadgen
+
+      # Inputs arrive through `env:`, never interpolated into the script, so a dispatch input cannot
+      # become shell. The harness validates every value itself.
+      - name: Run
+        env:
+          SWEEP: ${{ inputs.sweep }}
+          VIEWERS: ${{ inputs.viewers }}
+          RATE: ${{ inputs.rate }}
+          DURATION: ${{ inputs.duration }}
+        run: |
+          set -euo pipefail
+          # Every socket is a descriptor in both processes; the default soft limit is often 1024.
+          ulimit -n 65536 || ulimit -n "$(ulimit -Hn)" || true
+          args=(run -relay-bin "$RUNNER_TEMP/cadre-relay" -viewers "$VIEWERS" -rate "$RATE"
+                -duration "$DURATION" -keep-going -json "$RUNNER_TEMP/results.json")
+          if [ -n "$SWEEP" ]; then
+            args+=(-sweep "$SWEEP")
+          fi
+          "$RUNNER_TEMP/cadre-loadgen" "${args[@]}" | tee "$RUNNER_TEMP/report.txt"
+          {
+            echo '```'
+            cat "$RUNNER_TEMP/report.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: relay-loadgen-results
+          path: |
+            ${{ runner.temp }}/results.json
+            ${{ runner.temp }}/report.txt
+          if-no-files-found: warn
+          retention-days: 30
