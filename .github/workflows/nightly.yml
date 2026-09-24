@@ -45,6 +45,8 @@ on:
   schedule:
     - cron: '23 18 * * *' # 18:23 UTC, 02:23 in Beijing: after the working day, before the next.
   workflow_dispatch:
+  push:
+    branches: [ci/platform-matrix-754] # TEMPORARY: prove both jobs before the PR; dropped before merge
   pull_request:
     paths:
       - 'crates/cadred/src/gear_zero*/**'
