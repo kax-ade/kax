@@ -205,9 +205,9 @@ content, but they are not nothing:
 | **Machines** | A machine's id, its public key, its name, its owner, its workspace, and when it was last seen. |
 | **Sessions** | A session's id, which machine it is on, whether it is running or ended, and when it last changed. Its vendor and working directory travel in an encrypted field the relay cannot open. Even so, **the relay always knows that a session exists, on which machine, and when it changed**. |
 | **Projects and folders** | Workspace project names. When you file a folder under a workspace project, the folder's **path on that machine** is stored in the clear. |
-| **Sharing** | Who has shared which machine with whom, and at what role. |
+| **Sharing** | Which machines are shared with which users, and at what role. The machine's owner is on the machine's own record. |
 | **Presence** | Who is viewing which session, and which users are online. |
-| **Network** | The IP address you connect from, as with any server. |
+| **Network** | The IP address you connect from. The relay sees it, as any server does, and may log it; it is not a stored field of any record above. |
 | **Capabilities** | Which providers a machine can run. |
 
 None of that is gated on the archival setting: it is how discovery works. So a relay, or anyone
