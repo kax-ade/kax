@@ -13,7 +13,7 @@ plain JSONL, readable by anything running as your user account.
 | path | what it is | secret? |
 |---|---|---|
 | `accounts/<id>.json` | each signed-in account: identity keypair (`secretKey`), root key (`usk`), recovery keypair (`recoverySecretKey`), `refreshToken` | **yes, the most sensitive files here** |
-| `accounts.bak-<timestamp>/` | copies of `accounts/`, if you or a script ever made one. CADRE does not create these | **yes: they hold a full `usk`** |
+| `accounts.bak-<timestamp>/` | copies of `accounts/`, if you or a script ever made one. CADRE does not create these, and keeps only the newest (see below) | **yes: they hold a full `usk`** |
 | `user.json` | the older single-identity file, kept for migration | **yes** (`secretKey`) |
 | `bindings/<id>.json` | one per relay this machine is enrolled with: that machine binding's `secretKey` | **yes** |
 | `providers.json` | provider API tokens you entered in the app | **yes** |
@@ -26,8 +26,30 @@ plain JSONL, readable by anything running as your user account.
 
 The `recoverySecretKey` sits in the same file as the key it recovers. That is a known
 weakness, tracked in [#616](https://github.com/AlayaGear/gear-cadre/issues/616) and
-[#649](https://github.com/AlayaGear/gear-cadre/issues/649). Until it is decided, treat
-`accounts/` as the one thing that must never leave the machine unencrypted.
+[#649](https://github.com/AlayaGear/gear-cadre/issues/649). It stays on disk by default
+for now: whether it should is deferred until after the alpha, now that there is a way to
+keep your own copy (next section). Until then, treat `accounts/` as the one thing that must
+never leave the machine unencrypted.
+
+## Keep your own copy of the recovery key
+
+The root key (`usk`, which is the same key as `recoverySecretKey`) is what recovers your
+account when every device is gone. Save it once, somewhere that is not this machine:
+
+- **Desktop app:** Settings → Account → **Export recovery key**. It asks you to confirm
+  that you understand what the file is, then where to save it.
+- **Terminal:** `cadre account export-recovery-key --out <file>`. Add `--relay <url>` and
+  `--user <id>` if you are signed in to more than one account. It refuses to overwrite an
+  existing file unless you pass `--force`.
+
+**The file is your account.** Anyone who has it can sign in as you on a new device,
+approve new devices and read your archived sessions, and generating a new recovery code does
+not revoke it. Put it in a password manager, then delete the file. On macOS and Linux it is
+written as `0600` (only you can read it); on Windows it gets the permissions of the folder
+you chose. The key goes only into the file: nothing is sent to the relay.
+
+To use it, sign in on the new device. When it asks for your recovery code, choose **Use a
+recovery key instead** and paste the whole file, or only its `Recovery key:` line.
 
 ## What the daemon does about it
 
@@ -51,6 +73,12 @@ On **every** start, not only the first, the daemon hardens the directory
 - **Leftover temp files** are deleted: `fence.json.<pid>.tmp` and
   `<name>.json.<pid>.<n>.tmp` when the process that wrote them is gone, and
   `<name>.<uuid>.tmp` once it is an hour old (those names carry no pid to ask about).
+- **Older `accounts.bak-*` folders are deleted, and the newest is kept.** Each one is a
+  full plaintext copy of your root key, and a copy of a superseded key is only ever a wrong
+  answer. "Newest" means the largest number after `accounts.bak-`, not the most recent
+  modification time, because a restore can make an old copy look new. A folder whose name
+  is not `accounts.bak-` followed by digits is left alone, an empty folder is left alone and
+  never counts as the one kept, and a symbolic link is never followed or counted.
 
 Both directories are covered, not just the state dir: with `--state-dir` the daemon's own
 state moves but `accounts/`, `user.json`, `bindings/` and `fence.json` stay in
@@ -60,7 +88,8 @@ root.
 
 What it changed is written to `logs/daemon.log` — `cadre daemon logs` prints it — as lines
 like `tightened /home/you/.cadre/cadre.db from 644 to 600`, `applied an owner-only
-access-control list to …` or `removed a temp file left by an exited process: …`.
+access-control list to …`, `removed a temp file left by an exited process: …` or
+`removed the older account backup …`.
 `cadre up` shows them on stderr as well, because it holds the terminal. A failure to harden
 never stops the daemon from starting: it is logged as `state dir hardening: …` and the
 daemon comes up anyway.
@@ -87,8 +116,9 @@ daemon comes up anyway.
   History, OneDrive/Dropbox sync, VM snapshots: each of these carries a copy of
   `accounts/`. Encrypt them, or exclude `~/.cadre/accounts` and `~/.cadre/accounts.bak-*`
   if you would rather lose the keys than risk the copies.
-- **Do not leave old `accounts.bak-*` folders lying around** unless you need them to
-  recover an account. Each one is a full copy of your root key. For now they are also the
-  main informal recovery route: #649 explains why CADRE does not delete them for you.
+- **Export the recovery key instead of keeping `accounts.bak-*` folders.** Each one is a
+  full copy of your root key; the daemon keeps only the newest. The exported file, kept in
+  a password manager, is the supported way to have a copy that survives the machine
+  (see [above](#keep-your-own-copy-of-the-recovery-key)).
 - **Do not run untrusted agents or tools under your own account** on a machine where you
   are signed in, until #617 lands.

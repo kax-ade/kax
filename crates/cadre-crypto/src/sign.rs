@@ -143,10 +143,47 @@ pub fn verify_detached(message_b64: &str, signature_b64: &str, public_key_b64: &
         .is_ok()
 }
 
+/// `signingKeyMatchesPublicKey(secretKeyB64, expectedPublicKeyB64)` — is this 64-byte secret key
+/// the one whose public half is `expected`?
+///
+/// The question every caller that holds a copy of the account root has to ask before trusting it:
+/// a stale or unrelated key is still a perfectly valid key, and nothing else on hand tells the two
+/// apart. Mirrors `@cadre/crypto`'s function of the same name, including its refusals: a bare
+/// 32-byte seed, a key whose trailing half disagrees with its seed, or undecodable input all
+/// answer `false` rather than an error, because every caller is asking one yes-or-no question.
+#[must_use]
+pub fn signing_key_matches_public_key(secret_key_b64: &str, expected_public_key_b64: &str) -> bool {
+    let Ok(signing) = signing_key_from_64(secret_key_b64) else {
+        return false;
+    };
+    let Ok(expected) = b64_decode_exact(expected_public_key_b64, "public key", 32) else {
+        return false;
+    };
+    bool::from(signing.verifying_key().as_bytes().ct_eq(expected.as_slice()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::codec::b64_encode;
+
+    #[test]
+    fn a_key_matches_its_own_public_half_and_nothing_else() {
+        let a = signing_key_pair_from_seed(&[1u8; 32]);
+        let b = signing_key_pair_from_seed(&[2u8; 32]);
+        assert!(signing_key_matches_public_key(&a.secret_key, &a.public_key));
+        assert!(!signing_key_matches_public_key(&a.secret_key, &b.public_key));
+        // A bare seed, a garbage key and a garbage public key are all "no", never a panic.
+        assert!(!signing_key_matches_public_key(&b64_encode(&[1u8; 32]), &a.public_key));
+        assert!(!signing_key_matches_public_key("not base64!", &a.public_key));
+        assert!(!signing_key_matches_public_key(&a.secret_key, "not base64!"));
+        // Seed from `a`, trailing half from `b`: the halves disagree, so it matches neither.
+        let mut spliced = b64_decode(&a.secret_key).unwrap();
+        spliced[32..].copy_from_slice(&b64_decode(&b.public_key).unwrap());
+        let spliced = b64_encode(&spliced);
+        assert!(!signing_key_matches_public_key(&spliced, &a.public_key));
+        assert!(!signing_key_matches_public_key(&spliced, &b.public_key));
+    }
 
     #[test]
     fn secret_key_is_the_64_byte_seed_plus_public_key_form() {

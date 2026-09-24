@@ -136,6 +136,17 @@ export const signin = {
     incorrectCode: "incorrect recovery code",
     recoveringCta: "Recovering...",
     recoverCta: "Recover",
+    /*
+     * The exported key file (#755) -- the route for a user who kept the key in a password manager.
+     * Offered beside the code rather than behind it: it is the stronger artefact, not a fallback.
+     */
+    useKeyCta: "Use a recovery key instead",
+    useCodeCta: "Use a recovery code instead",
+    keyLabel: "Recovery key",
+    keyAria: "recovery key",
+    keyPlaceholder: "Paste the exported recovery key file, or only its Recovery key line",
+    wrongKey:
+      "That is not the recovery key for this account. Check it was exported from this account on this server.",
   },
 
   recoveryCeremony: {

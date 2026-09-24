@@ -1,0 +1,92 @@
+import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { generateSigningKeyPair } from "@cadre/crypto";
+import { RecoverWithCode } from "./RecoveryStep.js";
+import type { JoinedServer } from "../../store/context.js";
+
+/**
+ * The key-file half of the recovery prompt (#755). The recovery itself -- that the file the real
+ * `cadre` binary exports certifies a new device -- is proved end to end in
+ * `relay/recovery-key-roundtrip.test.ts` under node. What is left for this screen is what a person
+ * sees: that the key route is offered at all, that a wrong key is answered as a wrong key rather than
+ * as a signed-in device, and that the right one completes the sign-in holding the root.
+ */
+const ROOT = generateSigningKeyPair();
+const DEVICE = generateSigningKeyPair();
+
+function server(): JoinedServer {
+  return {
+    serverId: "https://relay.test#u-1",
+    relayUrl: "https://relay.test",
+    userId: "u-1",
+    publicKey: DEVICE.publicKey,
+    secretKey: DEVICE.secretKey,
+    displayName: "tester",
+    deviceId: "d-2",
+    recoveryPublicKey: ROOT.publicKey,
+  };
+}
+
+const STATUS = { provisioned: true, recoveryPublicKey: ROOT.publicKey, devicesMissingWrap: [] };
+
+function renderStep(onRecovered = vi.fn()) {
+  // The only relay call this route makes is the certificate PUT, and a failure there is swallowed by
+  // design (`certify`), so a relay that refuses everything is enough to prove the screen's own logic.
+  const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ error: "offline" }), { status: 503 }));
+  render(
+    <RecoverWithCode
+      server={server()}
+      token="tok"
+      status={STATUS}
+      onRecovered={onRecovered}
+      onSkipped={() => undefined}
+      fetchImpl={fetchImpl as unknown as typeof fetch}
+    />,
+  );
+  return { onRecovered, fetchImpl };
+}
+
+describe("RecoverWithCode, with an exported key", () => {
+  it("offers the key route beside the code", () => {
+    renderStep();
+    expect(screen.getByRole("button", { name: "Recover with code" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Use a recovery key instead" })).toBeDefined();
+  });
+
+  it("completes the sign-in holding the root when the pasted file is this account's", async () => {
+    const { onRecovered } = renderStep();
+    fireEvent.click(screen.getByRole("button", { name: "Use a recovery key instead" }));
+    fireEvent.change(screen.getByLabelText("recovery key"), {
+      target: { value: `CADRE account recovery key\n\nRecovery key:         ${ROOT.secretKey}\n` },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Recover" }));
+
+    await waitFor(() => expect(onRecovered).toHaveBeenCalledTimes(1));
+    const recovered = onRecovered.mock.calls[0]![0] as JoinedServer;
+    expect(recovered.usk).toBe(ROOT.secretKey);
+    expect(recovered.recoverySecretKey).toBe(ROOT.secretKey);
+    expect(recovered.recoveryPublicKey).toBe(ROOT.publicKey);
+  });
+
+  it("answers another account's key as a wrong key, and does not sign in", async () => {
+    const { onRecovered } = renderStep();
+    fireEvent.click(screen.getByRole("button", { name: "Use a recovery key instead" }));
+    fireEvent.change(screen.getByLabelText("recovery key"), {
+      target: { value: generateSigningKeyPair().secretKey },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Recover" }));
+
+    expect(await screen.findByText(/not the recovery key for this account/)).toBeDefined();
+    expect(onRecovered).not.toHaveBeenCalled();
+  });
+
+  it("switches between the code and the key without losing the way back", () => {
+    renderStep();
+    fireEvent.click(screen.getByRole("button", { name: "Recover with code" }));
+    expect(screen.getByLabelText("recovery code")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Use a recovery key instead" }));
+    expect(screen.getByLabelText("recovery key")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Use a recovery code instead" }));
+    expect(screen.getByLabelText("recovery code")).toBeDefined();
+  });
+});

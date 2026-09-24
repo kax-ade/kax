@@ -262,6 +262,89 @@ describe("AccountSettings", () => {
   leaving the old face up. `avatar-image.ts` owns whether the resize itself is right, and it cannot
   run here at all - jsdom has no `OffscreenCanvas`, which is exactly why the resize is injected.
 */
+/**
+ * "Export recovery key" (#755). The file itself -- its format, its 0600 mode, and that it recovers
+ * the account -- is owned by the Rust verb's tests and by `relay/recovery-key-roundtrip.test.ts`.
+ * What this owns is the screen: offered only where this device holds the account's own key, nothing
+ * exported before the warning is acknowledged, and the right account named to the host.
+ */
+describe("exporting the recovery key", () => {
+  it("is offered only where this device holds the account's key", async () => {
+    renderSection([server()], { statusImpl: statusImpl(true), exportKeyAvailable: true });
+    expect(await screen.findByRole("button", { name: "Export recovery key" })).toBeDefined();
+  });
+
+  it("is not offered on a device that holds no key", async () => {
+    renderSection([server({ usk: undefined, recoverySecretKey: undefined })], {
+      statusImpl: statusImpl(true),
+      exportKeyAvailable: true,
+    });
+    await screen.findByText("Recovery code: configured, but not on this device");
+    expect(screen.queryByRole("button", { name: "Export recovery key" })).toBeNull();
+  });
+
+  it("is not offered on a device holding the wrong key", async () => {
+    const account = generateSigningKeyPair();
+    const other = generateSigningKeyPair();
+    renderSection([server({ usk: other.secretKey })], {
+      statusImpl: vi.fn(async () => ({ provisioned: true, recoveryPublicKey: account.publicKey, devicesMissingWrap: [] })),
+      exportKeyAvailable: true,
+    });
+    await screen.findByText("Recovery code: configured, with a different key");
+    expect(screen.queryByRole("button", { name: "Export recovery key" })).toBeNull();
+  });
+
+  it("exports nothing until the warning is acknowledged, then names this account to the host", async () => {
+    const exportKeyImpl = vi.fn(async () => true);
+    renderSection([server()], {
+      statusImpl: statusImpl(true),
+      exportKeyAvailable: true,
+      exportKeyImpl,
+      now: new Date("2026-09-25T12:00:00Z"),
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Export recovery key" }));
+    expect(screen.getByText(/The exported file IS your account/)).toBeDefined();
+    expect(exportKeyImpl).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Choose where to save it" }));
+    await waitFor(() => expect(exportKeyImpl).toHaveBeenCalledTimes(1));
+    expect(exportKeyImpl).toHaveBeenCalledWith({
+      relayUrl: "https://relay.test",
+      userId: "u-1",
+      suggestedName: "cadre-recovery-key-relay.test-2026-09-25.txt",
+    });
+    expect(await screen.findByText(/Keep it in a password manager/)).toBeDefined();
+  });
+
+  it("says nothing was saved when the dialog is dismissed, and reports a failure", async () => {
+    // First call: the dialog dismissed. Second: the sidecar refused the write.
+    let calls = 0;
+    const exportKeyImpl = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) return false;
+      throw new Error("error: could not create /x (Permission denied)");
+    });
+    renderSection([server()], { statusImpl: statusImpl(true), exportKeyAvailable: true, exportKeyImpl });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Export recovery key" }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose where to save it" }));
+    await waitFor(() => expect(exportKeyImpl).toHaveBeenCalledTimes(1));
+    await screen.findByRole("button", { name: "Export recovery key" });
+    expect(screen.queryByText(/Keep it in a password manager/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Export recovery key" }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose where to save it" }));
+    expect(await screen.findByText(/Permission denied/)).toBeDefined();
+  });
+
+  it("points at the CLI rather than offering a download when there is no desktop host", async () => {
+    renderSection([server()], { statusImpl: statusImpl(true), exportKeyAvailable: false });
+    expect(await screen.findByText(/cadre account export-recovery-key/)).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Export recovery key" })).toBeNull();
+  });
+});
+
 describe("the profile picture", () => {
   /** A relay that answers every avatar request with "no picture", so a row settles on the initial. */
   function noPicture() {

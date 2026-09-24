@@ -182,6 +182,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod account_backups;
 pub mod adapters;
 pub mod asset_studio;
 pub mod bindings;

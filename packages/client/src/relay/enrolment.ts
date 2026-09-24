@@ -44,6 +44,7 @@ import {
   putRootWrap,
 } from "./recovery.js";
 import { deriveServerId, type JoinedServer } from "../store/context.js";
+import { parseRecoveryKeyFile } from "./recovery-key-file.js";
 import { t } from "../i18n/index.js";
 
 interface DeviceInfoResponse {
@@ -480,6 +481,69 @@ export async function enrolDevice(
   // material -- that would orphan every other device's wrap -- so the way through is the user's
   // code, or an approval from a machine that already has the key.
   return { kind: "needs-recovery-code", server: withPublicKey, token: input.token, status };
+}
+
+/**
+ * Unlock recovery on this device with an **exported key file** rather than a recovery code.
+ *
+ * # Why this exists as well as the code (#649, #755)
+ *
+ * The code is a wrap of this same key, held by the relay, and it is the only formal way back into an
+ * account whose devices are gone. The key file is the other half of `cadre accounts
+ * export-recovery-key`: it is what a user holds *without* the relay, which matters when the account
+ * is gone from the relay's side or the relay is unreachable, and it is the replacement #649 requires
+ * before the plaintext `accounts.bak-*` copies on disk may be pruned. The file a user actually has
+ * is a password-manager entry, so this takes text and parses it (`parseRecoveryKeyFile`).
+ *
+ * # The check that matters
+ *
+ * A key that opens nothing looks exactly like a key that works, so this verifies it against
+ * `status.recoveryPublicKey` — the relay's own answer, the same anchor `dropAStaleInheritedRoot`,
+ * `unlockWithPassword` and `claimApproval` each check against. Never against the file's own recorded
+ * public key, which only proves the file agrees with itself. A wrong key is reported as the ordinary
+ * human mistake it is (`null`), not as an error; no anchor at all is an error, because then nothing
+ * can be checked and accepting the key anyway would certify this device under whatever root it is.
+ *
+ * # No device wrap is sealed here
+ *
+ * Deliberately. `recoverWithCode` re-wraps the root so the next device can be let in without the
+ * code, but that write goes to the *relay*, and the whole point of this route is the user who has
+ * the key and nothing else. The password wrap is adopted on the next sign-in by the ordinary path
+ * (`adoptNormalTier`), which needs the password this call does not have. So this machine ends up
+ * certified and holding the root, which is exactly what the code route leaves behind too.
+ */
+export async function recoverWithKey(
+  server: JoinedServer,
+  token: string,
+  fileText: string,
+  status: RecoveryStatusResponse | undefined,
+  deps: EnrolmentDeps = defaultDeps(),
+  fetchImpl: typeof fetch = fetch,
+): Promise<JoinedServer | null> {
+  const parsed = parseRecoveryKeyFile(fileText);
+  if (parsed === null) return null;
+
+  /*
+   * Only a relay-sourced anchor counts. The file's own `Recovery public key:` line is *not* one: a
+   * key checked against a public key written beside it proves only that the file agrees with itself,
+   * and a wrong or tampered file does that just as well. `server.recoveryPublicKey` is the same
+   * relay answer `enrolDevice` copied from the status, used when the caller passed no status.
+   */
+  const expected = status?.recoveryPublicKey ?? server.recoveryPublicKey ?? null;
+  if (expected === null) {
+    throw new Error("the server did not report this account's recovery key, so the file cannot be checked");
+  }
+  if (!signingKeyMatchesPublicKey(parsed.secretKey, expected)) return null;
+
+  const unlocked: JoinedServer = {
+    ...server,
+    usk: parsed.secretKey,
+    recoverySecretKey: parsed.secretKey,
+    // What the key was checked against, so the check above and what gets stored cannot disagree.
+    recoveryPublicKey: expected,
+  };
+  await certify(unlocked, token, deps, fetchImpl);
+  return unlocked;
 }
 
 /**

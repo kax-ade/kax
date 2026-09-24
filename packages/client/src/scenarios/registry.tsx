@@ -9048,6 +9048,30 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "settings-account-export-key",
+    title: "Settings - Account (export recovery key)",
+    description: "The warning shown before the recovery key is exported: the file is the account.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const accountKey = generateSigningKeyPair();
+      store.setState({ servers: [{ ...RELAY_USER, usk: accountKey.secretKey }] });
+      const statusImpl: AccountSettingsProps["statusImpl"] = async () => ({
+        provisioned: true,
+        recoveryPublicKey: accountKey.publicKey,
+        devicesMissingWrap: [],
+      });
+      return renderComponent(
+        store,
+        controller,
+        // `exportKeyAvailable`, because a scenario runs in a browser page with no Tauri host, and
+        // the desktop render is the one worth a picture.
+        <AutoClickByLabel label="Export recovery key">
+          <AccountSettings statusImpl={statusImpl} exportKeyAvailable exportKeyImpl={async () => false} />
+        </AutoClickByLabel>,
+      );
+    },
+  },
+  {
     id: "settings-account-new-code",
     title: "Settings - Account (new code)",
     description: "The regenerated code with Copy and Save to file, reached through the consent step.",

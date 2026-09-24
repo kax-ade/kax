@@ -110,22 +110,34 @@ pub fn save_recovery_kit(
     let contents = checked_contents(contents)?;
     let name = checked_file_name(suggested_name)?;
 
-    let picked = app
-        .dialog()
-        .file()
-        .set_file_name(name)
-        .add_filter("Text file", &["txt"])
-        .blocking_save_file();
-    let Some(picked) = picked else {
+    let Some(path) = pick_text_file(app, &name)? else {
         return Ok(false);
     };
-
-    let path = picked
-        .into_path()
-        .map_err(|err| format!("that save location is not a file path: {err}"))?;
     std::fs::write(&path, contents)
         .map_err(|err| format!("could not save to {}: {err}", path.display()))?;
     Ok(true)
+}
+
+/// Put up the native save dialog for one `.txt` file and answer the path the user chose, or `None`
+/// when they dismissed it. Shared by the recovery-code kit above and the recovery-key export
+/// (`cadre_export_recovery_key` in `main.rs`), so both get the same dialog and neither gets a
+/// default directory. Same main-thread rule as [`save_recovery_kit`].
+///
+/// `suggested_name` must already have passed [`checked_file_name`].
+pub fn pick_text_file(app: &tauri::AppHandle, suggested_name: &str) -> Result<Option<std::path::PathBuf>, String> {
+    let picked = app
+        .dialog()
+        .file()
+        .set_file_name(suggested_name)
+        .add_filter("Text file", &["txt"])
+        .blocking_save_file();
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    picked
+        .into_path()
+        .map(Some)
+        .map_err(|err| format!("that save location is not a file path: {err}"))
 }
 
 #[cfg(test)]

@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Copy, Download } from "lucide-react";
 import type { RecoveryStatusResponse } from "@cadre/protocol";
-import { recoverWithCode } from "../../relay/enrolment.js";
+import { recoverWithCode, recoverWithKey } from "../../relay/enrolment.js";
 import type { JoinedServer } from "../../store/context.js";
 import { useT } from "../../i18n/index.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
+import { FOCUS_RING } from "../ui/focus.js";
 
 /**
  * The recovery half of enrolment, moved out of `LoginPanel` unchanged.
@@ -111,7 +112,15 @@ export function RecoverWithCode({
 }) {
   const t = useT();
   const [showForm, setShowForm] = useState(false);
+  /**
+   * Which artefact the user is holding: the code, or the exported key file (#755). One form with a
+   * switch rather than two forms, because they end in the same place -- the root, checked against
+   * the account's public key, and this device certified -- and a person holding either should not
+   * have to find a second screen for it.
+   */
+  const [mode, setMode] = useState<"code" | "key">("code");
   const [code, setCode] = useState("");
+  const [keyText, setKeyText] = useState("");
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -123,17 +132,20 @@ export function RecoverWithCode({
   useEffect(() => () => { live.current = false; }, []);
 
   async function submit(): Promise<void> {
-    const trimmed = code.trim();
+    const trimmed = (mode === "code" ? code : keyText).trim();
     if (!trimmed) return;
     setBusy(true);
     setProblem("");
     try {
-      const unlocked = await recoverWithCode(server, token, trimmed, status, undefined, fetchImpl);
+      const unlocked =
+        mode === "code"
+          ? await recoverWithCode(server, token, trimmed, status, undefined, fetchImpl)
+          : await recoverWithKey(server, token, trimmed, status, undefined, fetchImpl);
       if (!live.current) return;
-      // Null is a wrong code, which is an ordinary thing for a person to do rather than an
+      // Null is a wrong code or key, which is an ordinary thing for a person to do rather than an
       // error to render as a stack of relay wording.
       if (unlocked === null) {
-        setProblem(t("signin.recoveryStep.incorrectCode"));
+        setProblem(t(mode === "code" ? "signin.recoveryStep.incorrectCode" : "signin.recoveryStep.wrongKey"));
         return;
       }
       onRecovered(unlocked);
@@ -155,8 +167,11 @@ export function RecoverWithCode({
       {!showForm ? (
         <div className="grid gap-2">
           <div className="flex flex-wrap gap-2">
-            <Button type="button" onClick={() => setShowForm(true)}>
+            <Button type="button" onClick={() => { setMode("code"); setShowForm(true); }}>
               {t("signin.recoveryStep.recoverStartCta")}
+            </Button>
+            <Button type="button" variant="outline" onClick={() => { setMode("key"); setShowForm(true); }}>
+              {t("signin.recoveryStep.useKeyCta")}
             </Button>
             <Button type="button" variant="outline" onClick={onSkipped}>
               {t("signin.recoveryStep.skipCta")}
@@ -175,6 +190,25 @@ export function RecoverWithCode({
             void submit();
           }}
         >
+          {mode === "key" ? (
+            <div className="grid gap-2">
+              <Label htmlFor="signin-recovery-key">{t("signin.recoveryStep.keyLabel")}</Label>
+              <textarea
+                id="signin-recovery-key"
+                aria-label={t("signin.recoveryStep.keyAria")}
+                className={`min-h-24 resize-y rounded-md bg-accent px-3 py-2 font-mono text-xs ${FOCUS_RING}`}
+                /* A key, not prose: no spell check, no autocorrect, and nothing for a password
+                   manager to offer to save -- it came *out* of one. */
+                spellCheck={false}
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                value={keyText}
+                placeholder={t("signin.recoveryStep.keyPlaceholder")}
+                onChange={(event) => setKeyText(event.target.value)}
+              />
+            </div>
+          ) : (
           <div className="grid gap-2">
             <Label htmlFor="signin-recovery-code">{t("signin.recoveryStep.codeLabel")}</Label>
             <Input
@@ -191,9 +225,18 @@ export function RecoverWithCode({
               onChange={(event) => setCode(event.target.value.toUpperCase())}
             />
           </div>
+          )}
           {problem ? <p className="text-sm text-destructive">{problem}</p> : null}
+          <button
+            type="button"
+            className="justify-self-start text-xs underline underline-offset-4"
+            disabled={busy}
+            onClick={() => { setMode(mode === "code" ? "key" : "code"); setProblem(""); }}
+          >
+            {t(mode === "code" ? "signin.recoveryStep.useKeyCta" : "signin.recoveryStep.useCodeCta")}
+          </button>
           <div className="flex flex-wrap gap-2">
-            <Button type="submit" disabled={busy || !code.trim()}>
+            <Button type="submit" disabled={busy || !(mode === "code" ? code : keyText).trim()}>
               {busy ? t("signin.recoveryStep.recoveringCta") : t("signin.recoveryStep.recoverCta")}
             </Button>
             {/* Disabled while a recovery is in flight. Skipping mid-request completes the

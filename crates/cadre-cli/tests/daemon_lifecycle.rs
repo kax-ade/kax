@@ -265,6 +265,48 @@ fn a_daemon_start_tightens_the_state_dir_and_says_so_in_the_log() {
     );
 }
 
+/// #755 item 6 end to end: one daemon start prunes `accounts.bak-*` down to the newest, logs what
+/// went, and leaves everything that is not a well-formed backup alone.
+#[cfg(unix)]
+#[test]
+fn a_daemon_start_prunes_older_account_backups_and_says_so_in_the_log() {
+    let dir = StateDir::new("prune-backups");
+    let port = free_port();
+    let port_s = port.to_string();
+    let _guard = Daemon { state_dir: &dir, port };
+
+    let backup = |name: &str| {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(&path).expect("backup dir");
+        std::fs::write(path.join("a.json"), r#"{"usk":"a plaintext root"}"#).expect("account");
+        path
+    };
+    let oldest = backup("accounts.bak-20260101");
+    let middle = backup("accounts.bak-20260601");
+    let newest = backup("accounts.bak-20260901");
+    // Not a backup: the name only resembles one.
+    let aside = dir.path().join("accounts.bak-20260101.txt");
+    std::fs::write(&aside, "{}").expect("aside");
+
+    let start = cadre(
+        dir.path(),
+        &["daemon", "start", "--port", &port_s, "--wait", "30000", "--no-mirror", "--json"],
+    );
+    assert_eq!(start.code, 0, "stdout: {} stderr: {}", start.stdout, start.stderr);
+
+    assert!(newest.exists(), "the newest backup must survive a start");
+    assert!(!oldest.exists(), "an older backup survived a start");
+    assert!(!middle.exists(), "an older backup survived a start");
+    assert!(aside.exists(), "a file that is not a backup directory was removed");
+
+    let logs = cadre(dir.path(), &["daemon", "logs", "--json"]);
+    let lines = logs.json()["lines"].as_array().expect("lines").clone();
+    let text = lines.iter().filter_map(|line| line.as_str()).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("accounts.bak-20260101"), "no line naming what went:\n{text}");
+    assert!(text.contains("accounts.bak-20260601"), "no line naming what went:\n{text}");
+    assert!(text.contains("keeping"), "no line naming what was kept:\n{text}");
+}
+
 #[test]
 fn the_top_level_stop_alias_drives_the_same_path_as_the_nested_one() {
     // The alias is new; `cadre daemon stop` is what the desktop app sends and may not change.

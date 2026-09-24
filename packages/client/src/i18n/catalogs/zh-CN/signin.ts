@@ -97,6 +97,12 @@ export const signin = {
     incorrectCode: "恢复码不正确",
     recoveringCta: "恢复中……",
     recoverCta: "恢复",
+    useKeyCta: "改用恢复密钥",
+    useCodeCta: "改用恢复码",
+    keyLabel: "恢复密钥",
+    keyAria: "恢复密钥",
+    keyPlaceholder: "粘贴导出的恢复密钥文件，或只粘贴其中的 Recovery key 一行",
+    wrongKey: "这不是此账户的恢复密钥。请确认它是从此服务器上的这个账户导出的。",
   },
 
   recoveryCeremony: {

@@ -9,6 +9,7 @@ import { Avatar } from "../Avatar.js";
 import { RegenerateRecoveryCode, type RegenerateRecoveryCodeProps } from "./RegenerateRecoveryCode.js";
 import { SecurityTier, type SecurityTierProps } from "./SecurityTier.js";
 import { DeviceApprovals, type DeviceApprovalsProps } from "./DeviceApprovals.js";
+import { ExportRecoveryKey, type ExportRecoveryKeyProps } from "./ExportRecoveryKey.js";
 
 /**
  * Your account on each server you have joined: the picture people see you as, and recovery.
@@ -85,6 +86,9 @@ export type AccountSettingsProps = Pick<
   /** The approval list and the approval itself — see `DeviceApprovals`. */
   listImpl?: DeviceApprovalsProps["listImpl"];
   approveImpl?: DeviceApprovalsProps["approveImpl"];
+  /** The recovery-key export and whether it is available here — see `ExportRecoveryKey`. */
+  exportKeyImpl?: ExportRecoveryKeyProps["exportImpl"];
+  exportKeyAvailable?: ExportRecoveryKeyProps["available"];
 };
 
 export function AccountSettings(injected: AccountSettingsProps = {}) {
@@ -223,6 +227,19 @@ function RowBody({
               server={server}
               expectedRecoveryPublicKey={state.recoveryPublicKey ?? undefined}
               {...injected}
+            />
+            {/*
+              In this arm only, like every control beside it, and for the sharpest version of their
+              reason: exporting a key that is missing or is the wrong one would hand the user a file
+              that recovers nothing, and they would find out on the one day they needed it. The CLI
+              refuses a mismatched key too (`recovery_key_of`), but a button whose only outcome is
+              that refusal should not be offered.
+            */}
+            <ExportRecoveryKey
+              server={server}
+              exportImpl={injected.exportKeyImpl}
+              available={injected.exportKeyAvailable}
+              now={injected.now}
             />
           </div>
           {/*
