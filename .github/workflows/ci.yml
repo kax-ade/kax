@@ -288,6 +288,26 @@ jobs:
       # lexical scanner cannot see (aliases, computed keys, a decision imported from elsewhere) are
       # **not** covered, and the script's header says so at length rather than implying otherwise.
       # A check that licenses a belief it cannot support would be this same bug one level up.
+      # #738, the first of the two checks that keep the repository publishable. It reads every
+      # tracked file and fails on a network address or a Windows home directory that is not a
+      # deliberate fixture, so the one-off scrub that issue performed cannot quietly undo itself:
+      # the failure mode it ends is a real LAN address pasted into a test as "some private address",
+      # which is indistinguishable from a generic one at review time and obvious to a script.
+      #
+      # Its exceptions are *values* with a stated reason, not files, because a file allowlist would
+      # wave through the next real address added to an already-listed file. Its scope - no hostnames,
+      # no IPv6, no binary files, tree not history - is in the script's header rather than implied.
+      - name: No undocumented addresses or home directories
+        run: pnpm check:public-scrub
+
+      # The second half of #738. `THIRD_PARTY_NOTICES` has to be generated rather than
+      # hand-maintained, and "generated" is only meaningful if something fails when it drifts: the
+      # vendored tarballs under `plugins/*/vendor/` ship inside the desktop installer, so a licence
+      # inventory that no longer matches what is bundled is the one form of this file that is worse
+      # than having none. Regenerate with `node scripts/third-party-notices.mjs`.
+      - name: THIRD_PARTY_NOTICES is current
+        run: pnpm check:third-party-notices
+
       - name: Env gates in test files are declared
         run: pnpm check:env-gates
 

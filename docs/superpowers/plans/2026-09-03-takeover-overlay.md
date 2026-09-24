@@ -342,4 +342,4 @@ test("an occupied session locks the composer under one line, and asks before it 
 
 - [ ] Claude review of the full diff; Codex pass via the CLI with the diff on stdin; triage; fix.
 - [ ] Full local suites: `pnpm test`, `pnpm --filter @cadre/client test:e2e`.
-- [ ] `HOME=/c/Users/ADMIN git push -u origin worktree-takeover-overlay`, `gh pr create`, confirm `mergeable`, merge, watch the run.
+- [ ] `HOME=/c/Users/<you> git push -u origin worktree-takeover-overlay`, `gh pr create`, confirm `mergeable`, merge, watch the run.

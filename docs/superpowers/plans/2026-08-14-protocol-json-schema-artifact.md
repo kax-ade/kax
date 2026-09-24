@@ -944,7 +944,7 @@ git commit -m "test(protocol): add language-neutral conformance vectors"
 
 ```bash
 cd packages/protocol/go
-go mod init github.com/tc-imba/cadre/packages/protocol/go
+go mod init github.com/<owner>/cadre/packages/protocol/go
 go get github.com/santhosh-tekuri/jsonschema/v6
 ```
 

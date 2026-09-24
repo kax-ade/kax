@@ -696,7 +696,7 @@ mod tests {
     fn parses_the_measured_worktree_list_transcript() {
         // Captured verbatim from `git worktree list --porcelain -z` (NULs shown as `@` there):
         // `worktree C:/…/vcsprobe@HEAD 04afdfd…@branch refs/heads/main@@`
-        let stdout = "worktree C:/Users/ADMIN/AppData/Local/Temp/vcsprobe\0\
+        let stdout = "worktree C:/Users/you/AppData/Local/Temp/vcsprobe\0\
                       HEAD 04afdfd8fd442dc6269e5f4123b591a93183e929\0\
                       branch refs/heads/main\0\0";
         let worktrees = parse_worktree_list(stdout);
@@ -705,7 +705,7 @@ mod tests {
         assert!(worktrees[0].is_primary);
         assert_eq!(
             worktrees[0].path,
-            normalize("C:/Users/ADMIN/AppData/Local/Temp/vcsprobe")
+            normalize("C:/Users/you/AppData/Local/Temp/vcsprobe")
         );
     }
 

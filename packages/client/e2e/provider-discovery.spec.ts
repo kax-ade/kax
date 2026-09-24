@@ -68,7 +68,7 @@ test("the endpoint's answer lands on the profile and says where it came from", a
   // a reaction to, made visible on the page.
   const report = page.getByRole("status").filter({ hasText: "reports 22 model ids." });
   await expect(report).toBeVisible();
-  await expect(report).toContainText("http://192.168.193.100:18789/v1/models");
+  await expect(report).toContainText("http://192.0.2.20:18789/v1/models");
 
   // And the list on the row is now the endpoint's, not a hand-typed one.
   await expect(page.getByText(/^models: claude-fable-5, claude-opus-5,/)).toBeVisible();

@@ -253,7 +253,7 @@ const PROVIDERS: MachineProvider[] = [
     // Two files, because codex keeps its endpoint and its key apart.
     settingsFile: {
       paths: ["/home/u/.codex/config.toml", "/home/u/.codex/auth.json"],
-      baseUrl: "http://10.121.15.100:18789/v1",
+      baseUrl: "http://192.0.2.30:18789/v1",
       hasToken: true,
     },
   },

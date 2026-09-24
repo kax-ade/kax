@@ -4140,7 +4140,7 @@ const MACHINE_PROVIDERS_DISCOVER: MachineProvider[] = MACHINE_PROVIDERS.map((ent
         mode: "profile",
         activeProfileId: "profile-alaya",
         profiles: [
-          { id: "profile-alaya", name: "Alaya proxy", baseUrl: "http://192.168.193.100:18789", hasToken: true, models: [] },
+          { id: "profile-alaya", name: "Alaya proxy", baseUrl: "http://192.0.2.20:18789", hasToken: true, models: [] },
         ],
       }
     : entry,
@@ -10094,7 +10094,7 @@ export const SCENARIOS: Scenario[] = [
           discoverProviderModels: async () => ({
             vendor: "claude" as const,
             profileId: "profile-alaya",
-            endpoint: "http://192.168.193.100:18789/v1/models",
+            endpoint: "http://192.0.2.20:18789/v1/models",
             modelIds: DISCOVERED_MODEL_IDS,
             reported: DISCOVERED_MODEL_IDS.length,
           }),
@@ -11067,7 +11067,7 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       seedLocalMode(store);
       store.getState().setTransportMode({ mode: "direct" });
-      const managedPath = "C:\\Users\\dev\\.cadre\\node\\node-v22.12.0-win-x64\\node.exe";
+      const managedPath = "C:\\Users\\you\\.cadre\\node\\node-v22.12.0-win-x64\\node.exe";
       const scenarioController: Controller = {
         ...controller,
         async readMachineName() {
@@ -12561,7 +12561,7 @@ export const SCENARIOS: Scenario[] = [
         start: async () => {
           throw daemonFailure({
             kind: "node-missing",
-            message: "CADRE needs Node.js 22 or newer to run the local engine, and could not find it. Tried: C:\\Program Files\\nodejs\\node.exe, C:\\Users\\dev\\AppData\\Local\\nvs\\node\\24.3.0\\x64\\node.exe",
+            message: "CADRE needs Node.js 22 or newer to run the local engine, and could not find it. Tried: C:\\Program Files\\nodejs\\node.exe, C:\\Users\\you\\AppData\\Local\\nvs\\node\\24.3.0\\x64\\node.exe",
             hint: "Install Node.js 22 or newer, or set CADRE_NODE to a specific node executable.",
           });
         },

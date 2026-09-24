@@ -160,7 +160,7 @@ async fn adds_the_cwd_column_to_a_database_written_before_it_existed() {
     store
         .create_conversation(NewConversation {
             id: "c-1".into(),
-            cwd: Some("/home/liu/cadre-mm".into()),
+            cwd: Some("/home/you/cadre-mm".into()),
             at: "T1".into(),
             ..NewConversation::default()
         })
@@ -170,7 +170,7 @@ async fn adds_the_cwd_column_to_a_database_written_before_it_existed() {
     // And it has to be readable, not merely writable: the migrated column is the one every resume
     // path reads back.
     let record = store.get_conversation("c-1").await.unwrap().unwrap();
-    assert_eq!(record.cwd.as_deref(), Some("/home/liu/cadre-mm"));
+    assert_eq!(record.cwd.as_deref(), Some("/home/you/cadre-mm"));
 
     // The row that predates the column reads back with no cwd rather than failing.
     let old = store.get_conversation("c-old").await.unwrap().unwrap();
@@ -197,7 +197,7 @@ async fn adds_the_cwd_column_to_a_database_written_before_it_existed() {
     );
     assert_eq!(
         reopened.get_conversation("c-1").await.unwrap().unwrap().cwd.as_deref(),
-        Some("/home/liu/cadre-mm"),
+        Some("/home/you/cadre-mm"),
         "the first boot's row must survive the second boot's migration"
     );
     reopened.close().await.unwrap();

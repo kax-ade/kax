@@ -145,6 +145,10 @@ jobs:
           # option exists to prevent, only louder: a prominent first-run button that
           # resolves to nothing. Verify this name resolves before changing it again; no
           # test can, because a test that made a DNS query would fail offline and in CI.
+          #
+          # A deliberate exception to scripts/check-public-scrub.mjs (#738): this is a public
+          # endpoint compiled into every shipped client, so it is not hidden by leaving it out
+          # of the source. Moving it to a product domain we can keep is #748.
           CADRE_OFFICIAL_RELAY_URL: https://cadre.tc-imba.com
 
       # `/S` is NSIS's silent switch and `/NCRC` skips a CRC pass over an installer we just built.

@@ -48,7 +48,7 @@ enum Layout {
 
 /// Claude maps a cwd to a project directory by replacing `[:\\/.]` with `-`.
 ///
-/// Example: `C:\Users\ADMIN` -> `C--Users-ADMIN` (the colon and the backslash each become a dash).
+/// Example: `C:\Users\you` -> `C--Users-you` (the colon and the backslash each become a dash).
 #[must_use]
 pub fn claude_project_hash_for(cwd: &str) -> String {
     cwd.chars().map(|c| if matches!(c, ':' | '\\' | '/' | '.') { '-' } else { c }).collect()
@@ -141,7 +141,7 @@ mod tests {
     fn a_windows_cwd_becomes_claudes_project_directory_name() {
         // The exact mangling, because a near-miss produces a plausible path that holds no file and
         // makes layer 3 silently restore nothing.
-        assert_eq!(claude_project_hash_for("C:\\Users\\ADMIN"), "C--Users-ADMIN");
+        assert_eq!(claude_project_hash_for("C:\\Users\\you"), "C--Users-you");
         assert_eq!(claude_project_hash_for("/home/ada/proj.v2"), "-home-ada-proj-v2");
     }
 
