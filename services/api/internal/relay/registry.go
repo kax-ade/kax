@@ -281,6 +281,9 @@ func (s *Server) upsertSession(ctx context.Context, machineID string, session Re
 	if session.MachineID != machineID {
 		return
 	}
+	if !s.sessionFitsQuota(ctx, machineID, session) {
+		return
+	}
 	written, err := s.registry.UpsertSession(ctx, session)
 	if err != nil {
 		s.log.Warn("relay: could not write a session; it will not be announced",
@@ -969,4 +972,80 @@ func (s *Server) onUplinkHello(ctx context.Context, conn *Conn, message UplinkMe
 	// the machine flicker through its old name on every reconnect.
 	s.reconcileMachineDefaultName(ctx, machineID, message.DefaultName)
 	s.announceMachineOnline(ctx, machineID)
+}
+
+// DefaultMaxRunningSessionsPerMachine is the soft quota on a machine's running sessions (#747): far
+// above what one person drives on one machine, and a bound on what one enrolled machine can make
+// every viewer of it -- and this relay's registry -- carry.
+const DefaultMaxRunningSessionsPerMachine = 100
+
+// runningSessionWindow is how recently a running row must have been updated to count against the
+// quota. A daemon that crashed, or lost its state directory, never reports its running sessions
+// ended and the relay never ages them out, so without a window those rows would hold the machine at
+// its limit for good. A day is long enough that a live session that is merely quiet still counts on
+// any day it is used, and short enough that a machine recovers from a crash by itself.
+const runningSessionWindow = 24 * time.Hour
+
+// sessionQuotaLogEvery bounds how often one machine's refusals are logged.
+const sessionQuotaLogEvery = time.Minute
+
+// sessionFitsQuota refuses a new session that would take its machine past the running-session
+// quota.
+//
+// # What is refused, and what never is
+//
+// Only a **new** session id reported running, when the machine already has the limit of running
+// sessions updated within runningSessionWindow. Everything else goes through:
+//
+//   - an update to a session the relay already stores, whatever its status -- including an ended
+//     session reported running again, which a mirrored session does every time it wakes. Refusing
+//     that transition would leave the stored row saying `ended` about a live session;
+//   - a session reported ended or in error, which adds no live load.
+//
+// Rows are therefore not bounded by this (a machine can store any number of ended sessions); the
+// live load one machine imposes on its viewers and on the registry is.
+//
+// # How it is refused, and what that costs
+//
+// Like the registry's other refusals: not written and not announced. The uplink protocol has no
+// refusal frame, so the daemon learns of it only from the absence -- a session spawned from another
+// device past the quota runs on the machine and cannot be joined, and the daemon re-sends it only on
+// its next state change or reconnect, when it is judged again. docs/known-limitations.md says so.
+// The relay's log is where the refusal is stated, sampled per machine so one busy machine cannot
+// hide another's.
+//
+// # A soft bound
+//
+// The count and the write are two statements. One uplink connection handles its frames in order,
+// but a machine can briefly hold two -- during a hand-over between nodes, or across an unfenced
+// hello -- and each can admit one session past the limit. That is acceptable for a quota whose
+// purpose is to bound load, not to be exact.
+func (s *Server) sessionFitsQuota(ctx context.Context, machineID string, session RegistrySession) bool {
+	if session.Status != SessionStatusRunning {
+		return true
+	}
+	exists, err := s.registry.SessionExists(ctx, session.SessionID)
+	if err != nil || exists {
+		// An existing row is always updated (above). On an error: fails open -- a quota whose read
+		// is failing is not a reason to hide a session; the write that follows reports its own
+		// failure if the database is really down.
+		return true
+	}
+	running, err := s.registry.CountRunningSessions(ctx, machineID, session.SessionID,
+		time.Now().Add(-runningSessionWindow))
+	if err != nil {
+		s.log.Debug("relay: could not count a machine's running sessions; admitting the session",
+			"machine", machineID, "error", err)
+		return true
+	}
+	if running < s.maxRunningSessions {
+		return true
+	}
+	now := time.Now()
+	if last, ok := s.sessionQuotaLogged.Load(machineID); !ok || now.Sub(last.(time.Time)) >= sessionQuotaLogEvery {
+		s.sessionQuotaLogged.Store(machineID, now)
+		s.log.Warn("relay: refusing a new session past the machine's running-session quota; it will not be announced",
+			"machine", machineID, "session", session.SessionID, "running", running, "limit", s.maxRunningSessions)
+	}
+	return false
 }

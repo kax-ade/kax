@@ -130,6 +130,10 @@ const (
 	EnvCredentialRateLimitMax    = "CADRE_API_AUTH_RATE_LIMIT_MAX"
 	EnvCredentialRateLimitWindow = "CADRE_API_AUTH_RATE_LIMIT_WINDOW"
 
+	// EnvMaxMachinesPerAccount is the soft quota on machines one account may own (#747). A
+	// positive integer; unset takes server.DefaultMaxMachinesPerAccount's value.
+	EnvMaxMachinesPerAccount = "CADRE_API_MAX_MACHINES_PER_ACCOUNT"
+
 	// EnvTrustProxy is the relay's own `TRUST_PROXY`, **unprefixed on purpose** where the two
 	// policy knobs above are prefixed.
 	//
@@ -307,6 +311,9 @@ type Config struct {
 	// credential routes, checked before RateLimit. Defaults to 10/minute; the argument for that
 	// number is on ratelimit.DefaultCredentialMax.
 	CredentialRateLimit ratelimit.Policy
+	// MaxMachinesPerAccount is the enrolment quota (#747). Zero means "the default", which the
+	// route resolves; a stated value is always positive.
+	MaxMachinesPerAccount int
 	// TrustProxy decides whether `X-Forwarded-For` names the rate-limit bucket. **Defaults to
 	// trusting nothing**, which is the relay's default and the safe direction in both
 	// topologies -- see ratelimit.Trust.
@@ -689,6 +696,20 @@ func Load(env Env) (*Config, error) {
 	seed, keyProblems := loadSigningKey(read(EnvSigningKey), read(EnvSigningKeyFile))
 	problems = append(problems, keyProblems...)
 
+	// --- soft quotas (#747) -----------------------------------------------------------------
+	//
+	// No "unlimited" spelling, for ratelimit.ParsePolicy's reason: a quota that can be switched
+	// off by a digit is one that gets switched off during an incident and stays that way.
+	var maxMachinesPerAccount int
+	if raw := read(EnvMaxMachinesPerAccount); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed <= 0 {
+			fail("%s=%q is not a positive number of machines", EnvMaxMachinesPerAccount, raw)
+		} else {
+			maxMachinesPerAccount = parsed
+		}
+	}
+
 	// --- public deployment (#747) ------------------------------------------------------------
 	//
 	// Checked last, so it reads the values every rule above has already parsed.
@@ -715,6 +736,7 @@ func Load(env Env) (*Config, error) {
 		RefreshTokenTTL:          refreshTokenTTL,
 		RequireEmailVerification: requireEmailVerification,
 		Deployment:               deployment,
+		MaxMachinesPerAccount:    maxMachinesPerAccount,
 		AltchaHMACKey:            altcha.DeriveKey([]byte(altchaHMACKeyRaw), issuer),
 		BootstrapAdminPublicKey:  bootstrapAdminPublicKey,
 		EmailTransport:           emailTransport,
