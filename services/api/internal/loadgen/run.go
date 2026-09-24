@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	mathrand "math/rand/v2"
 	"net/http"
 	"os"
@@ -82,10 +83,18 @@ type Result struct {
 	Surplus uint64 `json:"surplus"`
 	// ControlMessages counts everything else receivers saw: presence, registry events, acks.
 	ControlMessages uint64 `json:"controlMessages"`
+	// ControlByType splits ControlMessages by envelope type and receiver kind ("machine presence",
+	// "viewer registry", ...). It is how a presence storm shows up: one `presence` per membership
+	// change, addressed to the whole room and its uplink.
+	ControlByType map[string]uint64 `json:"controlByType,omitempty"`
 	// Disconnects are connections that died before the run closed them -- on this relay, most
 	// likely a peer evicted because its 64-message outbound queue filled.
 	Disconnects       int      `json:"disconnects"`
 	DisconnectSamples []string `json:"disconnectSamples,omitempty"`
+	// DisconnectTimeline counts disconnects by the second they happened in, relative to the start of
+	// traffic (negative: during the connect phase). A steady trickle and a cliff are different
+	// failures -- the second is one eviction causing the next.
+	DisconnectTimeline map[int]int `json:"disconnectTimeline,omitempty"`
 
 	// SendLag is how far behind schedule each send started. A long tail here is either the relay
 	// pushing back (a full TCP window on the uplink) or the harness running out of CPU; Harness
@@ -191,7 +200,9 @@ type peer struct {
 	bytes     uint64
 	misrouted uint64
 	control   uint64
+	byType    map[string]uint64
 	died      error
+	diedAt    time.Time
 }
 
 // Run drives one scenario against one relay.
@@ -303,7 +314,7 @@ func Run(ctx context.Context, target Target, identity *Identity, scenario Scenar
 
 	var all []*peer
 	for m := 0; m < scenario.Machines; m++ {
-		all = append(all, &peer{kind: kindMachine, id: machineID(m), machine: m, session: -1, viewer: -1})
+		all = append(all, &peer{kind: kindMachine, id: scenario.machineName(m), machine: m, session: -1, viewer: -1})
 	}
 	machineCount := len(all)
 	for m := 0; m < scenario.Machines; m++ {
@@ -311,14 +322,14 @@ func Run(ctx context.Context, target Target, identity *Identity, scenario Scenar
 			for v := 0; v < scenario.ViewersPerSession; v++ {
 				si := sessionIndex(scenario, m, j)
 				all = append(all, &peer{
-					kind: kindViewer, id: viewerID(m, j, v), machine: m, session: si,
+					kind: kindViewer, id: scenario.viewerName(m, j, v), machine: m, session: si,
 					viewer: si*scenario.ViewersPerSession + v, ack: make(chan bool, 1),
 				})
 			}
 		}
 	}
 	for o := 0; o < scenario.Outsiders; o++ {
-		all = append(all, &peer{kind: kindOutsider, id: outsiderID(o), machine: -1, session: -1, viewer: -1})
+		all = append(all, &peer{kind: kindOutsider, id: scenario.outsiderName(o), machine: -1, session: -1, viewer: -1})
 	}
 	result.Connect.Attempted = len(all)
 
@@ -457,12 +468,24 @@ func Run(ctx context.Context, target Target, identity *Identity, scenario Scenar
 		}
 		return 0
 	}
+	kindName := map[peerKind]string{kindMachine: "machine", kindViewer: "viewer", kindOutsider: "outsider"}
 	for _, p := range peers {
 		result.Misrouted += p.misrouted
 		result.ControlMessages += p.control
+		for kind, n := range p.byType {
+			if result.ControlByType == nil {
+				result.ControlByType = map[string]uint64{}
+			}
+			result.ControlByType[kindName[p.kind]+" "+kind] += n
+		}
 		if p.died != nil {
 			result.Disconnects++
 			disconnectSamples.add(fmt.Sprintf("%s: %v", p.id, p.died))
+			if result.DisconnectTimeline == nil {
+				result.DisconnectTimeline = map[int]int{}
+			}
+			second := int(math.Floor(p.diedAt.Sub(begin).Seconds()))
+			result.DisconnectTimeline[second]++
 		}
 		var flow *FlowResult
 		switch p.kind {
@@ -719,14 +742,14 @@ func (p *peer) read(ctx context.Context, stopping *atomic.Bool, scenario Scenari
 		kind, reader, err := p.socket.Reader(ctx)
 		if err != nil {
 			if !stopping.Load() {
-				p.died = fmt.Errorf("%v (close %v)", err, websocket.CloseStatus(err))
+				p.died, p.diedAt = fmt.Errorf("%v (close %v)", err, websocket.CloseStatus(err)), time.Now()
 			}
 			return
 		}
 		buf.Reset()
 		if _, err := buf.ReadFrom(reader); err != nil {
 			if !stopping.Load() {
-				p.died = err
+				p.died, p.diedAt = err, time.Now()
 			}
 			return
 		}
@@ -743,11 +766,29 @@ func (p *peer) read(ctx context.Context, stopping *atomic.Bool, scenario Scenari
 			case p.ack <- bytes.Contains(raw, ackOK):
 			default:
 			}
-			p.control++
+			p.countControl(raw)
 		default:
-			p.control++
+			p.countControl(raw)
 		}
 	}
+}
+
+var typePrefix = []byte(`{"type":"`)
+
+// countControl tallies a non-frame message by its envelope type. Control traffic is a small
+// fraction of messages, so reading the type here costs nothing a frame pays.
+func (p *peer) countControl(raw []byte) {
+	p.control++
+	kind := "other"
+	if rest, ok := bytes.CutPrefix(raw, typePrefix); ok {
+		if end := bytes.IndexByte(rest, '"'); end > 0 && end <= 32 {
+			kind = string(rest[:end])
+		}
+	}
+	if p.byType == nil {
+		p.byType = map[string]uint64{}
+	}
+	p.byType[kind]++
 }
 
 func (p *peer) onFrame(raw []byte, received time.Time, scenario Scenario) {
@@ -905,7 +946,7 @@ func (s *sender) run(ctx context.Context) {
 	// A random phase, so a thousand machines do not all send on the same tick.
 	next := s.begin.Add(time.Duration(s.rng.Int64N(int64(interval) + 1)))
 	buf := make([]byte, 0, 1024)
-	machine := machineID(s.p.machine)
+	machine := s.scenario.machineName(s.p.machine)
 	for k := 0; ; k++ {
 		now := time.Now()
 		if wait := next.Sub(now); wait > 0 {
@@ -986,13 +1027,13 @@ func appendFrame(buf []byte, machine, session string, direction, phase byte, sub
 }
 
 func sessionIDFor(scenario Scenario, global int) string {
-	return sessionID(global/scenario.SessionsPerMachine, global%scenario.SessionsPerMachine)
+	return scenario.sessionName(global/scenario.SessionsPerMachine, global%scenario.SessionsPerMachine)
 }
 
 // viewerIDFor is viewerID from a global viewer index: session si*V+v, session si = m*S+j.
 func viewerIDFor(scenario Scenario, global int) string {
 	session, v := global/scenario.ViewersPerSession, global%scenario.ViewersPerSession
-	return viewerID(session/scenario.SessionsPerMachine, session%scenario.SessionsPerMachine, v)
+	return scenario.viewerName(session/scenario.SessionsPerMachine, session%scenario.SessionsPerMachine, v)
 }
 
 // sleepUntil sleeps to a deadline, returning false if ctx ended first.

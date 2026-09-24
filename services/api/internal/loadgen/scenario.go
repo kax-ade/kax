@@ -99,6 +99,11 @@ type Scenario struct {
 	DialConcurrency int `json:"dialConcurrency"`
 	// Seed makes the size draws and send phases reproducible.
 	Seed int64 `json:"seed"`
+	// MachineOffset shifts every id this scenario spells -- machines, their sessions and viewers,
+	// outsiders -- by that many machines, so that several harness processes can drive disjoint
+	// halves of one relay (prepared with the union). A single process is one Go runtime, one GC
+	// and one netpoller, and at the top of the range the question is whether *that* is the limit.
+	MachineOffset int `json:"machineOffset,omitempty"`
 }
 
 // SizesLabel is the size mix as text, for the JSON report.
@@ -150,6 +155,9 @@ func (s Scenario) Validate() error {
 	if s.Warmup < 0 || s.Drain < 0 {
 		problems = append(problems, "warmup and drain cannot be negative")
 	}
+	if s.MachineOffset < 0 {
+		problems = append(problems, "machine offset cannot be negative")
+	}
 	if s.DialConcurrency < 1 {
 		problems = append(problems, "dial concurrency must be at least 1")
 	}
@@ -168,6 +176,14 @@ func viewerID(m, s, v int) string           { return fmt.Sprintf("lg-v%05d-%03d-
 func outsiderID(o int) string               { return fmt.Sprintf("lg-out%05d", o) }
 func sessionIndex(s Scenario, m, j int) int { return m*s.SessionsPerMachine + j }
 
+// The spellings with the scenario's offset applied. Indices inside a run stay local (0-based); only
+// the ids the relay sees are shifted.
+func (s Scenario) machineName(m int) string      { return machineID(m + s.MachineOffset) }
+func (s Scenario) ownerName(m int) string        { return ownerID(m + s.MachineOffset) }
+func (s Scenario) sessionName(m, j int) string   { return sessionID(m+s.MachineOffset, j) }
+func (s Scenario) viewerName(m, j, v int) string { return viewerID(m+s.MachineOffset, j, v) }
+func (s Scenario) outsiderName(o int) string     { return outsiderID(o + s.MachineOffset) }
+
 // Fixture is the authorization document a relay under this scenario needs: each machine owned by a
 // user who never connects, shared, with one `observer` share per viewer. Outsiders exist as users
 // and are granted nothing.
@@ -178,24 +194,24 @@ func (s Scenario) Fixture() relay.Fixture {
 	fixture := relay.Fixture{}
 	for m := 0; m < s.Machines; m++ {
 		fixture.Machines = append(fixture.Machines, relay.FixtureMachine{
-			ID: machineID(m), OwnerUserID: ownerID(m), Name: machineID(m), Shared: true,
+			ID: s.machineName(m), OwnerUserID: s.ownerName(m), Name: s.machineName(m), Shared: true,
 		})
-		fixture.Users = append(fixture.Users, relay.FixtureUser{ID: ownerID(m), DisplayName: ownerID(m)})
+		fixture.Users = append(fixture.Users, relay.FixtureUser{ID: s.ownerName(m), DisplayName: s.ownerName(m)})
 		for j := 0; j < s.SessionsPerMachine; j++ {
 			fixture.Sessions = append(fixture.Sessions, relay.FixtureSession{
-				ID: sessionID(m, j), MachineID: machineID(m), State: "running", Status: "working",
+				ID: s.sessionName(m, j), MachineID: s.machineName(m), State: "running", Status: "working",
 			})
 			for v := 0; v < s.ViewersPerSession; v++ {
-				id := viewerID(m, j, v)
+				id := s.viewerName(m, j, v)
 				fixture.Users = append(fixture.Users, relay.FixtureUser{ID: id, DisplayName: id})
 				fixture.Shares = append(fixture.Shares, relay.FixtureShare{
-					MachineID: machineID(m), UserID: id, Role: relay.ShareObserver,
+					MachineID: s.machineName(m), UserID: id, Role: relay.ShareObserver,
 				})
 			}
 		}
 	}
 	for o := 0; o < s.Outsiders; o++ {
-		fixture.Users = append(fixture.Users, relay.FixtureUser{ID: outsiderID(o), DisplayName: outsiderID(o)})
+		fixture.Users = append(fixture.Users, relay.FixtureUser{ID: s.outsiderName(o), DisplayName: s.outsiderName(o)})
 	}
 	return fixture
 }

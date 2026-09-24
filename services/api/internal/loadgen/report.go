@@ -3,6 +3,7 @@ package loadgen
 import (
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"time"
 )
@@ -40,6 +41,30 @@ func (r *Result) WriteText(w io.Writer) {
 	writeProc(w, "harness", r.Harness)
 	for _, sample := range r.Connect.ErrorSamples {
 		fmt.Fprintf(w, "   connect error: %s\n", sample)
+	}
+	if len(r.ControlByType) > 0 {
+		keys := make([]string, 0, len(r.ControlByType))
+		for k := range r.ControlByType {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		parts := make([]string, 0, len(keys))
+		for _, k := range keys {
+			parts = append(parts, fmt.Sprintf("%s %d", k, r.ControlByType[k]))
+		}
+		fmt.Fprintf(w, "   control: %s\n", strings.Join(parts, ", "))
+	}
+	if len(r.DisconnectTimeline) > 0 {
+		seconds := make([]int, 0, len(r.DisconnectTimeline))
+		for sec := range r.DisconnectTimeline {
+			seconds = append(seconds, sec)
+		}
+		sort.Ints(seconds)
+		parts := make([]string, 0, len(seconds))
+		for _, sec := range seconds {
+			parts = append(parts, fmt.Sprintf("%+ds:%d", sec, r.DisconnectTimeline[sec]))
+		}
+		fmt.Fprintf(w, "   disconnects by second from traffic start: %s\n", strings.Join(parts, " "))
 	}
 	for _, sample := range r.DisconnectSamples {
 		fmt.Fprintf(w, "   disconnect: %s\n", sample)

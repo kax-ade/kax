@@ -88,6 +88,7 @@ func scenarioFlags(fs *flag.FlagSet) *flags {
 	fs.DurationVar(&s.Drain, "drain", 2*time.Second, "time receivers keep counting after senders stop")
 	fs.IntVar(&s.DialConcurrency, "dial-concurrency", 64, "handshakes in flight at once")
 	fs.Int64Var(&s.Seed, "seed", 1, "seed for size draws and send phases")
+	fs.IntVar(&s.MachineOffset, "machine-offset", 0, "shift every id by this many machines, so several harness processes can drive disjoint parts of one prepared relay")
 	fs.DurationVar(&f.thresholds.MaxP99, "max-p99", f.thresholds.MaxP99, "downstream p99 above which a run fails")
 	fs.Float64Var(&f.thresholds.MaxLoss, "max-loss", f.thresholds.MaxLoss, "fraction of deliveries that may be missing")
 	fs.Float64Var(&f.thresholds.MaxLateFraction, "max-late", f.thresholds.MaxLateFraction, "fraction of sends that may start over 100ms late")
