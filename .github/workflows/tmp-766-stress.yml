@@ -1,0 +1,50 @@
+# TEMPORARY (#766): stress the @cadre/transport vitest suite on the self-hosted Linux fleet.
+# Dropped from the branch before merge.
+name: tmp-766-stress
+on:
+  pull_request:
+    paths: ['.github/workflows/tmp-766-stress.yml']
+permissions:
+  contents: read
+jobs:
+  stress:
+    name: transport x${{ matrix.runs }} (${{ matrix.variant }})
+    runs-on: [self-hosted, Linux, X64, build]
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [fixed, baseline]
+        runs: [100]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          dest: ${{ runner.temp }}/pnpm-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ matrix.variant }}
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          cache: pnpm
+      - name: Use main's packages/transport (baseline only)
+        if: matrix.variant == 'baseline'
+        run: |
+          git checkout ${{ github.event.pull_request.base.sha }} -- packages/transport
+          git clean -fdx packages/transport
+          git status --short
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter "@cadre/transport^..." build
+      - name: Loop the suite
+        working-directory: packages/transport
+        run: |
+          node --version; uname -a
+          fails=0
+          for i in $(seq ${{ matrix.runs }}); do
+            if ! npx vitest run > "$RUNNER_TEMP/run-$i.log" 2>&1; then
+              rc=$?; fails=$((fails+1))
+              echo "run $i FAILED"; tail -n 15 "$RUNNER_TEMP/run-$i.log"
+            fi
+          done
+          echo "RESULT variant=${{ matrix.variant }} fails=$fails/${{ matrix.runs }}"
+          test "$fails" -eq 0
