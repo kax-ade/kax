@@ -567,3 +567,104 @@ func TestLoadConfigDoesNotEchoAnUnparseableJWKSURL(t *testing.T) {
 		t.Errorf("the refusal reproduced the credential from the URL: %v", err)
 	}
 }
+
+// ---- the WebSocket connection cap (sockets.go, #747) ----
+
+// A relay that configures nothing still bounds its sockets: the WebSocket ingress is exempt from
+// the request limiter, so these defaults are the only bound on an anonymous caller holding
+// sockets open.
+func TestLoadConfigDefaultsTheConnectionCap(t *testing.T) {
+	t.Parallel()
+	cfg, err := LoadConfig(envMap(rateLimitEnv(t)))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	want := SocketLimits{
+		PendingPerClient: DefaultMaxPendingSocketsPerClient,
+		PerClient:        DefaultMaxSocketsPerClient,
+		Total:            DefaultMaxSockets,
+	}
+	if cfg.Sockets != want {
+		t.Errorf("sockets %+v, want %+v", cfg.Sockets, want)
+	}
+}
+
+func TestLoadConfigReadsTheConnectionCap(t *testing.T) {
+	t.Parallel()
+	env := rateLimitEnv(t)
+	env[EnvMaxPendingSocketsPerIP] = "4"
+	env[EnvMaxSocketsPerIP] = "40"
+	env[EnvMaxSockets] = "400"
+	cfg, err := LoadConfig(envMap(env))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.Sockets != (SocketLimits{PendingPerClient: 4, PerClient: 40, Total: 400}) {
+		t.Errorf("sockets %+v, want 4/40/400", cfg.Sockets)
+	}
+}
+
+// Each cap is a positive number: "unlimited" has no spelling, and a cap above the one that
+// contains it is a configuration nobody means -- the tighter bound would silently be the only one
+// in force.
+func TestLoadConfigRefusesAnUnusableConnectionCap(t *testing.T) {
+	t.Parallel()
+	for name, values := range map[string]map[string]string{
+		"a zero pending cap":    {EnvMaxPendingSocketsPerIP: "0"},
+		"a word":                {EnvMaxSocketsPerIP: "lots"},
+		"a negative node cap":   {EnvMaxSockets: "-1"},
+		"pending above per-ip":  {EnvMaxPendingSocketsPerIP: "10", EnvMaxSocketsPerIP: "5"},
+		"per-ip above the node": {EnvMaxSocketsPerIP: "100", EnvMaxSockets: "50"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := rateLimitEnv(t)
+			for key, value := range values {
+				env[key] = value
+			}
+			_, err := LoadConfig(envMap(env))
+			if err == nil {
+				t.Fatalf("%v was accepted", values)
+			}
+			if !strings.Contains(err.Error(), "CADRE_RELAY_MAX_") {
+				t.Errorf("error %q does not name the variable", err)
+			}
+		})
+	}
+}
+
+// Tightening one bound alone must work: an unset inner bound is clamped to an explicit outer one
+// rather than failing boot on a default the operator never chose.
+func TestTighteningOneConnectionCapAloneClampsTheOthers(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		want SocketLimits
+	}{
+		"only the node ceiling": {
+			env:  map[string]string{EnvMaxSockets: "100"},
+			want: SocketLimits{PendingPerClient: DefaultMaxPendingSocketsPerClient, PerClient: 100, Total: 100},
+		},
+		"only the per-address cap": {
+			env:  map[string]string{EnvMaxSocketsPerIP: "16"},
+			want: SocketLimits{PendingPerClient: 16, PerClient: 16, Total: DefaultMaxSockets},
+		},
+		"a tiny node": {
+			env:  map[string]string{EnvMaxSockets: "8"},
+			want: SocketLimits{PendingPerClient: 8, PerClient: 8, Total: 8},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := rateLimitEnv(t)
+			for key, value := range tc.env {
+				env[key] = value
+			}
+			cfg, err := LoadConfig(envMap(env))
+			if err != nil {
+				t.Fatalf("LoadConfig refused %v: %v", tc.env, err)
+			}
+			if cfg.Sockets != tc.want {
+				t.Errorf("sockets %+v, want %+v", cfg.Sockets, tc.want)
+			}
+		})
+	}
+}
