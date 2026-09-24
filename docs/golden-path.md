@@ -32,12 +32,13 @@ covers exactly those.
 ## The checklist
 
 Tick each box on the tracking issue, once per platform (macOS, Windows, Linux). A failure stops
-the run: file an issue with the step number and the "Copy diagnostics" output.
+the run: file an issue with the step number and the daemon log (`cadre daemon logs`, or
+"Copy diagnostics" once #750 ships it).
 
 1. [ ] **Download** the build for this platform from the public download page, not from a CI
    artefact.
-2. [ ] **Install**, following `docs/install.md`'s Gatekeeper (macOS) or SmartScreen (Windows)
-   override. The builds are unsigned until #743, so the override is part of the path a
+2. [ ] **Install**, clicking through Gatekeeper (macOS) or SmartScreen (Windows) the way the
+   install docs say to. The builds are unsigned until #743, so the override is part of the path a
    stranger takes. Note any wording in the OS prompt that the docs do not match.
 3. [ ] **Register** as A in the browser, on the hosted relay's sign-up page, with ALTCHA on.
 4. [ ] **Verify the email** from the link that arrives. Note how long it took.
@@ -57,8 +58,8 @@ the run: file an issue with the step number and the "Copy diagnostics" output.
     such as editing a file. The approval prompt reaches B, B approves it, and the tool runs.
 15. [ ] **A restarts the daemon** (`cadre daemon restart`, or quit and reopen the app), then
     **reattaches** to the Claude session. The transcript is intact and a new prompt is answered.
-16. [ ] **Nothing unexplained in the logs.** Copy diagnostics from both apps and skim them for
-    errors that did not show in the UI.
+16. [ ] **Nothing unexplained in the logs.** Read both machines' daemon logs
+    (`cadre daemon logs`) for errors that did not show in the UI.
 
 ## Recording the result
 
