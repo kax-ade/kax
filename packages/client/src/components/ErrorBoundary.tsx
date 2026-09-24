@@ -22,6 +22,10 @@ import { Component, type ErrorInfo, type ReactNode } from "react";
 // A class component, so the bound standalone `t` rather than the `useT` hook. An error boundary
 // that does not re-render on a language change is an acceptable trade for one that cannot use hooks.
 import { t } from "../i18n/index.js";
+import { APP_BUILD, BUILD_VERSION } from "../platform/buildVersion.js";
+import { buildDiagnostics, describeServerRequests } from "../diagnostics/bundle.js";
+import { clientTransportLog } from "../diagnostics/clientLog.js";
+import { CopyDiagnostics } from "./CopyDiagnostics.js";
 
 export interface ErrorBoundaryProps {
   children: ReactNode;
@@ -53,6 +57,32 @@ export function describeError(error: unknown): string {
   } catch {
     return String(error);
   }
+}
+
+/**
+ * The diagnostics bundle a render failure can offer (#750). Built only from what needs no provider:
+ * the root boundary sits outside all of them, so the store, the platform and the local daemon are
+ * out of reach here. The bundle says where to get the daemon log instead.
+ */
+function boundaryDiagnostics(label: string, error: unknown): string {
+  return buildDiagnostics({
+    appVersion: BUILD_VERSION,
+    appBuild: APP_BUILD,
+    engine: null,
+    engineNote: t("misc.diagnostics.engineFromBoundary"),
+    platform: typeof navigator === "undefined" ? "unknown" : `${navigator.platform} — ${navigator.userAgent}`,
+    relayUrls: [],
+    transportMode: undefined,
+    transportLog: clientTransportLog(),
+    daemonLog: null,
+    daemonLogNote: t("misc.diagnostics.logUnavailable"),
+    lastServerRequestId: describeServerRequests(),
+    error: {
+      label,
+      message: error instanceof Error && error.stack ? `${describeError(error)}\n${error.stack}` : describeError(error),
+    },
+    now: new Date(),
+  });
 }
 
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
@@ -98,6 +128,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           >
             {t("misc.errorBoundary.tryAgain")}
           </button>
+          <CopyDiagnostics build={() => boundaryDiagnostics(label, error)} />
           {this.props.offerReload ? (
             <button
               type="button"

@@ -74,6 +74,8 @@ import { matchesPublicKey } from "../crypto/shamir.js";
 import { RecoveryConfigPanel, type RecoveryDeviceOption } from "../components/RecoveryConfigPanel.js";
 import { AccountSettings, type AccountSettingsProps } from "../components/settings/AccountSettings.js";
 import { ErrorBoundary } from "../components/ErrorBoundary.js";
+import { CopyDiagnostics } from "../components/CopyDiagnostics.js";
+import { buildDiagnostics } from "../diagnostics/bundle.js";
 import { AppUpdateNotice } from "../components/AppUpdateNotice.js";
 import { WorkbenchProblems } from "../workbench/WorkbenchProblems.js";
 import { SETTINGS_WRITE_FAILED, credentialWriteFailed } from "../store/store.js";
@@ -8793,6 +8795,35 @@ export const SCENARIOS: Scenario[] = [
       reportWorkbenchProblem(SETTINGS_WRITE_FAILED, new Error("EACCES: permission denied, open '~/.cadre/gui/settings.json'"));
       reportWorkbenchProblem(credentialWriteFailed("a sign-out", "Dee on relay.example.com"), new Error("cadre accounts upsert exited with 1"));
       return renderComponent(store, controller, <WorkbenchProblems />);
+    },
+  },
+  {
+    id: "diagnostics-preview",
+    title: "Copy diagnostics - the preview",
+    description:
+      "#750: what \"Copy diagnostics\" shows before anything is copied. Versions, commits, platform, "
+      + "the relay host only, the data path, and the logs - with a token and a home-directory path "
+      + "planted in the log so the masking is visible.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const text = buildDiagnostics({
+        appVersion: "0.2.0",
+        appBuild: { commit: "3b13a18", committedAt: "2026-09-25T04:00:00Z" },
+        engine: { cadreVersion: "0.2.0", protocolVersion: "0.1.0", build: { commit: "8516cf5", committedAt: "2026-09-25T03:00:00Z" } },
+        platform: "MacIntel — Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+        relayUrls: ["https://relay.example.com/api?token=scenario_fixture_0123456789abcdefABCDEF"],
+        transportMode: "p2p",
+        transportLog: ["[cadre:webrtc] data path open path=relay-turn pairLocal=relay pairRemote=srflx"],
+        daemonLog: [
+          "2026-09-25T04:00:00.120Z INFO cadred === start === {\"port\":7878}",
+          "2026-09-25T04:00:01.004Z INFO cadred loopback token=scenario_fixture_0123456789abcdefABCDEF accepted",
+          "2026-09-25T04:00:02.511Z WARN relay reconnecting in 2000ms (/Users/dee/.cadre/logs/daemon.log)",
+        ],
+        lastServerRequestId: undefined,
+        homeDir: "/Users/dee",
+        now: new Date("2026-09-25T04:10:00Z"),
+      });
+      return renderComponent(store, controller, <div className="p-6"><CopyDiagnostics defaultOpen build={() => text} /></div>);
     },
   },
   {
