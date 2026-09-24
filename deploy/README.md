@@ -707,6 +707,14 @@ and resolves the MinIO container and volume it is going to replace. A restore th
 discovers a truncated dump after it has already dropped the database has turned a
 recoverable outage into an unrecoverable one.
 
+Then it stops **`cadre-relay`, `cadre-api` and `caddy`** - both Go services write to Postgres,
+so leaving either up while the database is dropped is what mixes post-backup rows into a
+point-in-time recovery. The service names are read back from `docker compose config
+--services`, so a rename in `docker-compose.yml` aborts the restore loudly rather than
+silently restoring under a service that is still connected. Before #744 it stopped a service
+named `relay`, which had not existed since the Go port, swallowed the failure, and asked
+`compose ps -q relay` - an empty string - whether anything was still running.
+
 Two things it cannot check for you:
 
 - **Version skew.** The `cadre-api` image must be no older than the dump - it applies its
@@ -722,14 +730,14 @@ Two things it cannot check for you:
 
 ### The drill: what was actually exercised
 
-*Run on 2026-08-14, against the TypeScript relay image this stack no longer builds. The
-backup and restore scripts do not know what serves the database, so what was exercised --
-`pg_dump`/`pg_restore`, the MinIO tar, the ordering argument, and reading an archive back
-through a real unwrap -- carries over unchanged. It has not been re-run against the Go
-images.*
+> **Re-run status: not yet run against the Go stack.** The most recent complete drill was
+> **2026-08-14**, against the TypeScript relay image this stack no longer builds, and it did
+> not include the writer-shutdown assertion below. Everything since the Go port is
+> **unverified end to end** - the row of boxes at the end of this section is the honest state
+> of it. `deploy-drill.yml` (`workflow_dispatch`) is the run that closes it.
 
-Run on Docker 29.5.2 against a throwaway `cadre-drill` compose project using the
-production `relay.Dockerfile` image. Seeded a registered user, a device, a provisioned
+The 2026-08-14 run, on Docker 29.5.2 against a throwaway `cadre-drill` compose project using
+the production `relay.Dockerfile` image. Seeded a registered user, a device, a provisioned
 recovery key, a workspace with archiving enabled, an enrolled machine, and a session
 archive with one real secretbox-sealed chunk uploaded through a presigned URL and
 confirmed. Then `docker compose down -v` - both volumes deleted, `docker volume ls`
@@ -778,6 +786,56 @@ Also exercised, each with the running stack left healthy and untouched afterward
   the service still in the compose file, `backup.sh` stopped at `minio is a service in
   this project but its /data volume could not be resolved`, leaving a `.partial`
   directory that can never be mistaken for a backup.
+
+### Re-running the drill
+
+Nothing in CI runs this stack, so the drill is manual. Two things run the shape of it:
+
+```
+deploy/restore.test.sh          # no Docker, ~1s, every pull request (pnpm test:deploy)
+```
+
+It puts a `docker` stub on `PATH`, drives `restore.sh` through a full run, and asserts what
+the #744 defect was: that all three services meant to go down are stopped **by names taken
+out of `deploy/docker-compose.yml`**, that the guard refuses to continue when a writer
+survives `compose stop`, and that a service renamed in the compose file aborts the restore
+before anything is stopped. It cannot tell whether a restore actually restores.
+
+For that, dispatch **`deploy-drill.yml`** against a throwaway project. It builds the two Go
+images, seeds a table, backs up, writes a second row, and asserts after `restore.sh` that the
+table is back and the second row is gone - then checks that a corrupted dump is refused by its
+checksum and that a second restore of the same backup converges. By hand, on a machine with a
+Docker daemon and no other stack running:
+
+```sh
+cd deploy
+export CADRE_ENV_FILE=/path/to/drill.env      # see .env.example; needs real S3 creds
+export CADRE_BACKUP_DIR=/srv/cadre-drill/backups
+export CADRE_COMPOSE_FILES="-p cadre-drill -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.drill.yml"
+docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES up -d --build --wait
+./backup.sh
+docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES exec -T postgres \
+  psql -U cadre -d cadre -c "INSERT INTO public.some_table VALUES (...);"   # a post-backup row
+./restore.sh --yes "$(find "$CADRE_BACKUP_DIR" -mindepth 2 -maxdepth 2 -name manifest.json | sort | tail -1 | xargs dirname)"
+docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES down -v
+```
+
+`docker-compose.drill.yml` is what makes this safe to run anywhere: it removes every published
+host port, so the drill holds none of the machine's ports and caddy, web and coturn stay behind
+their dev-override profiles. `-p cadre-drill` is not optional - `docker compose down -v` with
+the dev project name would delete a developer's actual dev database.
+
+**How to break it on purpose, which is the criterion that matters.** With the stack up,
+`docker compose ... stop cadre-api` and then run `restore.sh`: on the pre-#744 script it
+restores anyway. That is the acceptance box below, and the drill job does it with a `docker`
+shim so `restore.sh`'s own `compose stop cadre-api` is the call that does nothing.
+
+- [x] `deploy/restore.test.sh` passes, and fails against the pre-#744 `restore.sh` (17 of its
+      24 assertions) - including the case where a writer survives `compose stop`.
+- [ ] The full `deploy-drill.yml` job has been dispatched and is green. **Not yet run.**
+- [ ] A backup -> mutate -> restore drill against the Go images, on a real host, with the
+      post-backup row confirmed gone and (with an archive in the stack) a transcript decrypted
+      back out of the restored object store. **Not yet run since the Go port.**
 
 ### Archive key material: what a backup of these volumes cannot give you
 

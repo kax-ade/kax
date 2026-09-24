@@ -17,20 +17,27 @@
 # database has converted a recoverable outage into an unrecoverable one, and that is
 # exactly the moment nobody is in a state to improvise.
 #
-# Then: stop the writers (relay, caddy), restore Postgres, restore MinIO, start
-# everything. Nothing is writing while the two stores are replaced, so the snapshot-skew
-# argument in backup.sh does not apply in this direction.
+# Then: stop the writers (`cadre-relay`, `cadre-api`, caddy), restore Postgres, restore
+# MinIO, start everything. Nothing is writing while the two stores are replaced, so the
+# snapshot-skew argument in backup.sh does not apply in this direction.
+#
+# The writers are named below, but every name is **checked against `docker compose config
+# --services`** before the prompt, because an unchecked name is what broke this script: it
+# stopped a service called `relay` long after the Go port renamed it `cadre-relay`,
+# swallowed the "no such service" error, asked `compose ps -q relay` whether anything was
+# still up (nothing matched the name, so nothing was), and restored Postgres underneath a
+# running relay (#744). See "Which services write to Postgres" below.
 #
 # ## Two things a restored stack still needs from you
 #
 # - **The matching `.env`.** The manifest records its sha256 and a mismatch is reported
 #   below, because a rotated S3 credential or Postgres password produces a stack that
 #   comes up and then cannot reach its own data - which reads as "the restore failed".
-# - **A relay image no older than the dump.** The container runs `prisma migrate deploy`
-#   on boot, so restoring an older database under a newer image migrates forward on its
-#   own. The reverse does not work: a dump from a schema the image has never heard of
-#   leaves rows the code cannot read. Restore under the image you backed up from or a
-#   later one.
+# - **A service image no older than the dump.** `cadre-api` owns the schema and applies
+#   its embedded goose migrations on boot, so restoring an older database under a newer
+#   image migrates forward on its own. The reverse does not work: a dump from a schema the
+#   image has never heard of leaves rows the code cannot read. Restore under the image you
+#   backed up from or a later one.
 
 set -euo pipefail
 
@@ -123,6 +130,31 @@ if [ -n "$want_env" ] && [ "$want_env" != "$got_env" ]; then
   echo "restore:   the stack will come up and then fail to reach its own data." >&2
 fi
 
+# Which services write to Postgres. Checked here, with the artifacts and before the prompt,
+# so a stack this script does not recognise is refused while nothing has been touched.
+#
+# Both Go services write: `cadre-relay` (archives, shares, the machine plane) and `cadre-api`
+# (users, devices, workspaces, machines - and it owns the schema). The list is written out
+# rather than inferred from, say, which services carry a DATABASE_URL, because inferring it
+# means parsing compose's rendered YAML in shell, and a parser that is wrong is a silent
+# version of the defect this replaces. What makes the written-out list safe is the check
+# below: `docker compose config --services` renders exactly the project this invocation will
+# act on - every override in CADRE_COMPOSE_FILES applied, every inactive profile removed - and
+# a writer that is not in it aborts the restore. That covers a rename in docker-compose.yml,
+# a CADRE_COMPOSE_FILES that points at the wrong stack, and a writer moved behind a profile
+# (which cannot be told apart from the other two, and is not a configuration this deployment
+# has, so it is refused with them). `deploy/restore.test.sh` reads the real compose file and
+# goes red if these two names ever leave it.
+postgres_writers="cadre-relay cadre-api"
+
+services="$(compose config --services)" \
+  || die "could not read the service list with 'docker compose config --services'; refusing to restore blind"
+
+for writer in $postgres_writers; do
+  printf '%s\n' "$services" | grep -qx "$writer" \
+    || die "'$writer' is not a service in this compose project ('docker compose config --services' lists: $(printf '%s' "$services" | tr '\n' ' ')). It writes to Postgres, so restoring without stopping it is exactly what this check exists to prevent. If it was renamed, update postgres_writers in restore.sh; otherwise check CADRE_COMPOSE_FILES."
+done
+
 if [ "$ASSUME_YES" -ne 1 ]; then
   echo
   echo "About to DESTROY the current database and object store of this compose project"
@@ -136,19 +168,42 @@ fi
 # 1. Stop the writers.
 # ---------------------------------------------------------------------------
 # `stop`, not `down`: the volumes and the network stay, and a `--remove-orphans` surprise
-# cannot take an unrelated container with it. caddy goes too so the relay is not restarted
+# cannot take an unrelated container with it. caddy goes too so a service is not restarted
 # by a health-driven request while the database is missing.
 #
+# **Two services write to Postgres and both have to go**: `cadre-relay` (archives, shares)
+# and `cadre-api` (users, devices, workspaces, machines; it also owns the schema). Stopping
+# one and not the other is the same defect as stopping neither. If either is still connected
+# when the database is dropped it will reconnect and write into the restored one, quietly
+# mixing post-backup rows into what is supposed to be a point-in-time recovery.
+#
+# Which ones they are was settled before the prompt, against the compose file (see
+# "Which services write to Postgres" above), so a name here cannot be one that does not exist.
 # caddy is stopped with its own errors swallowed because it is legitimately absent in
-# projects that put it behind a profile. The relay is not: if it is still running when the
-# database is dropped it will reconnect and write into the restored one, quietly mixing
-# post-backup rows into what is supposed to be a point-in-time recovery. So that one is
-# checked rather than hoped for.
-log "stopping relay and caddy"
-compose stop caddy >/dev/null 2>&1 || true
-compose stop relay >/dev/null 2>&1 || true
-if [ -n "$(compose ps -q relay 2>/dev/null || true)" ]; then
-  die "the relay is still running after 'compose stop relay'; stop it before restoring"
+# projects that put it behind a profile - but only after checking that is *why* it failed.
+log "stopping $postgres_writers and caddy"
+stop_failed=""
+for svc in caddy $postgres_writers; do
+  if ! err="$(compose stop "$svc" 2>&1)"; then
+    if printf '%s\n' "$services" | grep -qx "$svc"; then
+      # It is a service here, so the failure is a real one: refusing beats restoring under
+      # a writer and calling the result a point-in-time recovery.
+      die "compose stop $svc failed: $err"
+    fi
+    stop_failed="$stop_failed $svc"
+  fi
+done
+[ -z "$stop_failed" ] || log "not services in this project, skipped:$stop_failed"
+
+# The assertion, and the only one that matters: `--status running` rather than a bare
+# `ps -q`, because a *stopped* container still has an id. The old guard printed every
+# container id and could not have told the two apart even with the right name.
+# shellcheck disable=SC2086  # a list of service names, split on purpose
+still_up="$(compose ps --status running -q $postgres_writers)" \
+  || die "could not query whether the writers are running; refusing to restore blind"
+if [ -n "$still_up" ]; then
+  # shellcheck disable=SC2086
+  die "postgres writers are still running after 'compose stop $postgres_writers':$(compose ps --status running --format ' {{.Service}}' $postgres_writers 2>/dev/null || true). They write to the database this restore is about to drop, so stop them before restoring."
 fi
 
 # ---------------------------------------------------------------------------
