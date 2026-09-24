@@ -136,6 +136,11 @@ updates:
       # checked in the editor surfaces, not just in unit tests.
       - dependency-name: '@codingame/monaco-vscode-*'
         update-types: ['version-update:semver-major']
+      # `packages/client` depends on @vscode/diff directly only so that pnpm resolves the import
+      # monaco-vscode makes at runtime (aab66533). The pin has to equal the exact version
+      # `@codingame/monaco-vscode-api` requires (0.0.2-7 for all of 36.x), so it moves by hand with
+      # a monaco upgrade, never on its own (#821 proposed 0.0.2-50).
+      - dependency-name: '@vscode/diff'
       # Tailwind 4 replaces the JS config and the PostCSS plugin (#791).
       - dependency-name: tailwindcss
         update-types: ['version-update:semver-major']
