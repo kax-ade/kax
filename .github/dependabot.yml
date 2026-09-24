@@ -158,6 +158,30 @@ updates:
       # rehype-katex's exactly. Bump it with rehype-katex, not before (#790).
       - dependency-name: katex
         versions: ['>= 0.17']
+      # Zod is the schema source of truth: `@cadre/protocol` emits the JSON Schema that the Go and
+      # Rust types are generated from. Zod 4 changes that emission and the error shapes, so it is a
+      # protocol migration with a conformance run, not a bump (#824).
+      - dependency-name: zod
+        update-types: ['version-update:semver-major']
+      # The emitter (`packages/protocol/schema/emit.ts`) is zod-to-json-schema 3, which moves with
+      # zod: a major built for zod 4 would not install beside zod 3.
+      - dependency-name: zod-to-json-schema
+        update-types: ['version-update:semver-major']
+      # `engines.node` is ">=22" and CI gates on Node 22, so `packages/*` keep the Node 22 types.
+      # Newer majors would type-check APIs the supported runtime does not have (#823).
+      # `plugins/ui-studio/editor` is already on 24; this rule holds it there too.
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
+      # React 19 has to move react, react-dom and both @types together, alongside the
+      # assistant-ui pins. #822 moved react alone and left react-dom on 18.
+      - dependency-name: react
+        update-types: ['version-update:semver-major']
+      - dependency-name: react-dom
+        update-types: ['version-update:semver-major']
+      - dependency-name: '@types/react'
+        update-types: ['version-update:semver-major']
+      - dependency-name: '@types/react-dom'
+        update-types: ['version-update:semver-major']
 
   # --- GitHub Actions: keeps the SHA pins in .github/workflows from rotting ----------------------
   - package-ecosystem: github-actions
