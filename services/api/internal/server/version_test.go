@@ -1,6 +1,7 @@
 package server
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,6 +14,11 @@ import (
 // this pins it rather than letting a revert slip through as a one-character diff.
 func TestMinClientVersionAdmitsNoBuildWithoutTheLoopbackFix(t *testing.T) {
 	const floor = "0.2.16"
+	// The client lets every build in when the floor is not three bare numbers (compareVersions in
+	// packages/client/src/relay/version.ts fails open), so a mistyped floor is a disabled gate.
+	if !regexp.MustCompile(`^\d+\.\d+\.\d+$`).MatchString(MinClientVersion) {
+		t.Fatalf("MinClientVersion = %q is not MAJOR.MINOR.PATCH; the client would ignore it", MinClientVersion)
+	}
 	if compareVersions(MinClientVersion, floor) < 0 {
 		t.Fatalf("MinClientVersion = %s, below %s, the first build with the loopback-auth fix", MinClientVersion, floor)
 	}
