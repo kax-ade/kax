@@ -7,6 +7,10 @@
 # Windows working copy gets, since a bind mount hands that copy straight to Linux.
 *.sh text eol=lf
 
+# Appended to $GITHUB_ENV by the installer build. The Windows runner strips a CRLF there, a
+# Linux one would not, so the file is LF wherever it is checked out.
+packages/client/distribution.env text eol=lf
+
 # The generated protocol artifacts are byte-compared against a fresh build
 # (packages/protocol/schema/generated.test.ts), and the builder writes LF.
 #
