@@ -179,6 +179,7 @@ export const connection = {
     advice409: "它与中继上已有的内容冲突；请刷新后重试",
     advice429: "请求过于频繁；请稍候再试",
     advice5xx: "中继当前不可用；请稍后再试",
+    requestId: "请求 ID：{{id}}",
   },
 
   enrolment: {
