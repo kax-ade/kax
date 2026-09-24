@@ -146,6 +146,8 @@ func run(logger *log.Logger) error {
 		// exempt; relay.ExemptPaths carries the argument for each, and in particular why a
 		// rejected upgrade is not the same thing to a client as a rejected request.
 		RateLimit: relay.RateLimit{Global: cfg.RateLimit, Trust: cfg.TrustProxy, Shared: rateLimitStore},
+		// The connection cap on the WebSocket ingress, which the request limiter above exempts.
+		Sockets: cfg.Sockets,
 	})
 	if err != nil {
 		return err
@@ -259,11 +261,12 @@ func run(logger *log.Logger) error {
 	// Everything on this line is public: the address, the pinned `iss`, the audiences that appear
 	// in every token, and the cluster's node id and key prefix -- which are on every fan-out
 	// message anyway. Not here: the DSNs, either of them, which carry passwords.
-	logger.Printf("listening on %s path=%s health=%s (iss=%q aud=%q/%q keys=%s store=%s registry=%s floor=%s visibility=%s cluster=%s archive=%s archive-gc=%s rate-limit=%d/%s rate-limit-store=%s trust-proxy=%s)",
+	logger.Printf("listening on %s path=%s health=%s (iss=%q aud=%q/%q keys=%s store=%s registry=%s floor=%s visibility=%s cluster=%s archive=%s archive-gc=%s rate-limit=%d/%s rate-limit-store=%s sockets=pending-per-ip:%d,per-ip:%d,node:%d trust-proxy=%s)",
 		listener.Addr(), relay.Path, relay.HealthPath, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience, describeKeys,
 		databases.describeStore, databases.describeRegistry, databases.describeFloor,
 		cfg.VisibilityInterval, describeCluster(cfg), describeArchive, describeArchiveGC,
-		cfg.RateLimit.Max, cfg.RateLimit.Window, rateLimitStore.Describe(), describeTrust(cfg.TrustProxy))
+		cfg.RateLimit.Max, cfg.RateLimit.Window, rateLimitStore.Describe(),
+		cfg.Sockets.PendingPerClient, cfg.Sockets.PerClient, cfg.Sockets.Total, describeTrust(cfg.TrustProxy))
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

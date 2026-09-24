@@ -114,6 +114,9 @@ type Conn struct {
 	// teardown path, and a leaked entry would be a claim compared against a socket that no longer
 	// exists.
 	lease atomic.Pointer[FenceClaim]
+	// slot is this socket's place in the connection cap (sockets.go). Nil for a Conn built
+	// without one, which every method on it tolerates.
+	slot *socketSlot
 }
 
 func newConn(id string, socket *websocket.Conn, hub *Hub) *Conn {
