@@ -566,4 +566,6 @@ plus an `enrollCommand` string.
 | Installers build ([§5a](#5a-building-an-installer)) but none is published, none is signed, and only Windows has ever been built | [#8](https://github.com/AlayaGear/gear-cadre/issues/8) |
 | `pnpm test` is not serialised by default | [#26](https://github.com/AlayaGear/gear-cadre/pull/26) |
 
-When something breaks, start at [troubleshooting.md](./troubleshooting.md).
+When something breaks, start at [troubleshooting.md](./troubleshooting.md). When you are done with
+it and want it gone, [uninstall.md](./uninstall.md) covers the daemon, the login auto-start entry,
+`~/.cadre` and what stays on the relay.
