@@ -162,6 +162,8 @@ function stoppedDaemon(): LocalDaemon {
     stop: async () => stopped,
     logs: async () => [],
     reveal: async () => {},
+    // No host and no lock file in this fixture - see `loopbackToken` (#746).
+    loopbackToken: async () => null,
     mirror: async () => ({ enabled: true, explicit: false, file: "C:/Users/dev/.cadre/config.json" }),
     setMirror: async (enabled: boolean) => ({
       enabled,

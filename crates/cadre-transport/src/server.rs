@@ -54,6 +54,7 @@ use tokio_tungstenite::WebSocketStream;
 use crate::binary_frame::{decode_binary_frame, encode_binary_frame};
 use crate::frame::{decode_client_frame, encode_daemon_event};
 use crate::host::{CallerIdentity, ReplyChannel, ReplyContext, SessionHost, Subscription};
+use crate::origin::OriginPolicy;
 use crate::version::{
     describe_protocol_mismatch, is_protocol_compatible, PROTOCOL_MISMATCH_CLOSE_CODE,
     PROTOCOL_MISMATCH_HINT, PROTOCOL_VERSION,
@@ -94,6 +95,14 @@ pub enum ServerError {
     /// The read half failed; the connection is torn down after this.
     #[error("reading from a connection failed: {0}")]
     Read(#[source] tokio_tungstenite::tungstenite::Error),
+    /// An upgrade carried an `Origin` outside [`TransportServerOptions::origin_policy`] and was
+    /// answered `403` (#746). Reported so a daemon log shows *which* page tried; the origin is
+    /// peer-supplied, so it is truncated before it gets here.
+    #[error("refused a websocket upgrade from origin {origin:?}")]
+    OriginRefused {
+        /// The refused `Origin`, at most 200 bytes of it.
+        origin: String,
+    },
 }
 
 /// Reported for anything that goes wrong after `start()` has returned.
@@ -117,8 +126,9 @@ pub struct TransportServerOptions {
     /// running as this user, who can simply read that file. What it does remove is the class of
     /// caller that can reach a loopback port but cannot read local files, notably a web page in a
     /// browser, and another user on a shared machine. Relay-mode clients never see the lock file
-    /// and have their identity stamped by the relay, which is why the requirement is opt-in and
-    /// lives here rather than in the protocol.
+    /// and have their identity stamped by the relay, which is why the requirement lives here rather
+    /// than in the protocol. `cadred` sets it by default (#746); only `CADRE_REQUIRE_TOKEN=0` and
+    /// the tests leave it `None`.
     pub require_token: Option<String>,
     /// The protocol version this daemon speaks. Defaults to [`PROTOCOL_VERSION`]; injectable so
     /// the gate is testable without shipping two builds.
@@ -131,6 +141,10 @@ pub struct TransportServerOptions {
     /// for a future release that has given clients time to adopt the field — flipping it is itself
     /// a breaking change.
     pub require_protocol_version: bool,
+    /// Which `Origin` an upgrade may carry. The default is the desktop policy — no header, the
+    /// Tauri origins, and loopback `http` in a debug build — so a server nobody configured still
+    /// refuses a web page. See [`crate::origin`].
+    pub origin_policy: OriginPolicy,
 }
 
 impl std::fmt::Debug for TransportServerOptions {
@@ -142,6 +156,7 @@ impl std::fmt::Debug for TransportServerOptions {
             .field("require_token", &self.require_token.is_some())
             .field("protocol_version", &self.protocol_version)
             .field("require_protocol_version", &self.require_protocol_version)
+            .field("origin_policy", &self.origin_policy)
             .finish()
     }
 }
@@ -285,10 +300,18 @@ fn spawn_connection(
         // nothing would make `stop()` hang for as long as it cared to hold the socket. `ws` has no
         // equivalent hazard: `wss.close()` destroys sockets still in the upgrade.
         let mut handshake_shutdown = shutdown.clone();
+        // The `Origin` check runs inside the upgrade, so a refused page gets a `403` and never a
+        // socket: nothing it could send reaches the auth gate, not even `daemon.info` (#746).
+        let mut refused_origin: Option<String> = None;
+        let check = OriginCheck { policy: &options.origin_policy, refused: &mut refused_origin };
         let upgraded = tokio::select! {
-            result = tokio_tungstenite::accept_async(stream) => result,
+            result = tokio_tungstenite::accept_hdr_async(stream, check) => result,
             _ = handshake_shutdown.changed() => return,
         };
+        if let Some(origin) = refused_origin {
+            report(options.on_error.as_ref(), &ServerError::OriginRefused { origin });
+            return;
+        }
         match upgraded {
             Ok(ws) => {
                 // The peer address is read **from the accepted socket, once, before any frame** —
@@ -299,6 +322,49 @@ fn spawn_connection(
             Err(err) => report(options.on_error.as_ref(), &ServerError::Handshake(err)),
         }
     });
+}
+
+/// The `accept_hdr_async` callback that applies [`OriginPolicy`] to the upgrade request.
+///
+/// A struct rather than a closure so it can hand the refused origin back out: the callback's error
+/// becomes a generic handshake failure, and the log line should say which page was turned away.
+struct OriginCheck<'a> {
+    policy: &'a OriginPolicy,
+    refused: &'a mut Option<String>,
+}
+
+impl tokio_tungstenite::tungstenite::handshake::server::Callback for OriginCheck<'_> {
+    fn on_request(
+        self,
+        request: &tokio_tungstenite::tungstenite::handshake::server::Request,
+        response: tokio_tungstenite::tungstenite::handshake::server::Response,
+    ) -> Result<
+        tokio_tungstenite::tungstenite::handshake::server::Response,
+        tokio_tungstenite::tungstenite::handshake::server::ErrorResponse,
+    > {
+        use tokio_tungstenite::tungstenite::http;
+        let mut origins = request.headers().get_all(http::header::ORIGIN).iter();
+        let first = origins.next();
+        // Two `Origin` headers is not something a browser sends; refuse rather than pick one.
+        let verdict = match (first, origins.next()) {
+            (None, _) => Ok(()),
+            (Some(value), None) => match value.to_str() {
+                Ok(origin) if self.policy.allows(Some(origin)) => Ok(()),
+                Ok(origin) => Err(origin.to_owned()),
+                Err(_) => Err("(not visible ASCII)".to_owned()),
+            },
+            (Some(_), Some(_)) => Err("(more than one Origin header)".to_owned()),
+        };
+        match verdict {
+            Ok(()) => Ok(response),
+            Err(origin) => {
+                *self.refused = Some(truncate_utf8(&origin, 200));
+                let mut refusal = http::Response::new(Some("origin not allowed".to_owned()));
+                *refusal.status_mut() = http::StatusCode::FORBIDDEN;
+                Err(refusal)
+            }
+        }
+    }
 }
 
 /// Drive one already-upgraded connection to completion.

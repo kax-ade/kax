@@ -107,6 +107,31 @@ pub async fn request_daemon_info(
     answered
 }
 
+/// The loopback token for `url`, when `url` is **this machine's** daemon as `daemon.lock` records it.
+///
+/// Every verb that dials the local daemon directly needs this now that the token is required by
+/// default (#746). It is handed out only for `ws://127.0.0.1:<the lock's port>` — the one address the
+/// daemon binds. Anything else is not provably the daemon that minted the token, and sending it
+/// there would give this user's capability to whatever is listening:
+///
+/// - another host or port, obviously;
+/// - **`localhost` and `[::1]`, deliberately.** The daemon binds IPv4 only, so `[::1]:<port>` is a
+///   different socket that another local user may hold, and `localhost` may resolve to it first.
+///   A `--url ws://localhost:7878` therefore dials without the token and is refused — the loud
+///   failure, rather than a quiet leak.
+#[must_use]
+pub fn loopback_token_for(state_dir: &std::path::Path, url: &str) -> Option<String> {
+    if !url.to_ascii_lowercase().starts_with("ws://") {
+        return None;
+    }
+    let (host, port) = parse_daemon_url(url).ok()?;
+    if host != "127.0.0.1" {
+        return None;
+    }
+    let record = cadred::lock::read_lock_record(state_dir)?;
+    (record.port == port && record.port != 0 && !record.token.is_empty()).then_some(record.token)
+}
+
 /// `ws://127.0.0.1:7878` → `("127.0.0.1", 7878)`.
 ///
 /// Hand-parsed rather than through a URL crate, and the reason is proportion: the whole grammar
@@ -326,6 +351,36 @@ async fn unix_port_owner(port: u16) -> Option<PortConflict> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #746: the token goes to the daemon that minted it and to nothing else a `--url` can name.
+    #[test]
+    fn the_loopback_token_is_only_read_out_for_the_locked_daemons_own_url() {
+        let dir = std::env::temp_dir().join(format!("cadre-probe-token-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        assert_eq!(loopback_token_for(&dir, "ws://127.0.0.1:7878"), None, "no lock, no token");
+        std::fs::write(
+            cadred::paths::lock_path(&dir),
+            r#"{"schema":1,"pid":1,"port":7878,"nonce":"n","startedAt":"t","startedBy":"foreground","token":"tok"}"#,
+        )
+        .expect("lock");
+        for url in ["ws://127.0.0.1:7878", "WS://127.0.0.1:7878/"] {
+            assert_eq!(loopback_token_for(&dir, url).as_deref(), Some("tok"), "{url}");
+        }
+        // `localhost` and `[::1]` are refused on purpose: the daemon binds IPv4 only, so the IPv6
+        // loopback port is a different socket someone else can hold.
+        for url in [
+            "ws://127.0.0.1:7879",
+            "ws://10.0.0.2:7878",
+            "wss://127.0.0.1:7878",
+            "ws://relay.example:7878",
+            "ws://localhost:7878",
+            "ws://[::1]:7878",
+        ] {
+            assert_eq!(loopback_token_for(&dir, url), None, "{url} was handed the token");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_loopback_url_parses_into_host_and_port() {

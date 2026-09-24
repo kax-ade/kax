@@ -3,9 +3,16 @@ import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
 import { createEngine, type Engine } from "../../engine/engine.js";
 import type { SessionState } from "../../store/store.js";
 import type { Controller } from "../../store/controller.js";
+import { localHello, resolveLoopbackToken, type LoopbackTokenSource } from "../../daemon/loopbackToken.js";
 
 /** A local control connection that never replaces the workspace's session transport. */
-export function createLocalPluginController(store: StoreApi<SessionState>, base: Controller, engine: Engine = createEngine()) {
+export function createLocalPluginController(
+  store: StoreApi<SessionState>,
+  base: Controller,
+  engine: Engine = createEngine(),
+  /** Where the loopback token comes from (#746); `base` already has one, and this cannot reach it. */
+  loopbackToken?: LoopbackTokenSource,
+) {
   let connection: Promise<void> | undefined;
   let machineId: string | undefined;
   let sequence = 0;
@@ -35,7 +42,26 @@ export function createLocalPluginController(store: StoreApi<SessionState>, base:
       cancel.add(abort);
       const state = store.getState();
       if (engine.status() === "disconnected") { connection = undefined; revision = -1; applied = 0; }
-      connection ??= engine.connect(state.daemonUrl, { handshake: () => ({ type: "client.hello", userId: state.userId, name: state.name }) });
+      if (connection === undefined) {
+        const url = state.daemonUrl;
+        /*
+          The token is read before the dial so the hello can carry it - this is a plain direct dial
+          of the local daemon, and the token is required by default (#746).
+
+          Connected synchronously when there is no source to ask (a browser tab: `loopbackToken` is
+          undefined), so `engine.connect` is on the wire before this function returns, exactly as it
+          was when the token did not exist. With a source, the dial is deferred by that read - and
+          the page may close in the meantime, so the state is re-checked before dialling rather than
+          connecting to something the user has walked away from.
+        */
+        const dial = (token: string | undefined) => {
+          if (disposed) throw new Error("Plugin Store closed");
+          return engine.connect(url, { handshake: () => localHello({ userId: state.userId, name: state.name }, token) });
+        };
+        connection = loopbackToken === undefined
+          ? dial(undefined)
+          : resolveLoopbackToken(loopbackToken, url).then(dial);
+      }
       void connection.then(() => {
         if (disposed || settled) return;
         if (!engine.send({ ...command, requestId } as ClientCommandMsg)) finish(new Error("Could not reach this machine."));

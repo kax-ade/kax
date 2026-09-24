@@ -130,7 +130,7 @@ fn main() {
     // Counted **before** the samples as well as after, because "the daemon was still busy adopting
     // during the window" is otherwise an unanswerable objection to a flat memory trace. Two equal
     // numbers say discovery's cold sweep had already finished.
-    let before = count_sessions(&url);
+    let before = count_sessions(&url, &state_dir);
     println!("sessions listed before sampling: {before:?}");
 
     println!();
@@ -161,7 +161,7 @@ fn main() {
     // nothing would produce a beautiful footprint number that measures a different program. Asking
     // it over its own socket is the only answer that cannot be assumed: `session.list` on a daemon
     // with zero spawned sessions returns exactly the discovered mirrors.
-    let mirrors = count_sessions(&url);
+    let mirrors = count_sessions(&url, &state_dir);
     println!();
     match mirrors {
         // `session.list` returns every session summary the daemon holds. Nothing was spawned here,
@@ -230,7 +230,7 @@ fn warm_up(url: &str) -> bool {
 ///
 /// A one-shot tokio runtime built *after* the samples are taken, so the client's own allocations
 /// are in this process rather than anywhere near the number being reported.
-fn count_sessions(url: &str) -> Option<usize> {
+fn count_sessions(url: &str, state_dir: &std::path::Path) -> Option<usize> {
     use std::sync::{Arc, Mutex};
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
     runtime.block_on(async {
@@ -249,6 +249,19 @@ fn count_sessions(url: &str) -> Option<usize> {
                 }
             }));
         client.connect().await.ok()?;
+        // `session.list` needs the loopback token, which the daemon requires by default (#746).
+        let token = cadred::lock::read_lock_record(state_dir)
+            .map(|record| record.token)
+            .filter(|token| !token.is_empty());
+        client.send(&cadre_protocol::generated::ClientCommand::ClientHello(
+            cadre_protocol::generated::ClientHello {
+                r#type: cadre_protocol::generated::ClientHello::TYPE.to_string(),
+                user_id: "footprint".to_string(),
+                name: "footprint".to_string(),
+                protocol_version: None,
+                token,
+            },
+        ));
         client.send(&cadre_protocol::generated::ClientCommand::SessionList(
             cadre_protocol::generated::SessionList {
                 r#type: cadre_protocol::generated::SessionList::TYPE.to_string(),

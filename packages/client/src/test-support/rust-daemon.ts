@@ -116,9 +116,42 @@ export type FakeObservation =
   | { type: "decisionRefused"; seq: number; requestId: string; decision: string; scope: string; error: string }
   | { type: "stop"; seq: number };
 
+/**
+ * Every running daemon's token, by the URL it listens on (#746).
+ *
+ * A registry rather than a field threaded through every helper because the thing a test has in
+ * hand at the dial is a *URL* - `store.daemonUrl`, a proxy's upstream - and the question it needs
+ * answered is exactly the one the desktop host answers: "the token for this URL, if it is a daemon
+ * I know". Entries go when the daemon stops, so a port the OS hands out again is not mistaken for
+ * the dead daemon's.
+ */
+const loopbackTokens = new Map<string, string>();
+
+/**
+ * The token for a daemon this harness started at `url`, or `undefined`. Shaped like the desktop
+ * host's `cadre_loopback_token`, so it can be handed to `createController` as `loopbackToken`.
+ */
+export async function loopbackTokenOf(url: string): Promise<string | undefined> {
+  return loopbackTokens.get(url);
+}
+
+/** A `client.hello` for `url`, carrying the daemon's token when the harness knows it. */
+export function helloFor(url: string, userId: string, name: string): { type: "client.hello"; userId: string; name: string; token?: string } {
+  const token = loopbackTokens.get(url);
+  return { type: "client.hello", userId, name, ...(token === undefined ? {} : { token }) };
+}
+
 export interface RunningDaemon {
   readonly url: string;
   readonly port: number;
+  /**
+   * The loopback capability token this daemon minted, read from its `daemon.lock` (#746).
+   *
+   * The daemon requires it in `client.hello` by default, exactly as a shipped one does, so a client
+   * a test builds must present it: {@link loopbackTokenOf} is the source to hand a controller, and
+   * {@link control} and {@link interceptingProxy} attach it themselves.
+   */
+  readonly token: string;
   readonly stateDir: string;
   readonly home: string;
   /** Everything the fake adapter has recorded so far, in order. Empty when no fake was configured. */
@@ -157,6 +190,13 @@ export interface RunningDaemon {
  * altogether. See {@link resolveCadreBinary}.
  */
 const BINARY_ENV = "CADRE_TEST_BINARY";
+/*
+  Point it at a **debug** build. A release daemon refuses a web page's `Origin` at the upgrade
+  (#746, `crates/cadre-transport/src/origin.rs`), and a suite whose page - or jsdom - dials the
+  daemon directly presents `http://localhost:<port>`, which only a debug daemon admits. CI builds
+  debug (`ci.yml`, `cargo build -p cadre-cli`), and the Playwright specs dial through
+  `interceptingProxy`, whose upstream leg sends no `Origin` at all.
+*/
 
 /**
  * Where the `cadre` these suites drive is, without building anything.
@@ -380,6 +420,21 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     });
   });
 
+  // Written before the port is published (the lock holds the token from the moment it exists), so
+  // by the banner it is there to read.
+  let token: unknown;
+  try {
+    token = (JSON.parse(readFileSync(join(stateDir, "daemon.lock"), "utf8")) as { token?: unknown }).token;
+  } catch {
+    token = undefined;
+  }
+  if (typeof token !== "string" || token === "") {
+    endTree(child, "SIGKILL");
+    throw new Error(`the daemon's lock at ${stateDir} carries no loopback token`);
+  }
+  const url = `ws://127.0.0.1:${port}`;
+  loopbackTokens.set(url, token);
+
   let stopped = false;
   const observations = (): FakeObservation[] =>
     observationsPath === undefined ? [] : observationsOf(observationsPath);
@@ -399,8 +454,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     ].join("\n  ");
 
   return {
-    url: `ws://127.0.0.1:${port}`,
+    url,
     port,
+    token,
     stateDir,
     home,
     observations,
@@ -448,7 +504,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
           if (timer !== undefined) clearTimeout(timer);
         }
       };
-      await shutdownGracefully(`ws://127.0.0.1:${port}`, 2_000).catch(() => undefined);
+      await shutdownGracefully(url, token, 2_000).catch(() => undefined);
+      loopbackTokens.delete(url);
       if (!(await gone(2_000))) {
         endTree(child, "SIGTERM");
         if (!(await gone(2_000))) {
@@ -495,14 +552,19 @@ function endTree(child: ChildProcess, signal: "SIGTERM" | "SIGKILL"): void {
 }
 
 /** Ask a daemon to exit, over its own protocol, and wait for the ack. */
-async function shutdownGracefully(url: string, timeoutMs: number): Promise<void> {
+async function shutdownGracefully(url: string, token: string, timeoutMs: number): Promise<void> {
   await new Promise<void>((done, fail) => {
     const socket = new WebSocket(url);
     const give = setTimeout(() => {
       socket.close();
       done();
     }, timeoutMs);
-    socket.addEventListener("open", () => socket.send(JSON.stringify({ type: "daemon.shutdown" })));
+    // Authenticated first: without the token the daemon drops the request in silence and this
+    // teardown degrades to a signal, which skips the PTY cleanup it exists for.
+    socket.addEventListener("open", () => {
+      socket.send(JSON.stringify({ type: "client.hello", userId: "harness", name: "harness", token }));
+      socket.send(JSON.stringify({ type: "daemon.shutdown" }));
+    });
     socket.addEventListener("message", (event: MessageEvent) => {
       const message = JSON.parse(String(event.data)) as { type?: string };
       if (message.type !== "daemon.shutdown.ack") return;
@@ -604,7 +666,7 @@ export async function control(url: string, userId = "control", name = "Control")
       fail(new Error(`could not open a control connection to ${url}`));
     });
   });
-  socket.send(JSON.stringify({ type: "client.hello", userId, name }));
+  socket.send(JSON.stringify(helloFor(url, userId, name)));
   return {
     send: (command) => socket.send(JSON.stringify(command)),
     events: () => [...seen],
@@ -745,7 +807,7 @@ export async function interceptingProxy(
     const upstream = new NodeWebSocket(target);
     sockets.add(downstream);
     sockets.add(upstream);
-    const queued: { data: Buffer; isBinary: boolean }[] = [];
+    const queued: { data: Buffer | string; isBinary: boolean }[] = [];
     let live = false;
     let open = true;
     // Text and binary go through the *same* queue: a binary frame sent straight out while a text
@@ -766,8 +828,25 @@ export async function interceptingProxy(
       live = true;
       for (const frame of queued.splice(0)) upstream.send(frame.data, { binary: frame.isBinary });
     });
-    downstream.on("message", (data: Buffer, isBinary: boolean) => {
-      if (!isBinary) commands.push(JSON.parse(data.toString()) as Record<string, unknown>);
+    downstream.on("message", (raw: Buffer, isBinary: boolean) => {
+      let data: Buffer | string = raw;
+      if (!isBinary) {
+        const command = JSON.parse(raw.toString()) as Record<string, unknown>;
+        // Recorded as the client sent it: an assertion on the wire is about the app, not this hop.
+        commands.push(command);
+        /*
+          The one thing this hop adds (#746): a page served into plain Chromium has no desktop host
+          to hand it the loopback token, so its hello arrives without one and the daemon - which
+          requires it by default - would drop everything after. The proxy stands in for the host,
+          for the daemon this harness started and nothing else. The token path itself is proven
+          where it lives: `cadre_loopback_token` in the shell, and the controller's own dial in the
+          vitest suites that hand it `loopbackTokenOf`.
+        */
+        const token = loopbackTokens.get(target);
+        if (command.type === "client.hello" && command.token === undefined && token !== undefined) {
+          data = JSON.stringify({ ...command, token });
+        }
+      }
       // The flag travels with the frame: `ws` sends a Buffer as *binary* unless told otherwise, and
       // a text command replayed as bytes is dropped by the daemon's frame decoder.
       if (live) upstream.send(data, { binary: isBinary });

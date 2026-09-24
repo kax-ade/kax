@@ -165,6 +165,8 @@ pub struct RunWrappedOptions {
     pub terminal: WrapperTerminal,
     pub user_id: String,
     pub name: String,
+    /// The loopback capability token for `client.hello` (#746), read from `daemon.lock`.
+    pub token: Option<String>,
     /// Flags for the wrapped CLI, forwarded verbatim after the ones the daemon owns.
     pub cli_args: Vec<String>,
     /// The binding's, not adapter passthrough (§2) — same surface as `cadre spawn`.
@@ -414,6 +416,7 @@ pub async fn run_wrapped(options: RunWrappedOptions) -> WrapperOutcome {
         terminal,
         user_id,
         name,
+        token,
         cli_args,
         model,
         endpoint,
@@ -457,7 +460,7 @@ pub async fn run_wrapped(options: RunWrappedOptions) -> WrapperOutcome {
             wrapper.send(&ClientCommand::ClientHello(ClientHello {
                 name: name.clone(),
                 protocol_version: None,
-                token: None,
+                token: token.clone(),
                 r#type: ClientHello::TYPE.to_string(),
                 user_id: user_id.clone(),
             }));
@@ -978,6 +981,7 @@ mod tests {
             },
             user_id: "u".to_string(),
             name: "U".to_string(),
+            token: Some("t-0746".to_string()),
             cli_args: cli_args.iter().map(|arg| (*arg).to_string()).collect(),
             model: model.map(str::to_string),
             endpoint: endpoint.map(str::to_string),
@@ -1472,6 +1476,7 @@ mod tests {
             },
             user_id: "u".to_string(),
             name: "U".to_string(),
+            token: Some("t-0746".to_string()),
             cli_args: Vec::new(),
             model: None,
             endpoint: None,
@@ -1518,6 +1523,7 @@ mod tests {
             },
             user_id: "u".to_string(),
             name: "U".to_string(),
+            token: Some("t-0746".to_string()),
             cli_args: Vec::new(),
             model: None,
             endpoint: None,

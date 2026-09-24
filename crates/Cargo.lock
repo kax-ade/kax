@@ -552,11 +552,13 @@ dependencies = [
  "cadred",
  "chrono",
  "clap",
+ "futures",
  "libc",
  "serde",
  "serde_json",
  "sha2",
  "tokio",
+ "tokio-tungstenite",
  "uuid",
  "windows-sys 0.60.2",
 ]

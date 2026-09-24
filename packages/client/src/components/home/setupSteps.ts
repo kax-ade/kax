@@ -105,11 +105,17 @@ export interface SetupInput {
    * Is the workspace **connected**? — which is what "the engine is up" means to everything else on
    * this page, and deliberately not the local process probe.
    *
-   * The probe answers `cadre daemon status`, and that needs a Tauri host to run it. A browser is
-   * perfectly able to dial `ws://127.0.0.1:7878` and drive a real daemon over it while having no way
-   * to ask about the *process* — so a step derived from the probe left a healthy web client parked
-   * on "the engine is not running" for ever, with no Start button either (the renderer withholds one
-   * where there is no host to start anything with). Raised by an independent review.
+   * The probe answers `cadre daemon status`, and that needs a Tauri host to run it — so a client
+   * can be perfectly connected with no way to ask about the *process* (a dev daemon started with
+   * `CADRE_REQUIRE_TOKEN=0` and reached from a plain tab, say, or a machine reached over the relay).
+   * A step derived from the probe therefore left a healthy web client parked on "the engine is not
+   * running" for ever, with no Start button either (the renderer withholds one where there is no
+   * host to start anything with). Raised by an independent review.
+   *
+   * What changed since, without changing this decision: a shipped daemon no longer accepts a web
+   * page's own dial at all (#746 — the upgrade's `Origin` allowlist refuses it, and the relay-served
+   * build reaches machines through the relay), so this is about a *host-less* client rather than a
+   * page driving a local daemon. See DESIGN.md §10.
    *
    * The probe still decides whether a **Start button** is offered; it just does not decide whether
    * the step is satisfied.

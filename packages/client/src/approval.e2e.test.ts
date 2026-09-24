@@ -13,6 +13,7 @@ import {
   waitFor,
   type InterceptingProxy,
   type RunningDaemon,
+  loopbackTokenOf,
 } from "./test-support/rust-daemon.js";
 import { createEngine, type Engine } from "./engine/engine.js";
 import { createSessionStore } from "./store/store.js";
@@ -43,7 +44,7 @@ function makeClient(url: string, userId: string, name: string): { store: ReturnT
   store.getState().setName(name);
   const engine = createEngine();
   engines.push(engine);
-  const controller = createController(store, engine);
+  const controller = createController(store, engine, { loopbackToken: loopbackTokenOf });
   return { store, controller };
 }
 

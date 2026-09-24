@@ -38,6 +38,7 @@ fn options(state_dir: &std::path::Path) -> cadred::DaemonOptions {
         lock: true,
         require_token: false,
         started_by: cadre_protocol::generated::DaemonInfoResultStartedBy::Foreground,
+        ..Default::default()
     }
 }
 

@@ -54,6 +54,7 @@ pub mod binary_frame;
 pub mod client;
 pub mod frame;
 pub mod host;
+pub mod origin;
 pub mod server;
 pub mod session_transport;
 pub mod tls;
@@ -75,6 +76,7 @@ pub use host::{
     BinaryFrameMessage, CallerIdentity, EventHandler, ReplyChannel, ReplyContext, SessionHost,
     Subscription,
 };
+pub use origin::{tauri_origins, OriginPolicy, ALLOWED_ORIGINS_ENV, TAURI_ORIGINS};
 pub use server::{
     is_loopback_address, serve_upgraded, ServerError, TransportServer, TransportServerOptions,
     AUTH_DEADLINE_MS,

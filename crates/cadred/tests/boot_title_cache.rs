@@ -144,6 +144,7 @@ async fn a_boot_keeps_the_title_of_a_conversation_in_a_registered_folder() {
         lock: true,
         require_token: false,
         started_by: cadre_protocol::generated::DaemonInfoResultStartedBy::Foreground,
+        ..Default::default()
     })
     .await
     .expect("start");

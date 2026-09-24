@@ -188,6 +188,16 @@ export interface LocalDaemon {
   logs(lines?: number): Promise<string[]>;
   /** Open the state dir (or a file inside it) in the OS file manager. Refused for other paths. */
   reveal(path: string): Promise<void>;
+  /**
+   * The local daemon's loopback capability token for `url`, or `null` (#746).
+   *
+   * The daemon requires it in `client.hello` by default and it lives in `daemon.lock`, which the
+   * page cannot read. The host returns it only when `url` is a `ws://` loopback address on the port
+   * that lock records, so an arbitrary `daemonUrl` - a user setting - is never handed this user's
+   * capability. `null` covers "no daemon", "no lock" and "not that daemon" alike, and every one of
+   * them dials without a token and is refused by a daemon that wants one.
+   */
+  loopbackToken(url: string): Promise<string | null>;
   /** Read the mirror switch. Works with no daemon running - it is a file, not a process. */
   mirror(): Promise<MirrorSetting>;
   /** Write it. Rejects rather than reporting success when the engine refuses the write. */
@@ -287,6 +297,11 @@ export function createTauriLocalDaemon(): LocalDaemon {
     },
     async reveal(path) {
       await invoke("reveal_path", { path });
+    },
+    async loopbackToken(url) {
+      // Deliberately not routed through `parseJson`: a missing lock is `Ok(None)` on the Rust side,
+      // and that is a normal answer here, not a failure to render.
+      return invoke<string | null>("cadre_loopback_token", { url });
     },
     mirror() {
       return readMirror([]);
