@@ -31,7 +31,7 @@ Related:
 
 **Claude Code and Codex** are the supported agents in this alpha.
 
-**Gemini is experimental.** It appears in the provider list, but:
+**Gemini is experimental.** It appears in the provider list, marked **Experimental**, but:
 
 - the setup checklist never reports it as signed in, because CADRE reads none of Gemini's own
   configuration;
@@ -47,14 +47,13 @@ These are either absent or switched off in this release:
 - **Switching vendor mid-session.** A session stays on the vendor it was started with. To change,
   start a new session.
 - **Self-paced loops.** `/loop` needs an interval (for example `/loop 10m <prompt>`). Without one,
-  the engine refuses with "a self-paced loop is not supported yet".
-- **Turn-lock.** Everyone in a session can send at any time, and the engine orders the messages.
-  The one-person-at-a-time mode is not offered.
-- **Deleting a session.** Where the menu offers **Delete**, it only answers "Deleting a session
-  isn't supported yet". Use **Archive** to file a chat away.
-- **Installing third-party plugins.** Only the plugins bundled with the app are available. Some
-  of them (the Gear Zero, Godot Play, UI Studio, Asset Studio and 3D previewer plugins) were built
-  for the maintainers' own studio work and are not part of the supported alpha.
+  the composer asks for one and nothing is sent.
+- **Deleting a session.** There is no Delete. Use **Archive** to file a chat away.
+- **Installing third-party plugins.** Only the plugins bundled with the app are available. A new
+  install starts with the **Zero theme** and the **Desktop Pet**. The others (the Gear Zero, Godot
+  Play, UI Studio, Asset Studio and 3D previewer plugins) are bundled but start off: they were
+  built for the maintainers' own studio work and are not part of the supported alpha. An install
+  that already had any of them keeps them.
 - **Mobile.** There is no phone or tablet app.
 - **Intel Macs and Linux on ARM.** No build is published for either.
 - **Code signing.** The installers are unsigned. See [install.md](./install.md#3-install) for the
@@ -62,6 +61,10 @@ These are either absent or switched off in this release:
 - **Removing yourself from a relay.** `cadre uninstall` removes CADRE from a machine (see
   [uninstall.md](./uninstall.md)), but nothing in the app or the CLI deletes the relay's record of
   that machine or of your devices. Ask the relay's operator.
+
+**Turn-lock is an experiment.** By default everyone in a session can send at any time, and the
+engine orders the messages. The one-person-at-a-time mode is under **Settings › Experiments ›
+Turn lock**, off until you switch it on, and it applies to that device only.
 
 ## Sharing is desktop-app-first
 

@@ -343,8 +343,8 @@ describe("SpawnModeChoice", () => {
     render(<Harness vendor="claude" />);
     expect(checked("Chat")).toBe("true");
     expect(checked("Terminal + chat")).toBe("false");
-    // The default's own trade, stated: reaching a terminal later is the T1 restart.
-    expect(screen.getByText(/Adding one later restarts the agent/i)).toBeDefined();
+    // The default's own trade, stated.
+    expect(screen.getByText("Token-by-token chat with Allow / Deny prompts here, and no terminal.")).toBeDefined();
   });
 
   it.skipIf(PTY_GATED)("offers no size picker at all - the terminal fits the pane it opens in", async () => {
@@ -466,10 +466,10 @@ describe("SpawnModeChoice", () => {
       // feature was already reported for once.
       expect(radio("Terminal + chat").disabled).toBe(true);
       const note = screen.getByRole("note", { name: "terminal unavailable, no adapter" });
-      expect(note.textContent).toMatch(/gated off for the CADRE Preview/i);
+      expect(note.textContent).toMatch(/not available in this release/i);
       // Hedged with "running this build" on purpose - a machine that advertises the pair still beats
       // the table, so the absolute claim would be false in a mixed-version roster.
-      expect(note.textContent).toMatch(/no other machine running this build will differ/i);
+      expect(note.textContent).toMatch(/same on every machine running this build/i);
       expect(note.textContent).not.toMatch(/Only Claude can run in a terminal/i);
       // Not `node-pty` and not an install either: neither is why, for either vendor.
       expect(note.textContent).not.toMatch(/node-pty/);
@@ -654,7 +654,7 @@ describe("SpawnModeChoice", () => {
     const noteId = terminal.getAttribute("aria-describedby");
     expect(noteId, "a disabled option is out of the tab order, so the explanation must be associated").toBeTruthy();
     const note = document.getElementById(noteId!);
-    expect(note?.textContent).toMatch(/gated off for the CADRE Preview/i);
+    expect(note?.textContent).toMatch(/not available in this release/i);
   });
 
 });

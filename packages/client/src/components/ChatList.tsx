@@ -1,7 +1,7 @@
 import { sessionPinKey } from "../store/sessionPins.js";
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Archive, ArchiveRestore, Folder, MessageSquarePlus, MonitorSmartphone, MoreHorizontal, Pencil, Pin, PinOff, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, Folder, MessageSquarePlus, MonitorSmartphone, MoreHorizontal, Pencil, Pin, PinOff } from "lucide-react";
 import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
@@ -9,7 +9,7 @@ import { cn } from "../lib/utils.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { HIT_TARGET_24_POSITIONED } from "./ui/hit-target.js";
 import { useChatListModel } from "./use-chat-list.js";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu.js";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu.js";
 import { Popover, PopoverAnchor, PopoverContent } from "./ui/popover.js";
 import { folderName } from "./machine-overview.js";
 import { setDoneReason, useIsSessionObserver } from "./session-done.js";
@@ -539,14 +539,11 @@ function SessionRowMenu({
             {done ? t("session.chatList.unarchive") : t("session.chatList.archive")}
           </span>
         </RowMenuItem>
-        <DropdownMenuSeparator />
-        <RowMenuItem
-          label={t("session.chatList.deleteSessionAria", { title })}
-          reason={t("session.chatList.deleteUnavailable")}
-        >
-          <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden />
-          <span className="text-sm">{t("session.chatList.delete")}</span>
-        </RowMenuItem>
+        {/*
+          No Delete (#752). It used to be drawn dead, saying "Deleting a session isn't supported
+          yet" - but no `session.delete` exists, and in an alpha a control that can only refuse reads
+          as a bug. It comes back with the verb; Archive is the way to put a conversation away.
+        */}
       </DropdownMenuContent>
     </DropdownMenu>
   );

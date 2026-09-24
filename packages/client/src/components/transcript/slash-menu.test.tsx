@@ -271,7 +271,7 @@ describe("the / menu", () => {
       await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
       const row = screen.getByRole("option");
       expect(row.textContent).toContain("Repeat a prompt on a schedule");
-      expect(row.textContent).toContain("[interval] <prompt>");
+      expect(row.textContent).toContain("<interval> <prompt>");
     });
 
     /** A vendor's prose comes off the wire, already localised by the vendor. */

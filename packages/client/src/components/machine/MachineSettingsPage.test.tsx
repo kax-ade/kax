@@ -181,7 +181,8 @@ function renderProviders(store: ReturnType<typeof createSessionStore>, controlle
  */
 async function selectProvider(vendor: "Claude" | "Codex" | "Gemini") {
   const rail = screen.getByLabelText("machine settings sections");
-  const item = await within(rail).findByRole("button", { name: vendor });
+  // Gemini's row carries its Experimental chip (#752), which is part of the row's name.
+  const item = await within(rail).findByRole("button", { name: vendor === "Gemini" ? "Gemini Experimental" : vendor });
   await userEvent.click(item);
   return item;
 }
@@ -356,7 +357,7 @@ describe("MachineSettingsPage - the rail", () => {
     // Providers is a heading over three agent buttons, not a button, so the button list skips it and
     // the heading is asserted by position among the text nodes instead.
     expect(within(rail).getAllByRole("button").map((b) => b.textContent)).toEqual([
-      "General", "Permissions", "Claude", "Codex", "Gemini", "Node.js", "View",
+      "General", "Permissions", "Claude", "Codex", "Gemini Experimental", "Node.js", "View",
     ]);
     expect(within(rail).getByText("Providers").tagName).not.toBe("BUTTON");
     expect(within(rail).getByRole("button", { name: "General" }).getAttribute("aria-current")).toBe("page");
@@ -763,7 +764,7 @@ describe("MachineSettingsPage - providers", () => {
       within(group)
         .getAllByRole("button")
         .map((b) => b.textContent),
-    ).toEqual(["Claude", "Codex", "Gemini"]);
+    ).toEqual(["Claude", "Codex", "Gemini Experimental"]);
 
     const codex = await selectProvider("Codex");
     expect(codex.getAttribute("aria-current")).toBe("page");
@@ -955,6 +956,15 @@ describe("MachineSettingsPage - providers", () => {
     expect(screen.getByText(/own configuration, so there is no file to take credentials from/)).toBeTruthy();
     // The custom id it does have is listed, because that is the only route to a gemini model.
     expect(screen.getByLabelText("remove gemini-3-pro from Gemini")).toBeTruthy();
+  });
+
+  /** #752: Claude and Codex are the alpha's agents, and Gemini's own page says so beside a chip. */
+  it("labels Gemini experimental on its own page, and on neither of the others", async () => {
+    renderProviders(seed(), withProviders());
+    await selectProvider("Gemini");
+    expect(await screen.findByText(/Gemini support is experimental in this alpha/)).toBeTruthy();
+    await selectProvider("Claude");
+    await waitFor(() => expect(screen.queryByText(/support is experimental in this alpha/)).toBeNull());
   });
 
   it("never claims a listed id will work", async () => {

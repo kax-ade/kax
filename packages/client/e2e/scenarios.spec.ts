@@ -881,9 +881,9 @@ test("the switcher moves between two identities on the same server", async ({ pa
 });
 
 test("multi-human presence shows viewer and turn state", async ({ page }) => {
-  // The turn-lock row is deferred (`src/features.ts`) and drawn only when the page is asked for it;
-  // this case is about that row, so it asks. The viewers strip is not gated and is asserted the same.
-  await gotoScenario(page, "multi-human-presence", { query: { features: "turn-lock" } });
+  // The turn-lock row is an experiment, off by default (Settings › Experiments, #752); the scenario
+  // switches it on. The viewers strip is not gated and is asserted the same.
+  await gotoScenario(page, "multi-human-presence");
 
   // The roster is faces on the header now, so what is asserted here is the *sentence* behind them:
   // the strip that used to print these names was `role="status"` and that duty moved with them, so

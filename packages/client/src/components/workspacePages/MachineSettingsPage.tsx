@@ -3,7 +3,8 @@ import type { Vendor } from "@cadre/protocol";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { MachineSectionBody } from "../machine/MachineSectionBody.js";
-import { MACHINE_SECTIONS, PROVIDER_VENDORS, VENDOR_LABELS, type MachineSettingsSection } from "../machine/sections.js";
+import { EXPERIMENTAL_VENDORS, MACHINE_SECTIONS, PROVIDER_VENDORS, VENDOR_LABELS, type MachineSettingsSection } from "../machine/sections.js";
+import { ExperimentalBadge } from "../ExperimentalBadge.js";
 import type { MachineSettingsRoute } from "./route.js";
 
 /**
@@ -136,7 +137,7 @@ export function MachineSettingsPage({
                       // rows at `w-44` in a full-width page leave the rail well short of scrolling,
                       // so the structure can be spatial rather than a disclosure.
                       className={cn(
-                        "w-full rounded-md py-1 pl-5 pr-2 text-left text-xs",
+                        "flex w-full items-center gap-1.5 rounded-md py-1 pl-5 pr-2 text-left text-xs",
                         here ? "bg-background font-medium" : "hover:bg-background/60",
                       )}
                       onClick={() => {
@@ -145,6 +146,8 @@ export function MachineSettingsPage({
                       }}
                     >
                       {VENDOR_LABELS[candidate]}
+                      {/* The space is for the accessible name ("Gemini Experimental"); flex drops it visually. */}
+                      {EXPERIMENTAL_VENDORS.has(candidate) ? <>{" "}<ExperimentalBadge /></> : null}
                     </button>
                   );
                 })}

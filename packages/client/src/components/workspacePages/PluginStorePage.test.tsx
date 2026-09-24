@@ -166,7 +166,10 @@ function seed(options: {
   remoteManage?: boolean;
 } = {}) {
   const store = createSessionStore();
-  store.getState().seedInstalledPlugins((options.plugins ?? []).filter((plugin) => plugin.enabled).map((plugin) => plugin.manifest.id));
+  // An install whose recorded answer is exactly what the machine had enabled - set, not seeded, so
+  // these flows do not also carry the fresh-install defaults (`DEFAULT_INSTALLED_PLUGINS`), which
+  // `installedPlugins.test.ts` covers on their own.
+  store.setState({ installedPlugins: (options.plugins ?? []).filter((plugin) => plugin.enabled).map((plugin) => plugin.manifest.id) });
   if (options.remote) {
     store.getState().addServer(SERVER);
     store.getState().ensureContextForServer(SERVER);

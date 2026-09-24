@@ -114,6 +114,8 @@ export function draftIntent(intent: SlashIntent, t: TFunction): DraftOutcome {
       return { kind: "problem", message: t("session.commands.unsupported", { name: intent.name }) };
     case "needsArgument":
       return { kind: "problem", message: t("session.commands.needsArgument", { name: intent.name }) };
+    case "needsInterval":
+      return { kind: "problem", message: t("session.commands.needsInterval", { name: intent.name }) };
     case "tooLong":
       return { kind: "problem", message: t("session.commands.tooLong", { limit: intent.limit }) };
     default: {

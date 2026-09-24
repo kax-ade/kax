@@ -22,9 +22,14 @@ describe("draftIntent", () => {
   it("rides the spawn for the four verbs that need a session", () => {
     expect(draftIntent({ kind: "goal", objective: "ship" }, t)).toEqual({ kind: "spawn", intent: { kind: "goal", objective: "ship" } });
     expect(draftIntent({ kind: "goalStatus", status: "paused" }, t)).toEqual({ kind: "spawn", intent: { kind: "goalStatus", status: "paused" } });
-    expect(draftIntent({ kind: "loop", prompt: "x", schedule: { mode: "dynamic" } }, t))
-      .toEqual({ kind: "spawn", intent: { kind: "loop", prompt: "x", schedule: { mode: "dynamic" } } });
+    expect(draftIntent({ kind: "loop", prompt: "x", schedule: { mode: "interval", everySeconds: 300 } }, t))
+      .toEqual({ kind: "spawn", intent: { kind: "loop", prompt: "x", schedule: { mode: "interval", everySeconds: 300 } } });
     expect(draftIntent({ kind: "loopStatus", status: "cleared" }, t)).toEqual({ kind: "spawn", intent: { kind: "loopStatus", status: "cleared" } });
+  });
+
+  it("refuses a loop with no interval before anything is spawned (#752)", () => {
+    expect(draftIntent({ kind: "needsInterval", name: "loop" }, t))
+      .toEqual({ kind: "problem", message: 'session.commands.needsInterval {"name":"loop"}' });
   });
 
   /** Nothing to diff, review or list before a session exists. */

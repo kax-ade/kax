@@ -1005,7 +1005,7 @@ describe("chat list rows", () => {
       `pointer-events: none`, which leaves the sentence saying why reachable by neither arrow keys
       nor a hovering pointer. The two attribute assertions above would pass just the same, which is
       why the arrow keys are here: a menu opened by pointer starts with nothing highlighted, so three
-      steps down have to arrive at this item rather than skipping over it to Delete.
+      steps down have to arrive at this item rather than skipping over it.
     */
     await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
     expect(document.activeElement).toBe(archive);
@@ -1013,32 +1013,28 @@ describe("chat list rows", () => {
     expect(controller.setSessionDone).not.toHaveBeenCalled();
     // And the menu is still up. A dead item that dismisses the menu when pressed looks exactly like
     // one that did something.
-    expect(screen.getByLabelText("delete session Fix the transport race")).toBeDefined();
+    expect(screen.getByRole("menuitem", { name: "archive session Fix the transport race" })).toBeDefined();
 
     await user.click(archive);
     expect(controller.setSessionDone).not.toHaveBeenCalled();
   });
 
   /**
-   * Delete is drawn and dead: no `session.delete` exists. Present rather than omitted so the menu
-   * answers "can I delete this?" with "not yet" instead of with silence - and `aria-disabled` is the
-   * half of that a screen reader hears, so it is what is asserted.
+   * #752: no Delete in the alpha. No `session.delete` exists, so the item could only ever refuse
+   * ("isn't supported yet"), and a control that can only refuse reads as a bug. Hidden until the
+   * verb exists - and asserted absent, so it does not drift back as a dead row.
    */
-  it("shows delete as disabled, since no command backs it yet", async () => {
+  it("offers no delete, since no command backs it", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     seed(store);
     renderSidebar(store);
 
     await user.click(screen.getByLabelText("more actions for Fix the transport race"));
-    const remove = await screen.findByLabelText("delete session Fix the transport race");
-    expect(remove.getAttribute("aria-disabled")).toBe("true");
-    expect(remove.getAttribute("title")).toBe("Deleting a session isn't supported yet");
-    // The reason is *described*, not merely titled. These items set `aria-label`, and a label
-    // replaces the children - so a bare `sr-only` sentence inside the item would be swallowed by
-    // the very name it sits under, and a `title` alone is not a dependable announcement.
-    const description = document.getElementById(remove.getAttribute("aria-describedby")!);
-    expect(description?.textContent).toBe("Deleting a session isn't supported yet");
+    await screen.findByRole("menuitem", { name: "archive session Fix the transport race" });
+    expect(screen.queryByLabelText("delete session Fix the transport race")).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /delete/i })).toBeNull();
+    expect(screen.queryByText(/isn't supported yet/)).toBeNull();
   });
 
   it("re-dates a row from the clock alone, with nothing in the store changing", () => {

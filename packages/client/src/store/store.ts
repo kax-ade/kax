@@ -624,6 +624,25 @@ export interface SessionState {
    */
   autoInstallUpdates: boolean;
   /**
+   * Whether the **turn-lock** row above the composer is drawn, and the hand-over it confirms.
+   *
+   * A labelled experiment, chosen in Settings › Experiments, and `false` out of the box: the alpha
+   * ships **shared-queue**, and DESIGN.md §13 lists "shared-queue vs turn-lock" as the open UX
+   * question that "needs user testing with real pairs". This switch *is* that test - a pair can put
+   * both clients on it and say which one they wanted.
+   *
+   * It replaced `?features=turn-lock` (`features.ts`), which was a query parameter on a URL nobody
+   * is given: a user could not reach the experiment, let alone report on it, and the one e2e spec
+   * that drives the row had to hand-build the URL. The lock itself is unaffected by this either way
+   * - the daemon stamps every turn with whoever holds it, `turn.acquire` still works, and the
+   * transcript still says who wrote what. What is on is asking a reader to *manage* a lease with a
+   * countdown before they type.
+   *
+   * Persisted like `logLevel`, not per-session: it describes the person's workflow, and a setting
+   * that reset on reconnect would be re-chosen every time.
+   */
+  turnLockExperiment: boolean;
+  /**
    * The quietest machinery row a transcript will draw — `error` shows least, `trace` shows all.
    *
    * A conversation's transcript carries two kinds of thing: what was said, and the machinery around
@@ -900,6 +919,8 @@ export interface SessionState {
   setLongContext(on: boolean): void;
   /** See {@link SessionState.autoInstallUpdates}. Set from the update banner's third option. */
   setAutoInstallUpdates(on: boolean): void;
+  /** See {@link SessionState.turnLockExperiment}. Set from Settings › Experiments. */
+  setTurnLockExperiment(on: boolean): void;
   /** See {@link SessionState.logLevel}. Set from Appearance settings. */
   setLogLevel(level: LogLevel): void;
   setLayoutMode(mode: LayoutMode): void;
@@ -957,7 +978,10 @@ export interface SessionState {
   setAppPluginEnabled(pluginId: string, enabled: boolean): void;
   /** Add or remove one plugin from the app-wide installed set (spec §3). Persists. */
   setPluginInstalled(pluginId: string, installed: boolean): void;
-  /** Record the installed set for an install that never had one; a no-op once any answer exists. */
+  /**
+   * Record the installed set for an install that never had one; a no-op once any answer exists.
+   * The seed is what the machine had enabled **plus** {@link DEFAULT_INSTALLED_PLUGINS}.
+   */
   seedInstalledPlugins(pluginIds: readonly string[]): void;
   /** Replace the widget preferences wholesale; `workbench/pluginWidgets.ts` is the only writer. */
   setPluginWidgets(prefs: Record<string, PluginWidgetPrefs>): void;
@@ -1046,6 +1070,7 @@ interface PersistedSettings {
   locale: LocaleSetting;
   longContext: boolean;
   autoInstallUpdates: boolean;
+  turnLockExperiment: boolean;
   logLevel: LogLevel;
   layoutMode: LayoutMode;
   fonts: FontSelection;
@@ -1133,6 +1158,8 @@ function defaultSettings(): PersistedSettings {
     // Off out of the box, unlike `longContext`: this one installs software without being asked, so
     // it waits for an explicit yes. See {@link SessionState.autoInstallUpdates}.
     autoInstallUpdates: false,
+    // Off out of the box: the alpha ships shared-queue. See {@link SessionState.turnLockExperiment}.
+    turnLockExperiment: false,
     // See {@link SessionState.logLevel}: withholds the four noisiest vendor phases and keeps
     // everything that reports something happening to the conversation.
     logLevel: DEFAULT_LOG_LEVEL,
@@ -1510,6 +1537,8 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       // Same strictness, and it matters more here: anything that is not literally `true` must read
       // as *off*, because the failure direction is installing software nobody agreed to.
       autoInstallUpdates: persistedFields.autoInstallUpdates === true,
+      // Same strictness: an experiment is on only when somebody literally switched it on.
+      turnLockExperiment: persistedFields.turnLockExperiment === true,
       // After the spread, for the same reason `lastContextId` is: `persistedFields` carries the raw
       // stored value, and this one has been validated entry by entry and possibly migrated.
       selectionMemory,
@@ -1888,6 +1917,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     longContext: s.longContext,
     logLevel: s.logLevel,
     autoInstallUpdates: s.autoInstallUpdates,
+    turnLockExperiment: s.turnLockExperiment,
     layoutMode: s.layoutMode,
     fonts: s.fonts,
     dockLayout: s.dockLayout,
@@ -2134,6 +2164,23 @@ function reproject(
  * signed-out shell on every launch, and `bootConnect` reads `servers` to decide which context to
  * restore, so it would race the hydration and land on the wrong one.
  */
+/**
+ * The bundled plugins a **fresh install** starts with (#752): the theme and the pet, which are
+ * app-level, self-contained and run no service. `frame-runtime` is not in the list because it is not
+ * a plugin - it is the bridge library `desktop-pet` imports, and it ships inside that bundle.
+ *
+ * Everything else that is bundled - the studio plugins (`gear-zero-*`, `godot-play`, `ui-studio`,
+ * `asset-studio`, `3d-previewer`) - stays bundled and starts **off**: the daemon's `plugins.json`
+ * holds an enabled set that is empty on a machine that never wrote it, and the store page is where
+ * somebody who wants one turns it on.
+ *
+ * **Only a fresh install.** This is read in exactly one place, {@link SessionState.seedInstalledPlugins},
+ * which does nothing once `installedPlugins` has *any* recorded answer - including an empty one. So
+ * an existing install keeps precisely the set it has: nothing it enabled is disabled, and nothing it
+ * uninstalled comes back.
+ */
+export const DEFAULT_INSTALLED_PLUGINS: readonly string[] = ["zero-theme", "desktop-pet"];
+
 export function createSessionStore(options: {
   servers?: JoinedServer[];
   credentials?: CredentialStore;
@@ -2225,6 +2272,7 @@ export function createSessionStore(options: {
     longContext: initial.longContext,
     logLevel: initial.logLevel,
     autoInstallUpdates: initial.autoInstallUpdates,
+    turnLockExperiment: initial.turnLockExperiment,
     layoutMode: initial.layoutMode,
     buddyReferences: new Map<string, BuddyReferenceMemory>(),
     fonts: initial.fonts,
@@ -3228,6 +3276,7 @@ export function createSessionStore(options: {
     setLongContext: (on) => { set({ longContext: on }); saveSettings(currentSettings(get)); },
     setLogLevel: (level) => { set({ logLevel: level }); saveSettings(currentSettings(get)); },
     setAutoInstallUpdates: (on) => { set({ autoInstallUpdates: on }); saveSettings(currentSettings(get)); },
+    setTurnLockExperiment: (on) => { set({ turnLockExperiment: on }); saveSettings(currentSettings(get)); },
     setLayoutMode: (mode) => { set({ layoutMode: mode }); saveSettings(currentSettings(get)); },
     rememberBuddyReferences: (sessionId, memory) => set((s) => {
       const buddyReferences = new Map(s.buddyReferences);
@@ -3279,7 +3328,7 @@ export function createSessionStore(options: {
     },
     seedInstalledPlugins: (pluginIds) => {
       if (get().installedPlugins !== undefined) return;
-      set({ installedPlugins: [...new Set(pluginIds)] });
+      set({ installedPlugins: [...new Set([...DEFAULT_INSTALLED_PLUGINS, ...pluginIds])] });
       saveSettings(currentSettings(get));
     },
     setPluginWidgets: (prefs) => {

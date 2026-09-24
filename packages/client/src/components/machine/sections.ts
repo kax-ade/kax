@@ -77,3 +77,12 @@ export const PROVIDER_VENDORS: readonly Vendor[] = ["claude", "codex", "gemini"]
 
 /** Product names, spelled the same in every language. `SessionPanel` keeps the same map. */
 export const VENDOR_LABELS: Record<Vendor, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
+
+/**
+ * The agents the alpha offers but does not stand behind yet (#752): Claude and Codex are the alpha's
+ * vendors, and Gemini (ACP) is drawn with an Experimental chip in the provider settings. CADRE reads
+ * none of Gemini's configuration, so it can only ever report that Gemini launches, never who it is
+ * signed in as (`setupSteps.ts` `READS_A_REFERENCE`); and the new-chat picker does not offer it at all
+ * (`draftSpawn.ts` `DRAFT_VENDORS`).
+ */
+export const EXPERIMENTAL_VENDORS: ReadonlySet<Vendor> = new Set<Vendor>(["gemini"]);

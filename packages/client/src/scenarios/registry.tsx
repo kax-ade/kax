@@ -3839,10 +3839,17 @@ const MACHINE_MODELS_FRESH: MachineModel[] = [
  * Seed one machine's roster the way `Controller.applyPlugins` lands a real `machine.plugins.result`:
  * the roster row, and -- once, for a store that never recorded one -- the app-wide installed set from
  * what is enabled there (spec §3). Scenarios must do both, or nothing is offered anywhere.
+ *
+ * The set is **recorded directly** rather than through `seedInstalledPlugins`, so a scenario is an
+ * existing install whose answer is exactly what its roster enables - not a fresh one that would also
+ * carry `DEFAULT_INSTALLED_PLUGINS` (#752). The store scenarios start with the pet uninstalled, and
+ * the e2e specs that install it from there depend on that.
  */
 function seedPluginRoster(store: StoreApi<SessionState>, machineId: string, plugins: readonly MachinePluginStateMsg[], capability?: Parameters<SessionState["setMachinePlugins"]>[2]): void {
   store.getState().setMachinePlugins(machineId, plugins, capability);
-  store.getState().seedInstalledPlugins(plugins.filter((plugin) => plugin.enabled).map((plugin) => plugin.manifest.id));
+  if (store.getState().installedPlugins === undefined) {
+    store.setState({ installedPlugins: plugins.filter((plugin) => plugin.enabled).map((plugin) => plugin.manifest.id) });
+  }
 }
 
 const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
@@ -7123,6 +7130,19 @@ export const SCENARIOS: Scenario[] = [
     description: "A running Claude session with transcript and composer.",
     render() {
       const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "session-transcript-turn-lock",
+    title: "Session Transcript - turn-lock experiment on",
+    description:
+      "The same running session with Settings › Experiments › Turn lock switched on (#752): the "
+      + "keyboard row above the composer, free, offering Take the keyboard.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      store.setState({ turnLockExperiment: true });
       const sessionId = seedActiveTranscript(store);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
@@ -10518,9 +10538,12 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "multi-human-presence",
     title: "Multi-Human Presence",
-    description: "Presence viewers, role controls, and turn-lock state.",
+    description: "Presence viewers, role controls, and turn-lock state (with the turn-lock experiment on).",
     render() {
       const { store, controller } = createScenarioContext();
+      // The turn-lock row is an experiment, off by default (Settings › Experiments, #752). This
+      // scenario is about that row, so it is switched on.
+      store.setState({ turnLockExperiment: true });
       const sessionId = seedActiveTranscript(store, "session-presence");
       seedPresence(store, sessionId, [
         { userId: "gui-scenario", name: "Scenario User", role: "owner", verified: true },
@@ -11167,6 +11190,17 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       return renderComponent(store, controller, <SettingsModal open initialSection="keybindings" onClose={() => {}} />);
+    },
+  },
+  {
+    id: "settings-experiments",
+    title: "Settings - Experiments",
+    description:
+      "Settings modal open on Experiments (#752): the turn lock, labelled Experimental and off, with "
+      + "the sentence saying shared-queue is what a session does without it.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      return renderComponent(store, controller, <SettingsModal open initialSection="experiments" onClose={() => {}} />);
     },
   },
   {
