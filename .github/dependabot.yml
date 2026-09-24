@@ -10,6 +10,10 @@
 # broken release is still being found out. It does not delay security updates.
 #
 # Commit messages come out as `build(deps): ...`, which is a valid Conventional Commit.
+#
+# The `ignore` rules below can also hold back a *security* update whose only fix is in an ignored
+# version. `audit.yml` (cargo deny / govulncheck / pnpm audit) is what still gates on the advisory
+# in that case, so an ignore here never hides one; it only means the fix is a manual PR.
 
 version: 2
 
@@ -29,6 +33,18 @@ updates:
     groups:
       cargo-minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # `webrtc`/`dtls` 0.17 compile rcgen 0.13, and `cadre-transport` pins 0.13 so that its
+      # certificate generator reuses that copy (see its manifest). 0.14 only adds a second rcgen
+      # plus a second asn1-rs tree. Revisit when webrtc moves, and then bump all three pins
+      # together: cadre-transport, cadre-relay-client and cadred (#779 was closed for this).
+      - dependency-name: rcgen
+        versions: ['>= 0.14']
+      # 0.23 changes no output, but it turns on a new `simd-unsafe` engine by default in the codec
+      # that carries every key and ciphertext, and `pem`, `serde_with`, `stun` and `turn` stay on
+      # 0.22, so bumping ours adds a second copy for no gain. Revisit when they move (#781).
+      - dependency-name: base64
+        versions: ['>= 0.23']
 
   # --- Rust: the Tauri shell, its own workspace and lockfile -------------------------------------
   # The shell also depends on `crates/cadre-protocol` and `crates/cadre-transport` by path, which
@@ -50,6 +66,13 @@ updates:
     groups:
       tauri-shell-minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # The shell's pin is the /crates workspace one (it reaches it through `cadre-transport`), and
+      # this entry's updater edits that manifest (#781 did). The shell already carries 0.21, 0.22
+      # and 0.23 through `swift-rs`, `reqwest`/`wry` and `plist`, so here the reason is only the
+      # default unsafe SIMD engine in our own codec, not a new copy.
+      - dependency-name: base64
+        versions: ['>= 0.23']
 
   # --- Go: the relay/API services and the protocol conformance runner ----------------------------
   # `services/api/go.mod`'s `go` line is a deliberate floor and its `toolchain` line is mirrored
@@ -118,3 +141,11 @@ updates:
     groups:
       actions:
         patterns: ['*']
+    ignore:
+      # v6 installs pnpm with `npm ci`, so it needs `npm` on PATH. Every job runs
+      # pnpm/action-setup *before* setup-node (so that setup-node's `cache: pnpm` can find pnpm),
+      # and the runner's bundled node24 has no working npm, so v6 failed every one of them
+      # (#784). Moving to v6, or to its successor `pnpm/setup`, means reordering those steps.
+      # That is a tested change of its own, not a version bump.
+      - dependency-name: pnpm/action-setup
+        update-types: ['version-update:semver-major']
