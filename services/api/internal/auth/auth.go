@@ -77,7 +77,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 // Principal is the verified caller. Mirrors the relay's `Principal` in auth.ts, including the

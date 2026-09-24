@@ -23,7 +23,7 @@ import { afterAll, describe, expect, it } from "vitest";
  * Four cases used to read `.github/workflows/release.yml` and assert things about it — that the
  * `.dmg` was still uploaded beside the tarball, that only the rolling alias was ever pruned, that
  * every manifest was published as `latest.json`. **That workflow moved to
- * `AlayaCapybara/gear-cadre-releases` on 2026-09-02**, to build on hosted runners that are free on
+ * `AlayaGear/gear-cadre-releases` on 2026-09-02**, to build on hosted runners that are free on
  * a public repository, so this suite can no longer read it.
  *
  * The guard was not dropped with the move: it runs there, as the `guard` job at the top of that

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 // keyFromSeed builds a published key set from a sentence, matching testKey's convention in

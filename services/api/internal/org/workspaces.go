@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/cuid"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/cuid"
 )
 
 // Workspace is a row of `public."Workspace"`.

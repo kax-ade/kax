@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/rolelattice"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/rolelattice"
 )
 
 // Role is the four-tier workspace role. The empty string is "no layer granted" -- the `null`

@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"sort"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/identity"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/recovery"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/identity"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/recovery"
 )
 
 /*

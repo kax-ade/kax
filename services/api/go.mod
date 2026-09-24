@@ -1,4 +1,4 @@
-module github.com/AlayaCapybara/gear-cadre/services/api
+module github.com/AlayaGear/gear-cadre/services/api
 
 // A floor, not a pin, and it is the migration runner's floor rather than this module's - which is
 // a price paid on purpose, not an accident to apologise for.

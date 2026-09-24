@@ -45,7 +45,7 @@ import (
 
 	"github.com/pressly/goose/v3"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/migrations"
+	"github.com/AlayaGear/gear-cadre/services/api/migrations"
 )
 
 // intentionallyDropped names every table the baseline deliberately does **not** create, and why.

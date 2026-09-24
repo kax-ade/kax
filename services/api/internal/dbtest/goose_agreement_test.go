@@ -7,8 +7,8 @@ package dbtest_test
 import (
 	"testing"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/db"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/dbtest"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
 )
 
 // TestTheTestHarnessAndTheServiceAgreeOnGoosesVersionTable fences the one constant dbtest has to

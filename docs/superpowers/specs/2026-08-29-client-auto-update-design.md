@@ -210,7 +210,7 @@ Only list platforms actually built. Tauri validates every entry in `platforms` b
 
 New `.github/workflows/release.yml` on `v*` tags: build the matrix, sign with
 `TAURI_SIGNING_PRIVATE_KEY`, emit `latest.json`, publish to
-[`AlayaCapybara/gear-cadre-releases`](https://github.com/AlayaCapybara/gear-cadre-releases) — public,
+[`AlayaGear/gear-cadre-releases`](https://github.com/AlayaGear/gear-cadre-releases) — public,
 so the updater can fetch without credentials while this repository stays private.
 
 **One rolling `latest` tag, replaced on every release**, rather than a tag per version. The feed URL

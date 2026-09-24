@@ -23,7 +23,7 @@ than worked around, because plans built on them will be wrong:
    `packages/protocol/schema/emit.ts:26`) and a Go conformance runner validates the shared vector
    corpus against it (`packages/protocol/go/conformance_test.go:24`) — but that runner is **its own
    Go module** (`packages/protocol/go/go.mod:1`, module
-   `github.com/AlayaCapybara/gear-cadre/packages/protocol/go`)
+   `github.com/AlayaGear/gear-cadre/packages/protocol/go`)
    and `services/api/go.mod:33-39` does not depend on it. Nothing in `cadre-api` or `cadre-relay`
    reads the artifact at runtime or at test time. Every Go request schema is **hand-transcribed from
    the zod source** (e.g. `services/api/internal/server/accounts_writes.go:317` transcribing zod 3's
