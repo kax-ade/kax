@@ -16,9 +16,18 @@ the manual half does *not* need to re-check.
 | Everything passes on Linux x64 | `ci.yml` | every push and PR |
 | The **published** installer installs, the app starts, its bundled daemon starts and answers `daemon.info` through the bundled CLI, on all three platforms | `packaged-smoke.yml` | within a day of a release, or on dispatch with the tag |
 | Claude Code and Codex still speak the protocols CADRE recorded | `vendor-drift.yml` | weekly |
+| **The sharing core of steps 8 and 11-14**, over a real Go relay. The owner spawns a session. A collaborator with a share attaches, and the daemon lists them as a viewer. Each human's presence names the other. The collaborator's message reaches the agent, and the owner sees it attributed to them. The collaborator approves the agent's permission request: exactly that decision reaches the agent, and the owner sees it resolved by them. Every attribution holds even though the collaborator's commands claim a forged user id. | `golden_path_two_humans_share_one_session_over_the_real_relay` in `crates/cadre-forwarder/tests/live_relay.rs` | every push and PR (`ci.yml`), nightly on macOS and Windows |
 
-None of these touch a real account, the hosted relay or a real vendor session. The manual half
-covers exactly those.
+None of these touch a real account, the hosted relay or a real vendor session. The golden-path
+test uses the real relay, forwarder and session manager, but a scripted vendor, and its identity
+service is faked. It does not cover:
+
+- registration, email verification, sign-in or enrolment;
+- how an invite link turns into a share;
+- B's machine and session lists;
+- an agent answering a prompt, or a tool actually running;
+- a daemon restart. The manual half covers those,
+along with everything that needs a real account or vendor.
 
 ## Before you start
 
