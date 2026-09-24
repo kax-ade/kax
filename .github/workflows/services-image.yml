@@ -55,9 +55,16 @@ on:
       - 'deploy/**'
       - 'services/api/**'
       - 'packages/web/**'
+      # The web image builds `@cadre/crypto` too (deploy/web.Dockerfile), since the register page
+      # imports its ALTCHA solver. Missing from this list, a crypto-only change could break the
+      # image on `main` without this workflow ever running on its pull request.
+      - 'packages/crypto/**'
       - 'package.json'
       - 'pnpm-workspace.yaml'
       - 'pnpm-lock.yaml'
+      # `packages/crypto/tsconfig.json` extends it and tsup compiles that package in this image,
+      # so it is an input like the lockfile is.
+      - 'tsconfig.base.json'
       # There is no `.dockerignore` today, so this matches nothing - which is the point. Docker
       # reads `<context>/.dockerignore` implicitly, so the day someone adds one it becomes an
       # input to these builds that no COPY line mentions, and a filter written without it would
