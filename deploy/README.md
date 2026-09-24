@@ -561,8 +561,17 @@ restart cannot fix. Alert on `status: "degraded"` in the body, and let the statu
 answer only "does this process need replacing?". Each probe is bounded at one second, so
 a hung dependency cannot stall the reply past the healthcheck's own timeout.
 
-The route is exempt from the 100/minute rate limit — a `429` would tell a supervisor that
-a healthy process was dead — so the probes behind it are cached and share a single
+**`GET /ready` is the readiness twin, and the one to page on.** Same body, but the status is
+`503` while Postgres or Redis is down (a stale sweep or a disabled archive GC degrades
+`/health` without making the process unready). Caddy routes it publicly as
+**`/ready/api`** and **`/ready/relay`**, one per service, so an external uptime monitor can
+check both; each service also serves it on its internal metrics listener. Point uptime checks
+and load balancers here, never at `/health`. The monitoring setup and paging recommendation
+are in [`monitoring/README.md`](monitoring/README.md) and
+[`docs/runbooks/incident.md`](../docs/runbooks/incident.md).
+
+Both routes are exempt from the 100/minute rate limit — a `429` would tell a supervisor that
+a healthy process was dead — so the probes behind them are cached and share a single
 in-flight round trip. An anonymous flood therefore costs one `SELECT 1` and one `PING` per
 cache window, not one per request.
 
@@ -596,7 +605,8 @@ docker compose logs -f cadre-api cadre-relay
 
 The first line each writes is the whole of its resolved configuration -- every switch,
 every default it took, and every degraded mode it is in, with no secret on it. It is the
-most useful line in the file and is worth reading on every deploy:
+most useful line in the file and is worth reading on every deploy (it is the `msg` of a JSON
+record, shown here unwrapped):
 
 ```
 cadre-api listening on :8788 (iss="cadre-api" aud="cadre-relay"/"cadre-relay-uplink"
@@ -605,20 +615,41 @@ cadre-api listening on :8788 (iss="cadre-api" aud="cadre-relay"/"cadre-relay-upl
   trust-proxy=1-hop org-bus=redis prefix="cadre" archive=configured)
 ```
 
-**Per-request logging is gone, and that is a regression rather than a simplification.**
-The TypeScript relay emitted two pino records per request with an `x-request-id` a bug
-report could quote, 75 redact paths, and a query-parameter allowlist that existed because
-`GET /auth/verify?token=...` is a URL the service *emails*. The Go services have no
-successor for any of it: there is no request log, no request id header, and correspondingly
-nothing to redact. Restoring it is tracked as follow-up work; until then, correlating a
-user's report with a server-side event means reading Postgres.
+**Every line is JSON** (#749), one object per line, with `time`, `level`, `msg` and `service`
+on each. `CADRE_LOG_LEVEL` sets the threshold (default `info`). Every request produces one
+access line, and every line logged while serving that request carries its `request_id`:
 
-What has survived is the property the redaction existed to protect, by a blunter route:
-**nothing logs a request at all**, so no credential can reach the log through one. The
-remaining hazard is free text an error has already built -- an error message must never
-interpolate a credential, a DSN or a ciphertext. `internal/db.redactError` is the pattern:
-it strips the DSN from every driver error on the startup path, because pgx quotes the
-connection string it failed to dial.
+```json
+{"time":"2026-09-25T14:02:11.4Z","level":"WARN","msg":"request","service":"cadre-api",
+ "request_id":"3f2a9c...","method":"POST","route":"/auth/login","status":401,
+ "duration_ms":212.4,"bytes":44,"user_agent":"cadre-desktop/0.1.0"}
+```
+
+**The request id is the thread from a user's screenshot to the server.** Both services echo
+`X-Request-Id` on every response (honouring a well-formed inbound one, minting one otherwise)
+and add `"requestId"` to every JSON error body; the desktop client shows it at the end of its
+relay error messages and keeps the last one for the diagnostics bundle. So:
+
+```sh
+docker compose logs --since 24h cadre-api cadre-relay | grep '"request_id":"3f2a9c..."'
+```
+
+The relay adds a lifecycle line per WebSocket -- `relay: connection opened`, `authenticated`,
+each `room request` with its `granted`/`denied` outcome, and `connection closed` with the close
+code or reason and the messages and bytes it carried -- all joined by the upgrade's request id.
+`/health` and `/ready` are logged at `debug`, so a healthcheck does not bury everything else.
+
+**What a log line never contains**, which is what the TypeScript relay's 75 redact paths
+protected and is now kept by construction: no request or response body, no query string, no
+raw path (the access line carries the ServeMux *pattern*, `/workspaces/{id}`), no email, no
+token, and no IP address or plain principal id on any per-request or per-socket line (some older
+operational warnings still carry raw, opaque cuids) (the relay's sampled
+connection-cap refusal warning is the one line that names a client address, on purpose). A principal is its kind plus a truncated SHA-256 of its id
+(`printf 'cadre-principal:%s' "$ID" | sha256sum | cut -c1-12` recomputes it). The remaining
+hazard is free text an error has already built -- an error message must never interpolate a
+credential, a DSN or a ciphertext; `internal/db.redactError` is the pattern. One known
+exception: `EMAIL_TRANSPORT=console` logs verification links, token included, and is for
+development only.
 
 ## Responding to abuse
 

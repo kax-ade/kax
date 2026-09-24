@@ -239,6 +239,10 @@ type VisibilitySweep struct {
 func (w *VisibilityWatcher) Sweep(ctx context.Context) VisibilitySweep {
 	w.sweepMu.Lock()
 	defer w.sweepMu.Unlock()
+	// Timed from inside the lock: the metric is the sweep's database cost, not how long a caller
+	// waited behind a concurrent Sweep.
+	started := time.Now()
+	defer func() { metricVisibilitySweep.Observe(time.Since(started).Seconds()) }()
 
 	byUser := w.server.hub.connectionsByUser()
 	sweep := VisibilitySweep{Users: len(byUser)}

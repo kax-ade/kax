@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+
+	"github.com/AlayaGear/gear-cadre/services/api/internal/observe"
 )
 
 // bearerPrefix is the credential presentation the relay states in app-helpers.ts
@@ -123,6 +125,9 @@ func gate(v TokenVerifier, usersOnly bool, next http.Handler) http.Handler {
 			writeUnauthorized(w)
 			return
 		}
+		// For the access line: which kind of principal this was, and (hashed at the point it is
+		// logged) who. See internal/observe's privacy rule.
+		observe.NotePrincipal(r.Context(), string(principal.Kind), principal.ID)
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, principal)))
 	})
 }

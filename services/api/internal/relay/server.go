@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/observe"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
@@ -124,6 +125,8 @@ type Server struct {
 	// drop: see fanoutTargeted for why only the targeted path is counted, and for the two things this
 	// number is deliberately not (a delivery receipt, and a fault on a clustered deployment).
 	targetedWithNoRecipient atomic.Uint64
+	// stages is the open-socket count by stage, for /metrics. See metrics.go.
+	stages socketStages
 
 	// The org plane's inbound half. orgBus is nil when no carrier is configured, orgResync is the
 	// bounded queue behind DeliverOrg's re-derivations, and the counters are what `/health`
@@ -237,7 +240,9 @@ func NewServer(config Config) (*Server, error) {
 // for it is a connection limit (per-IP concurrent sockets, or the listener's own accept bound) --
 // not a request-rate limit that cannot deliver its own refusal. It is named here rather than
 // silently covered by a mechanism that does not fit.
-var ExemptPaths = []string{HealthPath, Path}
+//
+// `/ready` is exempt for `/health`'s reason, and reads the same cached report.
+var ExemptPaths = []string{HealthPath, ReadyPath, Path}
 
 // fanout delivers one already-serialized payload to the rooms it names, here and on every other
 // node.
@@ -399,6 +404,7 @@ func (s *Server) Handler(health *HealthReporter, archive *ArchiveRoutes, machine
 	mux.Handle(Path, s)
 	if health != nil {
 		mux.Handle(HealthPath, health)
+		mux.Handle(ReadyPath, health.Readiness())
 	}
 	if archive != nil {
 		archive.register(mux)
@@ -409,7 +415,7 @@ func (s *Server) Handler(health *HealthReporter, archive *ArchiveRoutes, machine
 	// The per-client bound, in front of the mux rather than inside a route -- which is what makes
 	// it run before authentication, as `@fastify/rate-limit`'s `onRequest` hook does. Two of the
 	// three path groups above are exempt; ExemptPaths carries the argument for each.
-	return s.limiter.Wrap(mux)
+	return s.limiter.Wrap(observe.Routes(mux))
 }
 
 // ServeHTTP upgrades one request.
@@ -447,12 +453,26 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	conn := newConn(fmt.Sprintf("go-%d", s.nextID.Add(1)), socket, s.hub)
 	conn.slot = slot
+	conn.requestID = observe.RequestID(r.Context())
+	conn.openedAt = time.Now()
 	s.serve(r.Context(), conn)
 }
 
 // serve is the read loop: handshake, then dispatch until the peer or the relay closes.
 func (s *Server) serve(ctx context.Context, conn *Conn) {
 	defer s.hub.remove(conn)
+
+	// The lifecycle lines (#749): opened here, authenticated after the handshake, closed on the way
+	// out. Together with the request id they answer "why did my teammate not see my session"
+	// without a debugger: which principal connected, which rooms it asked for and got, and how and
+	// after how much traffic it ended.
+	s.log.Info("relay: connection opened", "connection", conn.id, "request_id", conn.requestID)
+	s.stages.pending.Add(1)
+	stage := &s.stages.pending
+	defer func() {
+		stage.Add(-1)
+		s.logClosed(conn)
+	}()
 
 	// The handshake deadline is a timer rather than a context on the first Read, because the two
 	// produce different close codes: a cancelled Read tears the socket down without a close
@@ -481,6 +501,15 @@ func (s *Server) serve(ctx context.Context, conn *Conn) {
 	conn.principal = admitted.principal
 	// No longer an anonymous socket: it now counts against the looser per-client bound only.
 	conn.slot.authenticate()
+	stage.Add(-1)
+	if admitted.principal.IsUser() {
+		stage = &s.stages.user
+	} else {
+		stage = &s.stages.machine
+	}
+	stage.Add(1)
+	s.log.Info("relay: connection authenticated", "connection", conn.id, "request_id", conn.requestID,
+		"principal_kind", string(admitted.principal.Kind), "principal", observe.HashID(admitted.principal.ID))
 
 	// `ready` means attached (issue #216, doc §3). Everything that makes this connection
 	// *operational* happens before the byte goes out: the principal room, the revocation re-check,
@@ -547,10 +576,27 @@ func (s *Server) serve(ctx context.Context, conn *Conn) {
 		messageType, raw, err := conn.ws.Read(ctx)
 		if err != nil {
 			// Includes the peer's close, a read past the size ceiling (coder/websocket has
-			// already answered 1009), and the HTTP server's context going away.
-			conn.closeWith(int(websocket.StatusNormalClosure), "")
+			// already answered 1009), and the HTTP server's context going away. The peer's own
+			// code, when it sent one, is kept for the close line: "the client closed with 1001"
+			// and "the relay dropped it" are different bug reports.
+			conn.notePeerClose(err)
+			reason := ""
+			if websocket.CloseStatus(err) == -1 {
+				// Not a close frame: a read past the size ceiling (the library has already sent
+				// 1009 itself), a broken connection, or shutdown. Say which, rather than recording
+				// a clean 1000 the wire never carried. The library's error text names no secret.
+				reason = "read error: " + err.Error()
+				if len(reason) > 160 {
+					reason = reason[:160]
+				}
+			}
+			conn.closeWith(int(websocket.StatusNormalClosure), reason)
 			return
 		}
+		conn.messagesIn.Add(1)
+		conn.bytesIn.Add(int64(len(raw)))
+		metricFrames.Inc("in")
+		metricBytes.Add(float64(len(raw)), "in")
 		if messageType != websocket.MessageText {
 			// Never valid: everything on this seam is sealed base64 inside a JSON payload
 			// (§7). Refused rather than dropped so an implementer finds out immediately.
@@ -770,7 +816,9 @@ func (s *Server) handshake(ctx context.Context, conn *Conn, settled *atomic.Bool
 	messageType, raw, err := conn.ws.Read(ctx)
 	if err != nil {
 		// The peer went away, or the handshake timer closed the socket under us. Either way
-		// the close code is already decided.
+		// the close code is already decided. A peer that closed before saying hello is recorded
+		// as such for the close line, rather than as the relay's 1002.
+		conn.notePeerClose(err)
 		conn.closeWith(CloseProtocol, "no hello")
 		return admission{}, false
 	}
@@ -793,7 +841,8 @@ func (s *Server) handshake(ctx context.Context, conn *Conn, settled *atomic.Bool
 	if err != nil {
 		// One verdict, whatever the rule was: §3 says a refusal says nothing beyond the code.
 		// The reason goes to the log, where an operator can see it and a peer cannot.
-		s.log.Info("relay: handshake refused", "connection", conn.id, "error", err)
+		s.log.Info("relay: handshake refused", "connection", conn.id, "request_id", conn.requestID, "error", err)
+		observe.AuthFailures.Inc("ws")
 		conn.closeWith(CloseUnauthorized, "unauthorized")
 		return admission{}, false
 	}
@@ -866,7 +915,9 @@ func (s *Server) dispatch(ctx context.Context, conn *Conn, state *connState, env
 			s.ackIfCorrelated(conn, envelope, false)
 			return
 		}
-		s.ackIfCorrelated(conn, envelope, s.onRoom(ctx, conn, state.user, envelope.Data))
+		granted := s.onRoom(ctx, conn, state.user, envelope.Data)
+		s.logRoom(conn, envelope.Data, granted)
+		s.ackIfCorrelated(conn, envelope, granted)
 	case "frame":
 		if isUser {
 			s.onUserFrame(conn, envelope.Data)
@@ -1147,3 +1198,73 @@ func readyData(principal auth.Principal) []byte {
 // is a goroutine and a set of room memberships that outlive the socket. Generous compared with a
 // primary-key read and short compared with any shutdown grace period.
 const teardownBudget = 5 * time.Second
+
+// logRoom records one room request's outcome. Every denial is one `false` on the wire (§4.1's
+// uniform deny), so this line is the only place an operator can see *that* a user asked for a
+// session and was refused. The machine is hashed like any principal id: a machine id is a
+// principal id.
+func (s *Server) logRoom(conn *Conn, data []byte, granted bool) {
+	request, err := DecodeRoomRequest(data)
+	kind := "invalid"
+	if err == nil {
+		kind = string(request.Type)
+	}
+	outcome := "denied"
+	if granted {
+		outcome = "granted"
+	}
+	metricRoomRequests.Inc(kind, outcome)
+	attrs := []any{"connection", conn.id, "request_id", conn.requestID, "type", kind, "outcome", outcome}
+	if err == nil && request.MachineID != "" {
+		attrs = append(attrs, "machine", observe.HashID(request.MachineID))
+	}
+	if err == nil && request.SessionID != "" {
+		attrs = append(attrs, "session", request.SessionID)
+	}
+	s.log.Info("relay: room request", attrs...)
+}
+
+// logClosed is a socket's last line: who, for how long, how it ended, and how much it carried.
+func (s *Server) logClosed(conn *Conn) {
+	code, reason := conn.closeCause()
+	label := fmt.Sprintf("%d", code)
+	peer := conn.peerClose.Load()
+	if peer != 0 {
+		// The peer closed first; our close afterwards is only the handshake's reply. The label is
+		// bounded for the metric; the raw code still goes on the log line below.
+		label = peerCloseLabel(int(peer))
+		reason = "peer closed"
+	} else if code == -1 {
+		label = "abort"
+	}
+	metricCloses.Inc(label)
+	attrs := []any{
+		"connection", conn.id, "request_id", conn.requestID,
+		"close", label, "reason", reason,
+		"messages_in", conn.messagesIn.Load(), "bytes_in", conn.bytesIn.Load(),
+		"messages_out", conn.messagesOut.Load(), "bytes_out", conn.bytesOut.Load(),
+	}
+	if peer != 0 {
+		attrs = append(attrs, "peer_code", peer)
+	}
+	if !conn.openedAt.IsZero() {
+		attrs = append(attrs, "duration_s", time.Since(conn.openedAt).Seconds())
+	}
+	if conn.principal.Kind != "" {
+		attrs = append(attrs, "principal_kind", string(conn.principal.Kind), "principal", observe.HashID(conn.principal.ID))
+	}
+	s.log.Info("relay: connection closed", attrs...)
+}
+
+// peerCloseLabel bounds the peer's close code for a metric label and a log attribute. The code is
+// the peer's choice -- an unauthenticated socket can send any of 3000-4999 -- and every distinct
+// label value is a series that is never deleted, so an anonymous caller could otherwise mint
+// thousands of them. Found by an independent review.
+func peerCloseLabel(code int) string {
+	switch code {
+	case 1000, 1001, 1002, 1003, 1005, 1006, 1007, 1008, 1009, 1010, 1011,
+		CloseProtocol, CloseUnauthorized, CloseProofFailed, CloseHandshakeTimeout:
+		return fmt.Sprintf("peer_%d", code)
+	}
+	return "peer_other"
+}

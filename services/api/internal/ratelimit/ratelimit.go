@@ -60,6 +60,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/AlayaGear/gear-cadre/services/api/internal/observe"
 )
 
 // DefaultMax and DefaultWindow are `@fastify/rate-limit`'s registration in app.ts:
@@ -487,12 +489,14 @@ func (m *Middleware) Wrap(next http.Handler) http.Handler {
 		if m.credential != nil {
 			if _, credential := m.credentialPaths[requested]; credential {
 				if decision := m.credential.take(r.Context(), key); !decision.Allowed {
+					observe.RateLimitRejections.Inc("credential")
 					refuse(w, decision)
 					return
 				}
 			}
 		}
 		if decision := m.global.take(r.Context(), key); !decision.Allowed {
+			observe.RateLimitRejections.Inc("global")
 			refuse(w, decision)
 			return
 		}

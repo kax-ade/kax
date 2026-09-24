@@ -548,12 +548,21 @@ For an operator with shell access to the host. Reference: `deploy/README.md`.
 docker compose logs -f cadre-api cadre-relay
 ```
 
-**There is no request log.** The TypeScript relay emitted two pino records per request
-with an `x-request-id` a bug report could quote; the Go services that replaced it have no
-successor for it, so there is nothing to grep by request and nothing to correlate a user's
-report against. That is a known regression, not a configuration you are missing.
+**Every request is logged, and every error names its request id.** Both services write JSON
+lines, one per request, and stamp every response with an `X-Request-Id`. The desktop app
+shows that id at the end of a relay error (`... Request id: 3f2a9c…`), so a user can quote
+it and you can find the matching line:
 
-What each service does write is one startup line carrying its whole resolved configuration
+```sh
+docker compose logs --since 24h cadre-api cadre-relay | grep '"request_id":"3f2a9c…"'
+```
+
+For a WebSocket, the same id joins the socket's `connection opened`, `authenticated`,
+`room request` and `connection closed` lines. [`docs/runbooks/incident.md`](runbooks/incident.md)
+covers reading them, and [`deploy/monitoring/README.md`](../deploy/monitoring/README.md) the
+metrics and dashboard.
+
+Each service also writes one startup line carrying its whole resolved configuration
 — every switch, every default it took, and every degraded mode it is in — plus warnings
 for the degraded modes worth noticing (`the archive sweep is disabled…`,
 `org and share decisions are not reaching the relay…`). Read the startup line first; it
@@ -563,6 +572,8 @@ answers most "is this deployment configured the way I think" questions on its ow
 reports `postgres` and `orgbus`, `cadre-relay` adds `redis`, `outbox`, `visibility`,
 `archivegc` and `shares`. Caddy routes `/health` to neither — reach them at
 `cadre-api:8788/health` and `cadre-relay:8790/health` from the compose network.
+`GET /ready` is the version to monitor: the same body, but `503` while Postgres or Redis is
+down. Caddy does route that one, as `/ready/api` and `/ready/relay`.
 
 ---
 
@@ -573,5 +584,6 @@ Open an issue with:
 - `cadre --version` output,
 - `cadre daemon status` output,
 - the last 50 lines of `cadre daemon logs`,
+- the **request id** from the error message, if the app showed one (`Request id: …`),
 - and the startup line from `docker compose logs cadre-api cadre-relay` if a server
   request was involved.
