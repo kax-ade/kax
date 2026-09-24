@@ -1155,10 +1155,12 @@ Also exercised, each with the running stack left healthy and untouched afterward
 
 ### Re-running the drill
 
-Nothing in CI runs this stack, so the drill is manual. Two things run the shape of it:
+Three things run the shape of it on every pull request, without Docker (`pnpm test:deploy`),
+and one runs the real stack weekly and on demand (`deploy-drill.yml`):
 
 ```
-deploy/restore.test.sh          # no Docker, ~1s, every pull request (pnpm test:deploy)
+deploy/restore.test.sh          # restore.sh's writer shutdown, against a docker stub, ~1s
+deploy/offsite.test.sh          # backup-offsite.sh -> backup-fetch.sh over rsync, plain and encrypted
 ```
 
 It puts a `docker` stub on `PATH`, drives `restore.sh` through a full run, and asserts what
@@ -1167,11 +1169,23 @@ out of `deploy/docker-compose.yml`**, that the guard refuses to continue when a 
 survives `compose stop`, and that a service renamed in the compose file aborts the restore
 before anything is stopped. It cannot tell whether a restore actually restores.
 
-For that, dispatch **`deploy-drill.yml`** against a throwaway project. It builds the two Go
-images, seeds a table, backs up, writes a second row, and asserts after `restore.sh` that the
-table is back and the second row is gone - then checks that a corrupted dump is refused by its
-checksum and that a second restore of the same backup converges. By hand, on a machine with a
-Docker daemon and no other stack running:
+For that, **`deploy-drill.yml`** runs every Monday and on dispatch (`gh workflow run
+deploy-drill.yml --ref <branch>`), against a throwaway project. It is also the one CI job that
+brings the **whole** stack up (#748):
+
+1. builds the three images and starts every service - caddy, web and coturn included - and
+   fails unless each reports *healthy*, not merely up;
+2. signs up and signs in through caddy's TLS gateway, and uses the token against the relay
+   (`GET /ice-servers`, which also proves the TURN secret reached it);
+3. seeds a table, then runs **`backup-offsite.sh`** - backup.sh and an encrypted upload to a
+   drill-only S3 endpoint (`offsite-s3`, `rclone serve s3`) - and fetches the backup back with
+   **`backup-fetch.sh`**;
+4. writes a second row, and asserts after `restore.sh` of the *fetched* copy that the table is
+   back and the second row is gone - then that a corrupted dump is refused by its checksum
+   and that a second restore of the same backup converges.
+
+MinIO is the one service it cannot start (#782), so archive storage is off in it. By hand, on
+a machine with a Docker daemon and no other stack running:
 
 In **bash** - the scripts split `CADRE_COMPOSE_FILES` on whitespace, and so does the
 `$CADRE_COMPOSE_FILES` below, which zsh (macOS's default shell) will not do unasked:
@@ -1192,8 +1206,8 @@ docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES down -v
 ```
 
 `docker-compose.drill.yml` is what makes this safe to run anywhere: it removes every published
-host port, so the drill holds none of the machine's ports and caddy, web and coturn stay behind
-their dev-override profiles. `-p cadre-drill` is not optional - `docker compose down -v` with
+host port and takes coturn off the host network, so the drill holds none of the machine's
+ports while running every service. `-p cadre-drill` is not optional - `docker compose down -v` with
 the dev project name would delete a developer's actual dev database.
 
 **How to break it on purpose, which is the criterion that matters.** Leave a writer
