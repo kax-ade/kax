@@ -867,8 +867,9 @@ Two things it cannot check for you:
 ### The drill: what was actually exercised
 
 > **Re-run status: run against the Go stack on 2026-09-24, with archive storage off.**
-> `deploy-drill.yml` run [36047613222] passed on `hnd-runner-01`, 86 seconds, Docker 29.1.3,
-> Compose v5.5.1. It covers the writer shutdown, the dump, the restore, the point-in-time
+> `deploy-drill.yml` passed twice on two machines: run [36047613222] on `hnd-runner-01` (86
+> seconds, Docker 29.1.3, Compose v5.5.1), and run [36053610948] on `fuji-runner-01` (2m27s),
+> the second with the plugin-version and second-restore assertions added after the first. It covers the writer shutdown, the dump, the restore, the point-in-time
 > assertion and the checksum refusal. It does **not** cover the object store, because the
 > MinIO image the compose file pins cannot be pulled any more - see
 > [issue #782](https://github.com/AlayaGear/gear-cadre/issues/782). The most recent drill that
@@ -876,8 +877,9 @@ Two things it cannot check for you:
 > builds. That half is unverified against the Go images.
 
 [36047613222]: https://github.com/AlayaGear/gear-cadre/actions/runs/36047613222
+[36053610948]: https://github.com/AlayaGear/gear-cadre/actions/runs/36053610948
 
-What the 2026-09-24 run proved, from its log:
+What the two 2026-09-24 runs proved, from their logs:
 
 - **The writer guard, against real containers.** With the stack up, a `docker` shim made
   `restore.sh`'s own `compose stop cadre-api` a no-op. The script attempted to stop
@@ -903,9 +905,9 @@ What the 2026-09-24 run proved, from its log:
   `restore: postgres.dump checksum mismatch (manifest 90d550a7..., file 35a23d43...)` and a
   non-zero exit. The workflow asserts both; that nothing was stopped first follows from
   `restore.sh` verifying artifacts before step 1, and is not separately asserted.
-- **Idempotence.** A second `restore.sh` against the same directory exited 0 and the stack
-  came back healthy. The row check after the *second* restore was added after this run, so
-  the next dispatch is the first to assert it.
+- **Idempotence.** A second `restore.sh` against the same directory converged on the same
+  database: `cadre_drill after the second restore: 1:before-the-backup` (asserted from run
+  36053610948 on; the first run checked only the exit status and health).
 - **No host ports.** "Build and start the stack" asserts the rendered project publishes none,
   which is what makes the drill safe on the shared fleet.
 - Logged, not asserted: `backup.sh` reported
@@ -1022,7 +1024,7 @@ and the post-backup row is still there afterwards; the pre-#744 script restored 
 - [x] `deploy/restore.test.sh` passes, and fails against the pre-#744 `restore.sh` (26 of its
       33 assertions) - including a writer that survives `compose stop`, running or
       restarting.
-- [x] `deploy-drill.yml` dispatched and green: run 36047613222, 2026-09-24.
+- [x] `deploy-drill.yml` dispatched and green: runs 36047613222 and 36053610948, 2026-09-24.
 - [x] A backup -> mutate -> restore drill against the Go images, on a real host, with the
       post-backup row confirmed gone. Recorded above.
 - [ ] **The object-store half of the drill, since the Go port.** No run since 2026-08-14 can
