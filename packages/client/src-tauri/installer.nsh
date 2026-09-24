@@ -81,9 +81,47 @@
 
 ; Uninstall removes the app; a daemon still running from a renamed image would leave a file behind
 ; that nothing ever sweeps, because the sweep above only runs on *install*. Best-effort for the same
-; reason: a held file is a running daemon, and the uninstaller is not the place to kill one.
+; reason: a held file is a running daemon.
+;
+; # Then, if the user says so, `cadre uninstall` (#750)
+;
+; Removing the app otherwise leaves the detached daemon running and its login auto-start entry
+; registered to a binary that is about to be deleted. `cadre uninstall` stops the one and removes
+; the other; without `--purge` it never touches `~/.cadre`, so the user's keys survive.
+;
+; **Asked, not assumed**, because this hook cannot tell a real uninstall from an upgrade. Tauri's
+; updater passes `/UPDATE` and never runs this uninstaller, but a *manual* upgrade through the
+; installer's "uninstall before installing" page runs it with no flag at all — and stopping the
+; daemon there would kill every running session, which is exactly what the pre-install hook above
+; goes out of its way not to do. So: skipped under `/UPDATE` and in passive mode (both are
+; upgrades), and otherwise a question whose silent-mode default (`/SD IDNO`) is to leave
+; everything running.
 !macro NSIS_HOOK_PREUNINSTALL
+  ; LogicLib is what the `${If}`/`${AndIf}`/`${EndIf}` below are, and it is not safe to assume the
+  ; template has included it by the time this macro is expanded. Including it here is idempotent
+  ; (`!ifndef LOGICLIB`).
+  !include LogicLib.nsh
   ClearErrors
   Delete "$INSTDIR\cadre.exe.old*"
   ClearErrors
+
+  ${If} $UpdateMode <> 1
+  ${AndIf} $PassiveMode <> 1
+  ${AndIf} ${FileExists} "$INSTDIR\cadre.exe"
+    ; MB_DEFBUTTON2: Enter means No. A user clicking through a manual upgrade must not stop
+    ; sessions or lose login auto-start by accident.
+    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also stop the CADRE background daemon and remove its login auto-start?$\r$\n$\r$\nRunning agent sessions will stop. Choose No if you are reinstalling or upgrading.$\r$\n$\r$\nYour keys in %USERPROFILE%\.cadre are kept either way; run $\"cadre uninstall --purge$\" first to delete them." /SD IDNO IDNO cadre_uninstall_done
+      ; `$0` belongs to the template's section; this block borrows it and gives it back.
+      Push $0
+      nsExec::ExecToLog '"$INSTDIR\cadre.exe" uninstall'
+      Pop $0
+      DetailPrint "cadre uninstall exited with $0"
+      Pop $0
+      ; The sweep at the top failed for a `.old` image whose daemon was still running; that daemon
+      ; has just been stopped, so try again.
+      ClearErrors
+      Delete "$INSTDIR\cadre.exe.old*"
+      ClearErrors
+  ${EndIf}
+  cadre_uninstall_done:
 !macroend

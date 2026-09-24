@@ -36,6 +36,7 @@ use crate::control::{
     StopOptions, DEFAULT_LOG_LINES,
 };
 use crate::errors::{Failure, EXIT_OK};
+use crate::uninstall::UninstallArgs;
 use crate::format::format_daemon_status;
 
 /// The one line a bug report can quote, **without the leading `cadre`** — `clap` prints the
@@ -124,6 +125,9 @@ pub enum Command {
     Machine(MachineArgs),
     /// Read or write this machine's relay accounts. The desktop app's credential store.
     Accounts(AccountsArgs),
+    /// Remove CADRE from this machine: stop the daemon, remove login auto-start, optionally delete
+    /// the state directory and its keys.
+    Uninstall(UninstallArgs),
 }
 
 /// `cadre login <relay-url> [--name <display-name>]`, and its `--key` form.
@@ -515,6 +519,7 @@ impl Command {
             | Self::Machine(_)
             | Self::Accounts(_) => None,
             Self::Stop(args) => args.state_dir.as_ref(),
+            Self::Uninstall(args) => args.state_dir.as_ref(),
             Self::Restart(args) => args.state_dir.as_ref(),
             Self::Daemon { verb } => match verb {
                 DaemonVerb::Start(args) => args.state_dir.as_ref(),
@@ -584,6 +589,7 @@ pub async fn run(command: Command) -> u8 {
             MachineVerb::Add(add) => crate::verbs::machine_verb::run_machine_add(add).await,
         },
         Command::Accounts(args) => crate::verbs::accounts_verb::run_accounts(&args.verb),
+        Command::Uninstall(args) => crate::uninstall::run_uninstall(&args).await,
     }
 }
 
