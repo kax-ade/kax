@@ -69,7 +69,9 @@ pnpm typecheck    # tsc --noEmit, and go vet ./... for services/api
 ```
 
 The Go suites skip the database-backed cases when `DATABASE_URL` is unset, so
-`pnpm test` passes on a machine with no Postgres. To run them:
+`pnpm test` passes on a machine with no Postgres. To run them, against the dev stack's
+Postgres - `deploy/docker-compose.dev.yml` is what publishes it on `127.0.0.1:15433`; the base
+compose file publishes no port:
 
 ```sh
 cd services/api

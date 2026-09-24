@@ -5,8 +5,8 @@
 #
 #   deploy/offsite.test.sh
 #
-# The S3 half needs a daemon and a store, and is exercised by deploy-drill.yml against the
-# drill's own MinIO. What this pins is everything the two targets share: which backup is
+# The S3 half needs a daemon and a store, and is exercised by deploy-drill.yml against a
+# drill-only S3 endpoint (`offsite-s3` in docker-compose.drill.yml). What this pins is everything the two targets share: which backup is
 # shipped, that the round trip is byte-exact, that encryption is real (the stored file is not
 # a tar, and the wrong passphrase fails), that `.env` is parsed rather than sourced, and that
 # the fetch side never mistakes a partial transfer for the newest backup.
@@ -52,12 +52,14 @@ printf 'correct horse battery staple\n' > "$work/passphrase"
 printf 'wrong horse battery staple!!\n' > "$work/wrong"
 
 # The env file carries a line that would run if it were sourced, and a secret that must not be
-# exported to children. Neither may have any effect.
+# exported to children. Neither may have any effect. KEEP is written the way people write
+# .env files - an inline comment, and a CRLF line ending - which compose accepts, so this must.
 cat > "$work/env" <<ENV
 POSTGRES_PASSWORD=\$(touch $work/sourced)
 CADRE_OFFSITE_TARGET="rsync:$remote"
-CADRE_OFFSITE_KEEP=5
+CADRE_OFFSITE_KEEP=5    # remote copies to keep
 ENV
+printf 'CADRE_OFFSITE_S3_REGION=eu-west-1\r\n' >> "$work/env"
 
 run_offsite() {
   env -u CADRE_OFFSITE_TARGET CADRE_ENV_FILE="$work/env" CADRE_BACKUP_DIR="$backups" "$@"
@@ -71,7 +73,9 @@ check "the stored object is one tar named by the stamp" '[ -f "$remote/$stamp.ta
 check ".env was parsed, not sourced" '[ ! -e "$work/sourced" ]'
 check "no working directory is left in the backup dir" '[ -z "$(find "$backups" -maxdepth 1 -name ".offsite.*")" ]'
 
-fetched="$(run_offsite "$here/backup-fetch.sh" -o "$work/fetch1" 2>/dev/null)"
+fetched="$(run_offsite "$here/backup-fetch.sh" 2>/dev/null)"
+check "by default fetch unpacks beside the local backups, not over them" '[ "$fetched" = "$backups/fetched/$stamp" ] && [ -f "$fetched/manifest.json" ]'
+fetched="$(cd "$work" && run_offsite "$here/backup-fetch.sh" -o fetch1 2>/dev/null)"
 check "fetch prints the directory it unpacked" '[ "$fetched" = "$work/fetch1/$stamp" ]'
 check "the fetched dump is byte-identical" 'cmp -s "$backups/$stamp/postgres.dump" "$work/fetch1/$stamp/postgres.dump"'
 check "the fetched manifest is there for restore.sh to verify" '[ -f "$work/fetch1/$stamp/manifest.json" ]'
@@ -100,6 +104,13 @@ check "the wrong passphrase fails" '[ $? -ne 0 ] && [ ! -e "$work/fetch4/$stamp/
 fetched="$(CADRE_OFFSITE_PASSPHRASE_FILE="$work/passphrase" run_offsite "$here/backup-fetch.sh" -o "$work/fetch5" 2>/dev/null)"
 check "the right passphrase restores the exact bytes" 'cmp -s "$backups/$stamp/postgres.dump" "$fetched/postgres.dump"'
 
+# --- the env parser, directly ------------------------------------------------------------------
+parsed="$(env -u CADRE_OFFSITE_KEEP -u CADRE_OFFSITE_S3_REGION bash -c '. "$1/offsite-lib.sh"; offsite_load_env "$2"; printf "%s|%s" "$CADRE_OFFSITE_KEEP" "$CADRE_OFFSITE_S3_REGION"' _ "$here" "$work/env")"
+check "an inline comment and a CRLF are stripped as compose strips them" '[ "$parsed" = "5|eu-west-1" ]'
+printf 'CADRE_OFFSITE_TARGET=s3://b/p#not-a-comment\n' > "$work/hash-env"
+parsed="$(env -u CADRE_OFFSITE_TARGET bash -c '. "$1/offsite-lib.sh"; offsite_load_env "$2"; printf "%s" "$CADRE_OFFSITE_TARGET"' _ "$here" "$work/hash-env")"
+check "a # with no space before it is part of the value" '[ "$parsed" = "s3://b/p#not-a-comment" ]'
+
 # --- refusals --------------------------------------------------------------------------------
 : > "$work/empty-env"
 out="$(env -u CADRE_OFFSITE_TARGET CADRE_ENV_FILE="$work/empty-env" CADRE_BACKUP_DIR="$backups" "$here/backup-offsite.sh" --upload-only "$backups/$stamp" 2>&1)"
@@ -108,9 +119,9 @@ out="$(CADRE_OFFSITE_TARGET=ftp://x CADRE_ENV_FILE="$work/empty-env" CADRE_BACKU
 check "an unknown scheme is refused" '[ $? -ne 0 ] && printf "%s" "$out" | grep -q "s3:// or rsync:"'
 out="$(CADRE_OFFSITE_KEEP=ten run_offsite "$here/backup-offsite.sh" --upload-only "$backups/$stamp" 2>&1)"
 check "a non-numeric KEEP is refused" '[ $? -ne 0 ] && printf "%s" "$out" | grep -q KEEP'
-printf 'short\n' > "$work/short"
+printf 'short\nthe second line is long but openssl never reads it\n' > "$work/short"
 out="$(CADRE_OFFSITE_PASSPHRASE_FILE="$work/short" run_offsite "$here/backup-offsite.sh" --upload-only "$backups/$stamp" 2>&1)"
-check "a passphrase under 16 bytes is refused" '[ $? -ne 0 ]'
+check "a passphrase whose first line is under 16 characters is refused" '[ $? -ne 0 ]'
 out="$(run_offsite "$here/backup-offsite.sh" --upload-only "$backups/20260924T031500Z" 2>&1)"
 check "a directory with no manifest is not uploaded" '[ $? -ne 0 ] && [ ! -e "$remote/20260924T031500Z.tar" ]'
 out="$(run_offsite "$here/backup-fetch.sh" '../etc' 2>&1)"

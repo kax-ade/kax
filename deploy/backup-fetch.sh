@@ -7,7 +7,7 @@
 #   deploy/backup-fetch.sh --list
 #   deploy/backup-fetch.sh                 # newest
 #   deploy/backup-fetch.sh 20260925T031500Z
-#   deploy/backup-fetch.sh -o /srv/restore # where to unpack, default $CADRE_BACKUP_DIR
+#   deploy/backup-fetch.sh -o /srv/restore # where to unpack, default $CADRE_BACKUP_DIR/fetched
 #
 # Prints the path it wrote on stdout and nothing else, so a caller can do:
 #
@@ -18,6 +18,7 @@
 
 set -euo pipefail
 
+export CADRE_OFFSITE_CALLER_PWD="$PWD"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$here"
 
@@ -35,11 +36,13 @@ offsite_load_env "$ENV_FILE"
 target="${CADRE_OFFSITE_TARGET:-}"
 [ -n "$target" ] || die "CADRE_OFFSITE_TARGET is not set; see the header of backup-offsite.sh"
 stamp="${CADRE_OFFSITE_STAMP:-}"
-out="$BACKUP_DIR"
+# Not $CADRE_BACKUP_DIR itself: on the host that made the backup, the newest stamp is already
+# there as the local copy, and unpacking over it would be refused (or, worse, not be).
+out="$BACKUP_DIR/fetched"
 while [ $# -gt 0 ]; do
   case "$1" in
     --list) stamp="" ; list=1; shift;;
-    -o) out="${2:?}"; shift 2;;
+    -o) out="$(offsite_abspath "${2:?}")"; shift 2;;
     -*) die "unknown option $1";;
     *) stamp="$1"; shift;;
   esac
@@ -112,7 +115,7 @@ esac
 
 case "$name" in
   *.enc)
-    passphrase_file="${CADRE_OFFSITE_PASSPHRASE_FILE:-}"
+    passphrase_file="$(offsite_abspath "${CADRE_OFFSITE_PASSPHRASE_FILE:-}")"
     [ -n "$passphrase_file" ] || die "the stored backup is encrypted; set CADRE_OFFSITE_PASSPHRASE_FILE"
     [ -r "$passphrase_file" ] || die "CADRE_OFFSITE_PASSPHRASE_FILE=$passphrase_file is not readable"
     openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass "file:$passphrase_file" \

@@ -351,7 +351,7 @@ services:
     logging: *logging
     deploy:
       resources:
-        limits: { cpus: "${CADRE_WEB_CPUS:-0.5}", memory: "${CADRE_WEB_MEMORY:-64m}", pids: 64 }
+        limits: { cpus: "${CADRE_WEB_CPUS:-0.5}", memory: "${CADRE_WEB_MEMORY:-64m}", pids: 256 }
     healthcheck:
       test: ["CMD", "wget", "-q", "--proxy=off", "-O", "-", "http://127.0.0.1:8080/index.html"]
       interval: 30s
@@ -446,7 +446,11 @@ services:
     # argument through `eval "echo $i"` (docker/coturn/rootfs/usr/local/bin/
     # docker-entrypoint.sh), so the secret compose used to splice into the command line was
     # *shell-evaluated*: a `$` or a backtick in TURN_SECRET would have been expanded or run.
-    # Here it arrives as an environment variable and is passed as one argv element.
+    # Here it arrives as an environment variable and goes into a copy of the config file,
+    # mode 0600 in the container's /tmp, rather than onto turnserver's command line - where
+    # any user on the host could read it with `ps`, since a container's processes are
+    # visible from the host. An empty secret still starts coturn (a stack with TURN unset is
+    # supported) and says so, since every credential will then be refused.
     #
     # `--log-file=stdout` is the image's own default CMD, which a `command:` replaces - so
     # the old line silently moved coturn's log into a file inside the container, outside
@@ -460,7 +464,15 @@ services:
       - -c
       - |
         set -euo pipefail
-        args=(-c /etc/coturn/turnserver.conf --log-file=stdout "--static-auth-secret=$$TURN_SECRET")
+        umask 077
+        conf=/tmp/turnserver.conf
+        cp /etc/coturn/turnserver.conf "$$conf"
+        if [ -n "$$TURN_SECRET" ]; then
+          printf '\nstatic-auth-secret=%s\n' "$$TURN_SECRET" >> "$$conf"
+        else
+          echo "coturn: TURN_SECRET is empty, so every TURN credential will be refused" >&2
+        fi
+        args=(-c "$$conf" --log-file=stdout)
         if [ -n "$${TURN_EXTERNAL_IP:-}" ]; then args+=("--external-ip=$$TURN_EXTERNAL_IP"); fi
         exec turnserver "$${args[@]}"
     environment:

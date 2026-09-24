@@ -844,30 +844,38 @@ passphrase is configured. `deploy/backup-fetch.sh` brings one back and prints a 
 parsed rather than sourced; `.env.example` lists them):
 
 ```sh
-# .env
-CADRE_OFFSITE_TARGET=s3://cadre-backups/relay        # or rsync:user@host:/srv/cadre-backups
-CADRE_OFFSITE_S3_ENDPOINT=https://<account>.r2.cloudflarestorage.com   # omit for AWS
-CADRE_OFFSITE_S3_ACCESS_KEY_ID=...                   # the backup store's key, not S3_*'s
+# .env - the target is s3://bucket/prefix or rsync:user@host:/path; the endpoint line is
+# only for S3 that is not AWS; the key pair is the backup store's, not the stack's S3_* pair;
+# and the passphrase file is made with `openssl rand -hex 32 > /root/cadre-backup.pass`.
+CADRE_OFFSITE_TARGET=s3://cadre-backups/relay
+CADRE_OFFSITE_S3_ENDPOINT=https://<account>.r2.cloudflarestorage.com
+CADRE_OFFSITE_S3_ACCESS_KEY_ID=...
 CADRE_OFFSITE_S3_SECRET_ACCESS_KEY=...
-CADRE_OFFSITE_PASSPHRASE_FILE=/root/cadre-backup.pass # openssl rand -hex 32 > it
+CADRE_OFFSITE_PASSPHRASE_FILE=/root/cadre-backup.pass
 ```
 
 - **S3** is any S3-compatible store, driven through a pinned `amazon/aws-cli` container
-  (nothing to install on the host). Each upload lands under a temporary name and is moved
-  into place only after it completed, then its size is checked against what was sent.
-  `CADRE_OFFSITE_KEEP` (default 30) remote backups are kept.
+  (nothing to install on the host). An interrupted upload never becomes an object; a
+  completed one has its size checked against what was sent, and is deleted if it is short.
+  `CADRE_OFFSITE_KEEP` (default 30) remote backups are kept. Add a lifecycle rule that aborts
+  incomplete multipart uploads after a day, or an interrupted run's parts are billed forever.
 - **rsync** is `rsync:user@host:/path` over ssh, or `rsync:/path` for a mounted disk. It
   needs `rsync` on the host, and retention on the remote side is that host's job.
 - **Encrypt.** The dump holds every account's email and password hash, and the object
   store's ciphertext is only as private as the bucket. With `CADRE_OFFSITE_PASSPHRASE_FILE`
-  set, the file is AES-256-CBC with a PBKDF2-derived key (`openssl enc -pbkdf2 -iter
-  200000`) before it leaves the host. **Keep a copy of the passphrase somewhere other than
-  this host**, beside `.env`: without it every off-host backup is unreadable, which is the
-  point, and also the risk.
-- Use a key for the backup store that is **not** the stack's `S3_*` pair, scoped to the
-  backup prefix: the key that can delete the object store must not also be able to delete
-  its backups. A bucket with object lock or versioning makes ransomware-style deletion
-  recoverable too.
+  set (its first line, 16+ characters, is the passphrase), the file is AES-256-CBC with a
+  PBKDF2-derived key (`openssl enc -pbkdf2 -iter 200000`) before it leaves the host. That is
+  confidentiality; integrity comes from the manifest, whose per-artifact sha256 `restore.sh`
+  checks before it stops or drops anything. **Keep a copy of the passphrase somewhere other
+  than this host**, beside `.env`: without it every off-host backup is unreadable, which is
+  the point, and also the risk.
+- **Keys.** Use a key for the backup store that is **not** the stack's `S3_*` pair. It needs
+  `s3:ListBucket`, `s3:PutObject` and, for pruning, `s3:DeleteObject` on the prefix, plus
+  `s3:GetObject` wherever you fetch. A key that can prune can delete, so a compromised host
+  can delete its own backups: **deletion resistance is the bucket's job**, not the key's -
+  object lock, or versioning with a lifecycle rule that expires non-current versions after
+  your retention window. With versioning on, `CADRE_OFFSITE_KEEP`'s pruning only adds delete
+  markers, and the lifecycle rule is what frees the space.
 
 Schedule it with the systemd units in `deploy/systemd/` (nightly at 03:15 with jitter,
 catching up a missed night on boot):
@@ -895,9 +903,12 @@ like one that is working until the day it is needed. `systemctl --failed`, a
 ```sh
 cd deploy
 ./backup-fetch.sh --list                        # what the store holds
-dir="$(./backup-fetch.sh)"                      # newest; or ./backup-fetch.sh 20260925T031500Z
+dir="$(./backup-fetch.sh)"                      # newest, into backups/fetched/; or name a stamp
 ./restore.sh "$dir"                             # verifies every checksum before it stops anything
 ```
+
+`backup-fetch.sh` unpacks into `$CADRE_BACKUP_DIR/fetched/` (or `-o DIR`) rather than beside
+the local backups, where the newest stamp usually already exists as the local copy.
 
 **Verifying that this works** is `deploy-drill.yml` (see [Re-running the
 drill](#re-running-the-drill)): it runs `backup-offsite.sh` against an S3 store, fetches the
@@ -1155,15 +1166,15 @@ Also exercised, each with the running stack left healthy and untouched afterward
 
 ### Re-running the drill
 
-Three things run the shape of it on every pull request, without Docker (`pnpm test:deploy`),
-and one runs the real stack weekly and on demand (`deploy-drill.yml`):
+Two scripts run the shape of it on every pull request, without Docker (`pnpm test:deploy`),
+and one workflow runs the real stack weekly and on demand (`deploy-drill.yml`):
 
 ```
 deploy/restore.test.sh          # restore.sh's writer shutdown, against a docker stub, ~1s
 deploy/offsite.test.sh          # backup-offsite.sh -> backup-fetch.sh over rsync, plain and encrypted
 ```
 
-It puts a `docker` stub on `PATH`, drives `restore.sh` through a full run, and asserts what
+`restore.test.sh` puts a `docker` stub on `PATH`, drives `restore.sh` through a full run, and asserts what
 the #744 defect was: that all three services meant to go down are stopped **by names taken
 out of `deploy/docker-compose.yml`**, that the guard refuses to continue when a writer
 survives `compose stop`, and that a service renamed in the compose file aborts the restore
@@ -1321,7 +1332,8 @@ clock as the tsc rebuild was, with none of the `CHOKIDAR_USEPOLLING` machinery a
 bind mount needed.
 
 - **Faster still for a tight loop: skip Docker.** Run the binaries on the host against
-  this stack's Postgres (`127.0.0.1:15433`) and Redis. `go run ./cmd/cadre-api` needs
+  this stack's Postgres (`127.0.0.1:15433`, published by this override and not by the base
+  file) and Redis. `go run ./cmd/cadre-api` needs
   `DATABASE_URL`, `CADRE_API_DB_SCHEMA`, `CADRE_API_ISSUER` and `CADRE_API_SIGNING_KEY`;
   `go run ./cmd/cadre-relay` needs the same DSN plus
   `CADRE_API_JWKS_URL=http://localhost:8788/.well-known/jwks.json` — no file to produce,
@@ -1372,8 +1384,10 @@ since goose v3.28) is an accepted cost - is in
 ```sh
 # Never author or test against `cadre` -- that is the live dev database, and it holds
 # your account, workspace and machine auth keys. Make a throwaway one:
-docker compose up -d postgres
-docker exec -it deploy-postgres-1 psql -U cadre -d postgres -c 'CREATE DATABASE cadre_scratch'
+# The dev override is what publishes Postgres on 127.0.0.1:15433; the base file publishes nothing.
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d postgres
+docker compose -f docker-compose.yml -f docker-compose.dev.yml exec postgres \
+  psql -U cadre -d postgres -c 'CREATE DATABASE cadre_scratch'
 DATABASE_URL=postgresql://cadre:<pw>@localhost:15433/cadre_scratch \
   CADRE_API_DB_SCHEMA=api CADRE_API_ISSUER=dev \
   CADRE_API_SIGNING_KEY="$(openssl rand -base64 32)" \

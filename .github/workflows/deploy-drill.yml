@@ -15,13 +15,13 @@
 # ## What it proves, since #748
 #
 # It is also the job that brings the **whole** stack up, which nothing else in CI does: every
-# service in `docker-compose.yml`, including caddy, web and coturn, built and started, with
-# `up --wait` holding until every healthcheck is green. Then a smoke sign-up and sign-in through
-# caddy's TLS gateway, a token used against the relay, and the backup is shipped **off-host**
-# (`backup-offsite.sh`, encrypted, to a drill-only S3 endpoint - `offsite-s3` in
-# docker-compose.drill.yml) and fetched back
-# (`backup-fetch.sh`) - so every restore below restores the copy that came back from the store,
-# not the local one. That is the verification `deploy/README.md` points operators at.
+# service in `docker-compose.yml` except minio (unpullable, #782) - caddy, web and coturn
+# included - built and started, and each required to report healthy. Then a smoke sign-up and
+# sign-in through caddy's TLS gateway, a token used against the relay, and the backup shipped
+# **off-host** (`backup-offsite.sh`, encrypted, to a drill-only S3 endpoint - `offsite-s3` in
+# docker-compose.drill.yml) and fetched back (`backup-fetch.sh`), so every restore below
+# restores the copy that came back from the store, not the local one. That is the verification
+# `deploy/README.md` points operators at.
 #
 # ## Manual, plus weekly
 #
@@ -31,8 +31,8 @@
 # file, so there is no `paths:` trigger. Dispatch it when `backup.sh`, `restore.sh`, the
 # off-host scripts or the compose files change, and after any change to how `cadre-api`
 # migrates the schema. The weekly run exists for what nobody edits: the pinned image tags
-# (`amazon/aws-cli`, `rclone/rclone`, `curlimages/curl`, the base images) rotting in place, and a restore path that stopped working with
-# no diff in this repository to prompt a dispatch. What a run proved is recorded in
+# (`amazon/aws-cli`, `rclone/rclone`, `curlimages/curl`, the base images) rotting in place, and
+# a restore path that stopped working with no diff in this repository to prompt a dispatch. What a run proved is recorded in
 # `deploy/README.md` under "The drill: what was actually exercised".
 #
 # ## Isolation on a persistent machine
@@ -70,7 +70,7 @@ jobs:
     # daemon and the warm layer cache. GitHub's hosted images also have Docker, but the rest of
     # the repository moved off them in #298 and this should not be the one job that differs.
     runs-on: [self-hosted, Linux, X64, build]
-    # Two image builds dominate. The issue asked for a 20-minute job; a cold machine that has
+    # Three image builds (cadre-api, cadre-relay, web) dominate. The issue asked for a 20-minute job; a cold machine that has
     # never built the Go images is slower than that, so the ceiling is a guard against a wedged
     # run rather than a performance budget.
     timeout-minutes: 45
@@ -408,9 +408,9 @@ jobs:
           # shellcheck disable=SC2086
           docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES logs --no-color --tail 200 || true
 
-      # `--rmi local`: `cadre-api` and `cadre-relay` have `build:` and no `image:`, so compose
+      # `--rmi local`: `cadre-api`, `cadre-relay` and `web` have `build:` and no `image:`, so compose
       # tags them `<project>-cadre-api` / `<project>-cadre-relay`, and with a run-unique project
-      # every dispatch would otherwise leave two more images on a machine nobody wipes.
+      # every dispatch would otherwise leave three more images on a machine nobody wipes.
       - name: Teardown
         if: always()
         working-directory: deploy
