@@ -239,7 +239,7 @@ Three flags, no SDK-side logic: `--resume <sessionId>`, `--fork-session`,
 
 ## 3. What I actually ran
 
-Scratch project at `C:\Users\ADMIN\AppData\Local\Temp\cadre-rust-spike` (outside the repo,
+Scratch project at `C:\Users\<you>\AppData\Local\Temp\cadre-rust-spike` (outside the repo,
 not committed, not added to the workspace). `src/main.rs`, 334 lines, deps `tokio` +
 `serde_json` only. `cargo build --release` → **537,088 bytes**. Environment: `claude`
 **2.1.218** (WinGet native binary), `cargo 1.96.0`, Windows 11. Every run used
@@ -558,7 +558,7 @@ Three things worth doing now, none of them Rust, in priority order:
 ## Appendix — reproducing
 
 Scratch project (not in this repo, not committed):
-`C:\Users\ADMIN\AppData\Local\Temp\cadre-rust-spike\` — `Cargo.toml`, `src/main.rs` (334
+`C:\Users\<you>\AppData\Local\Temp\cadre-rust-spike\` — `Cargo.toml`, `src/main.rs` (334
 lines), and the nine run logs cited in §3. Modes:
 `turn | approve | deny | interrupt | multiturn | resume`; env knobs `SPIKE_MODEL`,
 `SPIKE_RESUME`, `SPIKE_SESSION_ID`, `SPIKE_APPROVAL_DELAY_MS`. The directory is disposable;

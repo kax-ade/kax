@@ -384,12 +384,12 @@ impl FsAuthorizer {
     ///
     /// **Lexically, case-folded on Windows.** The rest of this module is case-sensitive and gets
     /// away with it because a grant is confirmed a second time against `realpath`. Left
-    /// case-sensitive here, `c:/users/admin/.cadre/user.json` would not match
-    /// `C:\Users\ADMIN\.cadre` and would be allowed — bypassed by typing a path in lower case.
+    /// case-sensitive here, `c:/users/you/.cadre/user.json` would not match
+    /// `C:\Users\you\.cadre` and would be allowed — bypassed by typing a path in lower case.
     ///
     /// **Then again on the resolved paths.** A lexical prefix test alone is defeated by a symlink
-    /// or a Windows junction pointing into the protected directory: `C:\Users\ADMIN\notcadre`
-    /// shares no prefix with `C:\Users\ADMIN\.cadre` and would read straight through it.
+    /// or a Windows junction pointing into the protected directory: `C:\Users\you\notcadre`
+    /// shares no prefix with `C:\Users\you\.cadre` and would read straight through it.
     ///
     /// Fails **closed**: a target that exists and will not resolve is treated as protected.
     async fn is_protected(&self, absolute: &str) -> bool {
@@ -1161,12 +1161,12 @@ mod tests {
             .with_flavor(Flavor::Windows)
             .with_symlink_resolution(false)
             .with_unscoped_owner_reads(true)
-            .with_protected_roots(vec![FsProtectedRoot::new(r"C:\Users\ADMIN\.cadre")]);
+            .with_protected_roots(vec![FsProtectedRoot::new(r"C:\Users\you\.cadre")]);
         for path in [
-            r"C:\Users\ADMIN\.cadre\state.json",
-            r"c:\users\admin\.cadre\state.json",
-            "C:/Users/ADMIN/.cadre/state.json",
-            r"C:\Users\ADMIN\.cadre\sub\..\state.json",
+            r"C:\Users\you\.cadre\state.json",
+            r"c:\users\you\.cadre\state.json",
+            "C:/Users/you/.cadre/state.json",
+            r"C:\Users\you\.cadre\sub\..\state.json",
         ] {
             assert_eq!(
                 authz.authorize(&local(), path, FsAccess::Read).await,
@@ -1177,28 +1177,28 @@ mod tests {
         // A sibling that merely shares the prefix as a string is *not* protected - the exclusion is
         // a directory, not a `starts_with`.
         assert!(authz
-            .authorize(&local(), r"C:\Users\ADMIN\.cadre-notes\report.md", FsAccess::Read)
+            .authorize(&local(), r"C:\Users\you\.cadre-notes\report.md", FsAccess::Read)
             .await
             .is_allowed());
     }
 
     /// A link into the protected directory does not get past it either.
     ///
-    /// A lexical prefix test alone is defeated by one junction: `C:\Users\ADMIN\notcadre` shares no
-    /// prefix with `C:\Users\ADMIN\.cadre`, so without the `realpath` pass an owner reads the
+    /// A lexical prefix test alone is defeated by one junction: `C:\Users\you\notcadre` shares no
+    /// prefix with `C:\Users\you\.cadre`, so without the `realpath` pass an owner reads the
     /// machine's auth key through it. Windows junctions are exactly the shape an attacker on this
     /// platform can create without privileges, which is why this is probed rather than assumed.
     #[tokio::test]
     async fn a_link_into_the_protected_directory_is_still_refused() {
-        let probe = MapProbe::new().link(r"C:\Users\ADMIN\notcadre", r"C:\Users\ADMIN\.cadre");
+        let probe = MapProbe::new().link(r"C:\Users\you\notcadre", r"C:\Users\you\.cadre");
         let authz = FsAuthorizer::new(roots_of(vec![project()]), role_of(Some(Role::Owner)))
             .with_flavor(Flavor::Windows)
             .with_probe(Arc::new(probe))
             .with_unscoped_owner_reads(true)
-            .with_protected_roots(vec![FsProtectedRoot::new(r"C:\Users\ADMIN\.cadre")]);
+            .with_protected_roots(vec![FsProtectedRoot::new(r"C:\Users\you\.cadre")]);
         assert_eq!(
             authz
-                .authorize(&local(), r"C:\Users\ADMIN\notcadre\state.json", FsAccess::Read)
+                .authorize(&local(), r"C:\Users\you\notcadre\state.json", FsAccess::Read)
                 .await,
             FsDecision::denied(FsDenialReason::OutsideRoots)
         );

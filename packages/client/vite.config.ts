@@ -384,7 +384,7 @@ export default defineConfig(({ mode, command }) => {
       // the enrolment flow across two machines -- set the variable, which wins in every mode
       // (asserted by officialRelay.test.ts, "is whatever the build environment names"):
       //
-      //   CADRE_OFFICIAL_RELAY_URL=https://cadre.tc-imba.com pnpm --filter @cadre/client dev
+      //   CADRE_OFFICIAL_RELAY_URL=https://relay.example.com pnpm --filter @cadre/client dev
       //
       // That is an override and not the default on purpose. The dev gateway is *local*; routing
       // dev sign-in through a public origin trades a free request for a round trip, and stops

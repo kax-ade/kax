@@ -11,7 +11,7 @@ use std::process::Command;
 ///
 /// Both sides go through `fs::canonicalize`, which is what makes this sound on Windows rather than
 /// merely plausible: it resolves `..`, symlinks and junctions, expands 8.3 short names
-/// (`C:\Users\ADMIN\RUNNIN~1`) and normalises the `\\?\` verbatim prefix, so the two paths are
+/// (`C:\Users\you\RUNNIN~1`) and normalises the `\\?\` verbatim prefix, so the two paths are
 /// compared in one canonical form. The comparison itself is `Path::starts_with`, which matches whole
 /// components — a sibling directory named `<stateDir>-evil` is not "inside" `<stateDir>`, which a
 /// string prefix test would have accepted.

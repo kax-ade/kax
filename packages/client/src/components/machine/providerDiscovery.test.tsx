@@ -50,7 +50,7 @@ function snapshot(over: Partial<MachineProvidersSnapshot> = {}): MachineProvider
 const DISCOVERED = {
   vendor: "claude" as const,
   profileId: "p1",
-  endpoint: "http://192.168.193.100:18789/v1/models",
+  endpoint: "http://192.0.2.20:18789/v1/models",
   modelIds: ["claude-fable-5", "claude-opus-5", "gpt-5.6-sol", "gpt-image-2"],
   reported: 4,
 };
@@ -119,7 +119,7 @@ describe("ProvidersSection - asking an endpoint what it serves", () => {
     mount(stubController());
     await userEvent.click(await screen.findByLabelText(ASK));
     expect(
-      await screen.findByText("http://192.168.193.100:18789/v1/models reports 4 model ids."),
+      await screen.findByText("http://192.0.2.20:18789/v1/models reports 4 model ids."),
     ).toBeTruthy();
   });
 
@@ -132,7 +132,7 @@ describe("ProvidersSection - asking an endpoint what it serves", () => {
     await userEvent.click(await screen.findByLabelText(ASK));
     expect(
       await screen.findByText(
-        "http://192.168.193.100:18789/v1/models reports 130 model ids, of which the first 4 fit on a profile.",
+        "http://192.0.2.20:18789/v1/models reports 130 model ids, of which the first 4 fit on a profile.",
       ),
     ).toBeTruthy();
   });

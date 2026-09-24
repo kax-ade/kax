@@ -275,6 +275,27 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
+      # #738, the first of the two checks that keep the repository publishable. It reads every
+      # tracked file and fails on a network address or a home directory that is not a deliberate
+      # fixture, so the one-off scrub that issue performed cannot quietly undo itself:
+      # the failure mode it ends is a real LAN address pasted into a test as "some private address",
+      # which is indistinguishable from a generic one at review time and obvious to a script.
+      #
+      # Its exceptions are *values* with a stated reason, not files, because a file allowlist would
+      # wave through the next real address added to an already-listed file. Its scope - no hostnames,
+      # no IPv6, no UNC paths, no binary files, tree not history - is in the script's header rather
+      # than implied.
+      - name: No undocumented addresses or home directories
+        run: pnpm check:public-scrub
+
+      # The second half of #738. `THIRD_PARTY_NOTICES` has to be generated rather than
+      # hand-maintained, and "generated" is only meaningful if something fails when it drifts: the
+      # vendored tarballs under `plugins/*/vendor/` ship inside the desktop installer, so a licence
+      # inventory that no longer matches what is bundled is the one form of this file that is worse
+      # than having none. Regenerate with `node scripts/third-party-notices.mjs`.
+      - name: THIRD_PARTY_NOTICES is current
+        run: pnpm check:third-party-notices
+
       # Every environment variable a test file reads is declared, and every declared *gate* is
       # **assigned its enabling value** by some workflow. Two suites had already been found by
       # hand-audit to be gated on a variable nothing set - `GO_RELAY_CONFORMANCE` (#245) and, before

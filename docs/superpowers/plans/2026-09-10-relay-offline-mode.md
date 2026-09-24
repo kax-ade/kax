@@ -1839,7 +1839,7 @@ surface left enabled. Triage every finding against the source; say which were re
 - [ ] **Step 4: Open the PR and merge when conflict-free**
 
 ```sh
-HOME=/c/Users/ADMIN git push -u origin HEAD
+HOME=/c/Users/<you> git push -u origin HEAD
 gh pr create --fill
 gh pr view --json mergeable
 gh pr merge --squash

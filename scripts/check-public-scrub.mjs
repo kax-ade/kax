@@ -1,0 +1,173 @@
+#!/usr/bin/env node
+/**
+ * Fails if a tracked file names a network address or a Windows home directory that is not a
+ * deliberate, documented fixture. This is the mechanism behind #738's first acceptance item — "the
+ * `git grep` returns only deliberate, documented hits" — so that the repository stays in that state
+ * after the one-off scrub rather than drifting back out of it.
+ *
+ * # What it checks
+ *
+ *  1. **Private IPv4** (`10/8`, `172.16/12`, `192.168/16`, `100.64/10`). Allowed only inside
+ *     {@link GENERIC_PRIVATE}, the handful of ranges tests use *because* they are generic: a home
+ *     router's `192.168.1.x`, the `10.0.0.x` every WebRTC example uses. Any other private address is
+ *     almost certainly somebody's real LAN or overlay, which is exactly what #738 removed.
+ *  2. **Public IPv4.** Allowed only in the RFC 5737 documentation ranges (`192.0.2/24`,
+ *     `198.51.100/24`, `203.0.113/24`), loopback, the RFC 2544 benchmarking block, multicast and
+ *     reserved space, and {@link WELL_KNOWN_PUBLIC}. A real server's address fails.
+ *  3. **Home directories** — Windows (`C:\Users\<name>`), git-bash (`/c/Users/<name>`) and POSIX
+ *     (`/home/<name>`, `/Users/<name>`). The name must be a placeholder from
+ *     {@link PLACEHOLDER_USERS}; a developer's real account name fails. The POSIX forms are here
+ *     because #738's own grep looked only for Windows paths, which is how a developer's own `/home/<name>` survived
+ *     two passes over the tree.
+ *
+ * Each exception is a *value* with a reason, not a file: a file allowlist would wave through the
+ * next real address someone pastes into an already-listed file.
+ *
+ * # What it does not check
+ *
+ *  - **Hostnames.** There is no shape that separates a personal domain from a product one, and the
+ *    only way to name the hostname #738 removed would be to commit it here. Review that by hand.
+ *  - **IPv6**, and addresses spelled any way other than dotted quads.
+ *  - **Binary files** (anything with a NUL byte in its first 8 KiB), including the vendored
+ *    tarballs; `scripts/third-party-notices.mjs` inventories those.
+ *  - **History.** This reads the tree as it is. Past commits are the secret scan's job (#738).
+ *
+ * Usage: `node scripts/check-public-scrub.mjs` from the repository root. Exit 1 on any finding.
+ */
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+
+/** Private ranges tests use because they are generic. `[network, prefixLength, why]`. */
+const GENERIC_PRIVATE = [
+  ["10.0.0.0", 28, "the conventional example LAN, used by every WebRTC and proxy fixture"],
+  ["192.168.1.0", 28, "a consumer router's default LAN"],
+  ["192.168.127.0", 24, "a private address containing `127`, to prove loopback is matched by first octet"],
+  ["10.127.0.0", 16, "the same loopback-lookalike case in the 10/8 block"],
+  ["192.168.16.0", 24, "Docker-assigned compose bridge addresses in the rate-limit proxy measurement"],
+  ["10.1.1.1", 32, "a default-gateway address, used as an arbitrary one-more key in a rate-limit eviction test"],
+];
+
+/** Public addresses fixtures use as stand-ins. `address -> why`. */
+const WELL_KNOWN_PUBLIC = new Map([
+  ["1.2.3.4", "placeholder client address"],
+  ["5.6.7.8", "placeholder client address"],
+  ["8.8.8.8", "a well-known public resolver, as 'some public address'"],
+  ["93.184.216.34", "example.com's historical address"],
+  ["2.1.234.1", "a malformed version string in a CLI-version parser test, not an address"],
+]);
+
+/** Placeholder account names for Windows home directories. Case-sensitive on purpose. */
+const PLACEHOLDER_USERS = new Set([
+  "you", "<you>", "<name>", "me", "dev", "admin", "ann", "ada", "u", "a", "x", "...", "…",
+  "runneradmin", "RUNNER", "RUNNER~1", "runner", "Public", "Default",
+  "U", "repo", "test", "someone", "player",
+]);
+
+/**
+ * Path-scoped exceptions, for bytes that must not be edited. `[path prefix, value, why]`.
+ */
+const RECORDED = [
+  [
+    "crates/cadre-claude-sdk/tests/fixtures/recorded/",
+    "ADMIN",
+    "captured from a real CLI and documented as byte-identical (tests/fixtures.rs); `ADMIN` is a generic account name",
+  ],
+];
+
+const IPV4 = /(?<![\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\d.]*\d)/g;
+/**
+ * Windows (`C:\Users\ann`), git-bash (`/c/Users/ann`) and POSIX (`/home/ann`, `/Users/ann`) home
+ * directories. The git-bash form is here because it is what the shell scripts in `docs/` use, and
+ * the POSIX form because #738's own grep looked only for Windows paths — which is how a developer's
+ * own POSIX home directory survived two passes over the tree.
+ */
+const NAME = /([^\\/\s"'`)<>]*(?:<[^>]+>)?)/.source;
+/** Windows paths are case-insensitive (`c:\users\ann` is the same directory), so this one is too. */
+const WIN_HOME = new RegExp(/\b[A-Za-z]:(?:\\\\|\\|\/)+Users(?:\\\\|\\|\/)+/.source + NAME, "gi");
+/**
+ * git-bash (`/c/Users/ann`) and POSIX (`/home/ann`, `/Users/ann`), case-sensitive like the paths
+ * themselves — which also keeps an HTTP route such as `/users/{id}` out of it.
+ */
+const POSIX_HOME = new RegExp(/(?<![\w.])\/(?:[a-z]\/Users|home|Users)\//.source + NAME, "g");
+
+function toInt(octets) {
+  return octets.reduce((acc, o) => acc * 256 + o, 0);
+}
+
+function inRange(addr, [network, prefix]) {
+  const net = toInt(network.split(".").map(Number));
+  const size = 2 ** (32 - prefix);
+  return addr >= net && addr < net + size;
+}
+
+const PRIVATE = [["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16], ["100.64.0.0", 10]];
+const EXEMPT_PUBLIC = [
+  ["0.0.0.0", 8], ["127.0.0.0", 8], ["169.254.0.0", 16],
+  ["192.0.2.0", 24], ["198.51.100.0", 24], ["203.0.113.0", 24],
+  ["198.18.0.0", 15], ["224.0.0.0", 3],
+];
+
+/** Returns a reason string if the dotted quad is a finding, otherwise null. Exported for tests. */
+export function classifyAddress(text) {
+  const octets = text.split(".").map(Number);
+  if (octets.some((o) => o > 255)) return null; // not an address (`127.0.0.999` in a parser test)
+  const addr = toInt(octets);
+  // A block's own base address names the block (`172.16.0.0/12`), not a host on it.
+  if (PRIVATE.some(([network]) => network === text)) return null;
+  if (PRIVATE.some((r) => inRange(addr, r))) {
+    return GENERIC_PRIVATE.some((r) => inRange(addr, r)) ? null : "private address outside the generic fixture ranges";
+  }
+  if (EXEMPT_PUBLIC.some((r) => inRange(addr, r)) || WELL_KNOWN_PUBLIC.has(text)) return null;
+  return "public address outside the documentation ranges";
+}
+
+/** Returns a reason string if the account name is a finding, otherwise null. Exported for tests. */
+export function classifyUser(name, path) {
+  if (name === undefined) return "home directory this check could not parse";
+  if (PLACEHOLDER_USERS.has(name)) return null;
+  if (RECORDED.some(([prefix, value]) => path.startsWith(prefix) && value === name)) return null;
+  return "home directory that is not a placeholder";
+}
+
+export function scan(path, content) {
+  const findings = [];
+  content.split("\n").forEach((line, i) => {
+    for (const m of line.matchAll(IPV4)) {
+      const reason = classifyAddress(m[0]);
+      if (reason) findings.push({ path, line: i + 1, value: m[0], reason });
+    }
+    for (const m of [...line.matchAll(WIN_HOME), ...line.matchAll(POSIX_HOME)]) {
+      const raw = m[1];
+      // Trailing sentence punctuation is not part of a name (`/home/u.`), but `...` is a placeholder.
+      const reason = classifyUser(raw, path) && classifyUser(raw?.replace(/[.:]+$/, ""), path);
+      if (reason) findings.push({ path, line: i + 1, value: m[0], reason });
+    }
+  });
+  return findings;
+}
+
+function main() {
+  const files = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8", maxBuffer: 64 << 20 })
+    .split("\0")
+    .filter(Boolean);
+  const findings = [];
+  for (const path of files) {
+    let buf;
+    try { buf = readFileSync(path); } catch { continue; } // deleted in the working tree
+    if (buf.subarray(0, 8192).includes(0)) continue;
+    findings.push(...scan(path, buf.toString("utf8")));
+  }
+  if (findings.length === 0) {
+    console.log(`check-public-scrub: ${files.length} tracked files, no undocumented addresses or home directories`);
+    return;
+  }
+  for (const f of findings) console.error(`${f.path}:${f.line}: ${f.value} -- ${f.reason}`);
+  console.error(
+    `\ncheck-public-scrub: ${findings.length} finding(s). Replace real values with documentation ranges`
+      + " (192.0.2.0/24, example.com, C:\\Users\\<you>), or add a *value* exception with its reason"
+      + " to scripts/check-public-scrub.mjs if it is a deliberate fixture.",
+  );
+  process.exit(1);
+}
+
+if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith("check-public-scrub.mjs")) main();

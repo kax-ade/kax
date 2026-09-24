@@ -261,7 +261,7 @@ fn recorded_ask() -> Value {
             "tool_name": "Write",
             "display_name": "Write",
             "input": {
-                "file_path": "C:\\Users\\ADMIN\\AppData\\Local\\Temp\\claude-wire\\cadre-probe-late.txt",
+                "file_path": "C:\\Users\\you\\AppData\\Local\\Temp\\claude-wire\\cadre-probe-late.txt",
                 "content": "hi."
             },
             "description": "cadre-probe-late.txt",
@@ -312,7 +312,7 @@ async fn a_permission_answered_by_tool_use_id_is_addressed_by_the_control_reques
                     // Echoed from the ask. Required on the allow branch of the vendor's
                     // `PermissionResult`; see `an_allow_carries_the_asks_original_input`.
                     "updatedInput": {
-                        "file_path": "C:\\Users\\ADMIN\\AppData\\Local\\Temp\\claude-wire\\cadre-probe-late.txt",
+                        "file_path": "C:\\Users\\you\\AppData\\Local\\Temp\\claude-wire\\cadre-probe-late.txt",
                         "content": "hi."
                     },
                     "toolUseID": ASK_TOOL_USE_ID

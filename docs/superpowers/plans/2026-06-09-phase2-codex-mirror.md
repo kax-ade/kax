@@ -176,7 +176,7 @@ describe("locateCodex", () => {
 
 **Files:** Create `packages/adapter/src/codex-tail/normalize.ts` + `normalize.test.ts`.
 
-**FIRST inspect a real rollout** to confirm exact content shapes: read one file under `C:\Users\liuyh\.codex\sessions\` (any recent `rollout-*.jsonl`) and note the precise shape of `response_item.payload` (message `content` — array of `{type,text}` vs string) and `event_msg.payload` for `agent_message`. Base the mapping + fixtures on the REAL records (redact any secrets).
+**FIRST inspect a real rollout** to confirm exact content shapes: read one file under `C:\Users\<you>\.codex\sessions\` (any recent `rollout-*.jsonl`) and note the precise shape of `response_item.payload` (message `content` — array of `{type,text}` vs string) and `event_msg.payload` for `agent_message`. Base the mapping + fixtures on the REAL records (redact any secrets).
 
 Map one parsed rollout line → `NormalizedEvent[]` (mirror `codex-app-server/normalize.ts` intent):
 - `session_meta` → `[]` (metadata; locate handles it).

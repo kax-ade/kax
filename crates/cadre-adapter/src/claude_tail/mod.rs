@@ -922,13 +922,13 @@ mod tests {
         std::fs::write(
             &path,
             "{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"sessionId\":\"deadbeef-1111\",\"content\":\"hi\"}
-             {\"parentUuid\":null,\"type\":\"user\",\"cwd\":\"/home/liu/cadre-mm\",\"message\":{\"role\":\"user\"}}
+             {\"parentUuid\":null,\"type\":\"user\",\"cwd\":\"/home/you/cadre-mm\",\"message\":{\"role\":\"user\"}}
 ",
         )
         .unwrap();
         let found = locate_claude(&path).await.expect("a queue-operation preamble is not a refusal");
         assert_eq!(found.session_id, "deadbeef-1111");
-        assert_eq!(found.cwd, "/home/liu/cadre-mm");
+        assert_eq!(found.cwd, "/home/you/cadre-mm");
     }
 
     /// **A first prompt bigger than the old ceiling.** The `queue-operation` that hides the `cwd`
