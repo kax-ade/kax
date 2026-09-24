@@ -163,6 +163,12 @@ updates:
       # rehype-katex's exactly. Bump it with rehype-katex, not before (#790).
       - dependency-name: katex
         versions: ['>= 0.17']
+      # `plugins/ui-studio/editor` bundles itself with esbuild, and `verify:vendor` (run in CI's
+      # node job) requires that build to match the vendored runtime byte for byte. esbuild 0.28
+      # changed the output, so #831 turned that check red. Every 0.x minor may do the same, so
+      # esbuild moves only together with a repack of the vendored UI Studio.
+      - dependency-name: esbuild
+        versions: ['>= 0.26']
       # Zod is the schema source of truth: `@cadre/protocol` emits the JSON Schema that the Go and
       # Rust types are generated from. Zod 4 changes that emission and the error shapes, so it is a
       # protocol migration with a conformance run, not a bump (#824).
