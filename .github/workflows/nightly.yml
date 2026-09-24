@@ -1,0 +1,230 @@
+name: Nightly platforms
+
+# The platforms `ci.yml` cannot see, run every night (issue #754).
+#
+# `ci.yml` is the merge gate and runs on the organisation's self-hosted **Linux** pool. CADRE ships
+# for macOS (arm64) and Windows (x64) too, and both have code Linux never compiles: `#[cfg(windows)]`
+# ConPTY, `path_search`, `SpawnVia`, the archive's path handling and the reveal guards; and on macOS
+# `rustix`, the Gear Zero asset import, Godot process groups and the atomic exchange in
+# `gear_zero_sync/project.rs`. Before this file the Windows half ran only when somebody remembered
+# to dispatch it, and the macOS half ran nowhere.
+#
+# ## Why a workflow of its own rather than a `schedule:` on `ci.yml`
+#
+# A scheduled run of `ci.yml` is a run of `ci.yml` on `main`, and "20 consecutive green `CI` runs on
+# `main`" is an alpha exit criterion (EPIC #757 §8). A platform-only failure found at 03:00 should
+# be a named, separately-owned red, not something that resets that count or reads as the merge
+# gate being broken. It also keeps this file out of the way of whatever else `ci.yml` grows.
+#
+# ## Runners, and what each costs
+#
+# - **macOS: `[self-hosted, macOS, ARM64, build]`** - the Mac mini (`kpzhang-mac-01`) that also
+#   serves the releases repository's self-hosted leg. Measured on 2026-09-25 with a probe job from
+#   this repository: it is reachable from here, runs macOS 26 on arm64, and has cargo, node and pnpm
+#   but no Go (installed below). Self-hosted costs no GitHub minutes. GitHub-hosted `macos-14` also
+#   works from this private repository (same probe), but bills at 10x the Linux rate; it is the
+#   fallback if the mini is ever retired, and a one-word `runs-on` change.
+# - **Windows: `windows-latest`** - GitHub-hosted, billed at 2x on a private repository. This is the
+#   job that used to live in `ci.yml` behind `workflow_dispatch` for exactly that bill (f13d242). One
+#   run a night is ~20-30 minutes of Windows, i.e. roughly 40-60 billed minutes a day; the
+#   self-hosted `[self-hosted, Windows, X64, build]` label exists in the releases repository but did
+#   not pick up a probe job from this one within 10 minutes on 2026-09-25, so it is not relied on.
+#
+# ## Triggers
+#
+# - nightly, at a minute that is not :00 (GitHub's scheduled queue is longest on the hour);
+# - on demand, which is also how to run the Windows job before a release;
+# - on a pull request that touches the macOS-only code the issue names, macOS job only - the one
+#   place a per-PR run is worth its runner, because nothing else would see that code break.
+#
+# ## How a red night reaches a human
+#
+# GitHub emails whoever last edited the `cron` below, and the `report` job files (or comments on)
+# one standing issue. Only on `schedule`: a dispatch or a pull request has somebody watching it.
+on:
+  schedule:
+    - cron: '23 18 * * *' # 18:23 UTC, 02:23 in Beijing: after the working day, before the next.
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'crates/cadred/src/gear_zero*/**'
+      - 'crates/cadred/src/gear_zero*.rs'
+      - 'crates/cadred/src/godot_play/**'
+      - 'crates/cadred/Cargo.toml'
+      - '.github/workflows/nightly.yml'
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  crates-macos:
+    name: rust + client unit (macos arm64)
+    runs-on: [self-hosted, macOS, ARM64, build]
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+        with:
+          toolchain: '1.96.0'
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: crates
+          prefix-key: crates-macos
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          # Self-hosted runners sharing a home must not replace each other's pnpm executable.
+          dest: ${{ runner.temp }}/pnpm-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+
+      # The mini has no Go. `cache: false` for the reason `ci.yml`'s `node` job gives (#341): the
+      # machine is not destroyed after the job, so a restore would unpack over a live module cache.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: services/api/go.mod
+          cache: false
+
+      # The live_relay suites fail rather than skip without it, deliberately; `skip` is never the CI
+      # setting.
+      - name: Build the Go relay for the live interop suite
+        working-directory: services/api
+        run: go build -o "${{ runner.temp }}/cadre-relay" ./cmd/cadre-relay
+
+      # Bounded on the step, for the reason `ci.yml`'s `crates-linux` spells out: a job killed by its
+      # own limit is cancelled and loses its log. The whole workspace ran in ~4 minutes warm on an
+      # M-series laptop (3,686 passed, 2026-09-24); 30 leaves room for a cold build.
+      - name: Rust workspace
+        timeout-minutes: 30
+        working-directory: crates
+        env:
+          CADRE_GO_RELAY_BIN: ${{ runner.temp }}/cadre-relay
+        run: cargo test --workspace --locked --no-fail-fast
+
+      # The client's unit suite drives the real `cadre` binary; this is the one built by the tests
+      # above from this same tree, so `CADRE_TEST_BINARY` cannot point at a stale artefact.
+      - name: Build the cadre binary for the client suite
+        working-directory: crates
+        run: cargo build -p cadre-cli --locked
+
+      - name: Install
+        if: ${{ !cancelled() }}
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        if: ${{ !cancelled() }}
+        run: pnpm build
+
+      - name: Client unit suite
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        env:
+          CADRE_TEST_BINARY: ${{ github.workspace }}/crates/target/debug/cadre
+        run: pnpm --filter @cadre/client test
+
+  # Moved here from `ci.yml`, where it ran only on `workflow_dispatch`. Unchanged apart from the
+  # trigger: what it covers is the part of the workspace Linux cannot see - ConPTY, `path_search`,
+  # `SpawnVia`, the archive's path handling, the reveal guards, and `#[cfg(windows)]` generally.
+  #
+  # Tests that cannot pass on a hosted Windows image carry a `cfg_attr(windows, ignore = ...)` naming
+  # an issue (#783 for Gear Zero Sync, which is macOS-only), so that a red night means a regression.
+  crates-windows:
+    name: rust (daemon crates, windows)
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: crates
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+        with:
+          toolchain: '1.96.0'
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: crates
+
+      # The one Go step that keeps its cache: `windows-latest` is destroyed after the job, so
+      # `GOMODCACHE` is empty when the restore runs (the reason the self-hosted steps set
+      # `cache: false` does not apply here).
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: services/api/go.mod
+          cache-dependency-path: '**/go.sum'
+
+      - name: Build the Go relay for the live interop suite
+        working-directory: services/api
+        run: go build -o "${{ runner.temp }}/cadre-relay.exe" ./cmd/cadre-relay
+
+      # 30 on the step against 45 on the job, so a slow `rust-cache` save on a hosted Windows image
+      # still has room and a hang fails the step (keeping its log) rather than cancelling the job.
+      - name: Test
+        timeout-minutes: 30
+        env:
+          CADRE_GO_RELAY_BIN: ${{ runner.temp }}/cadre-relay.exe
+        run: cargo test --workspace --locked --no-fail-fast
+
+  # A scheduled run has nobody watching it, so a red night needs somewhere to land. One issue,
+  # reused, for the reason `vendor-drift.yml` gives: a fresh issue every night teaches people to
+  # close them unread. `github-script` rather than `gh`, which the self-hosted fleet does not have
+  # (`scripts/check-workflow-runner-tools.mjs`).
+  report:
+    name: report a red night
+    needs: [crates-macos, crates-windows]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: [self-hosted, Linux, X64, build]
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const title = 'nightly platform tests are red';
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const results = ${{ toJSON(needs) }};
+            const lines = Object.entries(results).map(([job, r]) => `- \`${job}\`: **${r.result}**`);
+            const body = [
+              `The scheduled \`Nightly platforms\` run failed: ${run}`,
+              '',
+              ...lines,
+              '',
+              'These jobs are the only automated coverage of the macOS and Windows code paths (#754).',
+              'A failure is a regression on that platform, a runner problem (the macOS job is on one',
+              'self-hosted Mac mini), or a test that needs a platform gate. The job log says which.',
+              'Close this with the commit that fixes it or gates the test with an issue number.',
+            ].join('\n');
+            const { data: open } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner, repo: context.repo.repo, state: 'open', per_page: 100,
+            });
+            const existing = open.find((i) => i.title === title && !i.pull_request);
+            if (existing) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner, repo: context.repo.repo, issue_number: existing.number, body,
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner, repo: context.repo.repo, title, body,
+              });
+            }
