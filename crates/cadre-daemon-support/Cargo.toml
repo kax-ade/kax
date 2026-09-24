@@ -76,7 +76,7 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 # puts on its state dir (#755) — SDDL conversion, `Get/SetNamedSecurityInfoW`, and the process
 # token's user SID. Features of a crate already in the tree, not a new dependency.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.60", features = [
+windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
