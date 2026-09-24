@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -50,6 +51,81 @@ type accountHarness struct {
 	ctx      context.Context
 	database *db.DB
 	mailer   *recordingMailer
+	// logs is what AccountRoutes.Logger wrote, as JSON lines.
+	logs *logCapture
+}
+
+// logCapture is an io.Writer for a JSON slog handler that a test can read back. Locked because
+// the concurrent-redemption test logs from two goroutines.
+type logCapture struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (c *logCapture) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.Write(p)
+}
+
+func (c *logCapture) raw() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.String()
+}
+
+// reuseLines returns the issue #95 audit records written so far.
+func (c *logCapture) reuseLines(t *testing.T) []map[string]any {
+	t.Helper()
+	var found []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(c.raw()), "\n") {
+		if line == "" {
+			continue
+		}
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("a log line is not JSON: %q: %v", line, err)
+		}
+		if record["msg"] == "cadre-api: refresh token reuse refused" {
+			found = append(found, record)
+		}
+	}
+	return found
+}
+
+// assertOneReuseLine pins the audit line's shape: exactly one written after the first `since`
+// reuse lines, at warn, naming the user and the device, and carrying nothing of the token --
+// neither the raw value nor its lookup hash. `since` is how many reuse lines existed before the
+// request under test, so a table of cases does not depend on its order.
+func (h *accountHarness) assertOneReuseLine(t *testing.T, since int, userID, deviceID, rawToken string) {
+	t.Helper()
+	lines := h.logs.reuseLines(t)[since:]
+	if len(lines) != 1 {
+		t.Fatalf("%d refresh-token reuse log lines, want 1. Everything logged:\n%s",
+			len(lines), h.logs.raw())
+	}
+	line := lines[0]
+	if line["level"] != "WARN" {
+		t.Errorf("reuse logged at %v, want WARN", line["level"])
+	}
+	if line["userId"] != userID {
+		t.Errorf("reuse line userId = %v, want %q", line["userId"], userID)
+	}
+	if line["deviceId"] != deviceID {
+		t.Errorf("reuse line deviceId = %v, want %q", line["deviceId"], deviceID)
+	}
+	h.assertTokenNotLogged(t, rawToken)
+}
+
+// assertTokenNotLogged checks the whole log, not just the reuse lines, for a refresh token or
+// the hash it is stored and looked up by.
+func (h *accountHarness) assertTokenNotLogged(t *testing.T, rawToken string) {
+	t.Helper()
+	for _, secret := range []string{rawToken, hashBearerToken(rawToken)} {
+		if strings.Contains(h.logs.raw(), secret) {
+			t.Errorf("the log carries the refresh token or its hash: %s", h.logs.raw())
+		}
+	}
 }
 
 type harnessOptions struct {
@@ -174,6 +250,7 @@ func newAccountHarness(t *testing.T, name string, options harnessOptions) *accou
 		writes = accounts.NewWriter(database.Writer)
 	}
 	mailer := &recordingMailer{}
+	logs := &logCapture{}
 	handler := New(Config{
 		Signer: signer,
 		// The limiter is deliberately turned up here rather than left at the production default.
@@ -199,10 +276,12 @@ func newAccountHarness(t *testing.T, name string, options harnessOptions) *accou
 			Email:                    mailer,
 			WebBaseURL:               testWebBaseURL,
 			AltchaHMACKey:            []byte(options.altchaKey),
+			Logger:                   slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		},
 	})
 	return &accountHarness{
 		handler: handler, issuer: issuer, dsn: dsn, ctx: ctx, database: database, mailer: mailer,
+		logs: logs,
 	}
 }
 
@@ -799,6 +878,9 @@ func TestTwoSimultaneousRedemptionsOfOneRefreshTokenYieldOneSession(t *testing.T
 	if live != 1 {
 		t.Errorf("%d live refresh tokens after one rotation, want 1", live)
 	}
+	// The loser was a reuse, and issue #95 makes it a noticed one: one line, not two, and not
+	// zero. A password-login token has no device binding, hence the empty deviceId.
+	h.assertOneReuseLine(t, 0, logged.UserID, "", logged.RefreshToken)
 	if recorder := h.post(t, "/auth/refresh", "", map[string]any{
 		"refreshToken": successors[0],
 	}); recorder.Code != http.StatusOK {
@@ -821,6 +903,10 @@ func TestARefreshTokenCannotBeRedeemedTwice(t *testing.T) {
 	first := decode[refreshBody](t, h.post(t, "/auth/refresh", "", map[string]any{
 		"refreshToken": logged.RefreshToken,
 	}), http.StatusOK)
+	// An honest rotation is not a reuse.
+	if lines := h.logs.reuseLines(t); len(lines) != 0 {
+		t.Fatalf("a first redemption logged %d reuse lines: %v", len(lines), lines)
+	}
 
 	replayed := h.post(t, "/auth/refresh", "", map[string]any{"refreshToken": logged.RefreshToken})
 	if replayed.Code != http.StatusUnauthorized {
@@ -828,6 +914,8 @@ func TestARefreshTokenCannotBeRedeemedTwice(t *testing.T) {
 			"  This is issue #93: the relay discards revokeRefreshToken's return value and hands "+
 			"out a second session.", replayed.Code, replayed.Body.String())
 	}
+	// Issue #95: the replay is refused *and noticed*.
+	h.assertOneReuseLine(t, 0, logged.UserID, "", logged.RefreshToken)
 
 	// Conservative: the family survives. The successor issued by the legitimate rotation is
 	// still usable, so a stale token is not a way to log somebody out of everything.
@@ -847,20 +935,40 @@ func TestRefreshRefusesAnExpiredOrUnknownToken(t *testing.T) {
 	expired := "expired-refresh-token"
 	dbtest.SeedRefreshToken(t, h.dsn, hashBearerToken(expired), "u-exp", "",
 		time.Now().Add(-time.Hour).UTC(), false)
+	// Bound to a device, so the reuse line's deviceId is asserted non-empty somewhere.
+	dbtest.SeedDevice(t, h.dsn, "d-exp", "u-exp", "pk-exp", "desktop", "Laptop", false)
 	revoked := "revoked-refresh-token"
-	dbtest.SeedRefreshToken(t, h.dsn, hashBearerToken(revoked), "u-exp", "",
+	dbtest.SeedRefreshToken(t, h.dsn, hashBearerToken(revoked), "u-exp", "d-exp",
 		time.Now().Add(time.Hour).UTC(), true)
+	// Spent *and* lapsed. Still a reuse: revocation is checked before expiry.
+	revokedExpired := "revoked-and-expired-refresh-token"
+	dbtest.SeedRefreshToken(t, h.dsn, hashBearerToken(revokedExpired), "u-exp", "",
+		time.Now().Add(-time.Hour).UTC(), true)
 
-	for _, testCase := range []struct{ name, token string }{
-		{"expired", expired},
-		{"already revoked", revoked},
-		{"never issued", "no-such-token"},
+	// Issue #95: only the revoked token is a reuse. An expired or unknown token is an ordinary
+	// 401 and must not log, or the audit line drowns in idle clients.
+	for _, testCase := range []struct {
+		name, token string
+		reuse       bool
+		deviceID    string
+	}{
+		{"expired", expired, false, ""},
+		{"already revoked", revoked, true, "d-exp"},
+		{"never issued", "no-such-token", false, ""},
+		{"revoked and expired", revokedExpired, true, ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
+			since := len(h.logs.reuseLines(t))
 			recorder := h.post(t, "/auth/refresh", "", map[string]any{"refreshToken": testCase.token})
 			if recorder.Code != http.StatusUnauthorized {
 				t.Errorf("status %d, want 401: %s", recorder.Code, recorder.Body.String())
 			}
+			if testCase.reuse {
+				h.assertOneReuseLine(t, since, "u-exp", testCase.deviceID, testCase.token)
+			} else if lines := h.logs.reuseLines(t)[since:]; len(lines) != 0 {
+				t.Errorf("the %q case logged a reuse line: %v", testCase.name, lines)
+			}
+			h.assertTokenNotLogged(t, testCase.token)
 		})
 	}
 }

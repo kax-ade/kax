@@ -352,6 +352,9 @@ func run(logger *log.Logger) error {
 				// Already bound to cfg.Issuer by internal/config, and typed as bytes there so
 				// that there is no raw key here to pass by mistake. See altcha.DeriveKey.
 				AltchaHMACKey: cfg.AltchaHMACKey,
+				// Security events on the account surface: a refused refresh-token reuse
+				// (issue #95). Warn level, so it survives the default Info threshold.
+				Logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
 			},
 			// The org surface (spec §3): workspaces, projects, members, checkouts, invites,
 			// auth keys, enrolment and the user directory. Same shape again -- reads through the

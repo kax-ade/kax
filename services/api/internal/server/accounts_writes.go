@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
@@ -167,6 +168,9 @@ var (
 
 type accountWriteHandlers struct {
 	routes *AccountRoutes
+	// log is routes.Logger, or a discard handler when that is nil -- normalised once here, as
+	// every other optional logger in this service is, so no call site needs a nil check.
+	log *slog.Logger
 }
 
 // registerAccountWrites mounts the seven mutating routes, or refuses them.
@@ -179,7 +183,11 @@ type accountWriteHandlers struct {
 // device routes are behind RequireUser on both branches, which is what keeps an anonymous
 // `POST /auth/devices` answering 401 whether or not a writer is configured.
 func registerAccountWrites(mux *http.ServeMux, routes *AccountRoutes) {
-	handlers := &accountWriteHandlers{routes: routes}
+	logger := routes.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	handlers := &accountWriteHandlers{routes: routes, log: logger}
 	guarded := func(pattern string, handler http.HandlerFunc) {
 		mux.Handle(pattern, routes.Verifier.RequireUser(handler))
 	}
@@ -738,8 +746,10 @@ type refreshResponse struct {
 // A detected reuse does **not** revoke the token's family. Revoking every token descended from
 // one login is what OAuth's rotation guidance recommends on replay, and it is also a way for
 // anyone holding one stale token to log a user out of every session -- and it needs a `family`
-// column the schema does not have. So this refuses the request and leaves the rest alone. That
-// question is open; see issue #93.
+// column the schema does not have. So this refuses the request and leaves the rest alone. The
+// owner's decision on issue #95 (2026-08-16) is exactly that -- 401 only, with family revocation
+// and a grace window both revisited once token lineage exists. What a reuse *does* get is one
+// warn-level log line, logRefreshReuse, so that it is noticed as well as refused.
 //
 // The device binding is carried across (`existing.deviceId`), matching the relay: a rotated
 // token stays bound to the device the original was issued for.
@@ -760,8 +770,16 @@ func (h *accountWriteHandlers) refresh(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		now := time.Now()
-		if existing.RevokedAt.Valid || !existing.ExpiresAt.After(now) {
-			// `expiresAt <= now` is expired, matching the relay's condition exactly.
+		if existing.RevokedAt.Valid {
+			// A token that exists and is already revoked is a reuse -- a replay of a rotated
+			// token, or one presented after logout. Checked before expiry so an expired *and*
+			// revoked token still counts: it was spent once already. Issue #95.
+			h.logRefreshReuse(existing)
+			return errRouteUnauthorized
+		}
+		if !existing.ExpiresAt.After(now) {
+			// `expiresAt <= now` is expired, matching the relay's condition exactly. Not a
+			// reuse, so no log line: an idle client whose token lapsed is ordinary.
 			return errRouteUnauthorized
 		}
 
@@ -773,6 +791,11 @@ func (h *accountWriteHandlers) refresh(w http.ResponseWriter, r *http.Request) {
 			// Issue #93. Unreachable through the read above *within* this transaction, because
 			// the row is locked -- so reaching it means a concurrent redemption committed first,
 			// which is precisely the replay this checks for. The relay drops this fact.
+			//
+			// The log line here is defensive and **no test reaches it**: with the row lock in
+			// place a concurrent loser re-reads the committed revocation and is logged by the
+			// RevokedAt branch above instead. It is the copy that still holds if that lock goes.
+			h.logRefreshReuse(existing)
 			return errRouteUnauthorized
 		}
 
@@ -795,6 +818,23 @@ func (h *accountWriteHandlers) refresh(w http.ResponseWriter, r *http.Request) {
 		response = refreshResponse{Token: token, RefreshToken: successor}
 		return nil
 	}, func() { writeJSON(w, http.StatusOK, response) })
+}
+
+// logRefreshReuse is issue #95's audit line: a detected refresh-token reuse is *refused* by the
+// caller and, through this, *noticed*. Without it every replay looks like an ordinary 401 and a
+// sustained attack on one account is invisible.
+//
+// It names the account and the device the token was bound to and **nothing about the token** --
+// neither the token nor its hash, because the hash is the lookup key and a log is not a place a
+// credential's index should end up. An empty deviceId is a password-login token, which carries
+// no device binding.
+//
+// Logged even though the transaction it runs in is about to roll back: the 401 is the outcome,
+// and Writer.Do does not retry, so this fires exactly once per refused request. It changes
+// nothing about the decision itself, which is still 401 and nothing further -- see refresh.
+func (h *accountWriteHandlers) logRefreshReuse(token accounts.RefreshToken) {
+	h.log.Warn("cadre-api: refresh token reuse refused",
+		"userId", token.UserID, "deviceId", token.DeviceID.String)
 }
 
 // logout reproduces `POST /auth/logout` (app.ts:483): revoke and answer `{ok:true}`.
