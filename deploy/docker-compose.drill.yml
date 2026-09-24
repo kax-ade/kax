@@ -1,0 +1,30 @@
+# Drill override: the dev stack with **no published host ports**, for the backup -> mutate
+# -> restore drill in `.github/workflows/deploy-drill.yml` (issue #744).
+#
+#   docker compose -p cadre-drill-<run> --env-file <env> \
+#     -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.drill.yml up -d --wait
+#
+# The drill runs on the persistent self-hosted fleet, where a fixed host port is claimed from
+# every later job on that machine, and a runner that dies mid-job runs no cleanup to give it
+# back (see `scripts/check-workflow-machine-scope.mjs` for #330's measurement of exactly that).
+# backup.sh and restore.sh reach every service through `docker compose exec` and through
+# helper containers attached to volumes, never through a host port, so the drill loses
+# nothing by publishing none.
+#
+# `!reset` and not an empty list: compose *appends* sequences across files, so `ports: []`
+# would leave the base file's `127.0.0.1:15433:5432` and the dev file's loopback ports in
+# place. Same reason `docker-compose.tunnel.yml` uses `!override`.
+#
+# caddy, web and coturn are not mentioned: the dev override already puts all three behind
+# profiles, so a drill without `--profile` never starts them - which also means restore.sh
+# is exercised in the configuration where caddy is legitimately *not* a service.
+
+services:
+  postgres:
+    ports: !reset []
+  minio:
+    ports: !reset []
+  cadre-api:
+    ports: !reset []
+  cadre-relay:
+    ports: !reset []

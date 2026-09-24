@@ -17,8 +17,9 @@
 # them. A backup is two snapshots taken at different instants, so one of the two possible
 # skews has to be chosen deliberately.
 #
-# The relay writes a chunk in three steps: register the row (`POST /archives/:id/chunks`),
-# PUT the ciphertext to the presigned URL, then confirm the row. So `confirmed = true`
+# The relay writes a chunk in three steps: register the row
+# (`POST /archives/{sessionId}/chunks`), PUT the ciphertext to the presigned URL, then
+# confirm the row (`PUT /archives/{sessionId}/chunks/{index}`). So `confirmed = true`
 # implies the object already exists. Dumping Postgres at T1 and MinIO at T2 > T1 therefore
 # gives: every *confirmed* chunk in the dump has its ciphertext in the tarball, and the
 # skew shows up only as (a) unconfirmed rows whose upload had not landed by T1 - which the
@@ -27,11 +28,11 @@
 # The reverse order produces the failure that matters: a chunk confirmed between T2 and T1
 # would be a *confirmed* row pointing at ciphertext no snapshot contains, which is
 # indistinguishable from corruption at read time. `sweepExpiredArchives` in
-# packages/relay/src/archive/gc.ts makes the same trade in the same direction, and says so.
+# services/api/internal/relay/archive_gc.go makes the same trade in the same direction.
 #
 # Ordering does not cover the mirror-image race: an object *deleted* between T1 and T2
 # leaves the dump holding a row for ciphertext the tarball does not have. Only two things
-# in the relay delete objects, both in packages/relay/src/archive/gc.ts and both benign
+# in the relay delete objects, both in services/api/internal/relay/archive_gc.go and both benign
 # here: `sweepUnconfirmedChunks` (rows that were never readable) and `sweepExpiredArchives`
 # (archives already past their workspace's retention window - data the deployment had
 # decided to forget). There is no archive-delete route. A bucket lifecycle rule *you*
@@ -56,7 +57,7 @@
 # ## What this does NOT capture
 #
 # `.env`, which is a file on the host and not in any volume. It holds POSTGRES_PASSWORD,
-# RELAY_JWT_SECRET and the S3 credentials, and a restore without it is a restore of data
+# CADRE_API_SIGNING_KEY and the S3 credentials, and a restore without it is a restore of data
 # nothing can be pointed at. It is deliberately not copied into the backup - it would
 # replicate every secret into whatever off-host store these get synced to - so its sha256
 # goes into the manifest instead, and restore.sh checks it. Keep `.env` in a password

@@ -1,0 +1,257 @@
+# The backup -> mutate -> restore drill, on demand (issue #744).
+#
+# ## Why it exists
+#
+# Nothing else in CI runs `docker compose`. The workflow that used to (`relay-image.yml`, deleted
+# in `0f2581b`) was the only thing that brought `deploy/` up, and the concrete cost of its absence
+# is issue #744: `restore.sh` stopped a service called `relay` for as long as the Go port had
+# called it `cadre-relay`, swallowed the error, and restored Postgres under a running relay.
+#
+# `deploy/restore.test.sh` now pins the naming half of that on every pull request, without
+# Docker. It cannot prove the other half - that `backup.sh` -> a later write -> `restore.sh`
+# really returns the database to the backup's point in time, and that the writer guard holds
+# against real containers rather than a stub. That needs a real stack, which is this job.
+#
+# ## Manual on purpose
+#
+# It builds two images and runs the whole stack on the fleet the rest of CI shares, and it
+# drives a script that is destructive by design. Triggering it on every `deploy/**` change
+# would put a `down -v` in the path of any pull request that edits a comment in the compose
+# file. Dispatch it when `backup.sh`, `restore.sh` or the compose files change, and after any
+# change to how `cadre-api` migrates the schema. What a run proved is recorded in
+# `deploy/README.md` under "The drill: what was actually exercised".
+#
+# ## Isolation on a persistent machine
+#
+# The `[self-hosted, Linux, X64, build]` machines are not thrown away after the job, which is
+# what `scripts/check-workflow-*.mjs` exist to enforce. So: a project name unique to the run
+# (the dev stack's own `name: cadre-dev` would otherwise be recreated and then `down -v`'d);
+# `docker-compose.drill.yml` removes every published host port, and the rendered config is
+# checked for that before anything starts; everything written goes under `$RUNNER_TEMP`; the
+# teardown is `always()` and removes the images it built; and because a runner that dies runs
+# no teardown at all, each run first sweeps any `cadre-drill-*` project an earlier one left.
+
+name: Deploy drill
+
+on:
+  workflow_dispatch:
+
+# Repository-wide, not per ref: at most one drill exists at a time anywhere, which is what
+# makes the leftover sweep below safe - any `cadre-drill-*` project it finds cannot belong to
+# a run that is still going.
+concurrency:
+  group: deploy-drill
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  drill:
+    name: backup -> mutate -> restore
+    # The fleet `services-image.yml` builds and boots these same images on: it has the Docker
+    # daemon and the warm layer cache. GitHub's hosted images also have Docker, but the rest of
+    # the repository moved off them in #298 and this should not be the one job that differs.
+    runs-on: [self-hosted, Linux, X64, build]
+    # Two image builds dominate. The issue asked for a 20-minute job; a cold machine that has
+    # never built the Go images is slower than that, so the ceiling is a guard against a wedged
+    # run rather than a performance budget.
+    timeout-minutes: 45
+
+    env:
+      CADRE_DRILL_PROJECT: cadre-drill-${{ github.run_id }}-${{ github.run_attempt }}
+      CADRE_DRILL_DIR: ${{ runner.temp }}/deploy-drill
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      # backup.sh and restore.sh read CADRE_ENV_FILE, CADRE_COMPOSE_FILES and CADRE_BACKUP_DIR;
+      # every later step, and every `docker compose` in this file, uses the same three, so the
+      # drill exercises exactly the invocation an operator's `.env` + override would.
+      # CADRE_COMPOSE_FILES is word-split by the scripts, which is why `-p` can ride along in it.
+      - name: Generate the drill environment
+        run: |
+          set -euo pipefail
+          docker compose version
+          mkdir -p "$CADRE_DRILL_DIR/backups" "$CADRE_DRILL_DIR/shim"
+          # 32 base64 bytes: the one value cadre-api validates as content rather than presence.
+          signing_key="$(openssl rand -base64 32)"
+          cat > "$CADRE_DRILL_DIR/env" <<ENV
+          POSTGRES_PASSWORD=cadre-drill-password
+          CADRE_API_SIGNING_KEY=$signing_key
+          CADRE_API_ISSUER=cadre-drill
+          CADRE_RELAY_DOMAIN=drill.localhost
+          WEB_BASE_URL=http://drill.localhost
+          CADRE_API_REQUIRE_EMAIL_VERIFICATION=false
+          EMAIL_TRANSPORT=console
+          S3_ACCESS_KEY_ID=cadre-drill-access
+          S3_SECRET_ACCESS_KEY=cadre-drill-secret-value
+          S3_BUCKET=cadre-drill-archives
+          CADRE_RELAY_ARCHIVE_GC=false
+          ENV
+          {
+            echo "CADRE_ENV_FILE=$CADRE_DRILL_DIR/env"
+            echo "CADRE_BACKUP_DIR=$CADRE_DRILL_DIR/backups"
+            echo "CADRE_COMPOSE_FILES=-p $CADRE_DRILL_PROJECT -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.drill.yml"
+          } >> "$GITHUB_ENV"
+
+      # A drill whose runner died mid-job ran no teardown, and its run-unique project name means
+      # no later run reuses it, so without this its containers, volumes and images would stay
+      # on the machine for good. Addressed by project label rather than by compose file, since
+      # the checkout that created them is gone.
+      - name: Sweep drill projects a dead runner left behind
+        run: |
+          set -uo pipefail
+          for project in $(docker ps -a --filter label=com.docker.compose.project --format '{{.Label "com.docker.compose.project"}}' | sort -u | grep '^cadre-drill-' || true); do
+            echo "removing leftover drill project $project"
+            docker ps -aq --filter "label=com.docker.compose.project=$project" | xargs -r docker rm -f
+            docker volume ls -q --filter "label=com.docker.compose.project=$project" | xargs -r docker volume rm
+            docker network ls -q --filter "label=com.docker.compose.project=$project" | xargs -r docker network rm
+            docker image ls -q "$project-*" | xargs -r docker image rm -f
+          done
+
+      - name: Build and start the stack
+        working-directory: deploy
+        run: |
+          set -euo pipefail
+          # `!reset` in docker-compose.drill.yml needs compose >= 2.24.4. On an older compose it
+          # is not an error, it is *ignored*, and the drill would publish 15433, 9000, 9001, 8788
+          # and 8790 on a shared machine. So the rendered project is checked, not the version.
+          # shellcheck disable=SC2086  # CADRE_COMPOSE_FILES is a flag list, split on purpose
+          if docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES config | grep -n 'published:'; then
+            echo "::error::the drill project still publishes host ports; is compose older than 2.24.4?"
+            exit 1
+          fi
+          # shellcheck disable=SC2086
+          docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES up -d --build --wait --wait-timeout 300
+          # shellcheck disable=SC2086
+          docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES ps
+
+      # A table created *before* the backup and a row written *after* it. After the restore the
+      # table must exist and the row must not: a restore that silently did nothing leaves the
+      # row, and a restore that restored nothing at all loses the table, so both directions of
+      # "wrong" are caught by one query.
+      - name: Seed, back up, then write after the backup
+        working-directory: deploy
+        run: |
+          set -euo pipefail
+          psql() {
+            # shellcheck disable=SC2086
+            docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES \
+              exec -T postgres psql -U cadre -d cadre -v ON_ERROR_STOP=1 -tA "$@"
+          }
+          psql -c "CREATE TABLE public.cadre_drill (id int PRIMARY KEY, marker text NOT NULL);" \
+               -c "INSERT INTO public.cadre_drill VALUES (1, 'before-the-backup');"
+          ./backup.sh
+          backup="$(find "$CADRE_BACKUP_DIR" -mindepth 2 -maxdepth 2 -name manifest.json | sort | tail -1)"
+          [ -n "$backup" ] || { echo "::error::backup.sh wrote no completed backup"; exit 1; }
+          echo "DRILL_BACKUP=$(dirname "$backup")" >> "$GITHUB_ENV"
+          psql -c "INSERT INTO public.cadre_drill VALUES (2, 'after-the-backup');"
+          psql -c "SELECT id, marker FROM public.cadre_drill ORDER BY id;"
+
+      # The issue's first acceptance criterion, against real containers: leave one Go service
+      # running on purpose and require restore.sh to refuse. It cannot be done by stopping
+      # something beforehand - restore.sh stops both writers itself, which is the fix - so a
+      # `docker` shim on PATH turns exactly one call, `compose ... stop cadre-api`, into a
+      # no-op that reports success. Everything else, including the `compose ps --status
+      # running` the guard relies on, goes to the real daemon.
+      - name: restore.sh refuses while cadre-api is left running
+        working-directory: deploy
+        run: |
+          set -euo pipefail
+          real_docker="$(command -v docker)"
+          cat > "$CADRE_DRILL_DIR/shim/docker" <<SHIM
+          #!/usr/bin/env bash
+          if [ "\${1:-}" = compose ] && [ "\${*: -1}" = cadre-api ]; then
+            for arg in "\$@"; do
+              if [ "\$arg" = stop ]; then echo "drill shim: leaving cadre-api running" >&2; exit 0; fi
+            done
+          fi
+          exec "$real_docker" "\$@"
+          SHIM
+          chmod +x "$CADRE_DRILL_DIR/shim/docker"
+          set +e
+          PATH="$CADRE_DRILL_DIR/shim:$PATH" ./restore.sh --yes "$DRILL_BACKUP" > "$CADRE_DRILL_DIR/refusal.log" 2>&1
+          status=$?
+          set -e
+          cat "$CADRE_DRILL_DIR/refusal.log"
+          [ "$status" -ne 0 ] || { echo "::error::restore.sh proceeded with cadre-api running"; exit 1; }
+          grep -q "postgres writers are still up" "$CADRE_DRILL_DIR/refusal.log" \
+            || { echo "::error::restore.sh failed, but not at the writer guard"; exit 1; }
+          grep -q "recreating the database" "$CADRE_DRILL_DIR/refusal.log" \
+            && { echo "::error::restore.sh reached the drop before refusing"; exit 1; }
+          # Nothing was dropped: the post-backup row is still there.
+          # shellcheck disable=SC2086
+          rows="$(docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES \
+            exec -T postgres psql -U cadre -d cadre -tAc "SELECT count(*) FROM public.cadre_drill;")"
+          [ "$(printf '%s' "$rows" | tr -d '[:space:]')" = "2" ] \
+            || { echo "::error::the refused restore still changed the database ($rows rows)"; exit 1; }
+          # restore.sh did stop cadre-relay before refusing; put the stack back as it was.
+          # shellcheck disable=SC2086
+          docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES up -d --wait --wait-timeout 300
+
+      - name: Restore
+        working-directory: deploy
+        run: |
+          set -euo pipefail
+          ./restore.sh --yes "$DRILL_BACKUP"
+          # restore.sh ends with a plain `up -d`; wait for health so the assertion below reads a
+          # stack that came back, not one that is still migrating.
+          # shellcheck disable=SC2086
+          docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES up -d --wait --wait-timeout 300
+
+      - name: The post-backup row is gone and the pre-backup row is back
+        working-directory: deploy
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086
+          got="$(docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES \
+            exec -T postgres psql -U cadre -d cadre -v ON_ERROR_STOP=1 -tA \
+            -c "SELECT string_agg(id || ':' || marker, ',' ORDER BY id) FROM public.cadre_drill;")"
+          got="$(printf '%s' "$got" | tr -d '[:space:]')"
+          echo "cadre_drill after the restore: $got"
+          [ "$got" = "1:before-the-backup" ] \
+            || { echo "::error::expected only the pre-backup row, got '$got'"; exit 1; }
+
+      # Two more failure modes the scripts' comments describe, against the real stack: a
+      # corrupted artifact is refused before anything is stopped, and restoring the same backup
+      # twice converges - which is what makes re-running restore.sh the recovery from a
+      # half-finished one.
+      - name: A corrupted dump is refused, and a second restore converges
+        working-directory: deploy
+        run: |
+          set -euo pipefail
+          corrupted="$CADRE_DRILL_DIR/corrupted"
+          cp -R "$DRILL_BACKUP" "$corrupted"
+          printf 'x' >> "$corrupted/postgres.dump"
+          set +e
+          ./restore.sh --yes "$corrupted" > "$CADRE_DRILL_DIR/corrupt.log" 2>&1
+          status=$?
+          set -e
+          cat "$CADRE_DRILL_DIR/corrupt.log"
+          [ "$status" -ne 0 ] || { echo "::error::a corrupted dump was accepted"; exit 1; }
+          grep -q "checksum mismatch" "$CADRE_DRILL_DIR/corrupt.log" \
+            || { echo "::error::the corrupted dump was refused, but not by its checksum"; exit 1; }
+          ./restore.sh --yes "$DRILL_BACKUP"
+          # shellcheck disable=SC2086
+          docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES up -d --wait --wait-timeout 300
+
+      - name: Logs
+        if: failure()
+        working-directory: deploy
+        run: |
+          # shellcheck disable=SC2086
+          docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES logs --no-color --tail 200 || true
+
+      # `--rmi local`: `cadre-api` and `cadre-relay` have `build:` and no `image:`, so compose
+      # tags them `<project>-cadre-api` / `<project>-cadre-relay`, and with a run-unique project
+      # every dispatch would otherwise leave two more images on a machine nobody wipes.
+      - name: Teardown
+        if: always()
+        working-directory: deploy
+        run: |
+          if [ -f "${CADRE_ENV_FILE:-}" ]; then
+            # shellcheck disable=SC2086
+            docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES down -v --rmi local --remove-orphans || true
+          fi
+          rm -rf "$CADRE_DRILL_DIR"

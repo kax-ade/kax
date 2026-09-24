@@ -22,6 +22,7 @@
     "check:workflow-runner-tools": "node scripts/check-workflow-runner-tools.mjs",
     "check:workflow-shared-state": "node scripts/check-workflow-shared-state.mjs",
     "check:workflow-machine-scope": "node scripts/check-workflow-machine-scope.mjs",
+    "test:deploy": "bash deploy/restore.test.sh",
     "lint": "pnpm -r lint",
     "dev:daemon": "cargo run --manifest-path crates/Cargo.toml -p cadre-cli -- up",
     "dev:gui": "pnpm --filter @cadre/client tauri dev",
