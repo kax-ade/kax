@@ -170,7 +170,10 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb
+          # libEGL/libGL/libGLES are what any desktop already has (Mesa) and what the AppImage
+          # expects from the host rather than bundling: measured, `cadre-desktop` exits 127 with
+          # "libEGL.so.1: cannot open shared object file" on the bare hosted image without them.
+          sudo apt-get install -y -qq xvfb libegl1 libgl1 libgles2
           chmod +x "$ASSET"
           cd "$RUNNER_TEMP"
           "$ASSET" --appimage-extract > /dev/null
