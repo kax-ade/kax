@@ -380,3 +380,10 @@ All of these are in `gear-cadre-releases`, never in this repository:
 | `EDGEONE_API_TOKEN` | secret, optional | EdgeOne Pages deploy; the mirror skips itself without it |
 | `CADRE_DOWNLOAD_SITE_BASE` | variable | `https://cadre-release.tc-imba.com`, compiled in as the feed |
 | `CADRE_DOWNLOAD_SITE_PROJECT` | variable, optional | EdgeOne project name, default `gear-cadre` |
+
+**The official relay URL is not one of them, and should not become one.** The relay the app
+offers at first run is compiled in from `CADRE_OFFICIAL_RELAY_URL`, whose one home is
+[`packages/client/distribution.env`](../packages/client/distribution.env) in this repository
+(#748). `installer.yml` loads that file; `release.yml` still sets its own literal and does not
+check the file out, so until it is changed to load it the same way, switching the relay's
+domain means editing both. The file says so beside the value.
