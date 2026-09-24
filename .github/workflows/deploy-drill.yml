@@ -138,11 +138,11 @@ jobs:
           WEB_BASE_URL=http://drill.localhost
           CADRE_API_REQUIRE_EMAIL_VERIFICATION=false
           EMAIL_TRANSPORT=console
-          S3_ACCESS_KEY_ID=cadre-drill-access
-          S3_SECRET_ACCESS_KEY=cadre-drill-secret-value
-          S3_BUCKET=cadre-drill-archives
           CADRE_RELAY_ARCHIVE_GC=false
           ENV
+          # No S3_* at all: archive storage is off in the drill, because the MinIO image the
+          # compose file pins can no longer be pulled (see docker-compose.drill.yml). A partial
+          # S3 set is refused by both services, so it is all three or none.
           {
             echo "CADRE_DRILL_DIR=$CADRE_DRILL_DIR"
             echo "CADRE_ENV_FILE=$CADRE_DRILL_DIR/env"
