@@ -620,7 +620,54 @@ interpolate a credential, a DSN or a ciphertext. `internal/db.redactError` is th
 it strips the DSN from every driver error on the startup path, because pgx quotes the
 connection string it failed to dial.
 
-## Backup and restore
+## Responding to abuse
+
+`cadre-api admin` is the operator's tool for an abusive account. It runs inside the `cadre-api`
+container and needs only the database access the service already has -- no admin account, no
+route, nothing reachable from outside:
+
+```sh
+docker compose exec cadre-api /cadre-api admin signups                  # newest first, last 7 days
+docker compose exec cadre-api /cadre-api admin signups -since 24h -json
+docker compose exec cadre-api /cadre-api admin suspend -reason "spam" someone@example.com
+docker compose exec cadre-api /cadre-api admin unsuspend someone@example.com
+docker compose exec cadre-api /cadre-api admin delete -yes someone@example.com
+```
+
+An account is named by its id or its **exact** email address (login matches addresses exactly, so
+the tool does too -- an abuser with `Spam@` and `spam@` is two accounts, suspended one at a time).
+Flags go before the account. Exit status is 0 when done, 1 when refused or failed, and **2 when the
+database work is done but the relay could not be told** (the message lists the machines and
+workspaces that were not notified).
+
+- **`suspend`** is the first answer and it is reversible. The account is issued no new token --
+  login, device sign-in and its machines' sign-in all answer 403 `account suspended` -- and what it
+  already holds is revoked: every access token (the authorization epoch of the account, its devices
+  and its machines is bumped, so the relay drops their sockets within its revocation poll), every
+  refresh token, every pending device sign-in, and every auth key it minted. The daemons of other
+  people's machines it could reach are told its share is revoked, which is what ends a live
+  peer-to-peer channel. Nothing is deleted, so the evidence and everybody else's data stay.
+  Suspending again without `-reason` keeps the reason already recorded.
+- **`unsuspend`** lifts it; the account signs in again. Nothing issued before the suspension comes
+  back -- the account signs in fresh, and its auth keys stay revoked -- and its shares on other
+  people's machines return when those machines' daemons next reconnect.
+
+What a suspension cannot cut: a **TURN credential** already issued is an HMAC that coturn honours
+until it expires, so relayed bandwidth can continue for up to `TURN_TTL_SECONDS` (default an hour;
+shorten it on a public deployment). And a daemon that reconnects during a suspension re-derives the
+account's share -- harmless while the account has no token to use it with.
+- **`delete -yes`** is irreversible. It removes everything the account owns -- the same deletion
+  the account can ask for itself (`DELETE /auth/account`) -- and sends the relay the same notices,
+  so the daemons of machines it could reach drop it from their share lists. Without
+  `CADRE_RELAY_REDIS_URL` it says it could not send them (exit 2). It refuses, naming the workspaces, when
+  the account is the only owner of a workspace other people use, or the last member of one that
+  still holds another person's machine or archive. Objects in the archive bucket are not removed;
+  `cadre-relay archive-audit` reports them.
+
+`signups` shows each account's creation time, whether its address is verified, how many devices
+and machines it has, and whether it is suspended (with the operator's reason, which the account
+holder never sees).
+
 
 Two volumes hold everything a relay cannot regenerate:
 

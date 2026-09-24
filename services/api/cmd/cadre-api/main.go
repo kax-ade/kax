@@ -57,6 +57,16 @@ func main() {
 	// Log to stderr with no timestamp: the container runtime stamps and collects it, and a
 	// second timestamp in the line is noise a log query has to strip.
 	logger := log.New(os.Stderr, "cadre-api ", 0)
+	// One subcommand, matched exactly, as cadre-relay's archive-audit is: anything else falls
+	// through to the server, so a deploy that passes an argument this build does not know still
+	// starts. See admin.go.
+	if len(os.Args) > 1 && os.Args[1] == adminCommand {
+		if err := runAdmin(os.Args[2:], config.OSEnv, os.Stdout); err != nil {
+			logger.Printf("%v", err)
+			os.Exit(adminExitCode(err))
+		}
+		return
+	}
 	if err := run(logger); err != nil {
 		logger.Printf("fatal: %v", err)
 		os.Exit(1)

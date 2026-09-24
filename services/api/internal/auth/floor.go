@@ -53,6 +53,17 @@ func (f *LifecycleFloor) FloorFor(ctx context.Context, kind tokens.Kind, id stri
 	return f.store.CurrentEpoch(ctx, f.reader, subject)
 }
 
+// Suspended reports whether a principal may not be issued a token (#747): a suspended user, or a
+// machine whose owner is suspended. On the reader pool, for the mint path that has no write
+// transaction (`POST /auth/verify`).
+func (f *LifecycleFloor) Suspended(ctx context.Context, kind tokens.Kind, id string) (bool, error) {
+	subject, err := lifecycleSubject(kind, id)
+	if err != nil {
+		return false, err
+	}
+	return f.store.Suspended(ctx, f.reader, subject.Kind, subject.ID)
+}
+
 // lifecycleSubject maps a token principal onto a lifecycle subject.
 //
 // Written as a switch rather than a string conversion even though the two vocabularies spell
