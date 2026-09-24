@@ -18,7 +18,12 @@ func (r *Result) WriteText(w io.Writer) {
 		verdict, s.Machines, s.SessionsPerMachine, s.ViewersPerSession, s.Outsiders, s.Connections())
 	fmt.Fprintf(w, "   traffic: %.3g frames/s/session, sizes %s; upstream %.3g frames/s/viewer x %dB; window %s after %s warmup\n",
 		s.FrameRate, r.SizeMix, s.UpstreamRate, s.UpstreamBytes, s.Duration, s.Warmup)
-	fmt.Fprintf(w, "   host load: %s at start, %s at end (%d logical CPUs)\n", r.HostLoadStart, r.HostLoadEnd, r.HostCPUs)
+	if r.HostIdle >= 0 {
+		fmt.Fprintf(w, "   host: %.0f%% idle across the window, other processes %.1f cores; load %s -> %s (%d logical CPUs)\n",
+			100*r.HostIdle, r.OtherCores, r.HostLoadStart, r.HostLoadEnd, r.HostCPUs)
+	} else {
+		fmt.Fprintf(w, "   host: idle not measured; load %s -> %s (%d logical CPUs)\n", r.HostLoadStart, r.HostLoadEnd, r.HostCPUs)
+	}
 	c := r.Connect
 	fmt.Fprintf(w, "   connect: %d/%d in %s  handshake p50 %s p99 %s  join p50 %s p99 %s\n",
 		c.Succeeded, c.Attempted, round(c.Duration), round(c.Handshake.P50), round(c.Handshake.P99),
@@ -80,7 +85,7 @@ func writeProc(w io.Writer, name string, p *ProcResult) {
 
 // WriteSummaryRow prints one row of a sweep table.
 func WriteSummaryHeader(w io.Writer) {
-	fmt.Fprintln(w, "| machines | viewers/session | sockets | frames/s | deliveries/s | MB/s | p50* | p99* | p99.9* | loss | relay cpu (cores) | relay us/delivery | relay rss | per socket | host load (start/end) | verdict |")
+	fmt.Fprintln(w, "| machines | viewers/session | sockets | frames/s | deliveries/s | MB/s | p50* | p99* | p99.9* | loss | relay cpu (cores) | relay us/delivery | relay rss | per socket | host idle / others | verdict |")
 	fmt.Fprintln(w, "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|")
 }
 
@@ -104,10 +109,10 @@ func (r *Result) WriteSummaryRow(w io.Writer) {
 	if r.HostContended {
 		verdict += " (host contended)"
 	}
-	fmt.Fprintf(w, "| %d | %d | %d | %s | %s | %.1f | %s | %s | %s | %.3f%% | %s | %s | %s | %s | %s / %s | %s |\n",
+	fmt.Fprintf(w, "| %d | %d | %d | %s | %s | %.1f | %s | %s | %s | %.3f%% | %s | %s | %s | %s | %s | %s |\n",
 		s.Machines, s.ViewersPerSession, s.Connections(), si(d.FramesPerSec), si(d.DeliveriesPerSec),
 		d.BytesPerSec/1e6, round(d.ScheduledLatency.P50), round(d.ScheduledLatency.P99), round(d.ScheduledLatency.P999),
-		100*d.LossRatio, cpu, per, rss, sock, firstField(r.HostLoadStart), firstField(r.HostLoadEnd), verdict)
+		100*d.LossRatio, cpu, per, rss, sock, hostCell(r), verdict)
 }
 
 func round(d time.Duration) string {
@@ -147,9 +152,9 @@ func bytesSI(v float64) string {
 	}
 }
 
-func firstField(value string) string {
-	if fields := strings.Fields(value); len(fields) > 0 {
-		return fields[0]
+func hostCell(r *Result) string {
+	if r.HostIdle < 0 {
+		return "-"
 	}
-	return value
+	return fmt.Sprintf("%.0f%% / %.1f cores", 100*r.HostIdle, r.OtherCores)
 }

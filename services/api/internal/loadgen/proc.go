@@ -108,10 +108,9 @@ func parseCPUTime(value string) (float64, error) {
 
 // LoadAverage is the host's 1/5/15-minute load average as text, or "unknown".
 //
-// Recorded at the start and end of every run because the harness shares its host with the relay and
-// with whatever else the host is doing. A load average above the core count means both processes
-// were queueing for CPU, and a run taken then measures the host rather than the relay: during this
-// harness's first sweeps a relay capped at one core failed while using a third of it.
+// Recorded at the start and end of every run as context only. It is not the contention signal --
+// HostCPUWindow is, for the reason given there -- but it is what an operator reading a report on a
+// Linux box will reach for first, so it is printed beside it.
 func LoadAverage() string {
 	if runtime.GOOS == "linux" {
 		if raw, err := os.ReadFile("/proc/loadavg"); err == nil {
@@ -126,6 +125,84 @@ func LoadAverage() string {
 		return "unknown"
 	}
 	return strings.Trim(strings.TrimSpace(string(out)), "{} ")
+}
+
+// HostCPUWindow measures the whole host's CPU over a window that starts now and lasts about d.
+// The returned function blocks until the window is over and reports the fraction of CPU time that
+// was idle across it.
+//
+// This, not the load average, is what says whether the relay could have been starved: on macOS the
+// load average counts threads blocked in the kernel, and on the shared host these numbers were first
+// taken on it sat between 17 and 40 while 50-80% of the CPU was idle. Idle CPU across the window is
+// the direct question -- if there was spare CPU throughout, the relay was not queueing for it.
+//
+// `/proc/stat` on Linux; `iostat`'s second report on macOS, which is the average over its interval
+// at whole-percent resolution.
+func HostCPUWindow(d time.Duration) func() (idle float64, ok bool) {
+	if runtime.GOOS == "linux" {
+		start, okStart := readProcStat()
+		return func() (float64, bool) {
+			end, okEnd := readProcStat()
+			if !okStart || !okEnd || end.total <= start.total {
+				return 0, false
+			}
+			return float64(end.idle-start.idle) / float64(end.total-start.total), true
+		}
+	}
+	seconds := int(d.Round(time.Second) / time.Second)
+	if seconds < 1 {
+		seconds = 1
+	}
+	type answer struct {
+		idle float64
+		ok   bool
+	}
+	result := make(chan answer, 1)
+	go func() {
+		out, err := exec.Command("iostat", "-n", "0", "-w", strconv.Itoa(seconds), "-c", "2").Output()
+		if err != nil {
+			result <- answer{}
+			return
+		}
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		fields := strings.Fields(lines[len(lines)-1])
+		if len(fields) < 3 {
+			result <- answer{}
+			return
+		}
+		idle, err := strconv.ParseFloat(fields[2], 64)
+		result <- answer{idle: idle / 100, ok: err == nil}
+	}()
+	return func() (float64, bool) {
+		a := <-result
+		return a.idle, a.ok
+	}
+}
+
+type procStat struct{ idle, total uint64 }
+
+func readProcStat() (procStat, bool) {
+	raw, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return procStat{}, false
+	}
+	line, _, _ := strings.Cut(string(raw), "\n")
+	fields := strings.Fields(line)
+	if len(fields) < 5 || fields[0] != "cpu" {
+		return procStat{}, false
+	}
+	var stat procStat
+	for i, field := range fields[1:] {
+		v, err := strconv.ParseUint(field, 10, 64)
+		if err != nil {
+			return procStat{}, false
+		}
+		stat.total += v
+		if i == 3 || i == 4 { // idle, iowait
+			stat.idle += v
+		}
+	}
+	return stat, true
 }
 
 // Sampler polls one process on an interval and keeps every reading.

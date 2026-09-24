@@ -50,6 +50,9 @@ type Thresholds struct {
 // the edge of usable, and no loss is tolerable beyond rounding.
 var DefaultThresholds = Thresholds{MaxP99: 250 * time.Millisecond, MaxLoss: 0.001, MaxLateFraction: 0.01}
 
+// ContendedIdle is the host idle fraction below which a run is flagged as contended.
+const ContendedIdle = 0.10
+
 // LateAfter is how far behind its schedule a send must start to count as late.
 const LateAfter = 100 * time.Millisecond
 
@@ -96,9 +99,14 @@ type Result struct {
 
 	Failures []string `json:"failures"`
 	Passed   bool     `json:"passed"`
-	// HostContended is set when the host's 1-minute load average exceeded its logical CPU count at
-	// the start or the end of the run. The relay and the harness were then queueing for CPU behind
-	// other work, and a failure may be the host's rather than the relay's; Caveats says so in words.
+	// HostIdle is the fraction of the whole host's CPU that was idle across the measured window,
+	// and OtherCores what processes other than the relay and the harness used in it (negative
+	// readings from rounding are reported as zero). -1 when the host could not be measured.
+	HostIdle   float64 `json:"hostIdle"`
+	OtherCores float64 `json:"otherCores"`
+	// HostContended is set when less than ContendedIdle of the host's CPU was idle across the
+	// window: the relay and the harness may then have been queueing for CPU behind other work, and a
+	// failure may be the host's rather than the relay's. Caveats says so in words.
 	HostContended bool     `json:"hostContended"`
 	Caveats       []string `json:"caveats,omitempty"`
 }
@@ -410,12 +418,14 @@ func Run(ctx context.Context, target Target, identity *Identity, scenario Scenar
 		relayMeasureStart, _ = relaySampler.Now()
 	}
 	selfMeasureStart, _ = selfSampler.Now()
+	hostWindow := HostCPUWindow(scenario.Duration)
 	logf("measuring for %s", scenario.Duration)
 	sleepUntil(runCtx, measureEnd)
 	if relaySampler != nil {
 		relayMeasureEnd, _ = relaySampler.Now()
 	}
 	selfMeasureEnd, _ = selfSampler.Now()
+	hostIdle, hostOK := hostWindow()
 	senders.Wait()
 	sleepUntil(runCtx, time.Now().Add(scenario.Drain))
 
@@ -514,6 +524,16 @@ func Run(ctx context.Context, target Target, identity *Identity, scenario Scenar
 		result.Harness.Note = "the load generator and the relay together: the relay runs in this process"
 	}
 
+	result.HostIdle, result.OtherCores = -1, -1
+	if hostOK {
+		result.HostIdle = hostIdle
+		ours := result.Harness.CPUCores
+		if result.Relay != nil && !target.InProcess {
+			ours += result.Relay.CPUCores
+		}
+		result.OtherCores = max(0, (1-hostIdle)*float64(result.HostCPUs)-ours)
+	}
+
 	result.judge()
 	return result, nil
 }
@@ -587,11 +607,13 @@ func (r *Result) judge() {
 	r.Passed = len(failures) == 0
 
 	var caveats []string
-	for _, when := range []struct{ name, load string }{{"start", r.HostLoadStart}, {"end", r.HostLoadEnd}} {
-		if load, err := strconv.ParseFloat(firstField(when.load), 64); err == nil && r.HostCPUs > 0 && load > float64(r.HostCPUs) {
-			r.HostContended = true
-			caveats = append(caveats, fmt.Sprintf("host load %.1f at the %s exceeded its %d CPUs", load, when.name, r.HostCPUs))
-		}
+	switch {
+	case r.HostIdle < 0:
+		caveats = append(caveats, "the host's CPU could not be measured, so contention is unknown")
+	case r.HostIdle < ContendedIdle:
+		r.HostContended = true
+		caveats = append(caveats, fmt.Sprintf("only %.0f%% of the host's %d CPUs was idle across the window (other processes used %.1f cores)",
+			100*r.HostIdle, r.HostCPUs, r.OtherCores))
 	}
 	if r.HostContended && !r.Passed {
 		caveats = append(caveats, "this failure may be the host's rather than the relay's: rerun on a quiet host before reading it as a relay limit")
