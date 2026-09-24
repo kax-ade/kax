@@ -34,6 +34,9 @@ type Target struct {
 	// InProcess says the relay runs inside this process (the package's own tests), so the harness's
 	// CPU and memory figures include the relay's.
 	InProcess bool
+	// Remote says the relay is on another host, so the host-CPU figures describe the harness's host
+	// only and say nothing about whether the relay was starved.
+	Remote bool
 }
 
 // Thresholds are what makes a run a failure. Correctness failures -- a misrouted frame, a frame
@@ -51,8 +54,22 @@ type Thresholds struct {
 // the edge of usable, and no loss is tolerable beyond rounding.
 var DefaultThresholds = Thresholds{MaxP99: 250 * time.Millisecond, MaxLoss: 0.001, MaxLateFraction: 0.01}
 
-// ContendedIdle is the host idle fraction below which a run is flagged as contended.
-const ContendedIdle = 0.10
+// A run is flagged as contended when less than ContendedIdle of the host was idle across the window
+// *and* processes other than the relay and the harness used at least ContendedOthers of it. Both
+// halves matter: a small box saturated by the relay and the harness alone is the relay's limit
+// showing, not the host's interference, and must not be excused.
+const (
+	ContendedIdle   = 0.30
+	ContendedOthers = 0.30
+)
+
+// epoch is this process's monotonic origin. Every time a frame carries is an offset from it, and
+// both ends read it through the monotonic clock -- sender and receiver are one process. Wall-clock
+// times would drift apart over a run (macOS slews the wall clock), and an earlier build that sent
+// wall-clock due times recorded scheduled latency *below* send latency, which cannot happen.
+var epoch = time.Now()
+
+func sinceEpoch(t time.Time) int64 { return int64(t.Sub(epoch)) }
 
 // LateAfter is how far behind its schedule a send must start to count as late.
 const LateAfter = 100 * time.Millisecond
@@ -95,6 +112,8 @@ type Result struct {
 	// traffic (negative: during the connect phase). A steady trickle and a cliff are different
 	// failures -- the second is one eviction causing the next.
 	DisconnectTimeline map[int]int `json:"disconnectTimeline,omitempty"`
+	// DisconnectsByKind splits Disconnects into machines, viewers and outsiders.
+	DisconnectsByKind map[string]int `json:"disconnectsByKind,omitempty"`
 
 	// SendLag is how far behind schedule each send started. A long tail here is either the relay
 	// pushing back (a full TCP window on the uplink) or the harness running out of CPU; Harness
@@ -102,6 +121,10 @@ type Result struct {
 	SendLag    Summary `json:"sendLag"`
 	LateSends  uint64  `json:"lateSends"`
 	SendErrors uint64  `json:"sendErrors"`
+	// Unsent counts frames that were due inside the measured window and were never written: their
+	// sender died, or was still behind when the drain ran out. They are neither expected nor late,
+	// so without this count a stalled uplink would *lower* the loss it caused.
+	Unsent uint64 `json:"unsent"`
 
 	Relay   *ProcResult `json:"relay,omitempty"`
 	Harness *ProcResult `json:"harness,omitempty"`
@@ -113,11 +136,14 @@ type Result struct {
 	// readings from rounding are reported as zero). -1 when the host could not be measured.
 	HostIdle   float64 `json:"hostIdle"`
 	OtherCores float64 `json:"otherCores"`
-	// HostContended is set when less than ContendedIdle of the host's CPU was idle across the
-	// window: the relay and the harness may then have been queueing for CPU behind other work, and a
-	// failure may be the host's rather than the relay's. Caveats says so in words.
-	HostContended bool     `json:"hostContended"`
-	Caveats       []string `json:"caveats,omitempty"`
+	// HostContended is set when less than ContendedIdle of the host's CPU was idle across the window
+	// and other processes took at least ContendedOthers of it: the relay and the harness may then have
+	// been queueing for CPU behind other work, and a failure may be the host's rather than the
+	// relay's. Caveats says so in words.
+	HostContended bool `json:"hostContended"`
+	// RelayRemote records Target.Remote.
+	RelayRemote bool     `json:"relayRemote,omitempty"`
+	Caveats     []string `json:"caveats,omitempty"`
 }
 
 // ConnectResult is the ramp.
@@ -215,7 +241,7 @@ func Run(ctx context.Context, target Target, identity *Identity, scenario Scenar
 	}
 	result := &Result{
 		Scenario: scenario, SizeMix: scenario.SizesLabel(), Thresholds: thresholds, StartedAt: time.Now(),
-		HostLoadStart: LoadAverage(), HostCPUs: runtime.NumCPU(),
+		HostLoadStart: LoadAverage(), HostCPUs: runtime.NumCPU(), RelayRemote: target.Remote,
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
@@ -393,7 +419,7 @@ func Run(ctx context.Context, target Target, identity *Identity, scenario Scenar
 	downSent := make([]uint64, scenario.Sessions())
 	upSent := make([]uint64, scenario.Viewers())
 	lagHists := make([]*Histogram, 0, len(peers))
-	var lateSends, sendErrors atomic.Uint64
+	var lateSends, sendErrors, unsent atomic.Uint64
 	for i, p := range peers {
 		var rate float64
 		switch p.kind {
@@ -416,7 +442,7 @@ func Run(ctx context.Context, target Target, identity *Identity, scenario Scenar
 				p: p, scenario: scenario, payloads: payloads, rate: rate,
 				begin: begin, measureStart: measureStart, measureEnd: measureEnd,
 				rng: mathrand.New(mathrand.NewPCG(uint64(scenario.Seed), seed)),
-				lag: lag, late: &lateSends, errs: &sendErrors,
+				lag: lag, late: &lateSends, errs: &sendErrors, unsent: &unsent,
 				downSent: downSent, upSent: upSent,
 			}
 			s.run(runCtx)
@@ -486,6 +512,10 @@ func Run(ctx context.Context, target Target, identity *Identity, scenario Scenar
 			}
 			second := int(math.Floor(p.diedAt.Sub(begin).Seconds()))
 			result.DisconnectTimeline[second]++
+			if result.DisconnectsByKind == nil {
+				result.DisconnectsByKind = map[string]int{}
+			}
+			result.DisconnectsByKind[kindName[p.kind]]++
 		}
 		var flow *FlowResult
 		switch p.kind {
@@ -529,6 +559,7 @@ func Run(ctx context.Context, target Target, identity *Identity, scenario Scenar
 	result.SendLag = lagHist.Summarize()
 	result.LateSends = lateSends.Load()
 	result.SendErrors = sendErrors.Load()
+	result.Unsent = unsent.Load()
 
 	deliveries := float64(result.Downstream.Delivered + result.Upstream.Delivered)
 	connections := float64(result.Connect.Succeeded)
@@ -611,6 +642,9 @@ func (r *Result) judge() {
 	if r.SendErrors > 0 {
 		add("send: %d writes failed", r.SendErrors)
 	}
+	if r.Unsent > 0 {
+		add("schedule: %d frames due in the window were never sent (a sender stalled past the drain, or its socket died)", r.Unsent)
+	}
 	if r.Downstream.LossRatio > r.Thresholds.MaxLoss {
 		add("loss: downstream %.4f%% of deliveries missing (limit %.4f%%)", 100*r.Downstream.LossRatio, 100*r.Thresholds.MaxLoss)
 	}
@@ -631,11 +665,13 @@ func (r *Result) judge() {
 
 	var caveats []string
 	switch {
+	case r.RelayRemote:
+		caveats = append(caveats, "the relay is on another host: the host figures are the harness's, and say nothing about whether the relay was starved")
 	case r.HostIdle < 0:
 		caveats = append(caveats, "the host's CPU could not be measured, so contention is unknown")
-	case r.HostIdle < ContendedIdle:
+	case r.HostIdle < ContendedIdle && r.OtherCores >= ContendedOthers*float64(r.HostCPUs):
 		r.HostContended = true
-		caveats = append(caveats, fmt.Sprintf("only %.0f%% of the host's %d CPUs was idle across the window (other processes used %.1f cores)",
+		caveats = append(caveats, fmt.Sprintf("only %.0f%% of the host's %d CPUs was idle across the window, and other processes used %.1f cores of it",
 			100*r.HostIdle, r.HostCPUs, r.OtherCores))
 	}
 	if r.HostContended && !r.Passed {
@@ -801,6 +837,14 @@ func (p *peer) onFrame(raw []byte, received time.Time, scenario Scenario) {
 		p.misrouted++
 		return
 	}
+	// Subjects travel as global indices -- this process's offset included -- so a frame routed
+	// between two harness processes' halves of one relay cannot pass for one of this process's own.
+	sessionBase := scenario.MachineOffset * scenario.SessionsPerMachine
+	if n.direction == dirDown {
+		n.subject -= sessionBase
+	} else {
+		n.subject -= sessionBase * scenario.ViewersPerSession
+	}
 	switch p.kind {
 	case kindViewer:
 		// A viewer receives downstream frames for the one session it joined, and nothing else --
@@ -827,8 +871,9 @@ func (p *peer) onFrame(raw []byte, received time.Time, scenario Scenario) {
 	}
 	p.delivered++
 	p.bytes += uint64(len(raw))
-	p.latency.Record(received.Sub(time.Unix(0, n.sentAt)))
-	p.scheduled.Record(received.Sub(time.Unix(0, n.dueAt)))
+	at := received.Sub(epoch)
+	p.latency.Record(at - time.Duration(n.sentAt))
+	p.scheduled.Record(at - time.Duration(n.dueAt))
 }
 
 const (
@@ -933,7 +978,7 @@ type sender struct {
 	begin, measureStart, measureEnd time.Time
 	rng                             *mathrand.Rand
 	lag                             *Histogram
-	late, errs                      *atomic.Uint64
+	late, errs, unsent              *atomic.Uint64
 	// downSent is indexed by global session and written only by that session's machine sender;
 	// upSent by global viewer and written only by that viewer's sender. Read after senders.Wait.
 	downSent, upSent []uint64
@@ -941,25 +986,34 @@ type sender struct {
 
 // run sends on an open-loop schedule: send k is due at begin + phase + k/rate whatever happened to
 // send k-1, so a relay that pushes back shows up as lag rather than as a quietly lower rate.
+//
+// A frame belongs to the measured window by when it was *due*, not by when it went out, and every
+// frame due before the window closes is sent -- late if need be -- until the drain runs out. What is
+// still unsent then, or when the socket dies, is counted as Unsent rather than silently dropped from
+// both the sent and the expected totals.
 func (s *sender) run(ctx context.Context) {
 	interval := time.Duration(float64(time.Second) / s.rate)
 	// A random phase, so a thousand machines do not all send on the same tick.
 	next := s.begin.Add(time.Duration(s.rng.Int64N(int64(interval) + 1)))
+	giveUp := s.measureEnd.Add(s.scenario.Drain)
 	buf := make([]byte, 0, 1024)
 	machine := s.scenario.machineName(s.p.machine)
-	for k := 0; ; k++ {
-		now := time.Now()
-		if wait := next.Sub(now); wait > 0 {
-			if !sleepUntil(ctx, next) {
-				return
-			}
-			now = time.Now()
+	sessionBase := s.scenario.MachineOffset * s.scenario.SessionsPerMachine
+	viewerBase := sessionBase * s.scenario.ViewersPerSession
+	for k := 0; next.Before(s.measureEnd); k++ {
+		if time.Until(next) > 0 && !sleepUntil(ctx, next) {
+			return
 		}
-		if !now.Before(s.measureEnd) || ctx.Err() != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		now := time.Now()
+		if now.After(giveUp) {
+			s.unsent.Add(s.measuredSlotsFrom(next, interval))
 			return
 		}
 		phase := byte('w')
-		if !now.Before(s.measureStart) {
+		if !next.Before(s.measureStart) {
 			phase = 'm'
 			// Only the measured window is judged: a warmup transient is what warmup is for.
 			lag := now.Sub(next)
@@ -974,16 +1028,16 @@ func (s *sender) run(ctx context.Context) {
 		direction := byte(dirDown)
 		if s.p.kind == kindMachine {
 			session = sessionIndex(s.scenario, s.p.machine, k%s.scenario.SessionsPerMachine)
-			subject = session
+			subject = sessionBase + session
 			ciphertext = s.payloads.pick(s.rng)
 		} else {
 			direction = dirUp
 			session = s.p.session
-			subject = s.p.viewer
+			subject = viewerBase + s.p.viewer
 			ciphertext = s.payloads.up
 		}
 		buf = appendFrame(buf[:0], machine, sessionIDFor(s.scenario, session), direction, phase, subject,
-			now.UnixNano(), next.UnixNano(), ciphertext)
+			sinceEpoch(now), sinceEpoch(next), ciphertext)
 
 		writeCtx, cancel := context.WithTimeout(ctx, relay.WriteTimeout)
 		err := s.p.socket.Write(writeCtx, websocket.MessageText, buf)
@@ -991,6 +1045,7 @@ func (s *sender) run(ctx context.Context) {
 		if err != nil {
 			if ctx.Err() == nil {
 				s.errs.Add(1)
+				s.unsent.Add(s.measuredSlotsFrom(next, interval))
 			}
 			return
 		}
@@ -1003,6 +1058,19 @@ func (s *sender) run(ctx context.Context) {
 		}
 		next = next.Add(interval)
 	}
+}
+
+// measuredSlotsFrom counts the schedule's slots from `next` onward that fall due inside the
+// measured window [measureStart, measureEnd).
+func (s *sender) measuredSlotsFrom(next time.Time, interval time.Duration) uint64 {
+	if next.Before(s.measureStart) {
+		skip := (s.measureStart.Sub(next) + interval - 1) / interval
+		next = next.Add(skip * interval)
+	}
+	if !next.Before(s.measureEnd) {
+		return 0
+	}
+	return uint64((s.measureEnd.Sub(next)-1)/interval) + 1
 }
 
 // appendFrame writes a `frame` envelope by hand: every field is ASCII the harness chose, so there

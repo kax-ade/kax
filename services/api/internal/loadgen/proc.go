@@ -137,7 +137,8 @@ func LoadAverage() string {
 // the direct question -- if there was spare CPU throughout, the relay was not queueing for it.
 //
 // `/proc/stat` on Linux; `iostat`'s second report on macOS, which is the average over its interval
-// at whole-percent resolution.
+// at whole-percent and whole-second resolution. On Linux the figure is host-wide: a relay throttled
+// by a cgroup CPU quota can be starved while the host shows idle CPU, and this cannot see that.
 func HostCPUWindow(d time.Duration) func() (idle float64, ok bool) {
 	if runtime.GOOS == "linux" {
 		start, okStart := readProcStat()
@@ -159,7 +160,10 @@ func HostCPUWindow(d time.Duration) func() (idle float64, ok bool) {
 	}
 	result := make(chan answer, 1)
 	go func() {
-		out, err := exec.Command("iostat", "-n", "0", "-w", strconv.Itoa(seconds), "-c", "2").Output()
+		// Bounded, so a wedged iostat costs a missing figure rather than a hung run.
+		ctx, cancel := context.WithTimeout(context.Background(), d+15*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, "iostat", "-n", "0", "-w", strconv.Itoa(seconds), "-c", "2").Output()
 		if err != nil {
 			result <- answer{}
 			return
@@ -192,6 +196,11 @@ func readProcStat() (procStat, bool) {
 		return procStat{}, false
 	}
 	var stat procStat
+	// user nice system idle iowait irq softirq steal. guest and guest_nice follow, and are already
+	// counted inside user and nice, so summing them would count guest time twice.
+	if len(fields) > 9 {
+		fields = fields[:9]
+	}
 	for i, field := range fields[1:] {
 		v, err := strconv.ParseUint(field, 10, 64)
 		if err != nil {

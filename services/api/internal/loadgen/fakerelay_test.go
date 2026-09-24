@@ -36,6 +36,13 @@ const (
 	// echo also sends each viewer's upstream frame back into its own session room, where a viewer
 	// with a direction-blind check would mistake it for a downstream frame of its own session.
 	echo
+	// misstamp delivers upstream frames to the right machine with the wrong relay-stamped sender --
+	// the relay's sender identity being the one fact a machine trusts about who typed something.
+	misstamp
+	// upToEveryMachine delivers each upstream frame to every machine, not just the one it names.
+	upToEveryMachine
+	// downToMachines also delivers each downstream frame to every machine uplink.
+	downToMachines
 )
 
 type fakeConn struct {
@@ -142,11 +149,15 @@ func (f *fakeRelay) route(from *fakeConn, frame relay.RelayFrame) {
 		session = *frame.SessionID
 	}
 	if !from.machine {
-		// Upstream: to the machine, correctly stamped -- and, under `echo`, back into the room too.
-		frame.SenderUserID = &from.id
+		// Upstream: to the machine, correctly stamped -- unless the mode says otherwise.
+		sender := from.id
+		if f.mode == misstamp {
+			sender = "someone-else"
+		}
+		frame.SenderUserID = &sender
 		payload := mustEvent(frame)
 		for _, c := range conns {
-			if c.machine && c.id == frame.MachineID {
+			if c.machine && (c.id == frame.MachineID || f.mode == upToEveryMachine) {
 				c.write(payload)
 			}
 			if f.mode == echo && !c.machine && sessionOf(c) == session {
@@ -158,6 +169,9 @@ func (f *fakeRelay) route(from *fakeConn, frame relay.RelayFrame) {
 	payload := mustEvent(frame)
 	for _, c := range conns {
 		if c.machine {
+			if f.mode == downToMachines {
+				c.write(payload)
+			}
 			continue
 		}
 		joined, order := sessionOf(c), orderOf(c)
@@ -176,7 +190,7 @@ func (f *fakeRelay) route(from *fakeConn, frame relay.RelayFrame) {
 			} else if joined == session && order > 1 {
 				c.write(payload)
 			}
-		case echo:
+		default:
 			if joined == session {
 				c.write(payload)
 			}
@@ -258,4 +272,70 @@ func TestTheHarnessCatchesARelayThatRoutesWrongly(t *testing.T) {
 			t.Fatalf("passed=%v misrouted=%d failures=%v", r.Passed, r.Misrouted, r.Failures)
 		}
 	})
+
+	upstream := base
+	upstream.UpstreamRate = 20
+	upstream.UpstreamBytes = 64
+	for _, c := range []struct {
+		name string
+		mode misroute
+	}{
+		{"upstream stamped with the wrong sender", misstamp},
+		{"upstream delivered to every machine", upToEveryMachine},
+		{"downstream delivered to the machines too", downToMachines},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := runAgainstFake(t, c.mode, upstream)
+			if r.Passed || r.Misrouted == 0 || !failureNamed(r, "correctness:") {
+				t.Fatalf("passed=%v misrouted=%d failures=%v", r.Passed, r.Misrouted, r.Failures)
+			}
+		})
+	}
+}
+
+// Two harness processes drive disjoint halves of one relay with -machine-offset. A frame the relay
+// hands to the wrong half must be a misroute there, not a delivery that happens to parse.
+func TestAFrameFromTheOtherHalfOfASplitRunIsAMisroute(t *testing.T) {
+	scenario := smallScenario()
+	scenario.UpstreamRate = 0
+	scenario.MachineOffset = 3
+	// A downstream frame from machine 0 of the *other* half: global session 0, which this half
+	// (offset 3, 2 sessions per machine) numbers from 6.
+	other := appendFrame(nil, "lg-m00000", "lg-s00000-000", dirDown, 'm', 0, 1, 1, "x")
+	own := appendFrame(nil, "lg-m00003", "lg-s00003-000", dirDown, 'm', 6, 1, 1, "x")
+	p := &peer{kind: kindViewer, session: 0}
+	p.onFrame(other, epoch, scenario)
+	if p.misrouted != 1 || p.delivered != 0 {
+		t.Fatalf("a frame from the other half: misrouted %d delivered %d", p.misrouted, p.delivered)
+	}
+	p.onFrame(own, epoch, scenario)
+	if p.misrouted != 1 || p.delivered != 1 {
+		t.Fatalf("this half's own frame: misrouted %d delivered %d", p.misrouted, p.delivered)
+	}
+}
+
+// A sender that dies or stalls must account for every slot still due in the window, and for none
+// outside it -- this count is what stops a stalled uplink from lowering the loss it caused.
+func TestUnsentSlotsAreCountedInsideTheWindowOnly(t *testing.T) {
+	base := time.Unix(1000, 0)
+	s := &sender{measureStart: base.Add(3 * time.Second), measureEnd: base.Add(18 * time.Second)}
+	ms := func(n int) time.Duration { return time.Duration(n) * time.Millisecond }
+	for _, c := range []struct {
+		name     string
+		next     time.Time
+		interval time.Duration
+		want     uint64
+	}{
+		{"from the window's start, 10/s for 15s", base.Add(3 * time.Second), ms(100), 150},
+		{"from warmup: warmup slots are not counted", base, ms(100), 150},
+		{"mid-window", base.Add(10 * time.Second), ms(100), 80},
+		{"off-grid phase", base.Add(ms(3050)), ms(100), 150},
+		{"the last slot before the end", base.Add(ms(17999)), ms(100), 1},
+		{"at the end: nothing left", base.Add(18 * time.Second), ms(100), 0},
+		{"after the end", base.Add(20 * time.Second), ms(100), 0},
+	} {
+		if got := s.measuredSlotsFrom(c.next, c.interval); got != c.want {
+			t.Errorf("%s: %d slots, want %d", c.name, got, c.want)
+		}
+	}
 }

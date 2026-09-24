@@ -35,8 +35,8 @@ func (r *Result) WriteText(w io.Writer) {
 	}
 	fmt.Fprintf(w, "   correctness: misrouted %d, outsider frames %d, surplus %d; disconnects %d; send errors %d; control msgs %d\n",
 		r.Misrouted, r.OutsiderFrames, r.Surplus, r.Disconnects, r.SendErrors, r.ControlMessages)
-	fmt.Fprintf(w, "   schedule: send lag p50 %s p99 %s max %s; %d late (>%s) of %d\n",
-		round(r.SendLag.P50), round(r.SendLag.P99), round(r.SendLag.Max), r.LateSends, LateAfter, r.SendLag.Count)
+	fmt.Fprintf(w, "   schedule: send lag p50 %s p99 %s max %s; %d late (>%s) of %d; %d due and never sent\n",
+		round(r.SendLag.P50), round(r.SendLag.P99), round(r.SendLag.Max), r.LateSends, LateAfter, r.SendLag.Count, r.Unsent)
 	writeProc(w, "relay  ", r.Relay)
 	writeProc(w, "harness", r.Harness)
 	for _, sample := range r.Connect.ErrorSamples {
@@ -64,7 +64,8 @@ func (r *Result) WriteText(w io.Writer) {
 		for _, sec := range seconds {
 			parts = append(parts, fmt.Sprintf("%+ds:%d", sec, r.DisconnectTimeline[sec]))
 		}
-		fmt.Fprintf(w, "   disconnects by second from traffic start: %s\n", strings.Join(parts, " "))
+		fmt.Fprintf(w, "   disconnects by second from traffic start: %s (machines %d, viewers %d, outsiders %d)\n",
+			strings.Join(parts, " "), r.DisconnectsByKind["machine"], r.DisconnectsByKind["viewer"], r.DisconnectsByKind["outsider"])
 	}
 	for _, sample := range r.DisconnectSamples {
 		fmt.Fprintf(w, "   disconnect: %s\n", sample)

@@ -304,11 +304,7 @@ func checkTarget(raw string, allowRemote bool) error {
 	if allowRemote {
 		return nil
 	}
-	host := parsed.Hostname()
-	if host == "localhost" {
-		return nil
-	}
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+	if isLoopback(raw) {
 		return nil
 	}
 	return fmt.Errorf("-url %q is not on loopback; pass -allow-remote if you mean it (never the hosted relay)", raw)
@@ -362,7 +358,7 @@ func expandSweep(spec string, base loadgen.Scenario) (string, []loadgen.Scenario
 
 func runOne(ctx context.Context, relayBin, target string, relayPID, relayProcs int, identity *loadgen.Identity, scenario loadgen.Scenario, thresholds loadgen.Thresholds, logf func(string, ...any)) (*loadgen.Result, error) {
 	if target != "" {
-		return loadgen.Run(ctx, loadgen.Target{URL: target, PID: relayPID}, identity, scenario, thresholds, logf)
+		return loadgen.Run(ctx, loadgen.Target{URL: target, PID: relayPID, Remote: !isLoopback(target)}, identity, scenario, thresholds, logf)
 	}
 	spawned, err := spawnRelay(ctx, relayBin, relayProcs, identity, scenario)
 	if err != nil {
@@ -518,4 +514,17 @@ func printHost(w io.Writer) {
 	}
 	fmt.Fprintf(w, "host %s: %s/%s, %d logical CPUs, %s, %s; load average %s\n\n", host, runtime.GOOS,
 		runtime.GOARCH, runtime.NumCPU(), model, runtime.Version(), loadgen.LoadAverage())
+}
+
+func isLoopback(raw string) bool {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	host := parsed.Hostname()
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

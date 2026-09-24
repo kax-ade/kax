@@ -43,6 +43,10 @@ on:
         description: 'Measured window per step (Go duration)'
         required: false
         default: '15s'
+      relay_cores:
+        description: 'Cap the relay at N cores (GOMAXPROCS), standing in for an N-vCPU box; 0 = uncapped'
+        required: false
+        default: '2'
 
 concurrency:
   group: relay-loadgen
@@ -81,12 +85,13 @@ jobs:
           VIEWERS: ${{ inputs.viewers }}
           RATE: ${{ inputs.rate }}
           DURATION: ${{ inputs.duration }}
+          RELAY_CORES: ${{ inputs.relay_cores }}
         run: |
           set -euo pipefail
           # Every socket is a descriptor in both processes; the default soft limit is often 1024.
           ulimit -n 65536 || ulimit -n "$(ulimit -Hn)" || true
           args=(run -relay-bin "$RUNNER_TEMP/cadre-relay" -viewers "$VIEWERS" -rate "$RATE"
-                -duration "$DURATION" -keep-going -json "$RUNNER_TEMP/results.json")
+                -duration "$DURATION" -relay-gomaxprocs "$RELAY_CORES" -keep-going -json "$RUNNER_TEMP/results.json")
           if [ -n "$SWEEP" ]; then
             args+=(-sweep "$SWEEP")
           fi
