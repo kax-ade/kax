@@ -579,7 +579,15 @@ pub fn expected_digest(sums: &str, name: &str) -> Option<String> {
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest as _, Sha256};
-    Sha256::digest(bytes).iter().fold(String::with_capacity(64), |mut out, byte| {
+    lower_hex(&Sha256::digest(bytes))
+}
+
+/// Lower-case, zero-padded hex of `bytes`: the same text `format!("{:x}", digest)` produced when
+/// sha2 0.10's `GenericArray` output implemented `LowerHex`. sha2 0.11's `Array` does not, so the
+/// digest call sites that relied on it come through here instead.
+#[must_use]
+pub fn lower_hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut out, byte| {
         use std::fmt::Write as _;
         let _ = write!(out, "{byte:02x}");
         out
@@ -673,6 +681,24 @@ pub fn result(store: &NodeRuntimeStore, machine_id: &str, request_id: Option<Str
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    /// The text these helpers produce is a wire format: asset digests, scene fingerprints and the
+    /// `.sha256` files `cadre daemon` writes are compared against values the TypeScript and the
+    /// release tooling computed, so it has to stay byte-identical across the sha2 0.11 bump. These
+    /// are NIST's own vectors for "abc" and for the empty message.
+    #[test]
+    fn sha256_hex_and_lower_hex_keep_the_bytes_they_always_had() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(lower_hex(&[0x00, 0x0f, 0x10, 0xff]), "000f10ff");
+        assert_eq!(lower_hex(&[]), "");
+    }
 
     /// Answers by exact path: a version for a good one, an error for a bad one, and "could not run
     /// it" for anything unlisted -- which is what a file that is not Node gets in production too.
