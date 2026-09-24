@@ -1,6 +1,6 @@
 # CADRE self-host stack
 
-Seven services: `caddy` (TLS termination and the path split),
+Eight services: `caddy` (TLS termination and the path split),
 `cadre-api` (identity, accounts, tokens, devices, recovery, and the org model),
 `cadre-relay` (the `/relay/v1` ingress, the machine plane, presence, archives),
 `web` (the browser sign-in pages), `postgres`, `redis`, `minio` (archive object store),

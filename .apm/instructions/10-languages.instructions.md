@@ -14,7 +14,7 @@ TypeScript relay, CLI and daemon have each been deleted in turn, so what remains
 
 - **`services/api/`** — Go. Both server binaries. Settled; the TypeScript relay was deleted.
   It lived at `packages/api` until 2026-08-17, which is why older commits and specs say so.
-- **`crates/`** — Rust. A seventeen-crate workspace: the daemon (`cadred`, `cadre-daemon`), the
+- **`crates/`** — Rust. An eighteen-crate workspace: the daemon (`cadred`, `cadre-daemon`), the
   CLI (`cadre-cli`), the vendor drivers, and the shell/fs/vcs/archive/webrtc subsystems. This is
   what ships; the desktop app bundles the `cadre` binary as a sidecar. Tested with
   `cd crates && cargo test --workspace --locked --no-fail-fast`.

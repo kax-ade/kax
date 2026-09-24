@@ -1,0 +1,131 @@
+# Known limitations
+
+CADRE is an **alpha**. This page lists what it does not do yet, what it does differently from
+what you might expect, and the few places where the app shows something that does not work.
+It describes the current release. Where a limitation is tracked, the issue is linked.
+
+If you only read one section, read [Sessions live on one machine](#sessions-live-on-one-machine).
+
+## Sessions live on one machine
+
+**A lost engine is a lost session.** A session's transcript and state are stored only on the
+machine that runs it, in `~/.cadre`. They are not copied to the relay or anywhere else. If that
+machine is wiped or lost, or its `~/.cadre` is deleted, that history is gone, and nothing can
+recover it.
+
+This is a deliberate decision for the alpha. The codebase contains opt-in, end-to-end encrypted
+transcript archival, but it is **switched off**, and the official relay stores no archives. Back
+up `~/.cadre` yourself if you need the history. Read
+[state-directory.md](./state-directory.md) first, because that directory also holds your keys.
+
+Related:
+
+- **Restarting the engine stops every running session** on that machine. This includes the
+  restart the app offers after an update. The transcripts are kept, and sending a message resumes
+  the conversation in a fresh agent process.
+- **Nothing restarts a crashed engine while the app is closed.** The app starts the engine when it
+  opens. `cadre daemon enable` registers a login entry. On macOS and Linux that entry also restarts
+  a crashed engine; on Windows it does not.
+
+## Vendors
+
+**Claude Code and Codex** are the supported agents in this alpha.
+
+**Gemini is experimental.** It appears in the provider list, but:
+
+- the setup checklist never reports it as signed in, because CADRE reads none of Gemini's own
+  configuration;
+- a Gemini session cannot be restarted once it has stopped;
+- it gets less testing than the other two.
+
+## Not in the alpha
+
+These are either absent or switched off in this release:
+
+- **Terminal (PTY) sessions.** Every session runs as a structured chat, not as a mirrored
+  terminal. This includes `cadre run claude`, which uses a terminal session.
+- **Switching vendor mid-session.** A session stays on the vendor it was started with. To change,
+  start a new session.
+- **Self-paced loops.** `/loop` needs an interval (for example `/loop 10m <prompt>`). Without one,
+  the engine refuses with "a self-paced loop is not supported yet".
+- **Turn-lock.** Everyone in a session can send at any time, and the engine orders the messages.
+  The one-person-at-a-time mode is not offered.
+- **Deleting a session.** Where the menu offers **Delete**, it only answers "Deleting a session
+  isn't supported yet". Use **Archive** to file a chat away.
+- **Installing third-party plugins.** Only the plugins bundled with the app are available. Some
+  of them (the Gear Zero, Godot Play, UI Studio, Asset Studio and 3D previewer plugins) were built
+  for the maintainers' own studio work and are not part of the supported alpha.
+- **Mobile.** There is no phone or tablet app.
+- **Intel Macs and Linux on ARM.** No build is published for either.
+- **Code signing.** The installers are unsigned. See [install.md](./install.md#3-install) for the
+  Gatekeeper and SmartScreen steps and how to verify the checksum.
+- **Removing yourself from a relay.** `cadre uninstall` removes CADRE from a machine (see
+  [uninstall.md](./uninstall.md)), but nothing in the app or the CLI deletes the relay's record of
+  that machine or of your devices. Ask the relay's operator.
+
+## Sharing is desktop-app-first
+
+Sharing a machine, setting roles, and inviting people to a workspace are done **in the desktop
+app**. There is no `cadre share` and no `cadre users` command. The CLI covers enrolling machines
+(`cadre login`, `cadre machine add`, `cadre invite`) and running sessions (`cadre spawn`,
+`cadre attach`, `cadre ps`). See the [user guide](./user-guide.md#3-working-with-other-people).
+
+## Mirrored Claude Desktop sessions may show as ended
+
+Conversations you start in the **Claude Desktop** app are picked up and shown in CADRE. CADRE
+cannot yet reliably tell when such a conversation is still running, though. One you are still
+using may appear as not running, and after five idle minutes it may show as **ended**. Claude Code
+in a terminal, the Codex CLI and Codex Desktop are not affected. Tracked in
+[#571](https://github.com/AlayaGear/gear-cadre/issues/571).
+
+## What still reaches the relay
+
+End-to-end encryption covers **session content**: prompts, replies, tool calls and their output.
+It does not make CADRE invisible to the relay. Once a machine is enrolled on a relay, the relay
+keeps these in the clear, because discovery and routing need them:
+
+- accounts, devices, and workspace membership;
+- machine names, owners, and when each machine was last seen;
+- the fact that each session exists, which machine it is on, its state, and when it changed;
+- workspace project names, and the path of any folder you file under a project;
+- presence (who is viewing which session) and which providers each machine can run.
+
+The full table, and what relay-only mode does about IP addresses, is in the
+[user guide §6](./user-guide.md#6-what-the-relay-can-see). A machine that has never been enrolled
+sends nothing to any relay.
+
+## Approvals depend on the agent asking
+
+CADRE routes a tool-call approval only when the agent CLI asks for one:
+
+- **Claude**: your own `~/.claude/settings.json` cannot switch approvals off in a CADRE session,
+  because CADRE does not load it. An administrator's **managed policy** can, and CADRE then shows
+  an error in the session rather than staying silent.
+- **Codex**: asks only when a command needs more than its sandbox allows. The sandbox comes from
+  your own Codex configuration, and CADRE does not report how permissive it is.
+- **Gemini**: experimental, with no detection.
+
+**Do not rely on approval routing as a security control** without checking the agent's
+configuration on the machine that runs it. The details are in the
+[user guide §7](./user-guide.md#7-when-you-are-not-actually-asked-what-approvals-cover).
+
+## Local security boundary
+
+The engine listens only on `127.0.0.1`. It refuses connections from web pages, and it requires a
+per-boot token that other local users cannot read. **Any program running as your own user can
+still drive it**, because it can read that token, just as it can read everything else in
+`~/.cadre`. That is the same trust you already give your agent CLIs. DESIGN.md §10 has the exact
+boundary.
+
+## Browser build
+
+The web build of the client, which a relay can serve, reaches machines **only through the relay**,
+including the machine it is running on. It cannot start or stop a local engine. For those, use the
+desktop app or the CLI.
+
+## Where these come from
+
+The architectural gaps are listed in [DESIGN.md §11](../DESIGN.md#11-phased-build-plan) under
+"Tracked follow-ups". The alpha scope decisions are in
+[#752](https://github.com/AlayaGear/gear-cadre/issues/752), and the alpha release plan in
+[#757](https://github.com/AlayaGear/gear-cadre/issues/757).
