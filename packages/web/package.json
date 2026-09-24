@@ -23,7 +23,7 @@
     "@types/react": "^18",
     "@types/react-dom": "^18",
     "@vitejs/plugin-react": "^4",
-    "jsdom": "^24.0.0",
+    "jsdom": "^30.1.0",
     "postgres": "^3.4.9",
     "react": "^18",
     "react-dom": "^18",

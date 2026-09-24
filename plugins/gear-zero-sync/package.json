@@ -13,7 +13,7 @@
     "pngjs": "7.0.0"
   },
   "devDependencies": {
-    "jsdom": "^24.0.0"
+    "jsdom": "^30.1.0"
   },
   "scripts": {
     "test": "node --import tsx --test view.test.mjs download.test.mjs"
