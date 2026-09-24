@@ -195,15 +195,21 @@ for svc in caddy $postgres_writers; do
 done
 [ -z "$stop_failed" ] || log "not services in this project, skipped:$stop_failed"
 
-# The assertion, and the only one that matters: `--status running` rather than a bare
-# `ps -q`, because a *stopped* container still has an id. The old guard printed every
-# container id and could not have told the two apart even with the right name.
+# The assertion, and the one that matters. `--status` and not a bare `ps -q`: every value
+# passed to `--status` implies `--all`, so this filters the project's containers by state
+# instead of depending on the plain command's default (compose v2 shows running containers
+# only; v1 showed every one), which is the kind of version-dependent default a restore
+# guard should not rest on.
+#
+# `restarting` is in the list because a crash-looping writer is not `running` between its
+# attempts: it is the one state that looks stopped while the process is still there, and a
+# relay that reconnects after the drop is exactly what this is guarding against.
 # shellcheck disable=SC2086  # a list of service names, split on purpose
-still_up="$(compose ps --status running -q $postgres_writers)" \
+still_up="$(compose ps --status running --status restarting -q $postgres_writers)" \
   || die "could not query whether the writers are running; refusing to restore blind"
 if [ -n "$still_up" ]; then
   # shellcheck disable=SC2086
-  die "postgres writers are still running after 'compose stop $postgres_writers':$(compose ps --status running --format ' {{.Service}}' $postgres_writers 2>/dev/null || true). They write to the database this restore is about to drop, so stop them before restoring."
+  die "postgres writers are still up after 'compose stop $postgres_writers':$(compose ps --status running --status restarting --format ' {{.Service}}' $postgres_writers 2>/dev/null || true). They write to the database this restore is about to drop, so stop them (or fix why they cannot stop) before restoring."
 fi
 
 # ---------------------------------------------------------------------------

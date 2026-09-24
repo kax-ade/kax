@@ -807,9 +807,13 @@ table is back and the second row is gone - then checks that a corrupted dump is 
 checksum and that a second restore of the same backup converges. By hand, on a machine with a
 Docker daemon and no other stack running:
 
-```sh
+In **bash** - the scripts split `CADRE_COMPOSE_FILES` on whitespace, and so does the
+`$CADRE_COMPOSE_FILES` below, which zsh (macOS's default shell) will not do unasked:
+
+```bash
 cd deploy
-export CADRE_ENV_FILE=/path/to/drill.env      # see .env.example; needs real S3 creds
+export CADRE_ENV_FILE=/path/to/drill.env      # see .env.example; the S3 pair can be any values -
+                                              # they become the drill MinIO's own root credentials
 export CADRE_BACKUP_DIR=/srv/cadre-drill/backups
 export CADRE_COMPOSE_FILES="-p cadre-drill -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.drill.yml"
 docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES up -d --build --wait
@@ -825,13 +829,17 @@ host port, so the drill holds none of the machine's ports and caddy, web and cot
 their dev-override profiles. `-p cadre-drill` is not optional - `docker compose down -v` with
 the dev project name would delete a developer's actual dev database.
 
-**How to break it on purpose, which is the criterion that matters.** With the stack up,
-`docker compose ... stop cadre-api` and then run `restore.sh`: on the pre-#744 script it
-restores anyway. That is the acceptance box below, and the drill job does it with a `docker`
-shim so `restore.sh`'s own `compose stop cadre-api` is the call that does nothing.
+**How to break it on purpose, which is the criterion that matters.** Leave a writer
+*running* while `restore.sh` runs - stopping it beforehand is the correct setup, and any
+script restores then. The script stops the writers itself, so the only way to leave one up is
+to make its own `compose stop cadre-api` do nothing: the drill job puts a `docker` shim on
+`PATH` that turns exactly that call into a no-op and forwards everything else, including the
+`compose ps` the guard reads, to the real daemon. The fixed script refuses at the writer guard
+and the post-backup row is still there afterwards; the pre-#744 script restored anyway.
 
-- [x] `deploy/restore.test.sh` passes, and fails against the pre-#744 `restore.sh` (17 of its
-      24 assertions) - including the case where a writer survives `compose stop`.
+- [x] `deploy/restore.test.sh` passes, and fails against the pre-#744 `restore.sh` (26 of its
+      33 assertions) - including a writer that survives `compose stop`, running or
+      restarting.
 - [ ] The full `deploy-drill.yml` job has been dispatched and is green. **Not yet run.**
 - [ ] A backup -> mutate -> restore drill against the Go images, on a real host, with the
       post-backup row confirmed gone and (with an archive in the stack) a transcript decrypted

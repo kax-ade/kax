@@ -17,9 +17,10 @@
 # red rather than silent:
 #
 #   1. both writers are stopped by name, and the name is one the compose file actually has;
-#   2. the "still running" guard is an *assertion* that fails the run, not a print;
-#   3. it distinguishes running from merely existing (`--status running`, not a bare
-#      `ps -q` - a stopped container still has an id);
+#   2. the "still running" guard is an *assertion* that fails the run, not a print, and it
+#      runs before the drop rather than after;
+#   3. it filters by container state explicitly, and counts `restarting` as up - a
+#      crash-looping writer is not `running` between attempts, and still reconnects;
 #   4. a service that is genuinely absent (caddy behind a profile) is still tolerated,
 #      because that is the case the original error swallowing existed for;
 #   5. a rename is caught loudly: a writer that `docker compose config --services` does not
@@ -59,11 +60,15 @@ cat > "$work/bin/docker" <<'STUB'
 # A docker that answers exactly what restore.sh asks, and records every argument list.
 printf '%s\n' "$*" >> "$STUB_LOG"
 
-# Which services this project has. Set by the test, from `docker compose config --services`.
+# Which services this project has. Set by the test, from the real docker-compose.yml.
 services() { printf '%s\n' "$STUB_SERVICES" | tr ' ' '\n' | grep -v '^$'; }
-running()  { cat "$STUB_RUNNING" 2>/dev/null || true; }
-set_running() { printf '%s\n' "$@" > "$STUB_RUNNING"; }
-is_running() { running | grep -qx "$1"; }
+# Container state, one `<service> <state>` line per container that exists. A service with no
+# line has no container. States are compose's own: running, restarting, exited.
+state_of() { awk -v s="$1" '$1 == s { print $2 }' "$STUB_STATE" 2>/dev/null; }
+set_state() {
+  { awk -v s="$1" '$1 != s' "$STUB_STATE" 2>/dev/null; echo "$1 $2"; } > "$STUB_STATE.new"
+  mv "$STUB_STATE.new" "$STUB_STATE"
+}
 
 if [ "${1:-}" = "config" ]; then
   # `docker config ...` is not a thing restore.sh does; only `compose config`.
@@ -91,6 +96,7 @@ shift || true
 
 case "$sub" in
   config)
+    [ "${STUB_CONFIG_STATUS:-0}" -eq 0 ] || { echo "stub: config failed" >&2; exit "$STUB_CONFIG_STATUS"; }
     # Only `--services` is used. Anything else gets a plausible empty document.
     case " $* " in
       *" --services "*) services ;;
@@ -107,26 +113,31 @@ case "$sub" in
         continue
       fi
       # A service listed in STUB_REFUSE_STOP fails *while existing*, which is the case the
-      # script must not swallow. One in STUB_UNSTOPPABLE reports success and stays up,
-      # which is the case its assertion must catch.
+      # script must not swallow. One in STUB_UNSTOPPABLE reports success and is left in
+      # STUB_UNSTOPPABLE_STATE (default `running`), which is the case its assertion must
+      # catch - `restarting` being the crash-loop variant of it.
       case " $STUB_REFUSE_STOP " in *" $svc "*) echo "Error response from daemon: cannot stop service $svc" >&2; rc=1; continue;; esac
-      case " $STUB_UNSTOPPABLE " in *" $svc "*) continue;; esac
-      set_running "$(running | grep -vx "$svc")"
+      case " $STUB_UNSTOPPABLE " in *" $svc "*) set_state "$svc" "${STUB_UNSTOPPABLE_STATE:-running}"; continue;; esac
+      [ -z "$(state_of "$svc")" ] || set_state "$svc" exited
     done
     exit $rc
     ;;
   start)
-    cur="$(running)"
-    for svc in "$@"; do cur="$cur"$'\n'"$svc"; done
-    printf '%s\n' "$cur" | grep -v '^$' > "$STUB_RUNNING"
+    for svc in "$@"; do set_state "$svc" running; done
     exit 0
     ;;
   ps)
-    fmt="" ; status="" ; which=()
+    [ "${STUB_PS_STATUS:-0}" -eq 0 ] || { echo "stub: ps failed" >&2; exit "$STUB_PS_STATUS"; }
+    # compose v2 semantics, from docker/compose cmd/compose/ps.go: without `-a` only running
+    # containers are listed; `--status` is a repeatable filter on the container's state and
+    # implies `--all`.
+    fmt="" ; all=0 ; statuses=" " ; which=()
     while [ $# -gt 0 ]; do
       case "$1" in
-        -q|--quiet|-aq|-a) shift ;;
-        --status) status="$2"; shift 2 ;;
+        -aq|-qa|-a|--all) all=1; shift ;;
+        -q|--quiet) shift ;;
+        --status) statuses="$statuses$2 "; all=1; shift 2 ;;
+        --status=*) statuses="$statuses${1#--status=} "; all=1; shift ;;
         --format) fmt="$2"; shift 2 ;;
         -*) shift ;;
         *) which+=("$1"); shift ;;
@@ -138,18 +149,21 @@ case "$sub" in
       while IFS= read -r s; do which+=("$s"); done < <(services)
     fi
     for svc in "${which[@]}"; do
-      if [ "$status" = "running" ]; then
-        is_running "$svc" || continue
-      else
-        # `ps -q` / `ps -aq`: every container that *exists*, running or not. Real docker
-        # prints the id of a stopped container too, and that is the whole reason the guard
-        # has to filter on status.
-        services | grep -qx "$svc" || continue
+      st="$(state_of "$svc")"
+      [ -n "$st" ] || continue
+      if [ "$statuses" != " " ]; then
+        case "$statuses" in *" $st "*) ;; *) continue ;; esac
+      elif [ "$all" -eq 0 ]; then
+        [ "$st" = running ] || continue
       fi
-      case "$fmt" in
-        *Service*) echo "$svc" ;;
-        *) echo "stub$(printf '%s' "$svc" | cksum | cut -d' ' -f1)" ;;
-      esac
+      if [ -z "$fmt" ]; then
+        echo "stub$(printf '%s' "$svc" | cksum | cut -d' ' -f1)"
+      else
+        # A real `--format` renders the template's literal text around the placeholder, so
+        # `--format ' {{.Service}}'` prints a leading space. Flattening that to the bare
+        # service name would let a caller's template be wrong without anything noticing.
+        printf '%s%s%s\n' "${fmt%%\{\{.Service\}\}*}" "$svc" "${fmt#*\{\{.Service\}\}}"
+      fi
     done
     exit 0
     ;;
@@ -163,7 +177,7 @@ case "$sub" in
     for svc in "$@"; do
       case "$svc" in -*) continue ;; esac
       services | grep -qx "$svc" || continue
-      is_running "$svc" || set_running "$(running)"$'\n'"$svc"
+      set_state "$svc" running
     done
     exit 0
     ;;
@@ -228,15 +242,19 @@ run_restore() {
   # run_restore <case-name> <running services> [env assignments...]
   local name="$1" running_services="$2"; shift 2
   : > "$work/log"
-  rm -f "$work/running"
-  printf '%s\n' $running_services > "$work/running"
+  : > "$work/state"
+  for svc in $running_services; do echo "$svc running" >> "$work/state"; done
+  echo "$name" > "$work/case"
   env -i PATH="$work/bin:$PATH" \
     HOME="$work" \
     STUB_LOG="$work/log" \
     STUB_SERVICES="$services_list" \
-    STUB_RUNNING="$work/running" \
+    STUB_STATE="$work/state" \
     STUB_REFUSE_STOP="${STUB_REFUSE_STOP:-}" \
     STUB_UNSTOPPABLE="${STUB_UNSTOPPABLE:-}" \
+    STUB_UNSTOPPABLE_STATE="${STUB_UNSTOPPABLE_STATE:-running}" \
+    STUB_CONFIG_STATUS="${STUB_CONFIG_STATUS:-0}" \
+    STUB_PS_STATUS="${STUB_PS_STATUS:-0}" \
     CADRE_ENV_FILE="$work/.env" \
     "$@" \
     bash "$script" ${RESTORE_FLAGS---yes} "$work/backup" > "$work/out" 2>&1 < /dev/null
@@ -248,7 +266,7 @@ run_restore() {
 check() {  # check <description> <condition...>
   local desc="$1"; shift
   if "$@"; then pass=$((pass + 1)); echo "ok   - $desc"
-  else fail=$((fail + 1)); echo "FAIL - $desc"; echo "       status=$(cat "$work/status" 2>/dev/null)"; sed 's/^/       | /' "$work/out"; fi
+  else fail=$((fail + 1)); echo "FAIL - $desc"; echo "       case=$(cat "$work/case" 2>/dev/null) status=$(cat "$work/status" 2>/dev/null)"; sed 's/^/       | /' "$work/out"; fi
 }
 
 grep_log() { grep -Eq "$1" "$work/log"; }
@@ -266,7 +284,16 @@ check "stops cadre-api too, which the old script never stopped" grep_log "stop c
 check "still stops caddy" grep_log "stop caddy"
 check "does not stop a service called 'relay'" bash -c "! grep -Eq 'stop relay(\$| )' '$work/log'"
 check "asks docker for the compose service list rather than assuming names" grep_log "config --services"
-check "only proceeds to the drop once the writers are down" out_has "recreating the database"
+check "reaches the drop" out_has "recreating the database"
+# Order, not just presence: every writer's `stop` and the guard's `ps` come before the DROP.
+stops_before_drop() {
+  local drop last_stop guard
+  drop="$(grep -n 'DROP DATABASE' "$work/log" | head -1 | cut -d: -f1)"
+  last_stop="$(grep -nE ' stop cadre-(relay|api)$' "$work/log" | tail -1 | cut -d: -f1)"
+  guard="$(grep -n ' ps --status running --status restarting -q cadre-relay cadre-api$' "$work/log" | head -1 | cut -d: -f1)"
+  [ -n "$drop" ] && [ -n "$last_stop" ] && [ -n "$guard" ] && [ "$last_stop" -lt "$guard" ] && [ "$guard" -lt "$drop" ]
+}
+check "stops both writers, then checks them, then drops - in that order" stops_before_drop
 check "logs that it stopped the writers by the derived names" out_has "stopping cadre-relay cadre-api and caddy"
 
 # --- 2. The guard is an assertion ------------------------------------------
@@ -275,9 +302,15 @@ check "logs that it stopped the writers by the derived names" out_has "stopping 
 STUB_UNSTOPPABLE="cadre-api"
 run_restore unstoppable "caddy cadre-api cadre-relay postgres redis minio"
 check "refuses when a writer survives 'compose stop' (non-zero exit)" test "$(cat "$work/status")" -ne 0
-check "says which writers are still running" out_has "postgres writers are still running"
+check "says which writers are still up, by service name" out_has "postgres writers are still up after 'compose stop cadre-relay cadre-api': cadre-api"
 check "never reaches the database drop" bash -c "! grep -q 'recreating the database' '$work/out'"
-STUB_UNSTOPPABLE=""
+
+# Same, but the survivor is crash-looping: `restarting`, not `running`, between attempts.
+STUB_UNSTOPPABLE_STATE="restarting"
+run_restore restarting "caddy cadre-api cadre-relay postgres redis minio"
+check "refuses when a writer is left restarting rather than running" test "$(cat "$work/status")" -ne 0
+check "never reaches the database drop with a restarting writer" bash -c "! grep -q 'recreating the database' '$work/out'"
+STUB_UNSTOPPABLE="" STUB_UNSTOPPABLE_STATE=""
 
 # --- 3. A stop that fails while the service exists is not swallowed --------
 STUB_REFUSE_STOP="cadre-relay"
@@ -310,6 +343,21 @@ check "never reaches the database drop" bash -c "! grep -q 'recreating the datab
 RESTORE_FLAGS="" run_restore rename-prompt "caddy cadre-api cadre-relayd postgres redis minio"
 check "refuses a renamed writer before the confirmation prompt" bash -c "! grep -q \"Type 'restore'\" '$work/out' && grep -q \"'cadre-relay' is not a service\" '$work/out'"
 services_list="$saved"
+
+# --- 5b. Docker itself failing is a refusal, never a pass --------------------
+STUB_CONFIG_STATUS=1
+run_restore config-fails "caddy cadre-api cadre-relay postgres redis minio"
+check "refuses when 'compose config --services' fails" test "$(cat "$work/status")" -ne 0
+check "says it could not read the service list" out_has "could not read the service list"
+check "stops nothing when the service list is unreadable" bash -c "! grep -Eq ' stop ' '$work/log'"
+STUB_CONFIG_STATUS=0
+
+STUB_PS_STATUS=1
+run_restore ps-fails "caddy cadre-api cadre-relay postgres redis minio"
+check "refuses when the running-writers query itself fails" test "$(cat "$work/status")" -ne 0
+check "says it could not query the writers" out_has "could not query whether the writers are running"
+check "never reaches the database drop when ps fails" bash -c "! grep -q 'recreating the database' '$work/out'"
+STUB_PS_STATUS=0
 
 # --- 6. The real compose file still has the writers ------------------------
 # The list above is derived from deploy/docker-compose.yml, so this is the assertion that
