@@ -30,8 +30,8 @@ export type Stack = {
   origin: string;
   /** Where to point a request that plays the part of the CLI (`/auth/device/start`). */
   apiOrigin: string;
-  /** The most recent verification link the console mail transport printed for `email`. */
-  verificationToken(email: string): Promise<string>;
+  /** The verification link the console mail transport printed for `email`, verbatim. */
+  verificationLink(email: string): Promise<string>;
   /** Everything `cadre-api` has written, for a failure message. */
   log(): string;
   stop(): Promise<void>;
@@ -79,7 +79,7 @@ export async function startStack(options: StackOptions): Promise<Stack> {
         origin: web.origin,
         apiOrigin: `http://127.0.0.1:${apiPort}`,
         log: api.log,
-        verificationToken: api.verificationToken,
+        verificationLink: api.verificationLink,
         async stop(): Promise<void> {
           await web.stop();
           await api.stop();
@@ -98,7 +98,7 @@ async function startApi(
   options: StackOptions,
   apiPort: number,
   webOrigin: string,
-): Promise<Pick<Stack, "log" | "verificationToken" | "stop">> {
+): Promise<Pick<Stack, "log" | "verificationLink" | "stop">> {
   /*
    * The environment is **assembled, not inherited**, for the reason the transport package's Go
    * relay harness gives: a development machine's `DATABASE_URL` names a live database, and its
@@ -169,18 +169,15 @@ async function startApi(
 
   return {
     log: () => output,
-    async verificationToken(email: string): Promise<string> {
-      // `[email:console] to=<addr> subject="Verify your email" text="<WEB_BASE_URL>/auth/verify?token=<t>"`
+    async verificationLink(email: string): Promise<string> {
+      // `[email:console] to=<addr> subject="Verify your email" text="<WEB_BASE_URL>/verify?token=<t>"`
       // -- internal/email's ConsoleTransport, whose format is copied to the character on purpose.
       // The send happens *after* the register transaction commits, so it can land a moment after
       // the 200; poll briefly rather than race it.
       //
-      // Note the path: `/auth/verify`, the API route, which caddy sends to `cadre-api` and which
-      // answers `{"ok":true}` as JSON -- not `/verify`, the page in this package that calls it and
-      // says so in words. So a user who clicks the mailed link today sees raw JSON. Out of scope for
-      // #745/#751 (it is a server-side link, kept byte-identical to the relay's on purpose); the
-      // spec redeems the token through the page, which is what the page is for.
-      const pattern = new RegExp(`\\[email:console\\] to=${email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} .*?token=([A-Za-z0-9_-]+)`);
+      // The whole URL, not just the token, so the spec opens exactly what a user would click: the
+      // link used to name cadre-api's JSON route and showed a browser raw JSON (#787).
+      const pattern = new RegExp(`\\[email:console\\] to=${email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} .*? text="([^"]+)"`);
       for (let attempt = 0; attempt < 50; attempt += 1) {
         const match = pattern.exec(output);
         if (match?.[1]) return match[1];
