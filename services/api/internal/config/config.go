@@ -668,7 +668,7 @@ func Load(env Env) (*Config, error) {
 	// placeholder half below. SMTP_URL's password is the provider's to choose, so only a
 	// placeholder is refused there.
 	for _, problem := range []string{
-		secrets.CheckURLPassword(EnvDatabaseURL, databaseURL, secrets.MinPassword),
+		secrets.CheckPostgresPassword(EnvDatabaseURL, databaseURL, secrets.MinPassword),
 		secrets.CheckURLPassword(EnvRedisURL, redisURL, secrets.MinPassword),
 		secrets.Check(EnvS3Secret, read(EnvS3Secret), secrets.MinPassword),
 		smtpPasswordProblem(smtpURL),

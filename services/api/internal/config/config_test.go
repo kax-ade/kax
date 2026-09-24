@@ -1053,7 +1053,7 @@ func TestLoadRefusesPlaceholderAndWeakSecrets(t *testing.T) {
 			if !strings.Contains(err.Error(), tc.refuse) {
 				t.Errorf("the refusal does not name %s: %v", tc.refuse, err)
 			}
-			if strings.Contains(err.Error(), tc.leak) {
+			if strings.Contains(strings.ToLower(err.Error()), strings.ToLower(tc.leak)) {
 				t.Errorf("the refusal quotes the secret: %v", err)
 			}
 		})

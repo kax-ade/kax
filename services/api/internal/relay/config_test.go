@@ -691,6 +691,7 @@ func TestLoadConfigRefusesPlaceholderAndWeakSecrets(t *testing.T) {
 		{"short turn secret", map[string]string{EnvTurnURL: "turn:turn.example.com:3478", EnvTurnSecret: "s3cret-but-short"}, "s3cret", EnvTurnSecret},
 		{"example s3 secret", map[string]string{EnvS3AccessKey: "cadre-access", EnvS3Secret: "cadre-dev-secret-please-change", EnvS3Bucket: "cadre-archives"}, "please-change", EnvS3Secret},
 		{"weak redis password", map[string]string{EnvRedisURL: "redis://:redis@redis:6379"}, ":redis@", EnvRedisURL},
+		{"keyword/value DSN", map[string]string{EnvDatabaseURL: "host=db.remote user=cadre password=change-me dbname=cadre"}, "change-me", EnvDatabaseURL},
 		{"weak epoch database password", map[string]string{EnvEpochURL: "postgresql://cadre:hunter2@epoch.internal:5432/cadre"}, "hunter2", EnvEpochURL},
 	}
 	for _, tc := range cases {
@@ -706,7 +707,7 @@ func TestLoadConfigRefusesPlaceholderAndWeakSecrets(t *testing.T) {
 			if !strings.Contains(err.Error(), tc.refuse) {
 				t.Errorf("the refusal does not name %s: %v", tc.refuse, err)
 			}
-			if strings.Contains(err.Error(), tc.leak) {
+			if strings.Contains(strings.ToLower(err.Error()), strings.ToLower(tc.leak)) {
 				t.Errorf("the refusal quotes the secret: %v", err)
 			}
 		})

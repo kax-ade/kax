@@ -457,7 +457,7 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 	// unedited copy used to run on them without a word. internal/secrets says what counts as
 	// weak, why loopback DSNs are exempt, and why no message quotes a value.
 	for _, problem := range []string{
-		secrets.CheckURLPassword(EnvDatabaseURL, databaseURL, secrets.MinPassword),
+		secrets.CheckPostgresPassword(EnvDatabaseURL, databaseURL, secrets.MinPassword),
 		secrets.CheckURLPassword(EnvRedisURL, redisURL, secrets.MinPassword),
 		secrets.Check(EnvS3Secret, read(EnvS3Secret), secrets.MinPassword),
 		secrets.Check(EnvTurnSecret, ice.TurnSecret, secrets.MinHMAC),
@@ -467,7 +467,7 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 		}
 	}
 	if epochURL != databaseURL {
-		if problem := secrets.CheckURLPassword(EnvEpochURL, epochURL, secrets.MinPassword); problem != "" {
+		if problem := secrets.CheckPostgresPassword(EnvEpochURL, epochURL, secrets.MinPassword); problem != "" {
 			fail("%s", problem)
 		}
 	}

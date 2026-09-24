@@ -452,12 +452,13 @@ and the relay's per-address socket cap (`sockets=`). See `.env.example` for both
 
 Every secret `.env.example` ships a value for is **refused at boot** by the binary that reads
 it, so a stack brought up from an unedited copy stops with a list of what to replace instead
-of running on `change-me` (#748). The rule is in `services/api/internal/secrets` and both
-binaries apply it to the same variables:
+of running on `change-me` (#748). The rule is in `services/api/internal/secrets`, and a
+variable both binaries read is checked identically by both:
 
 | Secret | Read by | Minimum |
 | --- | --- | --- |
 | the password inside `DATABASE_URL` (compose builds it from `POSTGRES_PASSWORD`) | both | 16 characters |
+| the password inside `CADRE_RELAY_EPOCH_URL`, when it differs from `DATABASE_URL` | `cadre-relay` | 16 characters |
 | the password inside `CADRE_RELAY_REDIS_URL` | both | 16 characters |
 | `S3_SECRET_ACCESS_KEY` | both | 16 characters |
 | `TURN_SECRET` | `cadre-relay` | 32 characters |
@@ -469,20 +470,40 @@ Refused on top of the length: every placeholder the example file has shipped, an
 containing a marker such as `change-me`, `changeme`, `replace-me`, `placeholder`, `example`
 or `openssl`, and values with fewer than six distinct characters. Generate each one with the
 command beside it in `.env.example` (`openssl rand -hex 32` for all but the signing key). A
-refusal names the variable and never prints the value:
+refusal names the variable and its length, and never prints the value or any part of it:
 
 ```
 cadre-relay configuration is invalid (1 problems):
-  - TURN_SECRET is a placeholder (it contains "change_me"); generate a real one (see
-    deploy/.env.example for the command) (value not shown)
+  - TURN_SECRET is a placeholder (it contains a word that marks a stand-in value); generate
+    a real one (see deploy/.env.example for the command) (value not shown)
 ```
 
 **A loopback database or Redis URL is exempt.** A password on `127.0.0.1`, `::1`,
-`localhost` or a unix socket never crosses a network, and that is the shape of every test
-harness and CI job in this repository (`postgresql://cadre:cadre@127.0.0.1/...`). Compose's
-`postgres:5432` and `redis:6379`, and any managed database's hostname, are checked. Unset
-optional secrets are still unset rather than weak: the check applies to a value that is
-present, and whether one is required stays each variable's own rule.
+`localhost` or a unix socket never crosses a network, and that is the shape of the CI jobs and
+test harnesses that boot these binaries directly (`postgresql://cadre:cadre@127.0.0.1/...`).
+For Postgres the exemption needs *every* host the DSN can reach to be local: the string is
+read by pgx's own parser, so a keyword/value DSN, a `?host=` override or a failover host list
+cannot slip a remote server past it. Compose's `postgres:5432` and `redis:6379`, and any
+managed database's hostname, are checked. Unset optional secrets are still unset rather than
+weak: the check applies to a value that is present, and whether one is required stays each
+variable's own rule.
+
+**Upgrading a stack that already runs on a placeholder.** Editing `POSTGRES_PASSWORD` in
+`.env` is not enough on an existing volume: the postgres image applies that variable only when
+it initialises an empty data directory, so the role keeps its old password and both services
+then fail to authenticate. Change the role first, then `.env`, then recreate:
+
+```sh
+new="$(openssl rand -hex 32)"
+docker compose exec -T postgres psql -U cadre -d cadre -c "ALTER ROLE cadre PASSWORD '$new'"
+sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$new/" .env
+docker compose up -d
+```
+
+`S3_SECRET_ACCESS_KEY` has no such trap with the bundled MinIO: it is MinIO's root password
+and is read from the environment on every start. `TURN_SECRET` needs nothing either, because
+coturn and the relay both read it from `.env`, and credentials already issued simply stop
+verifying.
 
 ### The browser UI
 

@@ -27,9 +27,10 @@
 //
 // # Messages never quote the value
 //
-// A problem string names the variable and what is wrong with it. It never contains the value,
-// not even a prefix: these strings are printed to a log, and a log is the wrong place for a
-// credential, including a weak one that is about to be replaced.
+// A problem string names the variable and what is wrong with it. It never contains the value
+// or any part of it, not even the placeholder word it matched: these strings are printed to a
+// log, and a log is the wrong place for a credential, including a weak one that is about to be
+// replaced. The value's length is reported, since that is what the operator has to fix.
 package secrets
 
 import (
@@ -37,6 +38,8 @@ import (
 	"net"
 	"net/url"
 	"strings"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Minimums, in characters (bytes of the value as written, not decoded).
@@ -64,12 +67,13 @@ const minDistinct = 6
 
 // knownPlaceholders are values that have shipped in `deploy/.env.example`, or in the
 // documentation beside it, as stand-ins for a real secret. Exact matches, compared after
-// lowercasing. `TestEnvExampleSecretsAreRefused` parses the real file and fails if one of its
+// lowercasing. The short ones are below every length floor anyway and are listed so the message
+// says "placeholder" rather than "too short", which is the more useful thing to be told, and so
+// CheckPlaceholder (which has no floor) refuses them. `TestEnvExampleSecretsAreRefused` parses the real file and fails if one of its
 // secret values is accepted, so a placeholder added there without being added here is caught.
 var knownPlaceholders = []string{
 	"change-me",
 	"cadre-dev-secret-please-change",
-	"cadre-dev-access",
 	"change_me_openssl_rand_hex_32",
 	"base64-32-bytes-from-openssl-rand",
 	"password",
@@ -135,7 +139,9 @@ func placeholder(value string) string {
 	}
 	for _, marker := range placeholderMarkers {
 		if strings.Contains(lower, marker) {
-			return "a placeholder (it contains " + fmt.Sprintf("%q", marker) + ")"
+			// The marker is not named: a value may *be* the marker, and then naming it would
+			// print the value.
+			return "a placeholder (it contains a word that marks a stand-in value)"
 		}
 	}
 	return ""
@@ -149,58 +155,67 @@ func distinct(value string) int {
 	return len(seen)
 }
 
-// CheckURLPassword applies Check to the password a connection URL carries, for the Postgres
-// and Redis DSNs both services read.
+// CheckPostgresPassword applies Check to the password a Postgres connection string carries.
+//
+// It is parsed with pgconn, the parser that will actually connect, rather than as a URL: libpq
+// accepts a keyword/value DSN (`host=db password=... dbname=cadre`), a `?host=` parameter that
+// overrides the URL's authority, a `password=` parameter, and a comma-separated host list it
+// fails over across. Every one of those was a way past a `net/url` reading of the string, and
+// the relay passes DATABASE_URL to pgx without a shape check of its own.
 //
 // # Loopback is exempt, deliberately
 //
-// A URL whose host is loopback (or empty, which for Postgres means the local unix socket) is
-// not checked. Such a password never crosses a network: the database is reachable only from
-// the machine it runs on, where anyone who can reach it can already read the process
-// environment holding the password. That is also exactly the shape of every test harness and
-// CI job in this repository (`postgresql://cadre:cadre@127.0.0.1:...`), and a check that
-// failed them would be switched off by the first person it annoyed. Every deployed shape -
-// compose's `postgres:5432`, a managed database's hostname - is checked.
+// When *every* host the DSN can connect to is loopback or a unix socket, nothing is checked.
+// Such a password never crosses a network: the database is reachable only from the machine it
+// runs on, where anyone who can reach it can already read the process environment holding the
+// password. That is also the shape of the test harnesses and CI jobs in this repository
+// (`postgresql://cadre:cadre@127.0.0.1:...`), and a check that failed them would be switched
+// off by the first person it annoyed. Every deployed shape - compose's `postgres:5432`, a
+// managed database's hostname - is checked.
 //
-// A URL that does not parse returns "": the caller's own shape validation reports it, with a
-// better message than this could give.
-//
-// Both spellings of the Postgres password are read: the userinfo, and a `password=` query
-// parameter, which libpq accepts and internal/db already redacts.
-func CheckURLPassword(name, raw string, min int) string {
-	parsed, err := url.Parse(raw)
+// A DSN that does not parse returns "": the caller's own validation, or the connection attempt
+// at boot, reports it with a better message than this could give.
+func CheckPostgresPassword(name, dsn string, min int) string {
+	if dsn == "" {
+		return ""
+	}
+	config, err := pgconn.ParseConfig(dsn)
 	if err != nil {
 		return ""
 	}
-	host := parsed.Hostname()
-	if host == "" {
-		// libpq also takes the host as a query parameter (`postgresql://u:p@/db?host=db`), and
-		// an absolute path there is a unix socket directory, which is local.
-		for key, values := range parsed.Query() {
-			if strings.EqualFold(key, "host") && len(values) > 0 && !strings.HasPrefix(values[len(values)-1], "/") {
-				host = values[len(values)-1]
-			}
-		}
+	local := isLocalHost(config.Host)
+	for _, fallback := range config.Fallbacks {
+		local = local && isLocalHost(fallback.Host)
 	}
-	if isLocalHost(host) {
+	if local || config.Password == "" {
+		return ""
+	}
+	return Check("the password in "+name, config.Password, min)
+}
+
+// CheckURLPassword applies Check to the password in a redis:// or rediss:// URL's userinfo,
+// which is the only place go-redis reads one from (it takes no `password=` parameter). The
+// loopback exemption is CheckPostgresPassword's, for the same reason. A URL that does not parse
+// returns "", for the caller's own validation to report.
+func CheckURLPassword(name, raw string, min int) string {
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || isLocalHost(parsed.Hostname()) {
 		return ""
 	}
 	password, _ := parsed.User.Password()
-	if password == "" {
-		for key, values := range parsed.Query() {
-			if strings.EqualFold(key, "password") && len(values) > 0 {
-				password = values[len(values)-1]
-			}
-		}
-	}
 	if password == "" {
 		return ""
 	}
 	return Check("the password in "+name, password, min)
 }
 
+// isLocalHost is loopback, or a unix socket: an empty host, or an absolute path, which is how
+// pgconn reports a socket directory.
 func isLocalHost(host string) bool {
-	if host == "" || strings.EqualFold(host, "localhost") {
+	if host == "" || strings.HasPrefix(host, "/") || strings.EqualFold(host, "localhost") {
 		return true
 	}
 	ip := net.ParseIP(host)

@@ -39,6 +39,7 @@ func TestCheckRefusesPlaceholdersWeakAndDegenerateValues(t *testing.T) {
 		{"my-changeme-password-1234567890", MinPassword, "placeholder"},
 		{"replace-me-with-something-long-enough", MinPassword, "placeholder"},
 		{"password", MinPassword, "placeholder"},
+		{"replaceme", MinPassword, "placeholder"}, // the value *is* a marker: naming it would leak it
 		{"minioadmin", MinPassword, "placeholder"},
 		{"hunter2", MinPassword, "need at least 16"},
 		{generated[:31], MinHMAC, "need at least 32"},
@@ -53,7 +54,7 @@ func TestCheckRefusesPlaceholdersWeakAndDegenerateValues(t *testing.T) {
 		if !strings.Contains(problem, "SOME_SECRET") {
 			t.Errorf("Check(%q) = %q, want it to name the variable", tc.value, problem)
 		}
-		if strings.Contains(problem, tc.value) {
+		if strings.Contains(strings.ToLower(problem), strings.ToLower(tc.value)) {
 			t.Errorf("Check(%q) quoted the value into its message: %q", tc.value, problem)
 		}
 	}
@@ -74,10 +75,15 @@ func TestCheckPlaceholderHasNoLengthFloor(t *testing.T) {
 	}
 }
 
-func TestCheckURLPassword(t *testing.T) {
+func TestCheckPostgresPassword(t *testing.T) {
+	// pgconn fills an absent password from PGPASSWORD and ~/.pgpass, and an absent host from
+	// PGHOST; pin them so a developer's environment cannot change the answers below.
+	t.Setenv("PGPASSWORD", "")
+	t.Setenv("PGHOST", "")
+	t.Setenv("PGPASSFILE", filepath.Join(t.TempDir(), "none"))
 	cases := []struct {
 		name   string
-		url    string
+		dsn    string
 		refuse bool
 	}{
 		{"compose, example password", "postgresql://cadre:change-me@postgres:5432/cadre", true},
@@ -85,24 +91,48 @@ func TestCheckURLPassword(t *testing.T) {
 		{"compose, generated password", "postgresql://cadre:" + generated + "@postgres:5432/cadre", false},
 		{"query-string password", "postgresql://cadre@db.internal/cadre?password=change-me", true},
 		{"query-string host", "postgresql://cadre:hunter2@/cadre?host=db.internal", true},
+		{"query-string host overrides a loopback authority", "postgresql://cadre:hunter2@localhost/cadre?host=db.remote", true},
+		{"multi-host list failing over to a remote", "postgresql://cadre:hunter2@/cadre?host=/tmp,db.remote", true},
+		{"keyword/value DSN", "host=db.remote password=change-me dbname=cadre user=cadre", true},
+		{"keyword/value DSN on loopback", "host=127.0.0.1 password=cadre dbname=cadre user=cadre", false},
 		{"unix socket directory", "postgresql://cadre:cadre@/cadre?host=/var/run/postgresql", false},
 		{"loopback CI harness", "postgresql://cadre:cadre@127.0.0.1:5432/cadre_api_test_ci", false},
 		{"localhost", "postgresql://cadre:cadre@localhost:15433/cadre", false},
 		{"IPv6 loopback", "postgresql://cadre:cadre@[::1]:5432/cadre", false},
 		{"no password at all", "postgresql://cadre@db.internal/cadre", false},
-		{"redis, example password", "redis://:change-me@redis:6379", true},
-		{"redis, generated password", "redis://:" + generated + "@redis:6379", false},
-		{"redis, no password", "redis://redis:6379", false},
 		{"unparseable is the caller's to report", "postgresql://cadre:%zz@db/cadre", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			problem := CheckURLPassword("DATABASE_URL", tc.url, MinPassword)
+			problem := CheckPostgresPassword("DATABASE_URL", tc.dsn, MinPassword)
 			if (problem != "") != tc.refuse {
-				t.Fatalf("CheckURLPassword(%q) = %q, want refused=%v", tc.url, problem, tc.refuse)
+				t.Fatalf("CheckPostgresPassword(%q) = %q, want refused=%v", tc.dsn, problem, tc.refuse)
 			}
 			if problem != "" && !strings.Contains(problem, "DATABASE_URL") {
 				t.Errorf("the problem does not name the variable: %q", problem)
+			}
+		})
+	}
+}
+
+func TestCheckURLPassword(t *testing.T) {
+	cases := []struct {
+		name   string
+		url    string
+		refuse bool
+	}{
+		{"example password", "redis://:change-me@redis:6379", true},
+		{"ACL user, short password", "redis://cadre:hunter2@redis:6379", true},
+		{"generated password", "redis://:" + generated + "@redis:6379", false},
+		{"TLS, generated password", "rediss://:" + generated + "@cache.example.net:6380", false},
+		{"no password", "redis://redis:6379", false},
+		{"loopback", "redis://:redis@127.0.0.1:6379", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			problem := CheckURLPassword("CADRE_RELAY_REDIS_URL", tc.url, MinPassword)
+			if (problem != "") != tc.refuse {
+				t.Fatalf("CheckURLPassword(%q) = %q, want refused=%v", tc.url, problem, tc.refuse)
 			}
 		})
 	}
@@ -121,6 +151,8 @@ func TestEnvExampleSecretsAreRefused(t *testing.T) {
 
 	// The secrets the binaries check, and the minimum each is checked against. A secret the
 	// example file leaves empty (ALTCHA_HMAC_KEY) is skipped: empty is "off", not a placeholder.
+	// POSTGRES_PASSWORD and REDIS_PASSWORD reach the binaries inside DATABASE_URL and
+	// CADRE_RELAY_REDIS_URL, which compose builds from them.
 	rules := map[string]int{
 		"POSTGRES_PASSWORD":     MinPassword,
 		"REDIS_PASSWORD":        MinPassword,
