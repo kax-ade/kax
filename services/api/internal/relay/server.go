@@ -53,6 +53,9 @@ type Config struct {
 	HandshakeTimeout time.Duration
 	// MaxMessageBytes defaults to the protocol's MaxMessageBytes.
 	MaxMessageBytes int64
+	// Sockets bounds the WebSocket connections this node holds, per client and in total. Zero
+	// fields take their defaults. See sockets.go.
+	Sockets SocketLimits
 	// RateLimit is the per-client bound Handler puts in front of the REST surface. The **zero
 	// value is the TypeScript relay's policy** -- 100 requests a minute per client address -- not
 	// "no limiter". See Handler for what it covers and what it deliberately does not.
@@ -105,6 +108,10 @@ type Server struct {
 	revocations atomic.Pointer[RevocationWatcher]
 	// limiter is the per-client request bound Handler wraps the mux in. See ExemptPaths.
 	limiter *ratelimit.Middleware
+	// sockets is the per-client connection cap on Path, keyed as the limiter keys a client
+	// (trust, then ratelimit.BucketKey). See sockets.go.
+	sockets *socketLimiter
+	trust   ratelimit.Trust
 	// targetedWithNoRecipient counts the payloads addressed at one named recipient that found no
 	// connection in that recipient's room on this node. Named for what it measures rather than for a
 	// drop: see fanoutTargeted for why only the targeted path is counted, and for the two things this
@@ -172,6 +179,8 @@ func NewServer(config Config) (*Server, error) {
 		handshakeTimeout: timeout,
 		maxMessageBytes:  limit,
 		limiter:          limiter,
+		sockets:          newSocketLimiter(config.Sockets, logger),
+		trust:            config.RateLimit.Trust,
 		orgBus:           config.OrgBus,
 		orgResync:        make(chan string, orgResyncQueueDepth),
 	}, nil
@@ -405,6 +414,16 @@ func (s *Server) Handler(health *HealthReporter, archive *ArchiveRoutes, machine
 // ingress performs no origin check either, so enabling one here would be a behavioural
 // divergence dressed as hardening.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// The connection cap comes first, before Accept, so a refused socket costs one response.
+	// See sockets.go.
+	client := ratelimit.BucketKey(ratelimit.ClientIP(r, s.trust))
+	slot, refusal := s.sockets.admit(client)
+	if refusal != socketAdmitted {
+		refuseSocket(w, refusal, s.handshakeTimeout) // logged, sampled, by admit
+		return
+	}
+	defer slot.release()
+
 	socket, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		// Accept has already written a response.
@@ -414,6 +433,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	socket.SetReadLimit(s.maxMessageBytes)
 
 	conn := newConn(fmt.Sprintf("go-%d", s.nextID.Add(1)), socket, s.hub)
+	conn.slot = slot
 	s.serve(r.Context(), conn)
 }
 
@@ -446,6 +466,8 @@ func (s *Server) serve(ctx context.Context, conn *Conn) {
 		return
 	}
 	conn.principal = admitted.principal
+	// No longer an anonymous socket: it now counts against the looser per-client bound only.
+	conn.slot.authenticate()
 
 	// `ready` means attached (issue #216, doc §3). Everything that makes this connection
 	// *operational* happens before the byte goes out: the principal room, the revocation re-check,
