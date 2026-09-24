@@ -62,6 +62,13 @@ describe("describeFailure", () => {
     );
   });
 
+  it("tells a suspended account it was suspended, not that its address is unconfirmed", () => {
+    // The other 403 on login (#747): confirming an address does nothing for a suspended account.
+    expect(describeFailure(t, refusal(403, "account suspended"), { generic: "login.failed" })).toBe(
+      "This account has been suspended by the relay's operator.",
+    );
+  });
+
   it("does not tell a user their password is wrong when the server is broken", () => {
     // The defect the old fallback had. A 500, a 502 and a 503 are all "not you".
     for (const status of [500, 502, 503, 504]) {

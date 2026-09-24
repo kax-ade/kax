@@ -95,6 +95,9 @@ export function describeFailure(t: TFunction, err: unknown, fallbacks: Fallbacks
     case 401:
       return t("error.unauthorized");
     case 403:
+      // Two 403s on login with different remedies: an operator's suspension (#747) is not fixed by
+      // confirming an address.
+      if (failure.code === "account suspended") return t("error.accountSuspended");
       return t("error.emailNotVerified");
     case 409:
       return t("error.emailTaken");

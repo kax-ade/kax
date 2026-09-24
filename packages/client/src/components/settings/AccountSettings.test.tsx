@@ -345,6 +345,43 @@ describe("exporting the recovery key", () => {
   });
 });
 
+describe("deleting the account", () => {
+  it("is offered on a signed-in membership", async () => {
+    renderSignedIn(server(), { statusImpl: statusImpl(true) });
+    expect(await screen.findByRole("button", { name: "Delete account..." })).toBeTruthy();
+  });
+
+  it("says the account was deleted after its row has gone", async () => {
+    const store = createSessionStore();
+    const joined = server();
+    store.getState().addServer(joined);
+    store.getState().ensureContextForServer(joined);
+    store.getState().patchContext(joined.serverId, (ctx) => {
+      if (ctx.identity) ctx.identity.accessToken = "tok";
+    });
+    const controller = {
+      disconnectContext: vi.fn(async () => {}),
+      forgetRelayCache: vi.fn(async () => {}),
+    } as unknown as Controller;
+    render(
+      <AppProvider value={{ store, controller }}>
+        <AccountSettings statusImpl={statusImpl(true)} deleteImpl={vi.fn(async () => ({ kind: "deleted" as const }))} />
+      </AppProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Delete account..." }));
+    fireEvent.change(screen.getByLabelText("Your account password"), { target: { value: "pw-pw-pw-pw" } });
+    fireEvent.click(screen.getByRole("button", { name: "Delete account permanently" }));
+    expect((await screen.findByRole("status")).textContent).toBe("Your account on relay.test was deleted.");
+    expect(store.getState().servers).toHaveLength(0);
+  });
+
+  it("is not offered where this device holds no token for the membership", async () => {
+    renderSection([server()], { statusImpl: statusImpl(true) });
+    await screen.findByText(/Recovery code/);
+    expect(screen.queryByRole("button", { name: "Delete account..." })).toBeNull();
+  });
+});
+
 describe("the profile picture", () => {
   /** A relay that answers every avatar request with "no picture", so a row settles on the initial. */
   function noPicture() {
