@@ -34,11 +34,13 @@ outsiders: #738's scrub and full-history secret scan gate the repository's publi
 Either way, it is an owner decision. Wave 0 has no Discussions, so questions go straight to
 the triage owner too.
 
-**The bug template.** #750 is updating it to ask for the **diagnostics bundle** ("Copy
-diagnostics" in Settings → About). It also drops the component dropdown, which an outside
-reporter cannot fill in. That update is a wave 0 gate ([README.md](./README.md#into-wave-0)).
-Until "Copy diagnostics" ships, testers paste the three-command output described in
-[onboarding.md](./onboarding.md#sending-diagnostics).
+**The bug template** asks for the **diagnostics bundle** ("Copy diagnostics" in Settings →
+About, or on an error screen), with the three-command output from
+[onboarding.md](./onboarding.md#sending-diagnostics) as the fallback for command-line-only
+reporters, for the full text of a `cadre` crash report when there is one, and for the transport
+chip's reading on connection problems. It has no
+component dropdown (an outside reporter cannot know our component names; the triage owner labels
+the component) and no `git rev-parse` field (the bundle carries the build commit) [#750].
 
 ## What a good alpha report holds
 

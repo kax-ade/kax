@@ -422,8 +422,9 @@ known gaps, not a workstream.
 
 ### Triage
 
-Issue forms ask for a component, but a form answer cannot set a label or a board
-field. So triage applies both by hand:
+The feature form asks for a component; the bug form does not (outside reporters cannot know
+our component names), so triage infers it. Either way a form answer cannot set a label or a
+board field, so triage applies both by hand:
 
 1. Set the `comp:*` label.
 2. Set the board's `Component` field to match.
