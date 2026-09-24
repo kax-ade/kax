@@ -177,6 +177,12 @@ that does not protect against, is in [state-directory.md](./state-directory.md).
 The short version: an agent running as your user, or anything else running as your user, can read
 it. That is true of the agent CLIs themselves too.
 
+**Keep a copy of your recovery key off the machine.** Settings → Account → **Export recovery key**
+(or `cadre account export-recovery-key --out <file>`) writes it to a file for your password manager.
+The file is your account, so store it like a password; a new device accepts it under **Use a recovery
+key instead** when it asks for your recovery code. See
+[state-directory.md](./state-directory.md#keep-your-own-copy-of-the-recovery-key).
+
 **Sessions are not backed up anywhere.** They live on the machine that runs them. If that machine,
 or that directory, is lost, the conversation's history is gone. This is deliberate in the alpha:
 durable encrypted transcript archival exists in the codebase but is switched off, and the product

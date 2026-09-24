@@ -290,6 +290,34 @@ fn save_recovery_kit(
     recovery::save_recovery_kit(&app, &contents, &suggested_name)
 }
 
+/// Export one account's recovery key to a file the user picks (#755, #649). `Ok(false)` is a
+/// dismissed dialog. The key itself never enters the webview: this process asks where, and the
+/// `cadre` sidecar reads the key from `~/.cadre` and writes it there, owner-only. See
+/// `credentials::export_recovery_key`.
+///
+/// `async` for the reason [`save_recovery_kit`] gives: the dialog must not block the main thread.
+#[tauri::command(async)]
+fn cadre_export_recovery_key(
+    app: tauri::AppHandle,
+    relay_url: String,
+    user_id: String,
+    suggested_name: String,
+) -> Result<bool, String> {
+    let native = native_cli(&app)?;
+    // Checked before the dialog, so a bad call shows the user nothing.
+    credentials::checked_value("relayUrl", &relay_url)?;
+    credentials::checked_value("userId", &user_id)?;
+    let name = recovery::checked_file_name(&suggested_name)?;
+    let Some(path) = recovery::pick_text_file(&app, &name)? else {
+        return Ok(false);
+    };
+    let out = path
+        .to_str()
+        .ok_or_else(|| "that save location is not a valid path".to_string())?;
+    credentials::export_recovery_key(&native, &relay_url, &user_id, out)?;
+    Ok(true)
+}
+
 fn main() {
     tauri::Builder::default()
         // `tauri_plugin_fs` used to be registered here, for the theme files. It is gone: themes are
@@ -336,6 +364,7 @@ fn main() {
             reveal_path,
             open_external_url,
             save_recovery_kit,
+            cadre_export_recovery_key,
             studio_export::studio_export_begin, studio_export::studio_export_chunk, studio_export::studio_export_cancel,
             update::cadre_update_check,
             update::cadre_update_install,
