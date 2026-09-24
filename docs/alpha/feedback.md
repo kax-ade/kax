@@ -47,9 +47,9 @@ Until "Copy diagnostics" ships, testers paste the three-command output described
    Claude session…").
 3. The diagnostics bundle, or the three-command fallback.
 4. Whether anyone else was in the session. If the problem was about lag or a lost
-   connection, add the reading of the transport chip. It says **Direct** when the app is on
-   the same machine as the daemon, **P2P** when a WebRTC channel is open, and **Relay** when
-   traffic goes over the relay's socket.
+   connection, add the reading of the transport chip. It says **P2P** when a WebRTC channel
+   is open, and **Relay** when traffic goes over the relay's socket. It says **Direct** when
+   the app is talking to a local daemon, and also before any mode has been reported.
 
 Never paste session content you would not show us. The product is end-to-end encrypted,
 so the only way we ever see a transcript is if you paste it. We do not need it to fix

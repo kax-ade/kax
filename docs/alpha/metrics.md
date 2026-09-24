@@ -23,8 +23,8 @@ collected. Part of the [alpha tester programme](./README.md).
 3. **No new personal data.** No metric adds a column, a log line or a table that holds a
    user id, an IP address or a timestamp per person. Every counter proposed below keeps one
    of two things. Either a running total, or a probabilistic distinct-count sketch (a
-   HyperLogLog), which cannot be read back as a list of ids and which expires 48 hours after
-   its day ends.
+   HyperLogLog), which cannot be read back as a list of ids. A daily sketch expires 8 days
+   after its day ends, which is long enough to merge seven of them into a weekly count.
 4. **No content, ever.** Session content is ciphertext to the relay (`encryptedMeta` is
    opaque to it). No metric reads it, and none could.
 5. **Named in the privacy policy.** These counts need no client consent, because they
@@ -86,8 +86,13 @@ numbers on #756.
 
 None of these exists yet. They are counts, not new data: each one increments on an event
 the relay already handles, or samples state it already holds. The counters belong with
-the `/metrics` endpoint that #749 adds. If that is not in place for a wave, that wave
-reports M1–M4 only.
+the `/metrics` endpoint that #749 adds. Each one depends on something different:
+
+- **M5** needs its daily job;
+- **M6–M8** need #749;
+- **M9** needs the coturn exporter.
+
+A wave reports the ones whose prerequisite is in place, plus M1–M4.
 
 | id | metric | counted from | notes |
 |---|---|---|---|

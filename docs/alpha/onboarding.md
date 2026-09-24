@@ -30,8 +30,9 @@ calls.
   from it are in [metrics.md](./metrics.md).
 - Where the network allows, your app reaches your machine over a **peer-to-peer WebRTC**
   link. The app's transport chip then reads **P2P**. Otherwise traffic goes over the relay's
-  socket, and the chip reads **Relay**. **Direct** means the app is on the same machine as
-  the daemon. Sessions work in every case.
+  socket, and the chip reads **Relay**. **Direct** usually means the app is talking to a
+  daemon on the same machine. It is also what the chip shows before any mode has been
+  reported. Sessions work in every case.
 
 ## Before you start
 
@@ -123,9 +124,9 @@ are sent from your machine unless you paste them.
 
 To stop CADRE from starting at login, run `cadre daemon disable`. To stop it now, run
 `cadre daemon stop`. Then remove the app as you would any other. Your keys and local state
-are in `~/.cadre`. Delete that directory only if you are sure: it holds the keys for your
-machine. The app's saved sign-in is also kept in your OS credential store, and removing
-the app may leave it behind.
+are in `~/.cadre`. It holds your machine's keys **and your relay sign-in**, for the app and
+the `cadre` CLI alike. Delete that directory only if you are sure. The app's own webview
+data folder may also keep its settings after the app is removed.
 
 On the relay, your account, machines, devices and projects stay until the account is
 deleted. A one-step `cadre uninstall` and self-service account deletion are on their way

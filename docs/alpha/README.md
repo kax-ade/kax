@@ -39,11 +39,15 @@ follow from that:
    abuse control that #747 keeps in scope has to be live before wave 0, because a wave 0
    tester can forward the link.
 3. **The ToS and Privacy Policy gate wave 1, not wave 0.** #753 says so explicitly ("opening
-   hosted sign-up to strangers (wave 1 of the tester programme)"). That leaves a gap. For
-   the length of wave 0, anyone holding the link can register with no terms in place. Two
-   things keep that window small: wave 0 lasts a week, and the relay's URL goes out only
-   in invitations and is not published. **If the owner does not accept that risk, move the
-   ToS/PP box from the wave 1 gate into the wave 0 gate.** Nothing else here changes.
+   hosted sign-up to strangers (wave 1 of the tester programme)"). That leaves a real gap,
+   and it is **not** bounded by who we invite. The published installers compile in the
+   hosted relay's URL and offer it as the one-click "use the official relay" choice at first
+   run (`CADRE_OFFICIAL_RELAY_URL`, `packages/client/src/platform/officialRelay.ts`). So
+   anyone who downloads a public build can register during wave 0, with no terms in place.
+   Wave 0 also has no fixed end: it lasts *at least* one week. **This is an owner
+   decision.** Either accept the gap for wave 0, or move the ToS/PP box from the wave 1 gate
+   into the wave 0 gate. The recommendation is the second, or at least a short interim
+   privacy notice on the sign-up page before wave 0. Nothing else here changes either way.
 
 "Waitlist" in wave 2 therefore means a **list of people to invite**: everyone who asked to
 join during waves 0 and 1. It is not a relay feature.
