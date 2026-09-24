@@ -94,17 +94,20 @@ The full table, and what relay-only mode does about IP addresses, is in the
 [user guide §6](./user-guide.md#6-what-the-relay-can-see). A machine that has never been enrolled
 sends nothing to any relay.
 
-## Approvals can be bypassed by the agent's own settings
+## Approvals depend on the agent asking
 
-CADRE routes a tool-call approval only when the agent CLI asks for one. If your own agent settings
-tell it to approve by itself, it asks nobody. For Claude, that means `"defaultMode":
-"bypassPermissions"` or `"acceptEdits"` in `~/.claude/settings.json`. In that case no prompt
-reaches you or your collaborators.
+CADRE routes a tool-call approval only when the agent CLI asks for one:
 
-For Claude sessions, CADRE detects the resolved mode and shows an error in the session. Codex and
-Gemini have no such detection. **Do not rely on approval routing as a security control** without
-checking your agent's own configuration. The [user guide §7](./user-guide.md#7-when-you-are-not-actually-asked-what-approvals-cover)
-has the details.
+- **Claude**: your own `~/.claude/settings.json` cannot switch approvals off in a CADRE session,
+  because CADRE does not load it. An administrator's **managed policy** can, and CADRE then shows
+  an error in the session rather than staying silent.
+- **Codex**: asks only when a command needs more than its sandbox allows. The sandbox comes from
+  your own Codex configuration, and CADRE does not report how permissive it is.
+- **Gemini**: experimental, with no detection.
+
+**Do not rely on approval routing as a security control** without checking the agent's
+configuration on the machine that runs it. The details are in the
+[user guide §7](./user-guide.md#7-when-you-are-not-actually-asked-what-approvals-cover).
 
 ## Local security boundary
 

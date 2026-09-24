@@ -8,10 +8,9 @@ your survey. How much a problem hurts is also a finding. Part of the
 **Kept current by the triage owner at each weekly bug bash.** Remove an entry in the same
 change that ships its fix, and name the build that fixed it.
 
-The general **known-limitations** section of the user docs is being written under #741.
-That is the long-lived list for every release. This page is the alpha's working copy: the
-same limitations, plus the rough edges of the current build. Once #741 lands, link its page
-here, and keep only the alpha-specific entries on this one.
+The long-lived list for every release is [docs/known-limitations.md](../known-limitations.md)
+(#741). This page is the alpha's working copy: the same limitations, plus the rough edges of the
+current build. Trim entries here that the general page already carries.
 
 ## By design for the alpha
 
@@ -33,7 +32,7 @@ not, for example Delete is still shown greyed out, you are on a pre-alpha build:
 | what | detail | tracked in |
 |---|---|---|
 | **Some metadata is plaintext on the relay** | Session content is end-to-end encrypted. Project names, the folder path of each opened project, and machine names are not, and neither are the other items listed in [onboarding.md](./onboarding.md#what-cadre-is). | #169 §0, #753 |
-| **Self-approving agent CLIs bypass approvals, undetected** | If Claude is configured to approve its own tool calls (`bypassPermissions`, `acceptEdits`), it never asks. CADRE has nothing to route, and nothing reports that. | DESIGN.md §10 |
+| **Approvals depend on the agent asking** | CADRE does not load your `~/.claude/settings.json`, so it cannot switch approvals off; an administrator's managed policy can, and CADRE then shows an error in the session. Codex asks only when a command exceeds its sandbox, which your Codex configuration sets, and nothing reports how permissive that is. | DESIGN.md §10, [known limitations](../known-limitations.md#approvals-depend-on-the-agent-asking) |
 | **The agent runs as you** | The agent has your OS user's access to your machine, not only the folder you opened. | #617, #611; the local threat model due in DESIGN.md §10 (EPIC #757 §3E) |
 | **The Claude Desktop mirror may show a live session as ended** | Mirrors of sessions started in Claude Desktop can go quiet or read as ended while the session is still running. | #571 |
 | **A machine cannot be un-enrolled** | A machine enrolled by mistake stays in the roster as `offline`. | `docs/troubleshooting.md` |

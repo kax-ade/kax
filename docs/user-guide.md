@@ -160,8 +160,8 @@ Two things to know:
   the CLI withdrawing it, a newer request superseding it, no approver being attached, or the
   session ending — and in every case the tool does **not** run.
 - **Approval interception is best effort.** CADRE does not implement permissions; it intercepts
-  the vendor's request and routes it. **An agent CLI configured to answer for itself asks nobody,
-  so CADRE has nothing to route.** See
+  the vendor's request and routes it. **An agent that decides by itself asks nobody, so CADRE
+  has nothing to route.** See
   [§7](#7-when-you-are-not-actually-asked-what-approvals-cover) for exactly when that happens and
   what tells you.
 
@@ -205,7 +205,9 @@ content, but they are not nothing:
 | **Machines** | A machine's id, its public key, its name, its owner, its workspace, and when it was last seen. |
 | **Sessions** | A session's id, which machine it is on, whether it is running or ended, and when it last changed. Its vendor and working directory travel in an encrypted field the relay cannot open. Even so, **the relay always knows that a session exists, on which machine, and when it changed**. |
 | **Projects and folders** | Workspace project names. When you file a folder under a workspace project, the folder's **path on that machine** is stored in the clear. |
+| **Sharing** | Who has shared which machine with whom, and at what role. |
 | **Presence** | Who is viewing which session, and which users are online. |
+| **Network** | The IP address you connect from, as with any server. |
 | **Capabilities** | Which providers a machine can run. |
 
 None of that is gated on the archival setting: it is how discovery works. So a relay, or anyone
@@ -242,24 +244,30 @@ an enrolment, delete `bindings/<bindingId>.json` under `~/.cadre` and restart th
 
 ## 7. When you are not actually asked: what approvals cover
 
-CADRE's approval routing exists to put a human in front of a tool call. It only works if the tool
-call is offered to a human, and a vendor CLI is allowed to answer for itself.
+CADRE's approval routing puts a person in front of a tool call, but only when the agent CLI
+offers the tool call up for approval. An agent that decides by itself asks nobody, and then
+CADRE has nothing to route.
 
-**The rule.** If your agent CLI is configured to approve its own tool calls, it never asks CADRE,
-so nothing is routed to you, and **nothing tells you that nothing was routed**. A session with
-every prompt bypassed looks exactly like a session where nothing needed approving.
+**Claude.** CADRE starts `claude` with an empty `--setting-sources`, so your own
+`~/.claude/settings.json` (and a project's `.claude/settings.json`) cannot switch approvals off in
+a CADRE session: a `"defaultMode": "bypassPermissions"` there does not apply. One tier is beyond
+CADRE's reach. A **managed policy** installed by an administrator is read by the CLI whatever
+flags it is given. When the CLI reports that it is answering permissions itself, CADRE shows an
+error in the session naming the mode. You are told, not left with silence.
 
-**Where this applies.** For a **Claude** session, CADRE drives the CLI through the Agent SDK. If
-your own `~/.claude/settings.json` sets `"defaultMode"` to `bypassPermissions` or `acceptEdits`,
-the CLI approves in its own process and CADRE sees no request. CADRE detects that resolved mode and
-reports it in the session as an error event naming the mode it found — so on that path you get a
-line in the transcript rather than silence. That detection covers Claude only; Codex and Gemini
-have no equivalent.
+**Codex.** CADRE starts every Codex thread with the approval policy `on-request`, so Codex asks
+before doing anything its **sandbox** does not allow. Commands inside the sandbox run without
+asking, and the sandbox comes from your own Codex configuration. A permissive sandbox therefore
+means fewer prompts, and CADRE does not detect or report that.
 
-**What CADRE does not do.** It does not override your settings: the setting is yours, on your
-machine, and a CADRE-started session behaving like the `claude` you know is a feature. If you need
-a guarantee, do not rely on **Ask me** alone — check the session start, where CADRE reports the
-mode the CLI resolved to.
+**Gemini.** Experimental; CADRE reads none of its configuration and detects nothing.
+
+**And the obvious one.** A conversation's owner can choose **No approvals**, and then nobody is
+asked, by design. The approvals control shows it: *"Approvals are off for this conversation."*
+
+If you rely on approvals as a control rather than a convenience, check the agent's own
+configuration on the machine that runs the session. The full boundary, including what CADRE
+cannot exclude, is DESIGN.md §10.
 
 ## 8. Useful places
 
