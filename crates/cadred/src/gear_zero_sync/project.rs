@@ -1,7 +1,6 @@
 //! Snapshot and merge files without touching the user's Git index or history.
 use super::{fail, Result};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -46,7 +45,7 @@ pub struct Build {
 }
 
 pub fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    crate::node_runtime::sha256_hex(bytes)
 }
 pub fn io(e: std::io::Error) -> super::Error {
     fail("PROJECT_IO", &e.to_string())

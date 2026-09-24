@@ -2,7 +2,6 @@
 use crate::asset_studio::StudioError;
 use cadre_archive::{HttpRequest, HttpTransport};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 type Result<T> = std::result::Result<T, StudioError>;
 const PLUGIN_ID: &str = "gear-zero-sync"; // Keep the established shared credential namespace.
@@ -13,7 +12,7 @@ fn io(error: std::io::Error) -> StudioError {
     fail("PROJECT_IO", &error.to_string())
 }
 pub(crate) fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    crate::node_runtime::sha256_hex(bytes)
 }
 #[derive(Clone)]
 pub(crate) struct Client {
