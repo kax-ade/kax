@@ -22,8 +22,8 @@
   "dependencies": {
     "@cadre/crypto": "workspace:*",
     "@cadre/protocol": "workspace:*",
-    "node-datachannel": "^0.27.0",
-    "ws": "^8.18.0"
+    "node-datachannel": "^0.33.4",
+    "ws": "^8.21.3"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

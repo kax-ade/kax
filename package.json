@@ -31,6 +31,6 @@
     "dev:gui:web": "pnpm --filter @cadre/client dev"
   },
   "devDependencies": {
-    "tsx": "^4.22.4"
+    "tsx": "^4.23.13"
   }
 }
