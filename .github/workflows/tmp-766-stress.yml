@@ -30,8 +30,8 @@ jobs:
       - name: Use main's packages/transport (baseline only)
         if: matrix.variant == 'baseline'
         run: |
-          git checkout ${{ github.event.pull_request.base.sha }} -- packages/transport
-          git clean -fdx packages/transport
+          git checkout --no-overlay ${{ github.event.pull_request.base.sha }} -- packages/transport
+          ls packages/transport packages/transport/src/webrtc
           git status --short
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter "@cadre/transport^..." build
@@ -42,7 +42,7 @@ jobs:
           fails=0
           for i in $(seq ${{ matrix.runs }}); do
             if ! npx vitest run > "$RUNNER_TEMP/run-$i.log" 2>&1; then
-              rc=$?; fails=$((fails+1))
+              fails=$((fails+1))
               echo "run $i FAILED"; tail -n 15 "$RUNNER_TEMP/run-$i.log"
             fi
           done

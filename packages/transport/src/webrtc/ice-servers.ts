@@ -2,8 +2,9 @@ import type { IceServer } from "@cadre/protocol";
 
 // Pure, and deliberately free of `node-datachannel`: importing this must not load the native
 // binding. That binding keeps its JS classes in process-global statics bound to whichever
-// isolate loaded it first, so a test that loads it only to exercise this conversion can own
-// those statics, exit, and leave the real-peer test calling into a dead isolate (#766).
+// isolate loaded it first, so a test that loaded it only to exercise this conversion could own
+// those statics and leave the real-peer test in another worker building data channels through
+// a foreign (or already destroyed) isolate: exit 139 on CI (#766).
 
 export type NdcIceServer =
   | string
