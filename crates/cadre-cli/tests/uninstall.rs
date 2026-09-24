@@ -1,9 +1,10 @@
 //! `cadre uninstall`, through the real binary (#750).
 //!
 //! Only the steps that need no OS registration are exercised here: stopping a real daemon started
-//! by `cadre daemon start`, the purge guards, and the confirmation. Auto-start removal is tested
-//! against the fake host in `src/uninstall.rs` — a test that registered a real login entry would
-//! mutate the machine running it, which `autostart/tests.rs` already argues against.
+//! by `cadre daemon start`, the purge guards, and the confirmation. Every run sets
+//! `CADRE_TEST_SKIP_AUTOSTART` (honoured by debug builds only), so the auto-start step neither
+//! queries nor touches the login entry of the machine running the tests; that step is tested
+//! against the fake host in `src/uninstall.rs`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -30,6 +31,8 @@ impl StateDir {
         std::fs::create_dir_all(&dir).expect("state dir");
         std::fs::write(dir.join("config.json"), r#"{"mirror":{"enabled":false}}"#)
             .expect("mirror off");
+        // The agent notice a daemon start writes: the marker a purge recognises a state dir by.
+        std::fs::write(dir.join("README.md"), "# CADRE's state directory\n").expect("notice");
         Self(dir)
     }
 
@@ -50,7 +53,8 @@ fn cadre(state_dir: &Path, args: &[&str], stdin: Option<&str>) -> Run {
         .args(args)
         .args(["--state-dir", &state_dir.to_string_lossy()])
         .env_remove("CADRE_CONFIG_DIR")
-        .env_remove("CADRE_STARTED_BY");
+        .env_remove("CADRE_STARTED_BY")
+        .env("CADRE_TEST_SKIP_AUTOSTART", "1");
     match stdin {
         Some(text) => {
             command.stdin(Stdio::piped());
@@ -146,7 +150,7 @@ fn uninstall_stops_the_daemon_this_state_dir_started_and_keeps_the_state_dir() {
         "{}",
         run.stdout
     );
-    assert!(run.stdout.contains("autostart:"), "{}", run.stdout);
+    assert!(run.stdout.contains("autostart: skipped"), "{}", run.stdout);
     assert!(run.stdout.contains("state: kept"), "{}", run.stdout);
     // The relay note is the honest half of the acceptance criterion: those records are not removed.
     assert!(run.stdout.contains("relay still holds"), "{}", run.stdout);
@@ -222,6 +226,10 @@ fn uninstall_purge_stops_the_daemon_before_deleting_its_state_dir() {
         run.stdout
     );
     assert!(!dir.path().exists(), "the state dir survived --purge");
+    assert!(
+        !alive(daemon.pid),
+        "the state dir was deleted under a daemon that is still running"
+    );
 }
 
 #[test]
@@ -245,7 +253,7 @@ fn uninstall_purge_without_a_terminal_needs_yes_and_says_so() {
 fn uninstall_never_deletes_a_state_dir_that_does_not_look_like_one() {
     // `--state-dir` is caller-supplied, so a typo must not turn into a recursive delete.
     let dir = StateDir::new("not-ours");
-    std::fs::remove_file(dir.path().join("config.json")).expect("remove marker");
+    std::fs::remove_file(dir.path().join("README.md")).expect("remove marker");
     std::fs::write(dir.path().join("notes.txt"), "mine").expect("write");
     let run = cadre(dir.path(), &["uninstall", "--purge", "--yes"], None);
     assert_ne!(run.code, 0);
@@ -262,11 +270,19 @@ fn uninstall_leaves_alone_a_daemon_whose_nonce_is_not_this_state_dirs() {
     let lock_text = std::fs::read_to_string(cadred::paths::lock_path(a.path())).expect("A's lock");
     let mut lock: serde_json::Value = serde_json::from_str(&lock_text).expect("lock json");
     lock["nonce"] = serde_json::Value::String("not-a-s-nonce".into());
+    lock["pid"] = serde_json::json!(dead_pid());
     std::fs::write(cadred::paths::lock_path(b.path()), lock.to_string()).expect("B's lock");
 
     let run = cadre(b.path(), &["uninstall"], None);
     assert_eq!(run.code, 0, "{} {}", run.stdout, run.stderr);
-    assert!(run.stdout.contains("left alone"), "{}", run.stdout);
+    assert!(
+        run.stdout.contains(&format!(
+            "daemon: port {} is served by something other",
+            daemon.port
+        )),
+        "{}",
+        run.stdout
+    );
 
     let status = cadre(
         a.path(),
@@ -284,4 +300,84 @@ fn uninstall_leaves_alone_a_daemon_whose_nonce_is_not_this_state_dirs() {
         "A's daemon was stopped: {}",
         status.stdout
     );
+}
+
+fn alive(pid: i64) -> bool {
+    use cadre_daemon_support::liveness::ProcessProbe as _;
+    cadre_daemon_support::liveness::DefaultProcessProbe::new().is_alive(pid)
+}
+
+/// The pid of a process that has exited.
+fn dead_pid() -> u32 {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cadre"))
+        .arg("--version")
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("spawn");
+    let pid = child.id();
+    child.wait().expect("wait");
+    pid
+}
+
+fn write_lock(dir: &Path, pid: u32, port: u16) {
+    let lock = serde_json::json!({
+        "schema": cadred::lock::LOCK_SCHEMA, "pid": pid, "port": port, "nonce": "n", "startedAt": "2026-01-01T00:00:00Z",
+        "startedBy": "cli", "token": "t"
+    });
+    std::fs::write(cadred::paths::lock_path(dir), lock.to_string()).expect("lock");
+}
+
+#[test]
+fn a_stale_lock_from_a_crash_before_binding_does_not_block_uninstall() {
+    let dir = StateDir::new("stale-port-zero");
+    write_lock(dir.path(), dead_pid(), 0);
+    assert!(
+        cadred::lock::read_lock_record(dir.path()).is_some(),
+        "fixture lock unreadable"
+    );
+    let run = cadre(dir.path(), &["uninstall", "--purge", "--yes"], None);
+    assert_eq!(run.code, 0, "{} {}", run.stdout, run.stderr);
+    assert!(
+        run.stdout.contains("daemon: none running"),
+        "{}",
+        run.stdout
+    );
+    assert!(!dir.path().exists());
+}
+
+#[test]
+fn a_live_lock_pid_that_does_not_answer_blocks_the_purge_and_keeps_the_keys() {
+    // The lock's pid is alive (this test process) and its port accepts but never answers: from
+    // outside, indistinguishable from our daemon hung with the files open.
+    let dir = StateDir::new("hung");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = listener.accept() {
+            held.push(socket);
+        }
+    });
+    write_lock(dir.path(), std::process::id(), port);
+    let run = cadre(dir.path(), &["uninstall", "--purge", "--yes"], None);
+    assert_ne!(run.code, 0, "{}", run.stdout);
+    assert!(
+        run.stderr.contains("is not answering as a CADRE daemon"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        dir.path().join("README.md").exists(),
+        "the state dir was deleted under a live pid"
+    );
+}
+
+#[test]
+fn a_live_lock_pid_on_a_closed_port_blocks_the_purge() {
+    let dir = StateDir::new("live-closed");
+    write_lock(dir.path(), std::process::id(), free_port());
+    let run = cadre(dir.path(), &["uninstall", "--purge", "--yes"], None);
+    assert_ne!(run.code, 0, "{}", run.stdout);
+    assert!(run.stderr.contains("is not listening"), "{}", run.stderr);
+    assert!(dir.path().join("README.md").exists());
 }

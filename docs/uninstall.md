@@ -10,8 +10,8 @@ is installed, and they should go when you leave:
 | `~/.cadre`, with this machine's keys in it | the keys decrypt your end-to-end-encrypted archives | `cadre uninstall --purge` |
 | the relay's records of this machine and your devices | they live on the server, not here | see [below](#what-stays-on-the-relay) |
 
-**Run `cadre uninstall` before you delete the app.** The `cadre` binary ships inside the app, so
-once the app is gone the command is gone with it.
+**Quit the app, then run `cadre uninstall`, then delete the app.** The `cadre` binary ships inside
+the app, so once the app is gone the command is gone with it.
 
 ## What `cadre uninstall` does
 
@@ -23,19 +23,26 @@ cadre uninstall --purge --yes   # the same, without asking (scripts)
 
 1. **Stops the daemon** that this state directory's `daemon.lock` names, on the port the lock
    records. A daemon answering on that port with a different nonce belongs to some other
-   installation. It is reported as "left alone" and not stopped.
+   installation. It is reported as "left alone" and not stopped. If the lock's process is still
+   alive but not answering, it could be this daemon, hung. That counts as a failure and blocks
+   `--purge`, and the message names the lock file to delete if the process turns out not to be
+   CADRE.
 2. **Removes the login auto-start entry** (a LaunchAgent on macOS, a systemd `--user` unit on
    Linux, a Scheduled Task on Windows), but only if the entry was registered for this state
    directory. An entry registered for another `--state-dir` is left alone.
-3. **Keeps `~/.cadre`** unless you pass `--purge`. With `--purge` it first lists every key it will
-   destroy, naming each by account and relay. It never prints a key itself. Then it asks you to
-   type `delete`. `--yes` answers for you. Without a terminal and without `--yes`, it refuses.
-   Before deleting, it revokes each signed-in account's refresh token at that account's own relay,
-   which is the same call `cadre logout` makes.
+3. **Keeps `~/.cadre`** unless you pass `--purge`. With `--purge`, every check and the confirmation
+   come **first**, before anything is stopped, so a "no" changes nothing. It lists every key it
+   will destroy, naming each by account and relay. It never prints a key itself. Then it asks you
+   to type `delete`. `--yes` answers for you. Without a terminal and without `--yes`, it refuses.
+   Once confirmed, it revokes each signed-in account's refresh token at that account's own relay
+   (the same call `cadre logout` makes). It then stops the daemon, waits for the daemon's process
+   to exit, and deletes the directory.
 
 `--state-dir <path>` points every step at a state directory other than `~/.cadre` (or
-`$CADRE_CONFIG_DIR`). A purge refuses a directory that is your home directory, contains it, or
-holds none of the files a CADRE state directory has, so a typo cannot become a recursive delete.
+`$CADRE_CONFIG_DIR`). A purge refuses a symlink, which would delete the link and leave the keys it
+points at. It also refuses your home directory or anything containing it. And it refuses any
+directory without a marker only CADRE writes: `daemon.lock`, `cadre.db`, the agent notice
+`README.md`, or an account or binding file that parses. So a typo cannot become a recursive delete.
 
 > **Deleting the keys is permanent.** Archives are end-to-end encrypted to them. Once `--purge` has
 > run, only another device still signed in to the same account, or a recovery key you saved
@@ -65,8 +72,17 @@ The auto-start entry `cadre uninstall` removes is `~/Library/LaunchAgents/dev.ca
 
 Uninstall **Gear Cadre** from *Settings → Apps*. The uninstaller asks whether to stop the CADRE
 background daemon and remove its login auto-start, then runs `cadre uninstall` for you if you say
-yes. Say **no** if you are only reinstalling or upgrading. It never deletes `%USERPROFILE%\.cadre`.
-For that, run this before uninstalling:
+yes. The default answer is **No**, which is the right one if you are only reinstalling or upgrading.
+The uninstaller never deletes `%USERPROFILE%\.cadre`.
+
+It does not ask, and leaves the daemon and its auto-start entry in place, in three cases:
+- a silent uninstall (`/S`, as package managers run it);
+- a passive one;
+- an uninstall run by the app's own updater.
+
+It also does not ask if you installed from the `.msi`. That is built but not published, and it
+has no hook. In all four cases, run `cadre uninstall` yourself first. To delete the keys as well,
+run this before uninstalling:
 
 ```powershell
 & "$env:LOCALAPPDATA\Gear Cadre\cadre.exe" uninstall --purge

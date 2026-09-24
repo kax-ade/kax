@@ -108,10 +108,20 @@
   ${If} $UpdateMode <> 1
   ${AndIf} $PassiveMode <> 1
   ${AndIf} ${FileExists} "$INSTDIR\cadre.exe"
-    MessageBox MB_YESNO|MB_ICONQUESTION "Also stop the CADRE background daemon and remove its login auto-start?$\r$\n$\r$\nRunning agent sessions will stop. Choose No if you are reinstalling or upgrading.$\r$\n$\r$\nYour keys in %USERPROFILE%\.cadre are kept either way; run $\"cadre uninstall --purge$\" first to delete them." /SD IDNO IDNO cadre_uninstall_done
+    ; MB_DEFBUTTON2: Enter means No. A user clicking through a manual upgrade must not stop
+    ; sessions or lose login auto-start by accident.
+    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also stop the CADRE background daemon and remove its login auto-start?$\r$\n$\r$\nRunning agent sessions will stop. Choose No if you are reinstalling or upgrading.$\r$\n$\r$\nYour keys in %USERPROFILE%\.cadre are kept either way; run $\"cadre uninstall --purge$\" first to delete them." /SD IDNO IDNO cadre_uninstall_done
+      ; `$0` belongs to the template's section; this block borrows it and gives it back.
+      Push $0
       nsExec::ExecToLog '"$INSTDIR\cadre.exe" uninstall'
       Pop $0
       DetailPrint "cadre uninstall exited with $0"
+      Pop $0
+      ; The sweep at the top failed for a `.old` image whose daemon was still running; that daemon
+      ; has just been stopped, so try again.
+      ClearErrors
+      Delete "$INSTDIR\cadre.exe.old*"
+      ClearErrors
   ${EndIf}
   cadre_uninstall_done:
 !macroend

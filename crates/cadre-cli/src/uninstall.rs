@@ -20,10 +20,18 @@
 //! - **Stop** only the daemon this state directory's `daemon.lock` names, on the port the lock
 //!   records, and only if the daemon answering there presents the lock's nonce. `cadre stop` falls
 //!   back to the default port when there is no lock; doing that here would stop whichever
-//!   installation happened to own that port.
+//!   installation happened to own that port. Where nothing answers as ours but the lock's pid is
+//!   still alive, that is a failure, not "not running": it may be our daemon, hung, with these
+//!   files open.
 //! - **Remove auto-start** only when the registered command's `--state-dir` is this one. The
 //!   registration's identifier is per-platform rather than per-state-directory, so without the
 //!   check an uninstall of a scratch state directory would delete the real one's login entry.
+//!
+//! # A purge asks first, and deletes last
+//!
+//! Every check and the confirmation run before any step, so a refusal or a "no" changes nothing.
+//! The deletion runs after the daemon's process has *exited* (not merely closed its port), and
+//! never after an earlier step failed.
 //!
 //! # What this cannot remove: relay-side records
 //!
@@ -35,7 +43,9 @@
 
 use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use cadre_daemon_support::liveness::{DefaultProcessProbe, ProcessProbe};
 use clap::Args;
 
 use crate::autostart::artifacts::Mechanism;
@@ -47,6 +57,17 @@ use crate::errors::Failure;
 
 /// What a person types to confirm `--purge`. A word rather than `y`, because the step destroys keys.
 pub const CONFIRM_WORD: &str = "delete";
+
+/// The first line of the notice every daemon start writes into its state directory
+/// (`cadred::paths::ensure_state_dir`). The most CADRE-specific marker a directory can carry.
+const NOTICE_HEADER: &str = "# CADRE's state directory";
+
+/// Set in a **debug** build to skip the auto-start step, so the integration tests never query or
+/// touch the login entry of the machine running them. Ignored in release builds.
+pub const TEST_SKIP_AUTOSTART_ENV: &str = "CADRE_TEST_SKIP_AUTOSTART";
+
+/// How long a stopped daemon's process is given to exit before a purge gives up on it.
+const EXIT_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Args)]
 pub struct UninstallArgs {
@@ -61,31 +82,52 @@ pub struct UninstallArgs {
     pub state_dir: Option<PathBuf>,
 }
 
-// ---------------------------------------------------------------------------------- step 1: stop
+fn pid_alive(pid: u32) -> bool {
+    DefaultProcessProbe::new().is_alive(i64::from(pid))
+}
+
+// ---------------------------------------------------------------------------------- step: stop
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum StopStep {
-    /// No `daemon.lock` in this state directory, or the lock names a daemon that is not running.
+    /// No `daemon.lock` in this state directory, or the lock names a process that has exited.
     NotRunning,
     Stopped {
         pid: Option<i64>,
     },
-    /// The lock names a port, and something else answers there — not ours to stop.
+    /// A different daemon (another nonce) answers on the lock's port — not ours to stop.
     NotOurs {
         port: u16,
     },
     Failed(String),
 }
 
+/// Why the lock's process could not be dealt with, when it is alive and did not answer as ours.
+fn live_but_unanswering(state_dir: &Path, pid: u32, what: &str) -> StopStep {
+    StopStep::Failed(format!(
+        "daemon.lock names pid {pid}, which is still running but {what}. If that process is CADRE's \
+         daemon, end it and run this again; if it is not, delete {} and run this again.",
+        cadred::paths::lock_path(state_dir).display()
+    ))
+}
+
+/// Stop the daemon this state directory's lock names — and only that one.
+///
+/// The lock's pid is checked wherever the daemon did not answer as ours: a process that is alive
+/// but not listening, or not answering `daemon.info`, may be our daemon hung or mid-shutdown with
+/// these files open, so it is reported as a failure (which blocks a purge) rather than as "not
+/// running".
 async fn stop_this_daemon(state_dir: &Path) -> StopStep {
     let Some(lock) = cadred::lock::read_lock_record(state_dir) else {
         return StopStep::NotRunning;
     };
     if lock.port == 0 {
-        // The lock is written before the server binds; a daemon caught here is mid-start.
-        return StopStep::Failed(
-            "the daemon is still starting; wait a moment and run `cadre uninstall` again".into(),
-        );
+        // Written before the server binds. A dead pid is a crash before binding: a stale lock.
+        return if pid_alive(lock.pid) {
+            live_but_unanswering(state_dir, lock.pid, "has not bound a port yet")
+        } else {
+            StopStep::NotRunning
+        };
     }
     let target = DaemonTarget {
         state_dir: Some(state_dir.to_path_buf()),
@@ -96,24 +138,42 @@ async fn stop_this_daemon(state_dir: &Path) -> StopStep {
         observed_nonces: None,
         unrestricted: true,
     };
-    match control::daemon_status(&StatusOptions {
+    let status = control::daemon_status(&StatusOptions {
         target: target.clone(),
         gate: gate.clone(),
         ..Default::default()
     })
-    .await
-    {
+    .await;
+    match status {
         Ok(DaemonStatus::Running {
             nonce_matches_lock: false,
             ..
-        }) => return StopStep::NotOurs { port: lock.port },
+        }) => {
+            return StopStep::NotOurs { port: lock.port };
+        }
         Ok(DaemonStatus::Running { .. } | DaemonStatus::Starting { .. }) => {}
-        Ok(DaemonStatus::Stopped { .. }) => return StopStep::NotRunning,
-        Ok(status) => {
-            // Something that is not a CADRE daemon holds the port (§7.7).
-            if status.as_failure().is_some() {
-                return StopStep::NotOurs { port: lock.port };
-            }
+        Ok(DaemonStatus::Stopped { .. }) => {
+            return if pid_alive(lock.pid) {
+                live_but_unanswering(
+                    state_dir,
+                    lock.pid,
+                    &format!("is not listening on port {}", lock.port),
+                )
+            } else {
+                StopStep::NotRunning
+            };
+        }
+        Ok(_) => {
+            // Something holds the port without answering as a CADRE daemon (§7.7).
+            return if pid_alive(lock.pid) {
+                live_but_unanswering(
+                    state_dir,
+                    lock.pid,
+                    &format!("port {} is not answering as a CADRE daemon", lock.port),
+                )
+            } else {
+                StopStep::NotOurs { port: lock.port }
+            };
         }
         Err(failure) => return StopStep::Failed(failure.message),
     }
@@ -132,7 +192,20 @@ async fn stop_this_daemon(state_dir: &Path) -> StopStep {
     }
 }
 
-// ----------------------------------------------------------------------------- step 2: autostart
+/// Wait for `pid` to exit. `stop_daemon` returns once the port closes, which is before the process
+/// has finished closing its database and log.
+fn wait_for_exit(pid: u32, within: Duration) -> bool {
+    let deadline = std::time::Instant::now() + within;
+    while pid_alive(pid) {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
+// ----------------------------------------------------------------------------- step: autostart
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum AutostartStep {
@@ -155,18 +228,35 @@ fn registered_state_dir(args: &[String]) -> Option<&str> {
         .map(String::as_str)
 }
 
+/// Whether two spellings name one directory: canonically when both exist, else lexically with
+/// trailing separators dropped (and case folded on Windows, whose filesystems ignore it).
 fn same_dir(a: &str, b: &str) -> bool {
-    if a == b {
-        return true;
+    if let (Ok(ca), Ok(cb)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        return ca == cb;
     }
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
+    let trim = |s: &str| s.trim_end_matches(['/', '\\']).to_string();
+    let (a, b) = (trim(a), trim(b));
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(&b)
+    } else {
+        a == b
     }
 }
 
 /// Remove the login auto-start entry, if it belongs to `state_dir`.
-pub async fn remove_autostart_for<H: AutostartHost>(host: &H, state_dir: &str) -> AutostartStep {
+///
+/// "Belongs" is read from the `--state-dir` the entry's command carries, which every entry this CLI
+/// writes has. When the command cannot be read back, an artifact file naming this directory is
+/// enough. Anything else without one — hand-edited, say — is attributed to the default `~/.cadre`,
+/// so only an uninstall of that directory (`is_default`) removes it.
+///
+/// Registered-but-disabled entries count: a disabled Scheduled Task, or a systemd unit file that is
+/// present but not enabled, is still something the product left behind.
+pub async fn remove_autostart_for<H: AutostartHost>(
+    host: &H,
+    state_dir: &str,
+    is_default: bool,
+) -> AutostartStep {
     let options = AutostartOptions {
         state_dir: Some(state_dir.to_string()),
         port: None,
@@ -177,20 +267,34 @@ pub async fn remove_autostart_for<H: AutostartHost>(host: &H, state_dir: &str) -
     if state.mechanism == Mechanism::Unsupported {
         return AutostartStep::Unsupported;
     }
-    if !state.enabled {
+    let artifact_exists = state
+        .artifact
+        .as_deref()
+        .is_some_and(|path| host.file_exists(path));
+    if !state.enabled && state.registered.is_none() && state.warnings.is_empty() && !artifact_exists
+    {
         return AutostartStep::NotRegistered;
     }
-    // An entry whose command cannot be read back is removed rather than guarded: every entry this
-    // CLI writes carries `--state-dir`, so an unreadable one is damaged, and a damaged login entry
-    // for a product being uninstalled is exactly what should go.
-    if let Some(registered) = state
+    // When the command could not be read back (a unit file systemd does not report as enabled), the
+    // artifact itself still says which state directory it was written for.
+    let artifact_names_us = state
+        .artifact
+        .as_deref()
+        .and_then(|path| host.read_file(path))
+        .is_some_and(|text| text.contains(state_dir));
+    match state
         .registered
         .as_ref()
         .and_then(|r| registered_state_dir(&r.args))
     {
-        if !same_dir(registered, state_dir) {
-            return AutostartStep::OtherStateDir(registered.to_string());
+        Some(owner) if !same_dir(owner, state_dir) => {
+            return AutostartStep::OtherStateDir(owner.to_string());
         }
+        Some(_) => {}
+        None if !is_default && !artifact_names_us => {
+            return AutostartStep::OtherStateDir("the default state directory (~/.cadre)".into());
+        }
+        None => {}
     }
     match disable_autostart(host, &options).await {
         Ok(state) => AutostartStep::Removed {
@@ -201,15 +305,31 @@ pub async fn remove_autostart_for<H: AutostartHost>(host: &H, state_dir: &str) -
     }
 }
 
-// --------------------------------------------------------------------------------- step 3: purge
+// --------------------------------------------------------------------------------- step: purge
 
-/// Why `dir` must not be deleted, or `None` when it looks like a CADRE state directory.
+fn has_notice(dir: &Path) -> bool {
+    ["README.md", "CLAUDE.md", "AGENTS.md"].iter().any(|name| {
+        std::fs::read_to_string(dir.join(name)).is_ok_and(|text| text.starts_with(NOTICE_HEADER))
+    })
+}
+
+/// Why `dir` must not be deleted, or `None` when it is recognisably a CADRE state directory.
 ///
 /// `CADRE_CONFIG_DIR` and `--state-dir` are caller-supplied, so a typo could point a recursive
-/// delete at a home directory. Refuse anything that is the filesystem root, the home directory or
-/// an ancestor of it, and anything carrying none of the files a state directory has.
+/// delete anywhere. Refused: a symlink (deleting it would remove the link and keep the keys it
+/// points at, while reporting them destroyed), the filesystem root, the home directory or anything
+/// containing it, and any directory without a marker only CADRE writes — the daemon's lock or
+/// database, the agent notice, or an account or binding file that parses. Generic names such as
+/// `config.json` or `logs/` are deliberately not enough: an ordinary project has those.
 #[must_use]
 pub fn purge_refusal(dir: &Path, home: &Path) -> Option<String> {
+    if std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Some(format!(
+            "{} is a symlink; deleting it would leave the keys it points at. Pass the real \
+             directory with --state-dir",
+            dir.display()
+        ));
+    }
     if dir.parent().is_none() {
         return Some(format!("{} is a filesystem root", dir.display()));
     }
@@ -221,21 +341,16 @@ pub fn purge_refusal(dir: &Path, home: &Path) -> Option<String> {
             dir.display()
         ));
     }
-    const MARKERS: [&str; 8] = [
-        "daemon.lock",
-        "config.json",
-        "cadre.db",
-        "accounts",
-        "bindings",
-        "user.json",
-        "logs",
-        "active-account.json",
-    ];
-    if !MARKERS.iter().any(|marker| dir.join(marker).exists()) {
+    let marked = dir.join("daemon.lock").is_file()
+        || dir.join("cadre.db").is_file()
+        || has_notice(dir)
+        || !cadred::paths::read_accounts(dir).is_empty()
+        || !cadred::paths::read_bindings(dir).is_empty();
+    if !marked {
         return Some(format!(
-            "{} does not look like a CADRE state directory (none of {} is in it)",
-            dir.display(),
-            MARKERS.join(", ")
+            "{} does not look like a CADRE state directory (no daemon.lock, cadre.db, agent notice, \
+             account or binding in it)",
+            dir.display()
         ));
     }
     None
@@ -348,6 +463,7 @@ pub fn confirm_purge(
 
 /// Revoke each signed-in account's refresh token at its own relay, before the token is deleted.
 async fn revoke_refresh_tokens(dir: &Path) -> Vec<String> {
+    use crate::verbs::logout_verb::{revoke_refresh_token, Revocation};
     let http = cadred::http::DaemonHttpTransport::default();
     let mut lines = Vec::new();
     for account in cadred::paths::read_accounts(dir) {
@@ -356,53 +472,113 @@ async fn revoke_refresh_tokens(dir: &Path) -> Vec<String> {
         };
         // The account's own relay only: a refresh token posted anywhere else is handed to a server
         // with no business seeing it (see `logout_verb::run_logout`).
-        let outcome =
-            crate::verbs::logout_verb::revoke_refresh_token(&http, &account.relay_url, Some(token))
-                .await;
-        lines.push(match outcome {
-            crate::verbs::logout_verb::Revocation::Revoked => {
-                format!("revoked the refresh token for {} on {}", account.user_id, account.relay_url)
-            }
-            crate::verbs::logout_verb::Revocation::Failed(err) => format!(
-                "warning: the relay would not revoke the refresh token for {} ({err}); it is deleted \
-                 from this machine regardless",
+        match revoke_refresh_token(&http, &account.relay_url, Some(token)).await {
+            Revocation::Revoked => lines.push(format!(
+                "revoked the refresh token for {} on {}",
+                account.user_id, account.relay_url
+            )),
+            Revocation::Failed(err) => lines.push(format!(
+                "warning: the relay would not revoke the refresh token for {} ({err}); it is \
+                 deleted from this machine regardless",
                 account.user_id
-            ),
-            crate::verbs::logout_verb::Revocation::NothingToRevoke => continue,
-        });
+            )),
+            Revocation::NothingToRevoke => {}
+        }
     }
     lines
 }
 
-/// Delete the state directory, retrying briefly: on Windows a just-stopped daemon's handles can
-/// outlive its exit by a moment.
+/// Delete the state directory, retrying briefly: on Windows a just-exited process's handles can
+/// outlive it by a moment.
 fn remove_state_dir(dir: &Path) -> std::io::Result<()> {
     let mut last = Ok(());
-    for _ in 0..5 {
+    for _ in 0..10 {
         match std::fs::remove_dir_all(dir) {
             Ok(()) => return Ok(()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(err) => last = Err(err),
         }
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(300));
     }
     last
+}
+
+/// Everything a purge checks and asks **before** any step runs, so a refusal or a "no" leaves the
+/// machine exactly as it was — daemon running, auto-start registered.
+fn prepare_purge(state_dir: &Path, yes: bool) -> Result<bool, u8> {
+    if !state_dir.exists() {
+        println!(
+            "state: {} does not exist; nothing to delete",
+            state_dir.display()
+        );
+        return Ok(false);
+    }
+    let home = cadre_daemon_support::home::home_dir();
+    if let Some(reason) = purge_refusal(state_dir, &home) {
+        eprintln!(
+            "error: refusing to delete {}: {reason}",
+            state_dir.display()
+        );
+        return Err(crate::errors::EXIT_OTHER);
+    }
+    for line in purge_warning(state_dir, &key_inventory(state_dir)) {
+        println!("{line}");
+    }
+    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    match confirm_purge(
+        yes,
+        interactive,
+        &mut std::io::stdin().lock(),
+        &mut std::io::stdout(),
+    ) {
+        Confirmation::Confirmed => Ok(true),
+        Confirmation::Declined => {
+            println!(
+                "nothing changed: kept {}, and the daemon and auto-start as they were",
+                state_dir.display()
+            );
+            Err(crate::errors::EXIT_OTHER)
+        }
+        Confirmation::CannotAsk => {
+            eprintln!(
+                "error: --purge needs confirmation; run it in a terminal, or add --yes to confirm \
+                 in advance. Nothing was changed."
+            );
+            Err(crate::errors::EXIT_OTHER)
+        }
+    }
 }
 
 // ------------------------------------------------------------------------------------ the verb
 
 /// The relay-side note every run ends with.
 pub const RELAY_NOTE: &str = "The relay still holds this machine's record and a device record per \
-account (names and public keys, never session content). There is no self-service removal for them \
-yet; ask the relay operator. See docs/uninstall.md.";
+account (names and public keys, never session content). Neither the app nor the CLI can remove \
+them yet; ask the relay operator. See docs/uninstall.md.";
 
 pub async fn run_uninstall(args: &UninstallArgs) -> u8 {
     let state_dir = args
         .state_dir
         .clone()
         .unwrap_or_else(cadred::paths::default_config_dir);
-    let mut failed = false;
+    let purge = if args.purge {
+        match prepare_purge(&state_dir, args.yes) {
+            Ok(purge) => purge,
+            Err(code) => return code,
+        }
+    } else {
+        false
+    };
+    if purge {
+        // Before the stop, so a slow relay does not widen the window between the stop and the
+        // delete, and while the token still exists to send.
+        for line in revoke_refresh_tokens(&state_dir).await {
+            println!("{line}");
+        }
+    }
 
+    let mut failed = false;
+    let lock_pid = cadred::lock::read_lock_record(&state_dir).map(|lock| lock.pid);
     match stop_this_daemon(&state_dir).await {
         StopStep::NotRunning => println!("daemon: none running for {}", state_dir.display()),
         StopStep::Stopped { pid } => println!(
@@ -419,30 +595,57 @@ pub async fn run_uninstall(args: &UninstallArgs) -> u8 {
         }
     }
 
-    let host = RealHost::detect();
-    match remove_autostart_for(&host, &state_dir.to_string_lossy()).await {
-        AutostartStep::Removed {
-            mechanism,
-            identifier,
-        } => {
-            println!("autostart: removed ({mechanism} {identifier})");
-        }
-        AutostartStep::NotRegistered => println!("autostart: none registered"),
-        AutostartStep::OtherStateDir(other) => {
-            println!("autostart: the registered entry is for {other}; left alone");
-        }
-        AutostartStep::Unsupported => println!("autostart: not available on this platform"),
-        AutostartStep::Failed(message) => {
-            eprintln!("error: the login auto-start entry could not be removed: {message}");
-            failed = true;
+    if TEST_SKIP_AUTOSTART_PERMITTED && std::env::var_os(TEST_SKIP_AUTOSTART_ENV).is_some() {
+        println!("autostart: skipped ({TEST_SKIP_AUTOSTART_ENV})");
+    } else {
+        let home = cadre_daemon_support::home::home_dir();
+        let dir = state_dir.to_string_lossy();
+        let is_default = same_dir(&dir, &home.join(".cadre").to_string_lossy());
+        match remove_autostart_for(&RealHost::detect(), &dir, is_default).await {
+            AutostartStep::Removed {
+                mechanism,
+                identifier,
+            } => {
+                println!("autostart: removed ({mechanism} {identifier})");
+            }
+            AutostartStep::NotRegistered => println!("autostart: none registered"),
+            AutostartStep::OtherStateDir(other) => {
+                println!("autostart: the registered entry belongs to {other}; kept");
+            }
+            AutostartStep::Unsupported => println!("autostart: not available on this platform"),
+            AutostartStep::Failed(message) => {
+                eprintln!("error: the login auto-start entry could not be removed: {message}");
+                failed = true;
+            }
         }
     }
 
-    if args.purge {
-        match purge(&state_dir, args.yes, failed).await {
-            Ok(()) => {}
-            Err(code) => return code,
+    if purge {
+        if failed {
+            // A daemon that could not be stopped still has these files open.
+            eprintln!(
+                "error: not deleting {} while the steps above failed",
+                state_dir.display()
+            );
+            return crate::errors::EXIT_OTHER;
         }
+        if let Some(pid) = lock_pid {
+            if !wait_for_exit(pid, EXIT_WAIT) {
+                eprintln!(
+                    "error: not deleting {}: pid {pid} (named by its daemon.lock) is still running",
+                    state_dir.display()
+                );
+                return crate::errors::EXIT_OTHER;
+            }
+        }
+        if let Err(err) = remove_state_dir(&state_dir) {
+            eprintln!(
+                "error: {} could not be fully deleted: {err}",
+                state_dir.display()
+            );
+            return crate::errors::EXIT_OTHER;
+        }
+        println!("state: deleted {}", state_dir.display());
     } else if state_dir.exists() {
         println!(
             "state: kept {} (keys and credentials). `cadre uninstall --purge` deletes it.",
@@ -458,65 +661,8 @@ pub async fn run_uninstall(args: &UninstallArgs) -> u8 {
     }
 }
 
-async fn purge(state_dir: &Path, yes: bool, earlier_failure: bool) -> Result<(), u8> {
-    if !state_dir.exists() {
-        println!(
-            "state: {} does not exist; nothing to delete",
-            state_dir.display()
-        );
-        return Ok(());
-    }
-    if earlier_failure {
-        // A daemon that could not be stopped still has these files open, and would rewrite some.
-        eprintln!(
-            "error: not deleting {} while the steps above failed",
-            state_dir.display()
-        );
-        return Err(crate::errors::EXIT_OTHER);
-    }
-    let home = cadre_daemon_support::home::home_dir();
-    if let Some(reason) = purge_refusal(state_dir, &home) {
-        eprintln!(
-            "error: refusing to delete {}: {reason}",
-            state_dir.display()
-        );
-        return Err(crate::errors::EXIT_OTHER);
-    }
-    let inventory = key_inventory(state_dir);
-    for line in purge_warning(state_dir, &inventory) {
-        println!("{line}");
-    }
-    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    let confirmation = confirm_purge(
-        yes,
-        interactive,
-        &mut std::io::stdin().lock(),
-        &mut std::io::stdout(),
-    );
-    match confirmation {
-        Confirmation::Confirmed => {}
-        Confirmation::Declined => {
-            println!("state: kept {}", state_dir.display());
-            return Err(crate::errors::EXIT_OTHER);
-        }
-        Confirmation::CannotAsk => {
-            eprintln!(
-                "error: --purge needs confirmation; run it in a terminal, or add --yes to confirm \
-                 in advance"
-            );
-            return Err(crate::errors::EXIT_OTHER);
-        }
-    }
-    for line in revoke_refresh_tokens(state_dir).await {
-        println!("{line}");
-    }
-    if let Err(err) = remove_state_dir(state_dir) {
-        eprintln!("error: {} could not be deleted: {err}", state_dir.display());
-        return Err(crate::errors::EXIT_OTHER);
-    }
-    println!("state: deleted {}", state_dir.display());
-    Ok(())
-}
+/// Whether [`TEST_SKIP_AUTOSTART_ENV`] can take effect in this build.
+pub const TEST_SKIP_AUTOSTART_PERMITTED: bool = cfg!(debug_assertions);
 
 #[cfg(test)]
 mod tests {
@@ -546,9 +692,38 @@ mod tests {
         assert!(purge_refusal(&stranger, &home)
             .unwrap()
             .contains("does not look like"));
-        let state = temp_dir("state");
-        std::fs::write(state.join("config.json"), "{}").expect("write");
-        assert_eq!(purge_refusal(&state, &home), None);
+        // Names an ordinary project also has are not enough.
+        let project = temp_dir("project");
+        std::fs::write(project.join("config.json"), "{}").expect("write");
+        std::fs::create_dir_all(project.join("logs")).expect("logs");
+        std::fs::create_dir_all(project.join("accounts")).expect("accounts");
+        assert!(purge_refusal(&project, &home)
+            .unwrap()
+            .contains("does not look like"));
+        // Each CADRE-only marker is.
+        for marker in ["daemon.lock", "cadre.db"] {
+            let state = temp_dir("state");
+            std::fs::write(state.join(marker), "x").expect("write");
+            assert_eq!(purge_refusal(&state, &home), None, "{marker}");
+        }
+        let noticed = temp_dir("notice");
+        std::fs::write(
+            noticed.join("README.md"),
+            format!("{NOTICE_HEADER}\n\nbody"),
+        )
+        .expect("write");
+        assert_eq!(purge_refusal(&noticed, &home), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn purge_refuses_a_symlinked_state_dir_whose_target_would_survive() {
+        let home = temp_dir("home-link");
+        let real = temp_dir("real");
+        std::fs::write(real.join("daemon.lock"), "x").expect("write");
+        let link = temp_dir("links").join("cadre");
+        std::os::unix::fs::symlink(&real, &link).expect("symlink");
+        assert!(purge_refusal(&link, &home).unwrap().contains("symlink"));
     }
 
     #[test]
@@ -616,7 +791,7 @@ mod tests {
         tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("runtime")
-            .block_on(remove_autostart_for(host, state_dir))
+            .block_on(remove_autostart_for(host, state_dir, false))
     }
 
     #[test]
@@ -655,6 +830,65 @@ mod tests {
                 "{platform}"
             );
         }
+    }
+
+    #[test]
+    fn a_registered_but_disabled_entry_is_still_removed() {
+        // systemd: the unit file is there, `is-enabled` says no. Still ours, still left behind.
+        let os = crate::autostart::tests::fake_os();
+        let host = crate::autostart::tests::fake_host("linux", &os);
+        enable_on(&host, "/home/dev/.cadre");
+        os.enabled.borrow_mut().clear();
+        assert!(matches!(
+            remove_on(&host, "/home/dev/.cadre"),
+            AutostartStep::Removed { .. }
+        ));
+        assert!(
+            !os.files
+                .borrow()
+                .keys()
+                .any(|path| path.ends_with("cadre-daemon.service")),
+            "the unit file survived: {:?}",
+            os.files.borrow().keys().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn an_entry_with_no_state_dir_is_removed_only_by_the_default_state_dirs_uninstall() {
+        let os = crate::autostart::tests::fake_os();
+        let host = crate::autostart::tests::fake_host("macos", &os);
+        enable_on(&host, "/home/dev/.cadre");
+        // Rewrite the registration as a hand-edited plist with no `--state-dir` in its arguments.
+        let plist = os
+            .files
+            .borrow()
+            .iter()
+            .find(|(path, _)| path.ends_with(".plist"))
+            .map(|(path, text)| (path.clone(), text.clone()))
+            .expect("plist");
+        let edited = plist
+            .1
+            .replace("<string>--state-dir</string>", "<string>--quiet</string>");
+        os.files.borrow_mut().insert(plist.0, edited);
+
+        assert!(matches!(
+            remove_on(&host, "/home/dev/scratch"),
+            AutostartStep::OtherStateDir(_)
+        ));
+        let removed = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime")
+            .block_on(remove_autostart_for(&host, "/home/dev/.cadre", true));
+        assert!(
+            matches!(removed, AutostartStep::Removed { .. }),
+            "{removed:?}"
+        );
+    }
+
+    #[test]
+    fn same_dir_ignores_a_trailing_separator() {
+        assert!(same_dir("/nowhere/x/.cadre/", "/nowhere/x/.cadre"));
+        assert!(!same_dir("/nowhere/x/.cadre", "/nowhere/y/.cadre"));
     }
 
     #[test]

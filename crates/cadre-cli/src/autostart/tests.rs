@@ -34,13 +34,13 @@ fn exe() -> String {
 
 #[derive(Default)]
 pub(crate) struct FakeOs {
-    files: RefCell<BTreeMap<String, String>>,
+    pub(crate) files: RefCell<BTreeMap<String, String>>,
     /// Windows: task name -> registered XML.
     tasks: RefCell<BTreeMap<String, String>>,
     /// launchd: labels currently bootstrapped into the GUI domain.
     loaded: RefCell<BTreeSet<String>>,
     /// systemd: units with a `default.target.wants` symlink.
-    enabled: RefCell<BTreeSet<String>>,
+    pub(crate) enabled: RefCell<BTreeSet<String>>,
     linger: RefCell<BTreeSet<String>>,
     calls: RefCell<Vec<String>>,
     /// Per-argv0 failure injection: `{ "schtasks": { code: 1, stderr: "Access is denied." } }`.

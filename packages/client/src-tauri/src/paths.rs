@@ -735,7 +735,7 @@ mod tests {
             uninstall.contains(&format!("{NATIVE_CLI_STEM}.exe\" uninstall'")),
             "{hook}'s pre-uninstall hook no longer offers `cadre uninstall`",
         );
-        for guard in ["$UpdateMode <> 1", "$PassiveMode <> 1", "/SD IDNO", "MB_YESNO"] {
+        for guard in ["$UpdateMode <> 1", "$PassiveMode <> 1", "/SD IDNO", "MB_YESNO", "MB_DEFBUTTON2"] {
             assert!(uninstall.contains(guard), "{hook}'s pre-uninstall hook lost `{guard}`");
         }
         assert!(!uninstall.contains("uninstall --purge'"), "{hook} must never purge on its own");
