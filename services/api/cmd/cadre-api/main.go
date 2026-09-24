@@ -341,13 +341,17 @@ func run(logger *log.Logger) error {
 			// *is* process state: see internal/challenge for why that is the right place for it
 			// and what it costs when this service runs more than one replica.
 			Accounts: &server.AccountRoutes{
-				Verifier:                 verifier,
-				Identity:                 identity.NewRepository(database.Reader),
-				Issuer:                   issuer,
-				Epoch:                    epochFloor,
-				Lifecycle:                lifecycleStore,
-				Challenges:               challenge.New(challenge.Config{}),
-				Writes:                   accountWrites,
+				Verifier:   verifier,
+				Identity:   identity.NewRepository(database.Reader),
+				Issuer:     issuer,
+				Epoch:      epochFloor,
+				Lifecycle:  lifecycleStore,
+				Challenges: challenge.New(challenge.Config{}),
+				Writes:     accountWrites,
+				// `DELETE /auth/account` (#747): the deletion spans workspaces and machines, so it
+				// runs on the org writer, in one transaction.
+				Erase:                    orgWrites,
+				Events:                   orgEvents,
 				RefreshTokenTTL:          cfg.RefreshTokenTTL,
 				RequireEmailVerification: cfg.RequireEmailVerification,
 				Email:                    mailer,

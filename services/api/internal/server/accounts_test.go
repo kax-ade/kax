@@ -26,6 +26,7 @@ import (
 	"github.com/AlayaGear/gear-cadre/services/api/internal/email"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/identity"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
@@ -53,6 +54,8 @@ type accountHarness struct {
 	mailer   *recordingMailer
 	// logs is what AccountRoutes.Logger wrote, as JSON lines.
 	logs *logCapture
+	// events records what `DELETE /auth/account` fans out.
+	events *recordingEvents
 }
 
 // logCapture is an io.Writer for a JSON slog handler that a test can read back. Locked because
@@ -250,11 +253,14 @@ func newAccountHarness(t *testing.T, name string, options harnessOptions) *accou
 	}
 
 	var writes *accounts.Writer
+	var erase *org.Writer
 	if !options.writesUnconfigured {
 		writes = accounts.NewWriter(database.Writer)
+		erase = org.NewWriter(database.Writer)
 	}
 	mailer := &recordingMailer{}
 	logs := &logCapture{}
+	events := &recordingEvents{}
 	handler := New(Config{
 		Signer: signer,
 		// The limiter is deliberately turned up here rather than left at the production default.
@@ -275,6 +281,8 @@ func newAccountHarness(t *testing.T, name string, options harnessOptions) *accou
 			Lifecycle:                lifecycleStore,
 			Challenges:               challenge.New(challenge.Config{}),
 			Writes:                   writes,
+			Erase:                    erase,
+			Events:                   events,
 			RefreshTokenTTL:          30 * 24 * time.Hour,
 			RequireEmailVerification: options.requireEmailVerification,
 			Email:                    mailer,
@@ -285,7 +293,7 @@ func newAccountHarness(t *testing.T, name string, options harnessOptions) *accou
 	})
 	return &accountHarness{
 		handler: handler, issuer: issuer, dsn: dsn, ctx: ctx, database: database, mailer: mailer,
-		logs: logs,
+		logs: logs, events: events,
 	}
 }
 
