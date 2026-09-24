@@ -68,6 +68,12 @@ jobs:
     runs-on: [self-hosted, macOS, ARM64, build]
     timeout-minutes: 60
     env:
+      # The mini's runner is a real person's login, so a test that opens a real shell got *their*
+      # zsh: oh-my-zsh asked "Would you like to update? [Y/n]" and swallowed the typed command
+      # (`cadre-shell`'s live test, nightly run 36050416465). `cadre-shell` honours `$SHELL`, and an
+      # interactive `/bin/sh` reads no personal rc file; the second line is belt and braces.
+      SHELL: /bin/sh
+      DISABLE_AUTO_UPDATE: 'true'
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
