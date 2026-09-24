@@ -25,6 +25,8 @@
     "test:deploy": "bash deploy/restore.test.sh",
     "check:public-scrub": "node scripts/check-public-scrub.mjs",
     "check:third-party-notices": "node scripts/third-party-notices.mjs --check",
+    "check:doc-links": "node scripts/check-doc-links.mjs",
+    "test:scripts": "node --test scripts/*.test.mjs",
     "lint": "pnpm -r lint",
     "dev:daemon": "cargo run --manifest-path crates/Cargo.toml -p cadre-cli -- up",
     "dev:gui": "pnpm --filter @cadre/client tauri dev",

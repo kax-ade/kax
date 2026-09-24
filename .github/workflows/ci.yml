@@ -288,6 +288,17 @@ jobs:
       - name: No undocumented addresses or home directories
         run: pnpm check:public-scrub
 
+      # #741. Every repo-relative link and heading anchor in a tracked Markdown file resolves, so a
+      # doc that points at a deleted file fails here rather than in front of a reader. It never
+      # touches the network - external URLs are out of scope, so it cannot flake on someone else's
+      # site - and it reads `docs/superpowers/` and `docs/reviews/` only as link *targets*, because
+      # those are dated history and link to the tree as it stood when they were written. The
+      # script's header states the scope; its exceptions are per link, with a reason.
+      - name: Markdown links resolve
+        run: |
+          pnpm test:scripts
+          pnpm check:doc-links
+
       # The second half of #738. `THIRD_PARTY_NOTICES` has to be generated rather than
       # hand-maintained, and "generated" is only meaningful if something fails when it drifts: the
       # vendored tarballs under `plugins/*/vendor/` ship inside the desktop installer, so a licence
