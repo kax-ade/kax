@@ -237,4 +237,80 @@ describe("what the store writes through to the machine", () => {
     expect(store.getState().servers.map((s) => s.userId)).toEqual(["dee"]);
     error.mockRestore();
   });
+
+  /** #750 row 2: the consequence is said on screen, most of all for a sign-out that did not stick. */
+  it("raises a card naming the consequence when a sign-in or a sign-out is not saved", async () => {
+    const { resetWorkbenchProblems, workbenchProblems } = await import("../workbench/problems.js");
+    const { credentialWriteFailed } = await import("./store.js");
+    resetWorkbenchProblems();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const credentials: CredentialStore = {
+      external: true,
+      load: async () => [],
+      upsert: () => Promise.reject(new Error("disk full")),
+      signOut: () => Promise.reject(new Error("store locked")),
+    };
+    adoptCredentials({ servers: [], external: true });
+    const store = createSessionStore({ servers: [], credentials });
+
+    store.getState().addServer(server("dee"));
+    await settle();
+    const signIn = workbenchProblems().find((held) => held.id === credentialWriteFailed("an account", "dee on relay.test"));
+    expect(signIn?.detail).toContain("disk full");
+
+    store.getState().removeServer("https://relay.test#dee");
+    await settle();
+    const signOut = workbenchProblems().find((held) => held.id === credentialWriteFailed("a sign-out", "dee on relay.test"));
+    expect(signOut?.what).toContain("may still be signed in");
+    expect(signOut?.detail).toContain("store locked");
+    error.mockRestore();
+    resetWorkbenchProblems();
+  });
+
+  /** One account's success must not take down another's failure; signing back in clears its own. */
+  it("keeps each account's card to itself", async () => {
+    const { resetWorkbenchProblems, workbenchProblems } = await import("../workbench/problems.js");
+    const { credentialWriteFailed } = await import("./store.js");
+    resetWorkbenchProblems();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failing = new Set(["dee"]);
+    const credentials: CredentialStore = {
+      external: true,
+      load: async () => [],
+      upsert: async () => {},
+      signOut: async (_relayUrl, userId) => { if (failing.has(userId)) throw new Error("store locked"); },
+    };
+    adoptCredentials({ servers: [], external: true });
+    const store = createSessionStore({ servers: [], credentials });
+    store.getState().addServer(server("dee"));
+    store.getState().addServer(server("eve"));
+    await settle();
+
+    store.getState().removeServer("https://relay.test#dee");
+    store.getState().removeServer("https://relay.test#eve");
+    await settle();
+    const deeSignOut = credentialWriteFailed("a sign-out", "dee on relay.test");
+    expect(workbenchProblems().map((held) => held.id)).toEqual([deeSignOut]);
+
+    // Back in to dee: "may still be signed in" is now what the user wants, not a warning.
+    store.getState().addServer(server("dee"));
+    await settle();
+    expect(workbenchProblems()).toEqual([]);
+    error.mockRestore();
+  });
+
+  /** #750: the launch fallback to this window's own copy used to be a console warning only. */
+  it("says so when the machine credential store could not be opened at launch", async () => {
+    const { resetWorkbenchProblems, workbenchProblems } = await import("../workbench/problems.js");
+    const { CREDENTIAL_STORE_UNAVAILABLE } = await import("./store.js");
+    resetWorkbenchProblems();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    adoptCredentials({ servers: [], external: false, problem: "cadre accounts list exited with 2" });
+    const problem = workbenchProblems().find((held) => held.id === CREDENTIAL_STORE_UNAVAILABLE);
+    expect(problem?.detail).toContain("exited with 2");
+    warn.mockRestore();
+    error.mockRestore();
+    resetWorkbenchProblems();
+  });
 });

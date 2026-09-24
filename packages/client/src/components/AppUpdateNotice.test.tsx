@@ -197,6 +197,60 @@ describe("AppUpdateNotice", () => {
     expect(install).not.toHaveBeenCalled();
   });
 
+  /** #750: a broken feed used to read as "disabled" and render nothing, leaving people behind. */
+  it("says quietly that the check failed, with the reason, and can be dismissed", async () => {
+    const { install } = setup({ status: { state: "failed", reason: "latest.json returned 404" } });
+
+    const notice = await screen.findByRole("status", { name: "update check failed" });
+    expect(notice.textContent).toContain("latest.json returned 404");
+    expect(notice.textContent).toContain("offline");
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("status", { name: "update check failed" })).toBeNull();
+    expect(install).not.toHaveBeenCalled();
+  });
+
+  it("keeps an update it already found when a later check fails", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const check = vi.fn<[], Promise<AppUpdateStatus>>()
+        .mockResolvedValueOnce(AVAILABLE)
+        .mockResolvedValue({ state: "failed", reason: "offline" });
+      render(
+        <AppProvider value={{ store: createSessionStore(), controller: {} as unknown as Controller }}>
+          <AppUpdateNotice check={check} install={vi.fn(async () => {})} />
+        </AppProvider>,
+      );
+      await screen.findByText(/0\.2\.0/);
+      await vi.advanceTimersByTimeAsync(APP_UPDATE_CHECK_INTERVAL_MS);
+      await waitFor(() => expect(check).toHaveBeenCalledTimes(2));
+      expect(screen.getByText(/0\.2\.0/)).toBeDefined();
+      expect(screen.queryByRole("status", { name: "update check failed" })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a dismissed failure dismissed when the next one is worded differently", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const check = vi.fn<[], Promise<AppUpdateStatus>>()
+        .mockResolvedValueOnce({ state: "failed", reason: "dns error" })
+        .mockResolvedValue({ state: "failed", reason: "operation timed out" });
+      render(
+        <AppProvider value={{ store: createSessionStore(), controller: {} as unknown as Controller }}>
+          <AppUpdateNotice check={check} install={vi.fn(async () => {})} />
+        </AppProvider>,
+      );
+      await screen.findByRole("status", { name: "update check failed" });
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+      await vi.advanceTimersByTimeAsync(APP_UPDATE_CHECK_INTERVAL_MS);
+      await waitFor(() => expect(check).toHaveBeenCalledTimes(2));
+      expect(screen.queryByRole("status", { name: "update check failed" })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("renders nothing when the updater is switched off in this build", async () => {
     const { check, install } = setup({ status: { state: "disabled" } });
 

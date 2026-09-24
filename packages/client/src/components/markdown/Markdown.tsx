@@ -813,9 +813,14 @@ export function mightContainMath(text: string, variant: MarkdownVariant): boolea
   return variant === "compact" ? text.includes("$$") : text.includes("$");
 }
 
+/** The workbench problem a failed KaTeX load raises (#750). */
+export const MATH_UNAVAILABLE = "Math formulas cannot be rendered: the formula renderer did not load";
+
 /** One import per page, shared by every renderer, and remembered so a second document paints at once. */
 let mathModule: Promise<typeof import("./math.js")> | undefined;
 let loadedMath: typeof import("./math.js") | undefined;
+/** Whether the load failure has been said already. Reset only by the reload the card offers. */
+let mathFailureReported = false;
 
 function useMath(wanted: boolean, variant: MarkdownVariant): MathPlugins | undefined {
   const [module, setModule] = useState(loadedMath);
@@ -830,8 +835,14 @@ function useMath(wanted: boolean, variant: MarkdownVariant): MathPlugins | undef
       })
       .catch((err: unknown) => {
         // A document renders without its formulas rather than not at all - the TeX source stays
-        // on screen as text, which is what it was before the plugin ran.
-        console.error("[cadre] could not load KaTeX", err);
+        // on screen as text, which is what it was before the plugin ran. Said, though (#750): raw
+        // TeX with no explanation reads as a broken renderer. Reload rather than retry, because the
+        // failed `import()` is remembered by the module map (and by `mathModule`) until a reload.
+        // Once per page: the rejection is cached, so every later document with a `$` in it lands
+        // here too, and a card re-raised per mount would make Dismiss useless.
+        if (mathFailureReported) return;
+        mathFailureReported = true;
+        reportWorkbenchProblem(MATH_UNAVAILABLE, err, { offerReload: true });
       });
     return () => {
       live = false;
