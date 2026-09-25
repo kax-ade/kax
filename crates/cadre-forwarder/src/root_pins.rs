@@ -109,12 +109,15 @@ impl RootPinStore for MemoryRootPins {
     }
 }
 
-/// Serialises every [`FileRootPins`] read-decide-write in this process.
+/// Every pin any [`FileRootPins`] in this process has read or written, **per file**, behind the one
+/// lock that serialises every read-decide-write.
 ///
-/// One lock for all of them rather than one per instance, because a daemon can hold two forwarders
-/// for one binding across a rebind, each with its own store over the same file. Cross-process races
-/// do not arise: one daemon owns a state directory at a time, and it is the only writer.
-static FILE_LOCK: Mutex<()> = Mutex::new(());
+/// Per process rather than per instance, because a daemon can hold two forwarders for one binding
+/// across a rebind, each with its own store over the same file -- and what one of them learnt (a
+/// pin whose write failed, a strictness it reached) has to hold for the other. Raised in review.
+/// Cross-process races do not arise: one daemon owns a state directory at a time, and it is the only
+/// writer.
+static MEMORY: Mutex<BTreeMap<PathBuf, BTreeMap<String, PinnedRoot>>> = Mutex::new(BTreeMap::new());
 
 /// Pins in one JSON file, `{ userId | "@owner": { root, strict } }`, one file per binding.
 ///
@@ -126,7 +129,6 @@ static FILE_LOCK: Mutex<()> = Mutex::new(());
 #[derive(Debug)]
 pub struct FileRootPins {
     path: PathBuf,
-    memory: Mutex<BTreeMap<String, PinnedRoot>>,
     log: fn(&str),
 }
 
@@ -136,7 +138,6 @@ impl FileRootPins {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
-            memory: Mutex::new(BTreeMap::new()),
             log: |line| eprintln!("{line}"),
         }
     }
@@ -157,7 +158,7 @@ impl FileRootPins {
     ///
     /// A file that exists but cannot be parsed is moved aside, loudly, rather than read as empty and
     /// then overwritten -- which would destroy the only record of what was pinned.
-    fn load(&self) -> BTreeMap<String, PinnedRoot> {
+    fn load(&self, memory: &mut BTreeMap<String, PinnedRoot>) -> BTreeMap<String, PinnedRoot> {
         let disk: BTreeMap<String, PinnedRoot> = match std::fs::read_to_string(&self.path) {
             Ok(text) => match serde_json::from_str(&text) {
                 Ok(pins) => pins,
@@ -187,7 +188,6 @@ impl FileRootPins {
                 BTreeMap::new()
             }
         };
-        let mut memory = self.memory.lock().expect("root pin mutex poisoned");
         for (user_id, pin) in disk {
             match memory.get_mut(&user_id) {
                 None => {
@@ -200,10 +200,14 @@ impl FileRootPins {
         memory.clone()
     }
 
-    fn store(&self, pins: &BTreeMap<String, PinnedRoot>) {
+    fn store(
+        &self,
+        memory: &mut BTreeMap<String, PinnedRoot>,
+        pins: &BTreeMap<String, PinnedRoot>,
+    ) {
         // `pins` came from `load`, so it already contains everything memory holds; replacing is a
         // superset, never a loss.
-        *self.memory.lock().expect("root pin mutex poisoned") = pins.clone();
+        memory.clone_from(pins);
         let written = (|| -> std::io::Result<()> {
             if let Some(parent) = self.path.parent() {
                 std::fs::create_dir_all(parent)?;
@@ -230,35 +234,52 @@ impl FileRootPins {
     }
 }
 
+impl FileRootPins {
+    /// Run `body` over this file's pins, under the process-wide lock.
+    fn with_memory<T>(&self, body: impl FnOnce(&mut BTreeMap<String, PinnedRoot>) -> T) -> T {
+        let mut all = MEMORY.lock().expect("root pin memory mutex poisoned");
+        body(all.entry(self.path.clone()).or_default())
+    }
+}
+
 impl RootPinStore for FileRootPins {
     fn get(&self, user_id: &str) -> Option<PinnedRoot> {
-        let _serial = FILE_LOCK.lock().expect("root pin file mutex poisoned");
-        self.load().get(user_id).cloned()
+        self.with_memory(|memory| self.load(memory).get(user_id).cloned())
     }
 
     fn trust(&self, user_id: &str, root: &str) -> PinnedRoot {
-        let _serial = FILE_LOCK.lock().expect("root pin file mutex poisoned");
-        let mut pins = self.load();
-        if let Some(existing) = pins.get(user_id) {
-            return existing.clone();
-        }
-        let pinned = trust_in(&mut pins, user_id, root);
-        self.store(&pins);
-        pinned
+        self.with_memory(|memory| {
+            let mut pins = self.load(memory);
+            if let Some(existing) = pins.get(user_id) {
+                return existing.clone();
+            }
+            let pinned = trust_in(&mut pins, user_id, root);
+            self.store(memory, &pins);
+            pinned
+        })
     }
 
     fn make_strict(&self, user_id: &str, root: &str) {
-        let _serial = FILE_LOCK.lock().expect("root pin file mutex poisoned");
-        let mut pins = self.load();
-        if make_strict_in(&mut pins, user_id, root) {
-            self.store(&pins);
-        }
+        self.with_memory(|memory| {
+            let mut pins = self.load(memory);
+            if make_strict_in(&mut pins, user_id, root) {
+                self.store(memory, &pins);
+            }
+        });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the file itself says, bypassing the process memory every store shares -- the only way
+    /// to prove a pin reached disk.
+    fn on_disk(path: &std::path::Path, user_id: &str) -> Option<PinnedRoot> {
+        let text = std::fs::read_to_string(path).ok()?;
+        let pins: BTreeMap<String, PinnedRoot> = serde_json::from_str(&text).ok()?;
+        pins.get(user_id).cloned()
+    }
 
     fn temp_path(tag: &str) -> PathBuf {
         std::env::temp_dir()
@@ -293,9 +314,8 @@ mod tests {
         store.make_strict("u-1", "root-b");
         assert!(!store.get("u-1").expect("pinned").strict);
         store.make_strict("u-1", "root-a");
-        let reopened = FileRootPins::new(&path);
         assert_eq!(
-            reopened.get("u-1"),
+            on_disk(&path, "u-1"),
             Some(PinnedRoot {
                 root: "root-a".into(),
                 strict: true
@@ -318,11 +338,14 @@ mod tests {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("chmod");
         store.make_strict("u-1", "root-a");
         let strict = store.get("u-1").expect("pinned").strict;
+        // A second store over the same file -- a rebind's new forwarder -- agrees.
+        let other = FileRootPins::new(&path).get("u-1").expect("pinned").strict;
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-        let on_disk = FileRootPins::new(&path).get("u-1").expect("on disk").strict;
+        let written = on_disk(&path, "u-1").expect("on disk").strict;
         let _ = std::fs::remove_dir_all(&dir);
+        assert!(other, "another store over the same file sees it too");
         assert!(
-            !on_disk,
+            !written,
             "the write really did fail, so the file still says non-strict"
         );
         assert!(

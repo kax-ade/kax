@@ -173,6 +173,13 @@ impl GranteeKind {
             Self::Sharee => "sharee",
         }
     }
+
+    fn article(self) -> &'static str {
+        match self {
+            Self::Owner => "an",
+            Self::Sharee => "a",
+        }
+    }
 }
 
 /// One account's device set, with the keys this machine will not seal to removed.
@@ -371,6 +378,7 @@ pub fn admit_devices(
     public_key: &str,
 ) -> DeviceAdmission {
     let noun = kind.noun();
+    let a = kind.article();
     let who = loggable(user_id);
     let mut lines = Vec::new();
     let mut alerts = Vec::new();
@@ -485,7 +493,7 @@ pub fn admit_devices(
         let id = loggable(device.device_id.as_deref().unwrap_or("<unnamed>"));
         if refuse {
             let line = format!(
-                "relay: refusing to seal to a {noun} device key ({}); it will receive no session \
+                "relay: refusing to seal to {a} {noun} device key ({}); it will receive no session \
                  keys until it is certified by the account root, which signing in on it does \
                  (machine={machine_id} user={who} device={id})",
                 verdict.reason(),
@@ -496,7 +504,7 @@ pub fn admit_devices(
         }
         if !verdict.accepted() {
             lines.push(format!(
-                "relay: a {noun} device key is not certified by the account root ({}); sealing to \
+                "relay: {a} {noun} device key is not certified by the account root ({}); sealing to \
                  it anyway, because no device on this account has been certified yet \
                  (machine={machine_id} user={who} device={id})",
                 verdict.reason(),

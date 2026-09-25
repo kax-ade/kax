@@ -502,6 +502,10 @@ struct Inner {
     /// HTTP and then commits it, so two overlapping refreshes could commit out of order and the
     /// older one re-admit a user the newer one had just dropped -- undoing a revocation.
     refreshing: tokio::sync::Mutex<()>,
+    /// Sharees whose live push was refused and deferred to a list re-read (issue #924), and whether
+    /// a task to do that is already queued. One task at a time however many pushes arrive, so a
+    /// relay repeating refused pushes cannot pile up work.
+    deferred_sharees: Mutex<(BTreeSet<String>, bool)>,
     /// Users this uplink has revoked and not re-admitted since (issue #870). A WebRTC offer from
     /// one of them is refused: the relay already stops forwarding their signals, and this is the
     /// line that holds for an offer that was in flight when the revocation landed.
@@ -642,6 +646,7 @@ impl RelayForwarder {
                 retired_keys: Mutex::new(Vec::new()),
                 sealing: Mutex::new(()),
                 refreshing: tokio::sync::Mutex::new(()),
+                deferred_sharees: Mutex::new((BTreeSet::new(), false)),
                 revoked_users: Mutex::new(HashSet::new()),
                 live_share_changes: Mutex::new(Vec::new()),
                 next_share_watch: AtomicU64::new(0),
@@ -1204,25 +1209,7 @@ impl RelayForwarder {
                          * the refresh skip this very user as "changed live".
                          */
                         if refused {
-                            let forwarder = self.clone();
-                            let user_id = share.user_id.clone();
-                            tokio::spawn(async move {
-                                forwarder.refresh_grantees().await;
-                                // What `admit_sharee` would have done for a sharee seen here first:
-                                // `replace_shares` deliberately does not publish to a first
-                                // sighting, so without this a new sharee whose first push was
-                                // deferred would hold nothing until the next rotation. A repeat for
-                                // one already sealed to costs duplicate rows the relay upserts.
-                                let devices = forwarder
-                                    .inner
-                                    .grantees
-                                    .lock()
-                                    .expect("grantees mutex poisoned")
-                                    .devices_of_user(&user_id);
-                                if let Some(devices) = devices {
-                                    forwarder.publish_all_to(&user_id, &devices);
-                                }
-                            });
+                            self.defer_sharee(&share);
                             return;
                         }
                         self.note_live_share_change(&share.user_id);
@@ -1766,6 +1753,7 @@ impl RelayForwarder {
             &self.inner.machine_id,
             owner,
         );
+        self.pin_owner_by_id(owner, pin.as_ref(), admission.certified_against_pin);
         if first_use {
             self.harden_pin(OWNER_PIN_KEY, pin.as_ref(), admission.certified_against_pin);
         }
@@ -1829,6 +1817,71 @@ impl RelayForwarder {
         (admission.share, refused)
     }
 
+    /// Handle a live push the pins refused part of: prune what it no longer admits, then re-read the
+    /// share list and seal to the sharee from that (issue #924). See the `share` arm for why the
+    /// push itself is not applied.
+    fn defer_sharee(&self, admitted: &MachineShareInfo) {
+        // Pruned now rather than left for the refresh: a device held from before the pin turned
+        // strict must not keep receiving new keys if the refresh fails. Nothing is *added* here.
+        self.inner
+            .grantees
+            .lock()
+            .expect("grantees mutex poisoned")
+            .retain_devices(&admitted.user_id, &share_devices(admitted));
+        let spawn = {
+            let mut deferred = self
+                .inner
+                .deferred_sharees
+                .lock()
+                .expect("deferred sharees mutex poisoned");
+            deferred.0.insert(admitted.user_id.clone());
+            !std::mem::replace(&mut deferred.1, true)
+        };
+        if !spawn {
+            return;
+        }
+        let forwarder = self.clone();
+        tokio::spawn(async move {
+            // Taken before the refresh, so a push arriving during it queues another round rather
+            // than being folded into a read that may predate it.
+            let users = {
+                let mut deferred = forwarder
+                    .inner
+                    .deferred_sharees
+                    .lock()
+                    .expect("deferred sharees mutex poisoned");
+                deferred.1 = false;
+                std::mem::take(&mut deferred.0)
+            };
+            if forwarder.inner.uplink_finished.load(Ordering::SeqCst) {
+                return;
+            }
+            forwarder.refresh_grantees().await;
+            // What `admit_sharee` would have done for a sharee first seen in a push:
+            // `replace_shares` deliberately does not publish to a first sighting, so without this a
+            // new sharee whose first push was deferred would hold nothing until the next rotation.
+            // A repeat for one already sealed to costs duplicate rows the relay upserts.
+            for user_id in users {
+                forwarder.publish_all_to_held(&user_id);
+            }
+        });
+    }
+
+    /// [`Self::publish_all_to`] with the devices read **under the sealing lock**, so a revocation
+    /// and re-grant between choosing and sealing cannot leave a stale device set to seal to.
+    fn publish_all_to_held(&self, grantee_user_id: &str) {
+        let sealing = self.inner.sealing.lock().expect("sealing mutex poisoned");
+        let devices = self
+            .inner
+            .grantees
+            .lock()
+            .expect("grantees mutex poisoned")
+            .devices_of_user(grantee_user_id);
+        if let Some(devices) = devices {
+            self.publish_all_sealing(&sealing, grantee_user_id, &devices);
+        }
+    }
+
     /// A share naming this machine's **owner** is refused outright (issue #924).
     ///
     /// The relay never shares a machine with its own owner, so one that does is either broken or
@@ -1874,6 +1927,34 @@ impl RelayForwarder {
                 ));
                 Some(pin)
             }
+        }
+    }
+
+    /// Pin the owner's root under their **user id** too, once the reported owner agrees with the
+    /// owner pin.
+    ///
+    /// Without this, a relay could report a different owner for a while -- which moves who
+    /// `names_the_owner` protects -- and then send a share naming the real owner, whose id would
+    /// have no pin and be trusted on first use with a root the relay chose. Pinned by id, that
+    /// share is checked against the real owner's root and refused. Only when the reported root
+    /// matches the pin: a mismatched answer is exactly the one whose id must not be trusted.
+    fn pin_owner_by_id(
+        &self,
+        owner: &MachineOwnerResponse,
+        pin: Option<&PinnedRoot>,
+        certified: bool,
+    ) {
+        let Some(pin) = pin else { return };
+        if owner
+            .upk
+            .as_deref()
+            .is_some_and(|reported| reported != pin.root)
+        {
+            return;
+        }
+        let held = self.inner.root_pins.trust(&owner.user_id, &pin.root);
+        if held.root == pin.root && (pin.strict || certified) {
+            self.inner.root_pins.make_strict(&owner.user_id, &pin.root);
         }
     }
 
@@ -2362,7 +2443,18 @@ impl RelayForwarder {
     fn publish_all_to(&self, grantee_user_id: &str, devices: &[GranteeDevice]) {
         // Decided and sent under the sealing lock (issue #870): a caller that chose this grantee
         // before a revocation must not seal the keys that revocation just rotated to them.
-        let _sealing = self.inner.sealing.lock().expect("sealing mutex poisoned");
+        let sealing = self.inner.sealing.lock().expect("sealing mutex poisoned");
+        self.publish_all_sealing(&sealing, grantee_user_id, devices);
+    }
+
+    /// The body of [`Self::publish_all_to`], for a caller already holding the sealing lock -- the
+    /// guard is taken as a witness so this cannot be called without it.
+    fn publish_all_sealing(
+        &self,
+        _sealing: &std::sync::MutexGuard<'_, ()>,
+        grantee_user_id: &str,
+        devices: &[GranteeDevice],
+    ) {
         if self.is_revoked(grantee_user_id)
             || !self
                 .inner
@@ -3647,7 +3739,13 @@ fn describe_payload_type(value: &serde_json::Value) -> String {
 /// is a peer that can fill a disk one frame at a time.
 fn describe_payload_id(raw: &str) -> String {
     const MAX: usize = 64;
-    let mut truncated: String = raw.chars().take(MAX).collect();
+    // Control characters neutralised as well as the length bounded: a newline forges a log line and
+    // an escape sequence corrupts whatever reads the output.
+    let mut truncated: String = raw
+        .chars()
+        .take(MAX)
+        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+        .collect();
     if truncated.chars().count() < raw.chars().count() {
         truncated.push('…');
     }
@@ -3827,6 +3925,15 @@ impl cadre_relay_client::TokenSource for RestTokens {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A relay-supplied id cannot forge a log line or smuggle an escape sequence into one.
+    #[test]
+    fn a_payload_id_is_bounded_and_has_no_control_characters() {
+        let described = describe_payload_id("u-1\nrelay: forged\u{1b}[2J");
+        assert!(!described.chars().any(char::is_control), "{described:?}");
+        assert!(described.starts_with("u-1"));
+        assert!(describe_payload_id(&"x".repeat(200)).chars().count() <= 65);
+    }
 
     /// The three shapes `sendEvent` has to tell apart, and the one that used to be got wrong: a
     /// reply with no session id at all.

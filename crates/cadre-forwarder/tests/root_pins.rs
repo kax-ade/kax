@@ -12,6 +12,8 @@
 //! | `a_first_use_pin_survives_a_restart` | the file store |
 //! | `a_share_naming_the_owner_is_ignored` | refusing owner-named shares |
 //! | `an_uncertified_push_for_a_strict_sharee_defers_to_the_share_list` | re-reading the list instead of applying a refused push |
+//! | `a_relay_that_moves_the_owner_cannot_then_share_to_the_real_owner` | pinning the owner's root by user id too |
+//! | `turning_strict_prunes_a_held_uncertified_device_even_if_the_refresh_fails` | pruning on a refused push |
 
 mod common;
 
@@ -472,8 +474,12 @@ async fn a_first_use_pin_survives_a_restart() {
             .await;
         h.forwarder.stop().await;
     }
-    let reopened = FileRootPins::new(&path);
-    let pin = reopened.get("u-two").expect("the pin was written to disk");
+    // Read from the file itself: every store in this process shares one memory, so asking a new
+    // one would not prove anything reached disk.
+    let written: std::collections::BTreeMap<String, cadre_forwarder::device_cert::PinnedRoot> =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("the pin file exists"))
+            .expect("the pin file parses");
+    let pin = written.get("u-two").expect("the pin was written to disk");
     assert_eq!(pin.root, root.public_key);
     assert!(
         pin.strict,
@@ -602,4 +608,123 @@ async fn an_uncertified_push_for_a_strict_sharee_defers_to_the_share_list() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     rotate_and_wait(&h, "d-laptop").await;
+}
+
+/// A relay that reports a different owner for a while, and then sends a share naming the *real*
+/// owner with a root it chose, gets nothing: the real owner's root is pinned under their id too, so
+/// the share is a mismatch rather than a first use.
+#[tokio::test]
+async fn a_relay_that_moves_the_owner_cannot_then_share_to_the_real_owner() {
+    let root = generate_signing_key_pair();
+    let relay_root = generate_signing_key_pair();
+    let relay_key = generate_signing_key_pair();
+    let h = harness_with_rest(
+        "m-owner-move",
+        vec![summary("s-1")],
+        |rest| {
+            *rest.owner_answer.lock().expect("owner answer") = Some(owner_answer(
+                &rest.owner,
+                &root,
+                vec![certified(&root, "u-owner", "d-first", &rest.owner)],
+            ));
+        },
+        |_| {},
+    )
+    .await;
+    h.relay
+        .wait_for("the owner's first grant", |r| {
+            !grants_to(&r.grants(), "d-first").is_empty()
+        })
+        .await;
+
+    // The relay moves the machine to an account it controls...
+    *h.rest.owner_answer.lock().expect("owner answer") = Some(json!({
+        "userId": "u-relay", "publicKey": relay_key.public_key, "displayName": "Owner",
+        "upk": relay_root.public_key,
+        "devices": [certified(&relay_root, "u-relay", "d-relay-owner", &relay_key)],
+    }));
+    rotate_and_wait_any(&h).await;
+    // ...then shares it with the real owner, under a root of its own.
+    h.relay.push(
+        "share",
+        json!({
+            "machineId": "m-owner-move", "userId": "u-owner", "role": "collaborator",
+            "publicKey": relay_key.public_key, "displayName": "Owner",
+            "upk": relay_root.public_key,
+            "devices": [certified(&relay_root, "u-owner", "d-relay", &relay_key)],
+        }),
+    );
+    wait_for_log(
+        &h,
+        "the share being refused against the owner's id pin",
+        |line| line.contains("sharee root") && line.contains("not the one this machine pinned"),
+    )
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let grants = h.relay.recorded().grants();
+    assert!(
+        grants_to(&grants, "d-relay").is_empty(),
+        "the real owner's id was trusted on first use"
+    );
+    assert!(grants_to(&grants, "d-relay-owner").is_empty());
+}
+
+/// Rotate `s-1` and give the pass a moment, without a witness device.
+async fn rotate_and_wait_any(h: &Harness) {
+    let rotated = cadre_crypto::generate_symmetric_key();
+    h.keys.rotate("s-1", &rotated, Some(9));
+    h.forwarder
+        .republish_session_key("s-1", Some(&rotated))
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+}
+
+/// An uncertified device admitted while the account had shown no certified one is pruned the
+/// moment a push proves the account certifies -- not left for a refresh that may fail.
+#[tokio::test]
+async fn turning_strict_prunes_a_held_uncertified_device_even_if_the_refresh_fails() {
+    let root = generate_signing_key_pair();
+    let legacy = generate_signing_key_pair();
+    let fresh = generate_signing_key_pair();
+    let h = harness("m-prune", vec![summary("s-1")], |_| {}).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
+    // Pinned, not strict: the only device is uncertified, and admitted under the migration rule.
+    share_push(
+        &h,
+        "m-prune",
+        Some(&root),
+        vec![uncertified("d-legacy", &legacy)],
+    );
+    h.relay
+        .wait_for("the legacy device sealed to", |r| {
+            !grants_to(&r.grants(), "d-legacy").is_empty()
+        })
+        .await;
+
+    // The share list stops answering, so the deferred refresh cannot correct anything.
+    h.rest
+        .serves_shares
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    share_push(
+        &h,
+        "m-prune",
+        Some(&root),
+        vec![
+            certified(&root, "u-two", "d-fresh", &fresh),
+            uncertified("d-legacy", &legacy),
+        ],
+    );
+    wait_for_log(&h, "the legacy device refused", |line| {
+        line.contains("refusing to seal") && line.contains("d-legacy")
+    })
+    .await;
+    let before = grants_to(&h.relay.recorded().grants(), "d-legacy").len();
+    rotate_and_wait_owner(&h).await;
+    assert_eq!(
+        grants_to(&h.relay.recorded().grants(), "d-legacy").len(),
+        before,
+        "a device refused once the account proved it certifies still received a new key"
+    );
 }

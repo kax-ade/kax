@@ -462,7 +462,7 @@ pub struct StubRest {
     /// Every request, so a test can assert the bearer really was attached.
     pub requests: Arc<Mutex<Vec<HttpRequest>>>,
     /// `false` makes `/machines/:id/shares` answer 404 — an older relay with no sharing.
-    pub serves_shares: bool,
+    pub serves_shares: Arc<std::sync::atomic::AtomicBool>,
     /// Stalls the **first** `/ice-servers` call until the test releases it.
     ///
     /// A gate rather than a sleep, and only the first call rather than all of them, because what it
@@ -504,7 +504,7 @@ impl StubRest {
             owner_answer: Arc::new(Mutex::new(None)),
             shares: Arc::new(Mutex::new(Vec::new())),
             requests: Arc::new(Mutex::new(Vec::new())),
-            serves_shares: true,
+            serves_shares: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             ice_gate: Arc::new(tokio::sync::Notify::new()),
             ice_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             gate_first_ice: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -673,7 +673,7 @@ impl HttpTransport for StubRest {
             return json(serde_json::Value::Array(grants));
         }
         if request.url.ends_with("/shares") {
-            if !self.serves_shares {
+            if !self.serves_shares.load(std::sync::atomic::Ordering::SeqCst) {
                 return Ok(HttpResponse {
                     status: 404,
                     body: Vec::new(),

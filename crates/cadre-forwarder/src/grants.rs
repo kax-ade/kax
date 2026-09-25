@@ -299,6 +299,17 @@ impl Grantees {
         !held
     }
 
+    /// Keep only those of a sharee's held devices that are also in `allowed`. Never the owner's, and
+    /// never adds anything.
+    pub fn retain_devices(&mut self, user_id: &str, allowed: &[GranteeDevice]) {
+        if self.owner_user_id() == Some(user_id) {
+            return;
+        }
+        if let Some(held) = self.by_user.get_mut(user_id) {
+            held.retain(|device| allowed.contains(device));
+        }
+    }
+
     /// The devices held for one grantee, if they are one.
     #[must_use]
     pub fn devices_of_user(&self, user_id: &str) -> Option<Vec<GranteeDevice>> {
