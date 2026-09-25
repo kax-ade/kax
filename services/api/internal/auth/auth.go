@@ -8,10 +8,10 @@
 // caller to identify. A service that serves a recovery route has to know who is asking, and
 // there is exactly one honest way to find out -- verify the credential it minted itself.
 //
-// # The reference implementation is `packages/relay/src/auth.ts`
+// # The reference implementation was the TypeScript relay's `auth.ts`
 //
-// The relay has verified `cadre-api`'s EdDSA tokens since spec 2a, and its rules were
-// hardened over four review rounds. This package reproduces them rather than reinventing
+// That relay (deleted in #112) verified `cadre-api`'s EdDSA tokens from spec 2a on, and its
+// rules were hardened over four review rounds. This package reproduces them rather than reinventing
 // them, because two services that disagree about what a token means is worse than either
 // rule set being marginally wrong:
 //
@@ -64,9 +64,10 @@
 //     this one does not.
 //   - `crit` is refused outright rather than interpreted, which is the conservative half of
 //     RFC 7515 §4.1.11.
-//   - The corpus in contract_test.go is the relay's corpus, so a rule this verifier gets
-//     wrong disagrees with a committed artifact that a second implementation in a second
-//     language also asserts.
+//   - The corpus in contract_test.go is the relay's corpus. The second implementation that
+//     once asserted it went with the relay, so contract_claims_test.go now holds the committed
+//     artifact against expectations derived without the issuer (#159): a rule this verifier
+//     gets wrong, or a signer that drifts, still disagrees with something it cannot regenerate.
 //
 // That is a smaller surface than a general JOSE library would need to expose, and it is the
 // whole of it. The trade would stop being sound the moment this service had to verify a token
