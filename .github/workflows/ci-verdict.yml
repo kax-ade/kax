@@ -67,6 +67,13 @@ jobs:
       # copy for every workflow of the repository, and a sparse checkout outlives its job: it left
       # `fuji-runner-01` checking out nothing but `scripts/ci-verdict.mjs` for every later job
       # (2026-09-25). See rule 3 of `scripts/check-workflow-shared-state.mjs`.
+      # Undo a sparse checkout an earlier job left in this runner's shared working copy, which
+      # would otherwise make this checkout sparse too: rule 3 of
+      # `scripts/check-workflow-shared-state.mjs`.
+      - name: Undo a sparse checkout an earlier job left in this workspace
+        working-directory: ${{ github.workspace }}
+        run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Look up main's head and its CI runs

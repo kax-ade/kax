@@ -60,6 +60,13 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
     steps:
+      # Undo a sparse checkout an earlier job left in this runner's shared working copy, which
+      # would otherwise make this checkout sparse too: rule 3 of
+      # `scripts/check-workflow-shared-state.mjs`.
+      - name: Undo a sparse checkout an earlier job left in this workspace
+        working-directory: ${{ github.workspace }}
+        run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # `cargo deny` resolves the graph through `cargo metadata`, so it needs a cargo; the same
@@ -109,6 +116,13 @@ jobs:
     runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 15
     steps:
+      # Undo a sparse checkout an earlier job left in this runner's shared working copy, which
+      # would otherwise make this checkout sparse too: rule 3 of
+      # `scripts/check-workflow-shared-state.mjs`.
+      - name: Undo a sparse checkout an earlier job left in this workspace
+        working-directory: ${{ github.workspace }}
+        run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -132,6 +146,13 @@ jobs:
     runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 10
     steps:
+      # Undo a sparse checkout an earlier job left in this runner's shared working copy, which
+      # would otherwise make this checkout sparse too: rule 3 of
+      # `scripts/check-workflow-shared-state.mjs`.
+      - name: Undo a sparse checkout an earlier job left in this workspace
+        working-directory: ${{ github.workspace }}
+        run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # No `version:`: pnpm/action-setup reads `packageManager` from package.json, as in `ci.yml`.

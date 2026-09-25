@@ -70,10 +70,21 @@
  *   its job on `fuji-runner-01` at 06:07:49Z was followed by every job that runner took failing
  *   within seconds — `could not find Cargo.toml`, `go.mod does not exist`, `No pnpm version is
  *   specified` — across CI, the audits and the service images, on `main` and on every PR.
- *   A job is exempt only when its `runs-on` names a GitHub-hosted image, or is a
- *   `${{ matrix.<key> }}` whose every `<key>:` value in that job does; everything else is
- *   scanned, the safe way round, as in `check-workflow-runner-tools.mjs`. A hand-written
- *   `git sparse-checkout` in a `run:` block is not recognised; nothing does that today.
+ *
+ *   Banning the input on `main` is not enough on its own, because a pull request's edited
+ *   workflow runs *before* any check can refuse it and can poison a runner all the same. So the
+ *   rule has a second half, the equivalent of rule 2's pre-flight reap: every job off a hosted
+ *   image that runs `actions/checkout` first runs `git config --file .git/config --unset-all
+ *   core.sparseCheckout` in `${{ github.workspace }}`, which lets that checkout's own
+ *   `sparse-checkout disable` repopulate the tree. `--file` rather than `git -C`, because before
+ *   the checkout there may be no repository there and `git -C` would search the parents.
+ *
+ *   A job is exempt only when every label its `runs-on` names is a GitHub-hosted image, or it is
+ *   a `${{ matrix.<key> }}` whose every `<key>:` in that job is written on its line and names
+ *   only hosted images; any other expression is scanned, the safe way round, as in
+ *   `check-workflow-runner-tools.mjs`. A hand-written `git sparse-checkout` in a `run:` block is
+ *   not recognised; nothing does that today. The input is matched as a key anywhere in the job,
+ *   not only under `actions/checkout`, which over-reports in the direction a guard should.
  *
  * Rule 2 reads a step's **`run:` body only** — not its `name:`, `env:` or `with:`. A step *called*
  * "Run playwright test" is not a step that runs it, and an `env:` value containing the word `kill`
@@ -361,8 +372,16 @@ function kills(body) {
 
 /** A label naming one of GitHub's hosted images, which is destroyed after its job. */
 const HOSTED_IMAGE = /^(?:ubuntu|windows|macos)-/;
-/** `actions/checkout`'s input, as a key - not `sparse-checkout-cone-mode`, and not in prose. */
-const SPARSE_INPUT = /^\s*sparse-checkout:\s*\S/;
+/**
+ * `actions/checkout`'s input as a key, quoted or not, whatever follows it. Not scoped to the
+ * checkout step: the same key under another action, or at the start of a line in a shell block,
+ * is reported too, which is the direction a guard should be wrong in.
+ */
+const SPARSE_INPUT = /^\s*(?:-\s+)?["']?sparse-checkout["']?\s*:/;
+/** A step that checks this repository out. */
+const CHECKOUT = /^\s*(?:-\s+)?uses:\s*["']?actions\/checkout@/;
+/** The recovery `ci.yml` runs before it: see rule 3 in this file's header. */
+const SPARSE_HEAL = /\bgit\s+config\s+--file\s+\.git\/config\s+--unset-all\s+core\.sparseCheckout\b/;
 
 /**
  * Every job in one workflow: its key, its `runs-on` value, and its lines with comments removed.
@@ -370,7 +389,8 @@ const SPARSE_INPUT = /^\s*sparse-checkout:\s*\S/;
  * Rule 3 needs the job a step sits in *and* where that job runs, which `stepsOf` does not track.
  * The shape is `check-workflow-runner-tools.mjs`'s `jobsOf` - `jobs:` at column 0 opens the map,
  * a bare key at its first indent begins a job - kept as this file's own copy for the reason
- * `stepsOf` gives.
+ * `stepsOf` gives. Comments are removed *before* any structural match: `build: # linux` is still
+ * a job key, and missing it would fold that job into the one above it, hosted exemption and all.
  *
  * @param {string} source
  * @returns {{ name: string, runsOn: string, lines: string[] }[]}
@@ -382,17 +402,17 @@ function jobsOf(source) {
   let jobIndent = -1;
   /** @type {{ name: string, runsOn: string, lines: string[] } | null} */
   let current = null;
-  const lines = source.split(/\r?\n/);
+  const lines = source.split(/\r?\n/).map((line) => withoutComment(line).replace(/\s+$/, ""));
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index] ?? "";
-    if (line.trim() === "" || /^\s*#/.test(line)) continue;
+    if (line.trim() === "") continue;
     const indent = line.length - line.trimStart().length;
     if (!inJobs) {
-      if (/^jobs:\s*$/.test(line)) inJobs = true;
+      if (/^["']?jobs["']?:$/.test(line)) inJobs = true;
       continue;
     }
     if (indent === 0) break;
-    const key = /^(\s+)([A-Za-z0-9_.-]+):\s*$/.exec(line);
+    const key = /^(\s+)["']?([A-Za-z0-9_.-]+)["']?:$/.exec(line);
     if (key !== null && (jobIndent === -1 || indent === jobIndent)) {
       if (jobIndent === -1) jobIndent = indent;
       current = { name: key[2] ?? "", runsOn: "", lines: [] };
@@ -400,16 +420,15 @@ function jobsOf(source) {
       continue;
     }
     if (current === null) continue;
-    const text = withoutComment(line);
-    current.lines.push(text);
-    const runsOn = /^\s+runs-on:\s*(.*)$/.exec(text);
+    current.lines.push(line);
+    const runsOn = /^\s+["']?runs-on["']?:\s*(.*)$/.exec(line);
     if (runsOn !== null && current.runsOn === "") {
       const parts = [(runsOn[1] ?? "").trim()];
-      // A block sequence written under the key rather than beside it.
+      // A block sequence, or a `group:`/`labels:` mapping, written under the key.
       while (parts[0] === "" && index + 1 < lines.length) {
         const next = lines[index + 1] ?? "";
         if (next.trim() !== "" && next.length - next.trimStart().length <= indent) break;
-        if (!/^\s*#/.test(next)) parts.push(withoutComment(next).trim());
+        if (next.trim() !== "") parts.push(next.trim());
         index += 1;
       }
       current.runsOn = parts.join(" ").trim();
@@ -418,22 +437,39 @@ function jobsOf(source) {
   return jobs;
 }
 
+/** The labels a `runs-on` value (or a matrix value) names: `[a, b]`, `- a`, or a bare `a`. */
+function labelsOf(value) {
+  return value
+    .replace(/[[\]]/g, " ")
+    .split(/[\s,]+/)
+    .map((label) => label.replace(/^-\s*/, "").replace(/^["']|["']$/g, ""))
+    .filter((label) => label !== "" && label !== "-");
+}
+
 /**
- * Whether a job only ever runs on a GitHub-hosted image. `${{ matrix.<key> }}` counts when every
- * `<key>:` the job itself spells out names one; an expression this cannot resolve does not.
+ * Whether a job only ever runs on a GitHub-hosted image: every label it names is one. An
+ * expression counts only as `${{ matrix.<key> }}`, and only when every `<key>:` the job spells out
+ * is written on its own line and names nothing but hosted images; `${{ inputs.runner ||
+ * 'ubuntu-latest' }}`, or a matrix value written as a block under its key, is not resolved here
+ * and so is scanned.
  *
  * @param {{ runsOn: string, lines: string[] }} job
  */
 function hosted(job) {
-  const labels = job.runsOn.replace(/[[\]]/g, " ").split(/[\s,]+/).map((label) => label.replace(/^-\s*/, "").replace(/^["']|["']$/g, "")).filter(Boolean);
-  if (labels.some((label) => HOSTED_IMAGE.test(label))) return true;
-  const matrix = /^\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}$/.exec(job.runsOn);
+  const every = (labels) => labels.length > 0 && labels.every((label) => HOSTED_IMAGE.test(label));
+  if (!job.runsOn.includes("${{")) return every(labelsOf(job.runsOn));
+  const matrix = /^["']?\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}["']?$/.exec(job.runsOn);
   if (matrix === null) return false;
-  const values = job.lines.flatMap((line) => {
-    const entry = new RegExp(`^\\s*(?:-\\s+)?${matrix[1]}:\\s*(.+?)\\s*$`).exec(line);
-    return entry === null ? [] : [(entry[1] ?? "").replace(/^["']|["']$/g, "")];
-  });
-  return values.length > 0 && values.every((value) => HOSTED_IMAGE.test(value));
+  const entry = new RegExp(`^\\s*(?:-\\s+)?["']?${matrix[1]}["']?:\\s*(.*)$`);
+  /** @type {string[]} */
+  const labels = [];
+  for (const line of job.lines) {
+    const value = entry.exec(line)?.[1];
+    if (value === undefined) continue;
+    if (value.trim() === "") return false;
+    labels.push(...labelsOf(value));
+  }
+  return every(labels);
 }
 
 const files = readdirSync(WORKFLOWS, { withFileTypes: true })
@@ -447,6 +483,7 @@ if (files.length === 0) problems.push("no workflow files were found - .github/wo
 
 let stepsScanned = 0;
 let jobsScanned = 0;
+let checkoutJobs = 0;
 let suiteSteps = 0;
 
 for (const file of files) {
@@ -458,20 +495,36 @@ for (const file of files) {
   }
   stepsScanned += all.length;
 
-  // Rule 3: nothing off a hosted image checks out sparsely.
+  // Rule 3: nothing off a hosted image checks out sparsely, and each such checkout is preceded
+  // by the step that undoes one an earlier job left behind.
   for (const job of jobsOf(readFileSync(file, "utf8"))) {
     if (hosted(job)) continue;
     jobsScanned += 1;
-    if (!job.lines.some((line) => SPARSE_INPUT.test(line))) continue;
-    problems.push(
-      `${where}: job \`${job.name}\` runs on \`${job.runsOn || "(no runs-on found)"}\` and gives ` +
-        `\`actions/checkout\` a \`sparse-checkout:\` input.\n` +
-        `    That runner keeps one working copy for every workflow of this repository, and the ` +
-        `sparse setting outlives the job: the next checkout's \`sparse-checkout disable\` is ` +
-        `undone when it unsets \`extensions.worktreeConfig\`, so every later job on that runner ` +
-        `gets a tree missing whatever this one left out (\`fuji-runner-01\`, 2026-09-25). Check ` +
-        `out the whole tree; at \`fetch-depth: 1\` it costs seconds.`,
-    );
+    if (job.lines.some((line) => SPARSE_INPUT.test(line))) {
+      problems.push(
+        `${where}: job \`${job.name}\` runs on \`${job.runsOn || "(no runs-on found)"}\` and gives ` +
+          `\`actions/checkout\` a \`sparse-checkout\` input.\n` +
+          `    That runner keeps one working copy for every workflow of this repository, and the ` +
+          `sparse setting outlives the job: the next checkout's \`sparse-checkout disable\` is ` +
+          `undone when it unsets \`extensions.worktreeConfig\`, so every later job on that runner ` +
+          `gets a tree missing whatever this one left out (\`fuji-runner-01\`, 2026-09-25). Check ` +
+          `out the whole tree; at \`fetch-depth: 1\` it costs seconds.`,
+      );
+    }
+    const checkout = job.lines.findIndex((line) => CHECKOUT.test(line));
+    if (checkout === -1) continue;
+    checkoutJobs += 1;
+    if (!job.lines.slice(0, checkout).some((line) => SPARSE_HEAL.test(line))) {
+      problems.push(
+        `${where}: job \`${job.name}\` runs on \`${job.runsOn || "(no runs-on found)"}\` and checks ` +
+          `out without first undoing a sparse checkout an earlier job left in the workspace.\n` +
+          `    Add the \`ci.yml\` step before it: \`git config --file .git/config --unset-all ` +
+          `core.sparseCheckout\`, in \`working-directory: \${{ github.workspace }}\`. A pull ` +
+          `request's own edited workflow runs before any check can refuse it, so a runner can be ` +
+          `poisoned whatever this file says, and every job that checks out is the one that might ` +
+          `land there next.`,
+      );
+    }
   }
 
   // Rule 1: nothing names a path the whole machine shares.
@@ -579,10 +632,10 @@ for (const file of files) {
 // bug it exists to catch. `ci.yml` runs the Playwright suite in one job; if that count reaches zero
 // it is either a real change - in which case rule 2 and its `pnpm` entry want revisiting - or the
 // scanner has quietly stopped matching, which is the case worth shouting about.
-if (problems.length === 0 && (stepsScanned === 0 || suiteSteps === 0 || jobsScanned === 0)) {
+if (problems.length === 0 && (stepsScanned === 0 || suiteSteps === 0 || jobsScanned === 0 || checkoutJobs === 0)) {
   problems.push(
     `nothing was scanned (${stepsScanned} step(s), ${suiteSteps} e2e-suite step(s), ` +
-      `${jobsScanned} job(s)), so this ` +
+      `${jobsScanned} job(s) off a hosted image, ${checkoutJobs} of them checking out), so this ` +
       `check proved nothing.\n` +
       "    Either the scanner has stopped matching `steps:` / `run:`, or the e2e suite is no\n" +
       "    longer run from a workflow - in which case delete rule 2 and say so here.",
@@ -603,7 +656,7 @@ console.log(
     `under /tmp, and the ${suiteSteps} step(s) that run the e2e suite each take a computed ` +
     `\`CADRE_E2E_PORT\`, reap \`$RUNNER_WORKSPACE\` servers first, and kill that port's server ` +
     `under \`if: always()\`; none of the ${jobsScanned} job(s) off a hosted image checks out ` +
-    `sparsely.`,
+    `sparsely, and the ${checkoutJobs} that check out each undo a sparse checkout first.`,
 );
 console.log(
   "Out of scope, by design: fixed host ports (a fleet property, not a file one), background " +
