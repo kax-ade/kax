@@ -238,13 +238,6 @@ type orgHandlers struct {
 	routes *OrgRoutes
 }
 
-func (h *orgHandlers) now() time.Time {
-	if h.routes.Now != nil {
-		return h.routes.Now()
-	}
-	return time.Now()
-}
-
 // --- concealment ------------------------------------------------------------------------------
 
 // conceal is the answer 29 of the 40 routes give to every authorization refusal, including "the

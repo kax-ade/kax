@@ -472,21 +472,6 @@ func lastPresenceFor(t *testing.T, events []Envelope, sessionID string) []Presen
 	return viewers
 }
 
-// drainRegistry swallows whatever is already queued, for a case that only cares about what comes
-// next.
-func drainRegistry(c *client, window time.Duration) {
-	deadline := time.Now().Add(window)
-	for time.Now().Before(deadline) {
-		select {
-		case _, ok := <-c.events:
-			if !ok {
-				return
-			}
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
-}
-
 // close hangs up from the client's side, which is what a person closing a tab does.
 func (c *client) close() {
 	_ = c.socket.Close(1000, "")
