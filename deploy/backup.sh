@@ -126,6 +126,42 @@ has_service() {
   compose config --services 2>/dev/null | grep -qx "$1"
 }
 
+# env_setting KEY: KEY as compose will interpolate it, which is the shell's environment when
+# set there and otherwise the env file's line. Parsed, not sourced, for the reason
+# offsite-lib.sh gives: sourcing `.env` would execute whatever a value contains. The same
+# reading as offsite_load_env: one pair of surrounding quotes is taken literally, and an
+# unquoted value loses a trailing ` # comment`, trailing whitespace and a CRLF's `\r`. Only
+# *emptiness* matters to the caller, so nothing subtler is needed.
+env_setting() {
+  local key="$1" line value found=""
+  if [ -n "${!key+x}" ]; then printf '%s' "${!key}"; return; fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    case "$line" in "$key="*) ;; *) continue;; esac
+    value="${line#*=}"
+    case "$value" in
+      \"*\") value="${value#\"}"; value="${value%\"}";;
+      \'*\') value="${value#\'}"; value="${value%\'}";;
+      *)
+        value="${value%%[[:space:]]#*}"
+        value="${value%"${value##*[![:space:]]}"}"
+        ;;
+    esac
+    found="$value"
+  done < "$ENV_FILE"
+  printf '%s' "$found"
+}
+
+# The first S3_* variable that is set, or nothing. Any one of the three is "archive storage is
+# configured" to the relay, which refuses a partial set rather than ignoring it, so any one of
+# them means this deployment writes objects that a backup has to keep.
+s3_configured_by() {
+  local key
+  for key in S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY S3_BUCKET; do
+    if [ -n "$(env_setting "$key")" ]; then printf '%s' "$key"; return; fi
+  done
+}
+
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 dest="$BACKUP_DIR/$stamp"
 partial="$dest.partial"
@@ -162,10 +198,18 @@ elif has_service minio; then
   # looks complete, holds every key wrap, and holds no ciphertext at all, and nothing
   # would notice until a restore came back with unreadable archives.
   die "minio is a service in this project but its /data volume could not be resolved; refusing to write a backup with no object store"
+elif s3_var="$(s3_configured_by)" && [ -n "$s3_var" ]; then
+  # No minio service, and S3 is configured anyway: the `minio` profile is off (#782) or an
+  # override removed the service, while the relay is still set up to archive. The service
+  # list alone used to decide "no object store", which made this the silent case: a backup
+  # with every key wrap and no ciphertext. The compose file refuses the upgrade version of
+  # this state (S3 set, CADRE_MINIO unset), so this is the one it cannot see: CADRE_MINIO=false
+  # with S3 still set, or a compose file of your own.
+  die "$s3_var is set, so this deployment is configured to store archives, but this project has no minio service (is COMPOSE_PROFILES=minio missing from $ENV_FILE?). Refusing to write a backup with no object store. Enable the minio profile, or unset S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_BUCKET if archives are really off."
 else
-  # A supported deployment: archive storage is optional all the way down in config.ts, so
-  # a project with no minio service genuinely has no objects to keep.
-  log "no minio service in this project - skipping object store (archives are off)"
+  # A supported deployment and the default since #782: every S3_* unset, which both Go
+  # services read as "no object store", so there are no objects to keep.
+  log "no minio service in this project and no S3_* set - skipping object store (archives are off)"
 fi
 
 # ---------------------------------------------------------------------------

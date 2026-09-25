@@ -3,8 +3,10 @@
 Eight services: `caddy` (TLS termination and the path split),
 `cadre-api` (identity, accounts, tokens, devices, recovery, and the org model),
 `cadre-relay` (the `/relay/v1` ingress, the machine plane, presence, archives),
-`web` (the browser sign-in pages), `postgres`, `redis`, `minio` (archive object store),
-and `coturn` (active in Phase 4). **No one-shots** -- there were two, `jwks-init` and
+`web` (the browser sign-in pages), `postgres`, `redis`, `coturn` (active in Phase 4), and
+`minio` (the archive object store). **`minio` is opt-in and off by default**, behind the
+`minio` profile, since its image can no longer be pulled (#782). See
+[Archive storage](#archive-storage). **No one-shots** -- there were two, `jwks-init` and
 `minio-bucket-init`, and both were deployment glue standing in for something a service
 should do itself. See "The JWKS hand-off" below and the `minio` service's entrypoint.
 
@@ -18,8 +20,8 @@ variable for the org projection bus -- the channel that tells a live socket its 
 removed from a workspace -- and reports `orgbus: "disabled"` when it has none.
 
 **`caddy` is the only service published to a public interface.** Both Go services speak
-plaintext HTTP and have no host binding at all; postgres and minio publish to `127.0.0.1`
-for local tooling, and coturn uses host networking because TURN needs the real
+plaintext HTTP and have no host binding at all; postgres and minio publish nothing in the
+base file (the dev override puts them on `127.0.0.1` for local tooling), and coturn uses host networking because TURN needs the real
 interfaces. See [TLS](#tls) for what that needs from you before the stack will come up
 usefully.
 
@@ -71,6 +73,9 @@ Neither applies if you are only testing locally; see
    Generate the admin keypair and print its public key:
    `node -e "const n=require('tweetnacl');const k=n.sign.keyPair();console.log('pub:',Buffer.from(k.publicKey).toString('base64'));console.log('sec:',Buffer.from(k.secretKey).toString('base64'))"`
    Keep the secret key safe - it is your admin identity.
+   Leave the three `S3_*` empty, as the example does: archive storage is off by default and
+   for the alpha, and turning it on takes more than those three lines
+   ([Archive storage](#archive-storage)).
 2. `docker compose up -d --build`
 3. Everything is on `https://<CADRE_RELAY_DOMAIN>`, and caddy's :80/:443 are the only
    published ports besides coturn's (below). Postgres and MinIO publish nothing in this file:
@@ -466,6 +471,7 @@ The rest are required only in the mode that uses them:
 | `TURN_SECRET` | `TURN_URL` is set — and vice versa; half a pair issues no TURN credentials at all |
 | `TURN_URL` | `TURN_TLS_URL` is set |
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_BUCKET` | any one of the three is set — a partial set used to disable archiving silently |
+| `CADRE_MINIO=true` and `COMPOSE_PROFILES=minio` | any `S3_*` is set — compose refuses to start otherwise ([Archive storage](#archive-storage)) |
 
 Values are checked as well as presence: URLs must carry the scheme they need
 (`postgresql://`, `redis://`, `smtp://`, `turn:`) *and* name a host, `WEB_BASE_URL` must
@@ -568,6 +574,63 @@ docker compose up -d
 and is read from the environment on every start. `TURN_SECRET` needs nothing either, because
 coturn and the relay both read it from `.env`, and credentials already issued simply stop
 verifying.
+
+### Archive storage
+
+**Off by default, and off for the alpha** (#752). With the three `S3_*` unset, both Go
+services run a supported "no object store" deployment. The relay answers 409
+`archive storage not configured` to the two routes that mint upload and download URLs, and
+`cadre-api` answers 409 to a request that *enables* archiving on a workspace. Nothing else
+changes, and both `/ready` endpoints pass.
+
+The object store is the bundled `minio` service, and it sits behind the `minio` profile so
+the default stack neither pulls nor starts it. That is not a preference. **The pinned
+`minio/minio` image can no longer be pulled**: Docker Hub deleted the repository, and Quay
+refuses an anonymous pull of the tag. While MinIO was in `cadre-relay`'s startup path, that
+stopped the relay on every fresh host, including hosts that never archive (#782).
+
+**Turning it on** takes all of these in `.env`, plus an image this host can pull (below):
+
+```
+S3_ACCESS_KEY_ID=cadre-access
+S3_SECRET_ACCESS_KEY=<openssl rand -hex 32>
+S3_BUCKET=cadre-archives
+COMPOSE_PROFILES=minio
+CADRE_MINIO=true
+CADRE_RELAY_ARCHIVE_GC=true
+```
+
+`COMPOSE_PROFILES` belongs in `.env`, not on the command line as `--profile minio`, because
+`backup.sh`, `restore.sh` and every `docker compose` you type read the project from `.env`.
+A profile given on the command line to `up` only is missing from the next `ps` or backup.
+
+**A half-enabled object store refuses to start.** A stack that looks healthy but fails
+every archive upload is the failure this is built to prevent:
+
+| `.env` | result |
+| --- | --- |
+| any `S3_*` set, `CADRE_MINIO` unset | **every** `docker compose` command fails: `required variable CADRE_MINIO is missing a value: S3_BUCKET is set, so archive storage is on, but CADRE_MINIO is not. ...` |
+| `CADRE_MINIO=true`, `COMPOSE_PROFILES` without `minio` | `service "cadre-relay" depends on undefined service "minio"` |
+| `CADRE_MINIO=false` with `S3_*` set | not caught by compose, since that says "no bundled store" out loud; `backup.sh` refuses it (below) |
+
+`deploy/archive-guard.test.sh` pins each row, and `deploy-drill.yml` runs it.
+
+**Upgrading a `.env` written before #782.** If it sets the `S3_*` (the old example shipped
+them set), the first `docker compose` after the upgrade stops with the message above. Choose
+one:
+
+- **Keep archives.** Add `COMPOSE_PROFILES=minio` and `CADRE_MINIO=true`. This works only
+  on a host that still has `minio/minio:RELEASE.2025-09-07T16-13-09Z` cached (check with
+  `docker image inspect`). Until a replacement image is chosen, do not `docker image prune -a`
+  on it.
+- **Turn archives off.** Empty the three `S3_*` and set `CADRE_RELAY_ARCHIVE_GC=false`, which
+  the relay refuses without a bucket. Leave the `miniodata` volume in place: no `down -v`.
+  Existing archives stay in it, and their rows stay in Postgres, but the relay mints no URLs
+  for them until storage is back on. Nothing is deleted.
+
+**The replacement image is not chosen yet.** It is deferred until after the alpha. The
+candidates, and what each does to an existing `miniodata` volume and to backups that tar it,
+are on [#782](https://github.com/AlayaGear/gear-cadre/issues/782).
 
 ### The browser UI
 
@@ -843,8 +906,8 @@ CADRE_BACKUP_DIR=/srv/cadre-backups CADRE_BACKUP_KEEP=30 deploy/backup.sh
 ```
 
 It writes `<CADRE_BACKUP_DIR>/<UTC timestamp>/` containing `postgres.dump` (a `pg_dump
--Fc` custom-format dump), `minio-data.tar.gz`, `caddy-data.tar.gz` when that volume
-exists, and `manifest.json` with a sha256 of each. Everything lands in a `.partial`
+-Fc` custom-format dump), `minio-data.tar.gz` when the project has a minio service,
+`caddy-data.tar.gz` when that volume exists, and `manifest.json` with a sha256 of each. Everything lands in a `.partial`
 directory that is renamed only after the manifest is written, so a backup interrupted
 halfway can never be mistaken for one that finished - which is what lets `restore.sh`
 trust what it reads.
@@ -871,6 +934,14 @@ Two limits of that argument, both stated in the script and worth knowing here:
   cannot be caught half-updated, but MinIO's own `.minio.sys` metadata tree can be. For a
   strictly quiesced copy, `docker compose stop minio` around the backup; the only cost is
   that in-flight uploads retry.
+
+**No object store is a decision, not an accident.** With no minio service and every `S3_*`
+unset (the default, [Archive storage](#archive-storage)), `backup.sh` logs
+`no minio service in this project and no S3_* set - skipping object store (archives are off)`.
+It refuses in two cases, because both would produce a backup with every key wrap and no
+ciphertext: minio is a service but its volume cannot be resolved, or any `S3_*` is set while
+the project has no minio service. `S3_*` is read the way compose reads it, from the shell
+environment first and then `.env`. `deploy/backup.test.sh` pins both refusals.
 
 **Retention.** `CADRE_BACKUP_KEEP` (default 14) complete backups are kept; older ones are
 pruned after a new one lands, so a failed run never evicts a good copy. Environment
@@ -1085,7 +1156,9 @@ deploy/restore.sh --yes /srv/cadre-backups/20260814T024715Z
 This **destroys** the project's current database and object store. Before anything is
 stopped or dropped, the script checksums every artifact against the manifest, reads the
 dump's table of contents with `pg_restore --list`, walks the whole tarball with `tar -tz`,
-and resolves the MinIO container and volume it is going to replace. A restore that
+and resolves the MinIO container and volume it is going to replace. A backup that holds
+objects restored into a project with the `minio` profile off is refused at that stage, before
+the prompt. A restore that
 discovers a truncated dump after it has already dropped the database has turned a
 recoverable outage into an unrecoverable one.
 
@@ -1168,10 +1241,11 @@ What the two 2026-09-24 runs proved, from their logs:
 - **No host ports.** "Build and start the stack" asserts the rendered project publishes none,
   which is what makes the drill safe on the shared fleet.
 - Logged, not asserted: `backup.sh` reported
-  `no minio service in this project - skipping object store (archives are off)`.
+  `no minio service in this project - skipping object store (archives are off)` (since #782:
+  `... and no S3_* set - ...`).
 
 Two things to know about how this drill differs from a production restore. It ran with **no
-object store** (archive storage off, all three `S3_*` unset) and therefore did not restore
+object store** (archive storage off, all three `S3_*` unset, which is the default since #782) and therefore did not restore
 `miniodata` or read an archive back out; and it used `docker-compose.drill.yml`, which strips
 every published host port. Neither changes what the Postgres half proves, and both are
 properties of the drill, not of `restore.sh`.
@@ -1258,7 +1332,8 @@ brings the **whole** stack up (#748):
    back and the second row is gone - then that a corrupted dump is refused by its checksum
    and that a second restore of the same backup converges.
 
-MinIO is the one service it cannot start (#782), so archive storage is off in it. By hand, on
+It runs the default stack, which since #782 has no minio: the image cannot be pulled, so
+archive storage is off in it. Before `up`, it also runs `archive-guard.test.sh`. By hand, on
 a machine with a Docker daemon and no other stack running:
 
 In **bash** - the scripts split `CADRE_COMPOSE_FILES` on whitespace, and so does the
@@ -1267,8 +1342,8 @@ In **bash** - the scripts split `CADRE_COMPOSE_FILES` on whitespace, and so does
 ```bash
 cd deploy
 export CADRE_ENV_FILE=/path/to/drill.env      # see .env.example, and leave all three S3_* UNSET:
-                                              # docker-compose.drill.yml keeps minio off (#782),
-                                              # and backup.sh does not refuse S3_* set with no minio
+                                              # minio is off by default (#782), and compose
+                                              # refuses S3_* set without CADRE_MINIO=true
 export CADRE_BACKUP_DIR=/srv/cadre-drill/backups
 export CADRE_COMPOSE_FILES="-p cadre-drill -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.drill.yml"
 docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES up -d --build --wait
@@ -1302,7 +1377,8 @@ and the post-backup row is still there afterwards; the pre-#744 script restored 
 - [ ] **The object-store half of the drill, since the Go port.** No run since 2026-08-14 can
       include it: the MinIO image is unpullable (#782), so the drill runs archive storage off.
       That also means the "decrypt a transcript back out of the restored object store" leg is
-      unexercised against the Go images. **Not done, and blocked on #782.**
+      unexercised against the Go images. **Not done.** It waits on the replacement image, which
+      #782 defers until after the alpha.
 
 ### Archive key material: what a backup of these volumes cannot give you
 
@@ -1387,6 +1463,11 @@ cd deploy
 docker compose --env-file .env -f docker-compose.yml -f docker-compose.dev.yml up -d
 docker compose --env-file .env -f docker-compose.yml -f docker-compose.dev.yml logs -f cadre-api cadre-relay
 ```
+
+The dev stack has no minio either, since it follows the base file's default
+([Archive storage](#archive-storage)). With the image available, add `COMPOSE_PROFILES=minio`,
+`CADRE_MINIO=true` and the `S3_*` to `.env`. The override then publishes the S3 API and
+console on `127.0.0.1:9000/9001`.
 
 **There is no source-mounted watching container any more, and its absence is the point
 rather than a gap.** The old override bind-mounted `packages/relay/src` into a nodemon
