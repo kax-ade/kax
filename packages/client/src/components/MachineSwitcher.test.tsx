@@ -474,8 +474,10 @@ describe("MachineSwitcher selection", () => {
     expect(checked).toHaveLength(1);
     // ...and each says where it stands, which its name alone does not.
     for (const item of machines) {
-      const described = document.getElementById(item.getAttribute("aria-describedby") ?? "")?.textContent ?? "";
+      const described = (item.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent ?? "").join(" ");
       expect(described.trim().length).toBeGreaterThan(0);
+      // The access mark is one of the descriptions, so a read-only or no-access machine says so.
+      expect(item.getAttribute("aria-describedby")).toContain("-access-");
     }
   });
 });
