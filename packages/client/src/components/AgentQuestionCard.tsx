@@ -218,7 +218,7 @@ export function AgentQuestionCard({ state, onAnswer, readOnlyReason }: AgentQues
         </span>
       </div>
 
-      <div className="-mx-1 flex min-h-0 flex-col gap-3 overflow-y-auto px-1 scrollbar-monaco" id={bodyId}>
+      <div className="-mx-1 -mb-1 flex min-h-0 scroll-pb-2 flex-col gap-3 overflow-y-auto px-1 pb-1 scrollbar-monaco" id={bodyId}>
         {questions.map((question) => (
           <fieldset key={question.id} className="flex flex-col gap-1.5">
             <legend className="mb-1 flex items-baseline gap-2">
