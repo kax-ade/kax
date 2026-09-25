@@ -328,6 +328,11 @@ struct Inner {
     client: Mutex<Option<RelayClient>>,
     machine_key: Mutex<Option<String>>,
     session_keys: Mutex<HashMap<String, String>>,
+    /// The key each scope held before its latest grant replaced it, tried on inbound frames only
+    /// (issue #870). A revocation rotates every scope key, and a reply already queued on a data
+    /// channel under the old key can arrive after the new grant. Nothing is sealed under these.
+    previous_machine_key: Mutex<Option<String>>,
+    previous_session_keys: Mutex<HashMap<String, String>>,
     handlers: Arc<Mutex<Handlers>>,
     next_handler_id: AtomicU64,
     close_announced: AtomicBool,
@@ -424,6 +429,8 @@ impl RelayTransportClient {
                 client: Mutex::new(None),
                 machine_key: Mutex::new(None),
                 session_keys: Mutex::new(HashMap::new()),
+                previous_machine_key: Mutex::new(None),
+                previous_session_keys: Mutex::new(HashMap::new()),
                 handlers: Arc::new(Mutex::new(Handlers::default())),
                 next_handler_id: AtomicU64::new(0),
                 close_announced: AtomicBool::new(false),
@@ -996,7 +1003,24 @@ impl RelayTransportClient {
             nonce: frame.nonce.clone(),
             ciphertext: frame.ciphertext.clone(),
         };
-        let Some(plain) = secretbox_open(&sealed, &key) else {
+        let previous = match frame.scope {
+            FrameScope::Machine => self
+                .inner
+                .previous_machine_key
+                .lock()
+                .expect("previous machine key mutex poisoned")
+                .clone(),
+            FrameScope::Session => self
+                .inner
+                .previous_session_keys
+                .lock()
+                .expect("previous session key mutex poisoned")
+                .get(frame.session_id.as_deref().unwrap_or_default())
+                .cloned(),
+        };
+        let opened = secretbox_open(&sealed, &key)
+            .or_else(|| previous.and_then(|previous| secretbox_open(&sealed, &previous)));
+        let Some(plain) = opened else {
             // **A key that does not open the frame is a rotated key, not a missing one**, and the two
             // were treated as though only one existed: the branch above re-fetches grants, while a key
             // that no longer works returned in silence — no log, no re-fetch, deaf for the life of the
@@ -1161,8 +1185,15 @@ impl RelayTransportClient {
                 // log and re-fetch again — the storm the guard above exists to stop, reintroduced from
                 // the other end. (Raised by an independent review.)
                 let changed = held.as_deref() != Some(key.as_str());
-                *held = Some(key);
+                let replaced = if changed { held.replace(key) } else { None };
                 drop(held);
+                if let Some(replaced) = replaced {
+                    *self
+                        .inner
+                        .previous_machine_key
+                        .lock()
+                        .expect("previous machine key mutex poisoned") = Some(replaced);
+                }
                 self.clear_reported_miss(FrameScope::Machine, None);
                 if changed {
                     self.clear_reported_unopenable(FrameScope::Machine, None);
@@ -1178,8 +1209,19 @@ impl RelayTransportClient {
                         .expect("session key mutex poisoned");
                     // As above: same key, same problem, so the report stands.
                     let changed = keys.get(&session_id).map(String::as_str) != Some(key.as_str());
-                    keys.insert(session_id.clone(), key);
+                    let replaced = if changed {
+                        keys.insert(session_id.clone(), key)
+                    } else {
+                        None
+                    };
                     drop(keys);
+                    if let Some(replaced) = replaced {
+                        self.inner
+                            .previous_session_keys
+                            .lock()
+                            .expect("previous session key mutex poisoned")
+                            .insert(session_id.clone(), replaced);
+                    }
                     if changed {
                         self.clear_reported_unopenable(FrameScope::Session, Some(&session_id));
                     }

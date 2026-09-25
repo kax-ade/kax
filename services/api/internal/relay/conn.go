@@ -98,6 +98,11 @@ type Conn struct {
 	// session room alone says nothing about which machine the frame may go to. See
 	// Server.onUserFrame. Nil until the first attachment.
 	attachments map[string]attachment
+	// viewer is a user connection's presence state, published by Server.attach so the attachment
+	// re-check -- which runs on another goroutine and holds only the Conn -- can retire the relay
+	// viewer of a session room it leaves (Server.evictViewer). Nil for a machine principal and
+	// before attach.
+	viewer atomic.Pointer[userState]
 
 	out  chan []byte
 	done chan struct{}

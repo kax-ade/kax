@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -311,14 +312,15 @@ func (s *Server) machineMayReach(ctx context.Context, conn *Conn, state *machine
 // its first failure ends the reading -- every room not yet judged is kept -- so a slow database costs
 // this user's stripe one budget rather than one per machine.
 //
-// # What it does not do
+// # The viewer goes with the room (issue #870)
 //
-// It does not tell the client, and it does not retire the relay viewer the join registered. The
-// first matches how a visibility room is left (silently; the client learns of the revocation from the
-// org and registry events it already receives). The second is because `userState.joined` belongs to
-// the connection's read loop and this is not it: the roster entry and the daemon's `relay.viewer`
-// attachment are released by that socket's own `session.leave` or teardown. The *frames* stop here,
-// which is what the lattice's verdict is about; the daemon is told by `share.revoked`.
+// A `session:` room left here also retires the relay viewer its join registered: the roster entry
+// goes, the session's `presence` is re-sent without them, and the machine is told `viewer.left` once
+// the user's last connection to that session is gone -- so a revoked user stops appearing as a
+// `verified` watcher and the daemon releases whatever turn their attachment held. See evictViewer.
+//
+// It does not tell the client. That matches how a visibility room is left (silently; the client
+// learns of the revocation from the org and registry events it already receives).
 func (s *Server) recheckAttachments(ctx context.Context, userID string, conns []*Conn) (left int, failed error) {
 	// Taken before any read: a join stamped after this formed its verdict after ours did.
 	cutoff := s.hub.ticket()
@@ -348,8 +350,36 @@ func (s *Server) recheckAttachments(ctx context.Context, userID string, conns []
 				left++
 				s.log.Info("relay: leaving an attachment the lattice no longer grants",
 					"user", userID, "machine", held.machineID, "room", room, "connection", conn.id)
+				if sessionID, isSession := strings.CutPrefix(room, "session:"); isSession {
+					s.evictViewer(conn, sessionID, held.machineID)
+				}
 			}
 		}
 	}
 	return left, failed
+}
+
+// evictViewer retires the relay viewer one connection registered for a session whose room the
+// attachment re-check has just left (issue #870).
+//
+// The entry is taken only when it still names the machine the room was left for **and** the
+// connection is not back in the room: a `session.join` that re-authorized the room after the
+// re-check's verdict joins the hub before it touches `joined`, so seeing the room held here means
+// that join owns the entry now and must keep its viewer. Whoever deletes the entry retires it, so
+// the read loop's own leave or teardown cannot retire it a second time.
+func (s *Server) evictViewer(conn *Conn, sessionID, machineID string) {
+	state := conn.viewer.Load()
+	if state == nil {
+		return
+	}
+	state.joinedMu.Lock()
+	held, ok := state.joined[sessionID]
+	evict := ok && held == machineID && !s.hub.in(conn, "session:"+sessionID)
+	if evict {
+		delete(state.joined, sessionID)
+	}
+	state.joinedMu.Unlock()
+	if evict {
+		s.retireRelayViewer(sessionID, conn.principal.ID, machineID)
+	}
 }

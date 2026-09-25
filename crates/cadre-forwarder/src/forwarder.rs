@@ -115,6 +115,29 @@ const PENDING_SPAWN_TTL: std::time::Duration = std::time::Duration::from_secs(30
 /// when it does.
 const GRANTEE_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// How long a scope key retired by a revocation still opens **inbound** frames (issue #870).
+///
+/// A revocation rotates the machine key and every owned session key, and the remaining grantees
+/// learn the new keys from grants that are in flight while their own commands are still sealed
+/// under the old ones. Refusing those would turn "someone else was removed" into "my last command
+/// vanished". Two minutes covers a grant's trip through the relay many times over.
+///
+/// Only inbound, and only for this long. Nothing is ever *sealed* under a retired key, so the
+/// revoked user -- who holds exactly these keys -- can read nothing this machine says after the
+/// rotation. What the grace leaves open is a frame *to* this machine under the old key, and that
+/// was never the confidentiality question: the relay stops routing a revoked user's frames, their
+/// data channel is closed, and their role is retracted, so such a frame is refused on identity
+/// whichever key sealed it.
+pub const RETIRED_KEY_GRACE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// A scope key a revocation replaced, kept only to open inbound frames. See [`RETIRED_KEY_GRACE`].
+struct RetiredKey {
+    /// `None` for the machine key.
+    session_id: Option<String>,
+    key: String,
+    until: std::time::Instant,
+}
+
 /// What starting an uplink can fail with.
 #[derive(Debug, thiserror::Error)]
 pub enum ForwarderError {
@@ -447,6 +470,13 @@ struct Inner {
     /// The bearer token for REST, refreshed by the token source on every connection attempt.
     token: Mutex<String>,
     grantees: Mutex<Grantees>,
+    /// Scope keys a revocation replaced, still accepted inbound until they expire. See
+    /// [`RETIRED_KEY_GRACE`] and [`RelayForwarder::rotate_scope_keys`].
+    retired_keys: Mutex<Vec<RetiredKey>>,
+    /// Users this uplink has revoked and not re-admitted since (issue #870). A WebRTC offer from
+    /// one of them is refused: the relay already stops forwarding their signals, and this is the
+    /// line that holds for an offer that was in flight when the revocation landed.
+    revoked_users: Mutex<HashSet<String>>,
     /// The users a live `share`/`share.revoked` named **while a reconciliation was in flight**, one
     /// set per in-flight [`RelayForwarder::refresh_grantees`].
     ///
@@ -575,6 +605,8 @@ impl RelayForwarder {
                 machine_key: Mutex::new(String::new()),
                 token: Mutex::new(String::new()),
                 grantees: Mutex::new(Grantees::new()),
+                retired_keys: Mutex::new(Vec::new()),
+                revoked_users: Mutex::new(HashSet::new()),
                 live_share_changes: Mutex::new(Vec::new()),
                 next_share_watch: AtomicU64::new(0),
                 identities: Mutex::new(HashMap::new()),
@@ -858,17 +890,25 @@ impl RelayForwarder {
     /// Re-reads the share list first, which is what makes a **withdrawn** share stop receiving
     /// rotated keys: the live `share` push only ever adds, so a republish that trusted the cached
     /// set would keep handing new session keys to a user whose access was revoked.
+    ///
+    /// When that re-read drops a grantee, the drop rotates every owned session key and publishes
+    /// the new ones itself (issue #870), and the key handed in here is then the *previous* one:
+    /// publishing it would stamp the old key over the grant that was just written. So a rotation
+    /// ends the call, and otherwise the key store's current key is preferred over the argument.
     pub async fn republish_session_key(&self, session_id: &str, key: Option<&str>) {
-        self.refresh_grantees().await;
+        if self.refresh_grantees().await {
+            return;
+        }
         if !self.owns_session(session_id) {
             return;
         }
-        let key = match key {
-            Some(key) => key.to_owned(),
-            None => match self.inner.keys.get(session_id) {
-                Some(key) => key,
-                None => return,
-            },
+        let Some(key) = self
+            .inner
+            .keys
+            .get(session_id)
+            .or_else(|| key.map(str::to_owned))
+        else {
+            return;
         };
         self.publish_grant(
             &GrantScope::Session {
@@ -1187,6 +1227,12 @@ impl RelayForwarder {
         let Some(factory) = self.inner.peer_factory.clone() else {
             return;
         };
+        // Issue #870: a user this uplink has revoked gets no new channel. The relay stops
+        // forwarding their signals once their room is re-checked; this holds for the one that was
+        // already in flight. Checked again at the attach below, which is after an await.
+        if self.is_revoked(&sender) {
+            return;
+        }
 
         if !matches!(
             signal.body,
@@ -1286,7 +1332,7 @@ impl RelayForwarder {
                 .lock()
                 .expect("signal bus mutex poisoned");
             match buses.get(&sender) {
-                Some(current) if Arc::ptr_eq(current, &bus) => {}
+                Some(current) if Arc::ptr_eq(current, &bus) && !self.is_revoked(&sender) => {}
                 // Superseded. The tasks spawned just above end with the path, which is dropped
                 // here along with the last reference to it.
                 _ => return,
@@ -1650,7 +1696,9 @@ impl RelayForwarder {
         admission.owner
     }
 
-    async fn refresh_grantees(&self) {
+    /// Answers whether the refresh dropped a grantee and therefore rotated every scope key
+    /// (issue #870; see [`Self::cut_off`]).
+    async fn refresh_grantees(&self) -> bool {
         let token = self.token();
         if let Ok(owner) = self.inner.rest.owner(&token).await {
             // Every use below is of the *admitted* answer, never the relay's: a key this machine
@@ -1703,13 +1751,16 @@ impl RelayForwarder {
             .expect("live share watch mutex poisoned");
         let live = take_share_watch(&mut watches, watch);
         // Taken above rather than below, so a failed fetch still closes its watch.
-        let Ok(Some(shares)) = shares else { return };
+        let Ok(Some(shares)) = shares else {
+            return false;
+        };
         let live_refs: BTreeSet<&str> = live.iter().map(String::as_str).collect();
         for share in &shares {
             if live_refs.contains(share.user_id.as_str()) {
                 continue;
             }
             self.inner.host.set_default_role(&share.user_id, share.role);
+            self.readmit(&share.user_id);
         }
         let refreshed = self
             .inner
@@ -1717,16 +1768,25 @@ impl RelayForwarder {
             .lock()
             .expect("grantees mutex poisoned")
             .replace_shares(&shares, &live_refs);
-        for user_id in refreshed.dropped {
-            self.inner.host.revoke_default_role(&user_id);
+        for user_id in &refreshed.dropped {
+            self.inner.host.revoke_default_role(user_id);
         }
         drop(watches);
+        // A grantee the snapshot dropped held every key this machine has published, exactly as a
+        // pushed revocation's does, so it is cut off the same way: its channel closed and the keys
+        // it holds rotated. This is the path that catches a revocation made while this uplink was
+        // down, or announced by a relay too old to push `share.revoked`.
+        let rotated = !refreshed.dropped.is_empty();
+        if rotated {
+            self.cut_off(&refreshed.dropped, true);
+        }
         // After the guard, unlike the owner's above: this is the only republish that depends on the
         // snapshot having been committed, and holding the watch lock across it would widen the
         // critical section the comment above calls short for no benefit.
         for (user_id, devices) in refreshed.republish {
             self.publish_all_to(&user_id, &devices);
         }
+        rotated
     }
 
     /// Re-read the grantee directory on a timer, so a device enrolled while this daemon sits idle
@@ -1794,25 +1854,28 @@ impl RelayForwarder {
         }
     }
 
-    /// Issue #103: drop a grantee and retract their machine-level role.
+    /// Issue #103: drop a grantee and retract their machine-level role -- and, since issue #870, cut
+    /// them off from what they already hold.
     ///
-    /// Removing them from [`Grantees`] is the durable half — every future
-    /// [`RelayForwarder::publish_grant`] iterates that set, so no *further* key reaches them, which
-    /// is the finding S1 named: without it the key for a session created **after** the revocation is
-    /// sealed to them, posted as `uplink.key.grant`, stored by the relay (which does not re-check
-    /// entitlement) and pushed to their room, with nothing logged. Keys already published cannot be
-    /// unpublished, which is why the relay stops routing their frames at the same moment; this is the
-    /// second line, not the only one.
+    /// Removing them from [`Grantees`] is the durable half: every future
+    /// [`RelayForwarder::publish_grant`] iterates that set, so no *further* key reaches them.
+    /// Without it the key for a session created **after** the revocation is sealed to them, posted
+    /// as `uplink.key.grant`, stored by the relay and pushed to their room, with nothing logged.
+    ///
+    /// That alone left them every key they had **already** been given, which is every key this
+    /// machine held, and a data channel that the relay's room re-check does not reach.
+    /// [`Self::cut_off`] closes both: the channel is detached, and the machine key and every owned
+    /// session key are rotated and re-sealed to the grantees that remain.
     ///
     /// The machine owner is never revocable: see [`Grantees::revoke`].
     fn revoke_sharee(&self, user_id: &str) {
-        {
+        let held_keys = {
             let mut grantees = self.inner.grantees.lock().expect("grantees mutex poisoned");
             if grantees.owner_user_id() == Some(user_id) {
                 return;
             }
-            grantees.revoke(user_id);
-        }
+            grantees.revoke(user_id)
+        };
         // Unconditional rather than gated on their having been a grantee. Every path that installs a
         // role also inserts the user into `Grantees` (`admit_sharee` admits after pushing the role,
         // and `refresh_grantees` pushes roles only for shares `replace_shares` then inserts), so the
@@ -1820,6 +1883,176 @@ impl RelayForwarder {
         // mean a future path that pushed a role without a key entitlement would leave a role nothing
         // retracts. `revoke_default_role` is idempotent, so asking twice costs a map write.
         self.inner.host.revoke_default_role(user_id);
+        // Rotation only when they actually held keys. The relay announces `share.revoked` on any
+        // change that could only narrow access, including for users who never had a grant here, and
+        // a rotation for each of those would churn every grantee's keys for nothing.
+        self.cut_off(&[user_id.to_owned()], held_keys);
+    }
+
+    /// Issue #870: what a revocation does beyond the key map and the role.
+    ///
+    /// - The user's data channel is closed and their signal bus dropped. The relay's room
+    ///   re-check stops their relay-routed frames, but an open WebRTC channel does not pass through
+    ///   the relay at all, so without this a revoked user kept a live path to the daemon for as
+    ///   long as the channel stayed up.
+    /// - They are remembered as revoked, so an offer still in flight cannot open a new channel.
+    /// - When they held keys (`rotate`), the machine key and every owned session key are replaced
+    ///   and re-sealed to the grantees that remain ([`Self::rotate_scope_keys`]), so nothing this
+    ///   machine says from now on opens under a key they hold.
+    ///
+    /// Must run inside a tokio runtime (every caller is on the uplink's event loop): closing a
+    /// channel is async, so it is a spawned task rather than a wait.
+    fn cut_off(&self, users: &[String], rotate: bool) {
+        self.inner
+            .revoked_users
+            .lock()
+            .expect("revoked users mutex poisoned")
+            .extend(users.iter().cloned());
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            for user in users {
+                let forwarder = self.clone();
+                let user = user.clone();
+                runtime.spawn(async move { forwarder.detach_channel(&user).await });
+            }
+        }
+        if rotate {
+            self.rotate_scope_keys();
+        }
+    }
+
+    /// A user this uplink revoked has been granted access again; their offers are welcome.
+    fn readmit(&self, user_id: &str) {
+        self.inner
+            .revoked_users
+            .lock()
+            .expect("revoked users mutex poisoned")
+            .remove(user_id);
+    }
+
+    /// Whether this uplink revoked `user_id` and has not re-admitted them.
+    fn is_revoked(&self, user_id: &str) -> bool {
+        self.inner
+            .revoked_users
+            .lock()
+            .expect("revoked users mutex poisoned")
+            .contains(user_id)
+    }
+
+    /// Replace the machine key and every owned session key, and re-seal them to the current
+    /// grantees (issue #870).
+    ///
+    /// # The choice, against DESIGN.md's Phase 3R
+    ///
+    /// The Phase 3R design made shares irrevocable because "without key rotation, removing a share
+    /// stops *future* keys but cannot un-leak already-granted ones", and deferred revocation to
+    /// per-user scope keys. Revocation shipped anyway, so the rotation is done here, with the keys
+    /// the protocol already has: one shared key per scope, rotated on revocation and re-sealed to
+    /// every remaining grantee device. That gives the revoked user no key to anything sealed after
+    /// this point, which is the property revocation needs. Per-user keys would buy something else
+    /// -- no re-seal fan-out, and a revocation that costs nobody else a key change -- and remain
+    /// the Phase 6 shape. What no scheme can do is un-leak what was sealed *before* the revocation;
+    /// the revoked user keeps whatever they already decrypted.
+    ///
+    /// # Order: grants first, keys second
+    ///
+    /// The new grants are queued on the uplink *before* the new keys are installed, so the grant
+    /// leaves this machine ahead of every frame sealed under its key, and the relay pushes a grant
+    /// before it reads the next uplink message -- so on the relay path the grant arrives first. A
+    /// reply on a data channel does not go through the relay and can overtake it; a client holding
+    /// a key that does not open a frame re-fetches its grants once and loses that frame, and the
+    /// next one opens. The reverse race -- a frame sealed under the old key that lands after
+    /// the new grant, most often one already queued on a data channel -- is covered by clients
+    /// keeping the key a grant replaced as an inbound fallback. The old keys are kept here too, for
+    /// [`RETIRED_KEY_GRACE`], for commands that grantees sealed before their new grant arrived.
+    ///
+    /// # Session keys under the archiver
+    ///
+    /// With `defer_session_grants` a session key belongs to an archive epoch, and replacing it
+    /// without claiming a new epoch would re-stamp the old epoch's grant with a key that does not
+    /// open that epoch's chunks. Session keys are therefore left alone in that mode (the machine key
+    /// is still rotated) and the gap is logged. No shipped build runs the archiver today.
+    fn rotate_scope_keys(&self) {
+        let until = std::time::Instant::now() + RETIRED_KEY_GRACE;
+        let machine_key = generate_symmetric_key();
+        let mut sessions: Vec<(String, String, String)> = Vec::new();
+        if self.inner.defer_session_grants {
+            self.log(
+                "[cadred:relay] a revocation rotated the machine key but not the session keys: \
+                 this uplink defers session grants to the archiver, and a session key cannot be \
+                 replaced without claiming a new archive epoch",
+            );
+        } else {
+            for (session_id, old) in self.inner.keys.entries() {
+                if self.owns_session(&session_id) {
+                    sessions.push((session_id, old, generate_symmetric_key()));
+                }
+            }
+        }
+
+        self.publish_grant(&GrantScope::Machine, &machine_key);
+        for (session_id, _, fresh) in &sessions {
+            self.publish_grant(
+                &GrantScope::Session {
+                    session_id: session_id.clone(),
+                    key_id: self.inner.keys.key_id_of(session_id),
+                },
+                fresh,
+            );
+        }
+
+        let mut retired = Vec::with_capacity(sessions.len() + 1);
+        let old_machine_key = std::mem::replace(
+            &mut *self
+                .inner
+                .machine_key
+                .lock()
+                .expect("machine key mutex poisoned"),
+            machine_key,
+        );
+        if !old_machine_key.is_empty() {
+            retired.push(RetiredKey {
+                session_id: None,
+                key: old_machine_key,
+                until,
+            });
+        }
+        for (session_id, old, fresh) in sessions {
+            self.inner.keys.rotate(&session_id, &fresh, None);
+            retired.push(RetiredKey {
+                session_id: Some(session_id),
+                key: old,
+                until,
+            });
+        }
+        let rotated = retired.len();
+        {
+            let now = std::time::Instant::now();
+            let mut held = self
+                .inner
+                .retired_keys
+                .lock()
+                .expect("retired keys mutex poisoned");
+            held.retain(|key| key.until > now);
+            held.extend(retired);
+        }
+        self.log(&format!(
+            "[cadred:relay] a revocation rotated {rotated} scope key(s) and re-sealed them to the \
+             remaining grantees"
+        ));
+    }
+
+    /// The retired keys that may still open an inbound frame of this scope. See
+    /// [`RETIRED_KEY_GRACE`].
+    fn retired_keys_for(&self, session_id: Option<&str>) -> Vec<String> {
+        let now = std::time::Instant::now();
+        self.inner
+            .retired_keys
+            .lock()
+            .expect("retired keys mutex poisoned")
+            .iter()
+            .filter(|key| key.until > now && key.session_id.as_deref() == session_id)
+            .map(|key| key.key.clone())
+            .collect()
     }
 
     /// Register a sharee, push their role to the manager, and publish every current key to them.
@@ -1829,6 +2062,7 @@ impl RelayForwarder {
     /// machine they signed into first and nothing else — issue #180.
     fn admit_sharee(&self, share: &MachineShareInfo) {
         self.inner.host.set_default_role(&share.user_id, share.role);
+        self.readmit(&share.user_id);
         let is_new = self
             .inner
             .grantees
@@ -2347,7 +2581,13 @@ impl RelayForwarder {
         let mut candidates: Vec<(String, bool)> = Vec::new();
         let mut held_session_key = false;
         match frame.scope {
-            FrameScope::Machine => candidates.push((self.machine_key(), false)),
+            FrameScope::Machine => {
+                candidates.push((self.machine_key(), false));
+                // Issue #870: a grantee's command sealed before its rotated grant arrived.
+                for key in self.retired_keys_for(None) {
+                    candidates.push((key, false));
+                }
+            }
             FrameScope::Session => {
                 let Some(session_id) = frame.session_id.as_deref() else {
                     self.report_inbound_drop(
@@ -2364,8 +2604,16 @@ impl RelayForwarder {
                 if let Some(key) = self.inner.keys.get(session_id) {
                     held_session_key = true;
                     candidates.push((key, false));
+                    // Issue #870, as above. Only beside a key still held: a session that has ended
+                    // has no business opening anything under a key it had before.
+                    for key in self.retired_keys_for(Some(session_id)) {
+                        candidates.push((key, false));
+                    }
                 }
                 candidates.push((self.machine_key(), true));
+                for key in self.retired_keys_for(None) {
+                    candidates.push((key, true));
+                }
             }
         }
         let sealed = Sealed {

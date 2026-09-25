@@ -480,6 +480,59 @@ describe("RelayTransportClient", () => {
     });
   });
 
+  /**
+   * Issue #870: a revocation rotates every scope key. A reply the machine queued on a data channel
+   * under the old key can arrive after the new grant, so the replaced key must still open inbound
+   * frames -- while everything this client sends is sealed under the new one.
+   */
+  it("still opens a frame sealed under the key a rotation just replaced", async () => {
+    await client.connect();
+    const events: unknown[] = [];
+    client.onEvent((event) => events.push(event));
+    const rotated = generateSymmetricKey();
+    serverSockets[0]!.emit("key.grant", { type: "key.grant", grant: grantFor("session", rotated, "s-1") });
+    const event = (seq: number) => ({ type: "session.event", sessionId: "s-1", seq, ts: new Date().toISOString(), event: { kind: "status", data: {} } });
+    // The grant push lands before anything sealed under the new key can be opened.
+    await vi.waitFor(async () => {
+      serverSockets[0]!.emit("frame", { type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-1", ...secretboxSeal(JSON.stringify(event(1)), rotated) });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(events.length).toBeGreaterThanOrEqual(1);
+    });
+    const before = events.length;
+    serverSockets[0]!.emit("frame", { type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-1", ...secretboxSeal(JSON.stringify(event(2)), sessionKey) });
+    await vi.waitFor(() => expect(events.length).toBe(before + 1));
+
+    uplink.frames.length = 0;
+    client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "m-1", mentions: [], queueWhenBusy: false });
+    await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
+    const sent = uplink.frames[0] as { nonce: string; ciphertext: string };
+    expect(secretboxOpen({ nonce: sent.nonce, ciphertext: sent.ciphertext }, rotated)).not.toBeNull();
+  });
+
+  /**
+   * Issue #870: a frame that no held key opens is most likely under a key the machine rotated, and
+   * the client re-fetches its grants -- once per key change, not once per frame.
+   */
+  it("re-fetches grants once when a frame opens under no key it holds", async () => {
+    await client.connect();
+    const fetchesAfterConnect = keysFetches;
+    const rotated = generateSymmetricKey();
+    grants = [grantFor("machine", machineKey), grantFor("session", rotated, "s-1")];
+    const events: unknown[] = [];
+    client.onEvent((event) => events.push(event));
+    const event = { type: "session.event", sessionId: "s-1", seq: 1, ts: new Date().toISOString(), event: { kind: "status", data: {} } };
+    const frame = () => ({ type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-1", ...secretboxSeal(JSON.stringify(event), rotated) });
+    serverSockets[0]!.emit("frame", frame());
+    serverSockets[0]!.emit("frame", { type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-1", nonce: "x", ciphertext: "y" });
+    await vi.waitFor(() => expect(keysFetches).toBe(fetchesAfterConnect + 1));
+    await vi.waitFor(async () => {
+      serverSockets[0]!.emit("frame", frame());
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(events.length).toBeGreaterThanOrEqual(1);
+    });
+    expect(keysFetches).toBe(fetchesAfterConnect + 1);
+  });
+
   it("accepts live key.grant events", async () => {
     await client.connect();
     const lateKey = generateSymmetricKey();

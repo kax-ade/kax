@@ -1033,3 +1033,257 @@ fn building_a_grant_refuses_a_key_that_cannot_be_sealed_to() {
     )
     .is_none());
 }
+
+// ---------------------------------------------------------------------------------------------
+// Issue #870: a revocation rotates what the revoked user already holds
+// ---------------------------------------------------------------------------------------------
+
+/// Share `user` live and wait until they hold a machine grant; answers the keypair.
+async fn share_live(
+    h: &common::Harness,
+    machine_id: &str,
+    user: &str,
+) -> cadre_crypto::SigningKeyPairB64 {
+    let pair = generate_signing_key_pair();
+    h.relay.push(
+        "share",
+        serde_json::json!({
+            "machineId": machine_id, "userId": user, "role": "collaborator",
+            "publicKey": pair.public_key, "displayName": user,
+        }),
+    );
+    h.relay
+        .wait_for("the sharee's machine grant", |r| {
+            r.grants()
+                .iter()
+                .any(|grant| grant.grantee_user_id == user && grant.scope == FrameScope::Machine)
+        })
+        .await;
+    pair
+}
+
+/// The key in the latest grant for `user` at `scope` (and session), opened with their secret key.
+fn latest_key(
+    recorded: &common::Recorded,
+    user: &str,
+    scope: FrameScope,
+    session: Option<&str>,
+    secret: &str,
+) -> Option<String> {
+    recorded
+        .grants()
+        .iter()
+        .rev()
+        .find(|grant| {
+            grant.grantee_user_id == user
+                && grant.scope == scope
+                && grant.session_id.as_deref() == session
+        })
+        .and_then(|grant| open_grant(grant, secret))
+}
+
+/// **Exploit case.** A revoked sharee held the machine key and every session key; without rotation
+/// those keys kept opening everything the machine said afterwards, through any path the frames
+/// still reached them by. After the revocation the machine and session keys are new, the grantees
+/// who remain receive them, the revoked user receives nothing, and what the machine seals next does
+/// not open under the keys the revoked user holds.
+#[tokio::test]
+async fn a_revocation_rotates_every_key_the_revoked_user_held() {
+    let h = harness("m-rotate", vec![summary("s-1")], |_| {}).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
+    let sharee = share_live(&h, "m-rotate", "u-sharee").await;
+    let canary = share_live(&h, "m-rotate", "u-canary").await;
+    let recorded = h.relay.recorded();
+    let old_machine = latest_key(
+        &recorded,
+        "u-sharee",
+        FrameScope::Machine,
+        None,
+        &sharee.secret_key,
+    )
+    .expect("the sharee holds the machine key");
+    let old_session = latest_key(
+        &recorded,
+        "u-sharee",
+        FrameScope::Session,
+        Some("s-1"),
+        &sharee.secret_key,
+    )
+    .expect("the sharee holds the session key");
+    let before = recorded.grants().len();
+
+    h.relay.push(
+        "share.revoked",
+        serde_json::json!({ "machineId": "m-rotate", "userId": "u-sharee" }),
+    );
+    let fresh_for = |r: &common::Recorded, user: &str, scope: FrameScope| {
+        r.grants()[before.min(r.grants().len())..]
+            .iter()
+            .any(|grant| grant.grantee_user_id == user && grant.scope == scope)
+    };
+    let recorded = h
+        .relay
+        .wait_for("the rotated grants for both remaining grantees", |r| {
+            ["u-owner", "u-canary"].iter().all(|user| {
+                fresh_for(r, user, FrameScope::Machine) && fresh_for(r, user, FrameScope::Session)
+            })
+        })
+        .await;
+    let after = &recorded.grants()[before..];
+    assert!(
+        after
+            .iter()
+            .all(|grant| grant.grantee_user_id != "u-sharee"),
+        "the revoked user was sealed a rotated key"
+    );
+    let new_machine = latest_key(
+        &recorded,
+        "u-canary",
+        FrameScope::Machine,
+        None,
+        &canary.secret_key,
+    )
+    .expect("the canary can open the rotated machine key");
+    let new_session = latest_key(
+        &recorded,
+        "u-canary",
+        FrameScope::Session,
+        Some("s-1"),
+        &canary.secret_key,
+    )
+    .expect("the canary can open the rotated session key");
+    assert_ne!(new_machine, old_machine, "the machine key was not rotated");
+    assert_ne!(new_session, old_session, "the session key was not rotated");
+    assert_eq!(
+        latest_key(
+            &recorded,
+            "u-owner",
+            FrameScope::Machine,
+            None,
+            &h.rest.owner.secret_key
+        ),
+        Some(new_machine.clone()),
+        "the owner holds the same rotated machine key"
+    );
+
+    // What the machine seals next: a reply on the machine scope and an event on the session scope.
+    let frames_before = recorded.frames().len();
+    *h.host.echo.lock().expect("echo") = Some(DaemonEvent::SessionListResult(
+        cadre_protocol::generated::SessionListResult {
+            r#type: cadre_protocol::generated::SessionListResult::TYPE.to_owned(),
+            sessions: vec![summary("s-1")],
+        },
+    ));
+    common::deliver(
+        &h,
+        "m-rotate",
+        &new_machine,
+        serde_json::json!({ "type": "session.list" }),
+        Some("u-canary"),
+    );
+    h.host
+        .broadcast(&DaemonEvent::SessionLifecycle(SessionLifecycle {
+            change: SessionLifecycleChange::Created,
+            request_id: None,
+            session_id: "s-1".to_owned(),
+            summary: summary("s-1"),
+            r#type: SessionLifecycle::TYPE.to_owned(),
+        }));
+    let recorded = h
+        .relay
+        .wait_for(
+            "a machine frame and a session frame after the rotation",
+            |r| {
+                let frames = &r.frames()[frames_before.min(r.frames().len())..];
+                frames.iter().any(|f| f.scope == FrameScope::Machine)
+                    && frames.iter().any(|f| f.scope == FrameScope::Session)
+            },
+        )
+        .await;
+    for frame in &recorded.frames()[frames_before..] {
+        let sealed = cadre_crypto::Sealed {
+            nonce: frame.nonce.clone(),
+            ciphertext: frame.ciphertext.clone(),
+        };
+        let (old, new) = match frame.scope {
+            FrameScope::Machine => (&old_machine, &new_machine),
+            FrameScope::Session => (&old_session, &new_session),
+        };
+        assert!(
+            cadre_crypto::secretbox_open(&sealed, old).is_none(),
+            "a {:?} frame sealed after the revocation opens under the revoked user's key",
+            frame.scope
+        );
+        assert!(
+            cadre_crypto::secretbox_open(&sealed, new).is_some(),
+            "a {:?} frame sealed after the revocation does not open under the rotated key",
+            frame.scope
+        );
+    }
+}
+
+/// **Guard case.** A grantee's command sealed before its rotated grant arrived is still accepted
+/// for the grace period -- a revocation of somebody else must not swallow it -- and a revocation
+/// naming a user who never held a key rotates nothing.
+#[tokio::test]
+async fn a_rotation_still_accepts_a_command_under_the_retired_key_and_skips_keyless_users() {
+    let h = harness("m-grace", vec![summary("s-1")], |_| {}).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
+    let old_machine = common::machine_key(&recorded, &h.rest.owner.secret_key);
+
+    // A user who holds nothing here: no rotation. The canary share behind it is the barrier.
+    let before = h.relay.recorded().grants().len();
+    h.relay.push(
+        "share.revoked",
+        serde_json::json!({ "machineId": "m-grace", "userId": "u-stranger" }),
+    );
+    share_live(&h, "m-grace", "u-sharee").await;
+    let recorded = h.relay.recorded();
+    assert!(
+        recorded.grants()[before..]
+            .iter()
+            .all(|grant| grant.grantee_user_id == "u-sharee"),
+        "revoking a user with no keys re-sealed keys to others"
+    );
+
+    h.relay.push(
+        "share.revoked",
+        serde_json::json!({ "machineId": "m-grace", "userId": "u-sharee" }),
+    );
+    let before = recorded.grants().len();
+    h.relay
+        .wait_for("the rotated owner grant", |r| {
+            r.grants()[before.min(r.grants().len())..]
+                .iter()
+                .any(|grant| {
+                    grant.grantee_user_id == "u-owner" && grant.scope == FrameScope::Machine
+                })
+        })
+        .await;
+
+    common::deliver(
+        &h,
+        "m-grace",
+        &old_machine,
+        serde_json::json!({ "type": "session.list" }),
+        Some("u-owner"),
+    );
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !h.host.commands().iter().any(|command| {
+        matches!(
+            command,
+            cadre_protocol::generated::ClientCommand::SessionList(_)
+        )
+    }) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "a command sealed under the retired machine key was refused during the grace period"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}

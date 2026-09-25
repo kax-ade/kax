@@ -726,7 +726,23 @@ type userState struct {
 	// holds. The machine id is remembered rather than re-read at teardown because the session row
 	// may already be gone by then -- a machine that removed a session and disconnected leaves a
 	// viewer whose `viewer.left` would otherwise have nowhere to go.
-	joined map[string]string
+	//
+	// Guarded by joinedMu, because two goroutines write it: this connection's read loop (join,
+	// leave, teardown) and the attachment re-check (Server.evictViewer), which retires the viewer
+	// of a session room the lattice no longer grants (issue #870). Whoever deletes an entry is the
+	// one that retires it, so a viewer is retired exactly once whichever of the two gets there
+	// first.
+	joinedMu sync.Mutex
+	joined   map[string]string
+}
+
+// takeJoined removes and returns every held session, for the teardown.
+func (u *userState) takeJoined() map[string]string {
+	u.joinedMu.Lock()
+	defer u.joinedMu.Unlock()
+	held := u.joined
+	u.joined = map[string]string{}
+	return held
 }
 
 // attach joins the rooms a principal's *visibility* entitles it to and announces its arrival.
@@ -774,6 +790,10 @@ func (s *Server) attach(ctx context.Context, conn *Conn, visibility Visibility) 
 			s.hub.join(conn, room)
 		}
 		state := &userState{displayName: userID, joined: map[string]string{}}
+		// Published for the attachment re-check, which runs on another goroutine and has only the
+		// Conn. Stored before any `session.join` can run: those arrive on the read loop, after
+		// attach has returned.
+		conn.viewer.Store(state)
 		// One read for both fields; see FindUserIdentity for why this is not two. The fallback is
 		// unchanged and still cannot refuse: a failure leaves the user id as the display name and
 		// no picture, which is a roster entry that renders rather than a connect that fails.
@@ -824,7 +844,7 @@ func (s *Server) detach(ctx context.Context, conn *Conn, state *connState) {
 
 	if state.user != nil {
 		userID := conn.principal.ID
-		for sessionID, machineID := range state.user.joined {
+		for sessionID, machineID := range state.user.takeJoined() {
 			s.retireRelayViewer(sessionID, userID, machineID)
 		}
 		s.announce(userID, func() {
@@ -1055,8 +1075,11 @@ func (s *Server) onRoom(ctx context.Context, conn *Conn, state *userState, data 
 		// Always succeeds, and needs no authorization: leaving a room you are not in is a
 		// no-op, and leaving one you are in is your right.
 		s.hub.leave(conn, "session:"+request.SessionID)
-		if machineID, held := state.joined[request.SessionID]; held {
-			delete(state.joined, request.SessionID)
+		state.joinedMu.Lock()
+		machineID, held := state.joined[request.SessionID]
+		delete(state.joined, request.SessionID)
+		state.joinedMu.Unlock()
+		if held {
 			s.retireRelayViewer(request.SessionID, userID, machineID)
 		}
 		return true
@@ -1118,12 +1141,20 @@ func (s *Server) onRoom(ctx context.Context, conn *Conn, state *userState, data 
 	// A held entry naming a *different* machine is a session id that was removed and claimed again
 	// since this connection joined it. That old attachment is retired first, so the departure is
 	// told to the machine the viewer was attached to and the new one hears of the arrival.
-	if previous, held := state.joined[request.SessionID]; held && previous != machine.ID {
+	state.joinedMu.Lock()
+	previous, held := state.joined[request.SessionID]
+	if held && previous != machine.ID {
 		delete(state.joined, request.SessionID)
+	}
+	_, already := state.joined[request.SessionID]
+	if !already {
+		state.joined[request.SessionID] = machine.ID
+	}
+	state.joinedMu.Unlock()
+	if held && previous != machine.ID {
 		s.retireRelayViewer(request.SessionID, userID, previous)
 	}
-	if _, already := state.joined[request.SessionID]; !already {
-		state.joined[request.SessionID] = machine.ID
+	if !already {
 		s.presence.AddRelayViewer(request.SessionID, PresenceViewer{
 			UserID: userID, Name: state.displayName,
 			// Only the relay stamps this. A daemon's own viewers are self-declared and have no

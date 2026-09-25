@@ -799,6 +799,53 @@ async fn an_unopenable_scope_is_reported_once_however_many_frames_arrive() {
     );
 }
 
+/// Issue #870: a revocation rotates every scope key. A reply the machine queued on a data channel
+/// under the old key can arrive after the new grant, so the key a grant replaced still opens inbound
+/// frames -- and commands go out under the new one. Red before the fix: the old-key frame is dropped.
+#[tokio::test]
+async fn a_frame_under_the_key_a_rotation_replaced_still_opens() {
+    let harness = connected(|_| {}).await;
+    let rotated = generate_symmetric_key();
+    let grant = harness.grant(FrameScope::Session, &rotated, Some("s-1"));
+    harness.relay.push(
+        "key.grant",
+        serde_json::json!({ "type": "key.grant", "grant": grant }),
+    );
+    until("the rotated grant to land", || {
+        harness.deliver(
+            FrameScope::Session,
+            Some("s-1"),
+            &rotated,
+            &a_session_event("s-1", "status"),
+        );
+        !harness.events.lock().expect("events mutex").is_empty()
+    })
+    .await;
+    settle().await;
+    let before = harness.events.lock().expect("events mutex").len();
+
+    harness.deliver(
+        FrameScope::Session,
+        Some("s-1"),
+        &harness.session_key,
+        &a_session_event("s-1", "assistant_text"),
+    );
+    until("the frame under the replaced key", || {
+        harness.events.lock().expect("events mutex").len() == before + 1
+    })
+    .await;
+
+    let sent_before = harness.frames().len();
+    harness
+        .client
+        .send(&session_input("s-1", "after the rotation"));
+    let frames = harness.wait_for_frames(sent_before + 1).await;
+    assert!(
+        open(&frames[sent_before], &rotated).is_some(),
+        "a command after the rotation must be sealed under the new key"
+    );
+}
+
 /// "accepts live key.grant events".
 #[tokio::test]
 async fn a_pushed_key_grant_makes_its_session_readable() {

@@ -228,12 +228,12 @@ silence. The relay overwrites `senderUserId` with the identity it authenticated 
 
 A `machine:` or `session:` room is held only while the lattice still grants it. When a user's rooms
 are re-derived (an org event, a share change, or the periodic sweep), every such room is re-checked,
-and one the user may no longer read is left. Three limits apply:
+and one the user may no longer read is left. A `session:` room takes its relay viewer with it: the
+roster entry is removed, the session's `presence` is re-sent, and the machine gets `viewer.left` once
+the user's last connection to that session is gone. Two limits apply:
 
 - The room is left **silently**, as a visibility room is. The client learns of the revocation from
   the `org` and `registry` events it already receives.
-- The relay viewer that the join registered stays in the session's `presence` roster until that
-  socket sends `session.leave` or disconnects.
 - A read failure keeps the room, and the next re-check asks again.
 
 ### 4.2 Client → relay, machine principal

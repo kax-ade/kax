@@ -155,6 +155,21 @@ export class RelayTransportClient implements SessionTransport {
   private token = "";
   private machineKey?: string;
   private readonly sessionKeys = new Map<string, string>();
+  /**
+   * The key each scope held before its latest grant replaced it, kept to open inbound frames only
+   * (issue #870). A revocation makes the machine rotate every scope key and re-seal it to the
+   * grantees that remain; a reply that was already queued on a data channel under the old key can
+   * then arrive after the new grant, and replacing the key outright would drop it. Nothing is ever
+   * sealed under a previous key.
+   */
+  private previousMachineKey?: string;
+  private readonly previousSessionKeys = new Map<string, string>();
+  /**
+   * Scopes whose frame opened under neither the current nor the previous key and have already
+   * had their one re-fetch. Cleared when a *different* key arrives for the scope, so a stream this
+   * client cannot open costs one REST fetch per key change rather than one per frame.
+   */
+  private readonly unopenableRefetched = new Set<string>();
   private readonly handlers = new Set<(event: DaemonEventMsg) => void>();
   private readonly binaryHandlers = new Set<(frame: BinaryFrameMessage) => void>();
   private readonly closeHandlers = new Set<(info: TransportCloseInfo) => void>();
@@ -683,8 +698,20 @@ export class RelayTransportClient implements SessionTransport {
       void this.refetchOnce();
       return; // dropped - the daemon's grant may still be in flight
     }
-    const plain = secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, key);
-    if (plain === null) return;
+    const sealed = { nonce: frame.nonce, ciphertext: frame.ciphertext };
+    const previous = frame.scope === "machine" ? this.previousMachineKey : this.previousSessionKeys.get(frame.sessionId ?? "");
+    const plain = secretboxOpen(sealed, key) ?? (previous === undefined ? null : secretboxOpen(sealed, previous));
+    if (plain === null) {
+      // A key that does not open the frame is most likely a key the machine has rotated since the
+      // grant this client holds (issue #870: every revocation rotates). Re-fetched once per scope
+      // per key change; this frame is lost, the next one is not.
+      const scope = `${frame.scope}:${frame.sessionId ?? ""}`;
+      if (!this.unopenableRefetched.has(scope)) {
+        this.unopenableRefetched.add(scope);
+        void this.refetchOnce();
+      }
+      return;
+    }
     const event = decodeDaemonFrame(plain);
     if (!event) return;
     if (event.type === "binary.frame") {
@@ -734,9 +761,20 @@ export class RelayTransportClient implements SessionTransport {
       senderCurve, convertSecretKey(this.options.identity.secretKey),
     );
     if (!key) return;
-    if (grant.scope === "machine") this.machineKey = key;
-    else if (grant.sessionId) this.sessionKeys.set(grant.sessionId, key);
-    else return;
+    if (grant.scope === "machine") {
+      if (this.machineKey !== undefined && this.machineKey !== key) {
+        this.previousMachineKey = this.machineKey;
+        this.unopenableRefetched.delete("machine:");
+      }
+      this.machineKey = key;
+    } else if (grant.sessionId) {
+      const held = this.sessionKeys.get(grant.sessionId);
+      if (held !== undefined && held !== key) {
+        this.previousSessionKeys.set(grant.sessionId, held);
+        this.unopenableRefetched.delete(`session:${grant.sessionId}`);
+      }
+      this.sessionKeys.set(grant.sessionId, key);
+    } else return;
     // Held a key: whatever was said about not having one is no longer true. Announced from here
     // rather than from the fetch so that a grant pushed over the socket counts too - it is the
     // other way a refusal ends, and the commonest one, since sharing a machine deposits a grant
