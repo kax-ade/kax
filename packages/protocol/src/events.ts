@@ -1560,6 +1560,14 @@ export const DaemonBindingInfo = z.object({
    * there is nothing to say, and from a daemon that predates it.
    */
   trustAlerts: z.array(z.string()).optional(),
+  /**
+   * Why this binding's uplink cannot currently refresh its owner and share list from the relay,
+   * one sentence, while the most recent attempt failed. The uplink stays connected and keeps
+   * sealing to the grantee set it last read, so a share revoked meanwhile keeps its access until
+   * this clears -- worth telling the owner rather than only logging. Absent when the refresh is
+   * working, and from a daemon that predates it.
+   */
+  relayRefreshError: z.string().min(1).optional(),
 });
 export type DaemonBindingInfoMsg = z.infer<typeof DaemonBindingInfo>;
 

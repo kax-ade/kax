@@ -253,6 +253,9 @@ impl BindingUplinks {
                 // lines are about.
                 trust_alerts: Some(entry.forwarder.trust_alerts())
                     .filter(|lines| !lines.is_empty()),
+                // The same owner-only channel, for the same reason: a relay that keeps refusing
+                // this machine's owner and share reads is one the owner must hear about from here.
+                relay_refresh_error: entry.forwarder.relay_refresh_error(),
             })
             .collect();
         // A `HashMap` has no order and `daemon.info` is compared by clients; sorted by id, which is

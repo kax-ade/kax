@@ -486,8 +486,9 @@ struct Inner {
     /// already published name — a fresh one per connect would silently orphan every in-flight
     /// reply.
     machine_key: Mutex<String>,
-    /// The bearer token for REST, refreshed by the token source on every connection attempt.
-    token: Mutex<String>,
+    /// Whether the grantee refresh is currently failing, for the rate-limited warning and
+    /// `daemon.info`. See [`RelayForwarder::relay_refresh_error`].
+    refresh_health: Mutex<RefreshHealth>,
     grantees: Mutex<Grantees>,
     /// Scope keys a revocation replaced, still accepted inbound until they expire. See
     /// [`RETIRED_KEY_GRACE`] and [`RelayForwarder::rotate_scope_keys`].
@@ -641,7 +642,7 @@ impl RelayForwarder {
                     .unwrap_or_else(|| Arc::new(|line: &str| eprintln!("{line}"))),
                 relay_client_options,
                 machine_key: Mutex::new(String::new()),
-                token: Mutex::new(String::new()),
+                refresh_health: Mutex::new(RefreshHealth::default()),
                 grantees: Mutex::new(Grantees::new()),
                 retired_keys: Mutex::new(Vec::new()),
                 sealing: Mutex::new(()),
@@ -686,10 +687,11 @@ impl RelayForwarder {
         }
         self.claim_lease().await;
 
-        let token = self.inner.rest.authenticate().await?;
-        *self.inner.token.lock().expect("token mutex poisoned") = token.clone();
+        // A fresh credential per `start`, which every REST call below then shares with the socket's
+        // token source through `RelayRest`'s one cache.
+        self.inner.rest.authenticate().await?;
 
-        let owner = self.inner.rest.owner(&token).await?;
+        let owner = self.inner.rest.owner().await?;
         // Filtered here too, not only in `refresh_grantees`. This is the set `announce` publishes
         // the initial grants to, so a refused key admitted here would be sealed to once per connect
         // before the first refresh had a chance to drop it.
@@ -717,7 +719,6 @@ impl RelayForwarder {
 
         let tokens = RestTokens {
             rest: self.inner.rest.clone(),
-            cached: Arc::clone(&self.inner),
         };
         let (client, _principal, events) =
             RelayClient::connect(self.inner.relay_client_options.clone(), tokens)
@@ -1356,7 +1357,7 @@ impl RelayForwarder {
         // behind the offer rather than being applied to a peer that does not exist yet.
         bus.push(signal);
 
-        let ice_servers = self.inner.rest.ice_servers(&self.token()).await;
+        let ice_servers = self.inner.rest.ice_servers().await;
         let path = WebRtcDataPath::new(WebRtcDataPathOptions {
             role: PeerRole::Answerer,
             machine_id: self.inner.machine_id.clone(),
@@ -2025,12 +2026,49 @@ impl RelayForwarder {
             .collect()
     }
 
+    /// Why the grantee refresh is failing, while it is: the owner lookup or the share list could
+    /// not be read on the most recent attempt. `None` once an attempt succeeds.
+    ///
+    /// Worth surfacing rather than only logging, because a failing refresh is silent in every other
+    /// respect: the uplink stays connected and keeps sealing to the last grantee set it read, so a
+    /// share revoked meanwhile (#870) keeps its access and a changed account root (#924) goes
+    /// unnoticed. `cadred` reports it on `daemon.info`, beside [`Self::trust_alerts`].
+    #[must_use]
+    pub fn relay_refresh_error(&self) -> Option<String> {
+        self.inner
+            .refresh_health
+            .lock()
+            .expect("refresh health mutex poisoned")
+            .failing
+            .as_ref()
+            .map(|failing| failing.error.clone())
+    }
+
+    /// Record one refresh attempt's outcome, logging a failure **rate-limited**: the first one at
+    /// once, then at most one line per [`REFRESH_FAILURE_LOG_INTERVAL`] while it persists, and one
+    /// line when it recovers. The refresh polls every minute and a persistent failure would
+    /// otherwise write a line per poll for as long as it lasts.
+    fn note_refresh_outcome(&self, error: Option<String>) {
+        let line = {
+            let mut health = self
+                .inner
+                .refresh_health
+                .lock()
+                .expect("refresh health mutex poisoned");
+            health.note(error, std::time::Instant::now())
+        };
+        if let Some(line) = line {
+            self.log(&line);
+        }
+    }
+
     /// Answers whether the refresh dropped a grantee and therefore rotated every scope key
     /// (issue #870; see [`Self::cut_off`]).
     async fn refresh_grantees(&self) -> bool {
         let _serial = self.inner.refreshing.lock().await;
-        let token = self.token();
-        if let Ok(owner) = self.inner.rest.owner(&token).await {
+        let owner = self.inner.rest.owner().await;
+        let owner_error = owner.as_ref().err().map(ToString::to_string);
+        if let Ok(owner) = owner {
             // Every use below is of the *admitted* answer, never the relay's: a key this machine
             // refuses must not reach the grantee map, or the next rotation would seal to it.
             let owner = self.admit_owner_devices(&owner);
@@ -2064,7 +2102,12 @@ impl RelayForwarder {
         // Opened *before* the request goes out, so every live event that could race the answer is
         // seen. See `Inner::live_share_changes`.
         let watch = self.begin_share_watch();
-        let shares = self.inner.rest.shares(&token).await;
+        let shares = self.inner.rest.shares().await;
+        // Recorded before anything below can return early, and from both halves: an owner lookup
+        // that fails while the share list succeeds is still a refresh that is not happening.
+        self.note_refresh_outcome(
+            owner_error.or_else(|| shares.as_ref().err().map(ToString::to_string)),
+        );
         // **The commit runs with the watch lock held**, and that is not incidental. Reading `live`
         // and *then* applying the snapshot leaves a window an independent review found: a
         // `share.revoked` delivered between the two is in neither set, so the snapshot restores the
@@ -3660,14 +3703,6 @@ impl RelayForwarder {
             .clone()
     }
 
-    fn token(&self) -> String {
-        self.inner
-            .token
-            .lock()
-            .expect("token mutex poisoned")
-            .clone()
-    }
-
     fn log(&self, line: &str) {
         (self.inner.log)(line);
     }
@@ -3895,12 +3930,79 @@ impl SignalingChannel for RelaySignaling {
     }
 }
 
-/// The relay client's `TokenSource`, backed by challenge/verify — and caching the result where the
-/// REST calls can read it, because `/machines/:id/shares` on a reconnect needs the *current*
-/// bearer, not the one `start` obtained.
+/// How often a grantee refresh that keeps failing is logged again. See
+/// [`RelayForwarder::note_refresh_outcome`].
+const REFRESH_FAILURE_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The grantee refresh's failure state. See [`RelayForwarder::relay_refresh_error`].
+#[derive(Debug, Default)]
+struct RefreshHealth {
+    failing: Option<RefreshFailing>,
+}
+
+#[derive(Debug)]
+struct RefreshFailing {
+    error: String,
+    since: std::time::Instant,
+    last_logged: std::time::Instant,
+    /// Failed attempts since the last line, which that line was not written for.
+    unlogged: u32,
+    attempts: u32,
+}
+
+impl RefreshHealth {
+    /// Fold in one attempt, answering the line to log, if any.
+    fn note(&mut self, error: Option<String>, now: std::time::Instant) -> Option<String> {
+        let Some(error) = error else {
+            let failing = self.failing.take()?;
+            return Some(format!(
+                "[cadred:relay] grantee refresh recovered after {} failed attempt(s) over {}s",
+                failing.attempts,
+                now.duration_since(failing.since).as_secs()
+            ));
+        };
+        let Some(failing) = self.failing.as_mut() else {
+            self.failing = Some(RefreshFailing {
+                error: error.clone(),
+                since: now,
+                last_logged: now,
+                unlogged: 0,
+                attempts: 1,
+            });
+            return Some(format!(
+                "[cadred:relay] warn: could not refresh this machine's owner and share list from \
+                 the relay: {error} - share revocations and device changes will not apply until it \
+                 succeeds"
+            ));
+        };
+        failing.attempts += 1;
+        failing.error = error;
+        if now.duration_since(failing.last_logged) < REFRESH_FAILURE_LOG_INTERVAL {
+            failing.unlogged += 1;
+            return None;
+        }
+        let line = format!(
+            "[cadred:relay] warn: the owner and share list refresh is still failing after {}s \
+             ({} attempt(s), {} not logged): {}",
+            now.duration_since(failing.since).as_secs(),
+            failing.attempts,
+            failing.unlogged,
+            failing.error
+        );
+        failing.last_logged = now;
+        failing.unlogged = 0;
+        Some(line)
+    }
+}
+
+/// The relay client's `TokenSource`, backed by challenge/verify.
+///
+/// It mints through the same `RelayRest` the REST calls use, so every token it mints for a
+/// connection becomes the one `/owner`, `/shares` and `/ice-servers` present too -- there is no second
+/// copy to fall behind. Those calls also refresh the token on their own while the socket stays up;
+/// see [`crate::rest`].
 struct RestTokens {
     rest: RelayRest,
-    cached: Arc<Inner>,
 }
 
 impl std::fmt::Debug for RestTokens {
@@ -3912,13 +4014,10 @@ impl std::fmt::Debug for RestTokens {
 #[async_trait::async_trait]
 impl cadre_relay_client::TokenSource for RestTokens {
     async fn token(&self) -> Result<String, String> {
-        let token = self
-            .rest
+        self.rest
             .authenticate()
             .await
-            .map_err(|err| err.to_string())?;
-        *self.cached.token.lock().expect("token mutex poisoned") = token.clone();
-        Ok(token)
+            .map_err(|err| err.to_string())
     }
 
     /// The possession proof (#153), delegated to the same `RelayRest` that mints the token — which
@@ -3934,6 +4033,39 @@ impl cadre_relay_client::TokenSource for RestTokens {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refresh that keeps failing is logged once, then at most once per interval, then once on
+    /// recovery -- not once per poll.
+    #[test]
+    fn a_persistent_refresh_failure_is_logged_rate_limited_and_its_recovery_once() {
+        let mut health = RefreshHealth::default();
+        let start = std::time::Instant::now();
+        let at = |secs: u64| start + std::time::Duration::from_secs(secs);
+        let err = || Some("relay GET /machines/:id/owner failed: 401".to_owned());
+
+        let first = health
+            .note(err(), at(0))
+            .expect("the first failure is logged");
+        assert!(first.contains("warn") && first.contains("401"), "{first}");
+        // Every minute for nine minutes: silent.
+        for minute in 1..10 {
+            assert_eq!(health.note(err(), at(minute * 60)), None);
+        }
+        let again = health
+            .note(err(), at(600))
+            .expect("logged again once the interval has passed");
+        assert!(
+            again.contains("still failing") && again.contains("9 not logged"),
+            "{again}"
+        );
+        assert_eq!(health.note(err(), at(660)), None);
+
+        let recovered = health.note(None, at(720)).expect("recovery is logged");
+        assert!(recovered.contains("recovered after 12"), "{recovered}");
+        assert!(health.failing.is_none());
+        // And a healthy poll after that says nothing.
+        assert_eq!(health.note(None, at(780)), None);
+    }
 
     /// A relay-supplied id cannot forge a log line or smuggle an escape sequence into one.
     #[test]
