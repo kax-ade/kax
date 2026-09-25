@@ -110,7 +110,7 @@ export function InviteSection({
         {/* `owner` is absent rather than disabled: it is not a role an invite may carry at all (the
             relay answers 400), and a greyed-out entry would read as "ask someone with more
             authority" instead of "this is not a thing". See `RedeemableRole`. */}
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           A workspace has one owner, so an invite cannot grant it.
         </p>
       </div>

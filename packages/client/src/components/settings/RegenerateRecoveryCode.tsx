@@ -168,7 +168,7 @@ export function RegenerateRecoveryCode({
             archives. Use this when you have lost the code, not when it has been exposed.
           </span>
         </p>
-        {problem ? <p className="text-destructive">{problem}</p> : null}
+        {problem ? <p role="alert" className="text-xs text-destructive">{problem}</p> : null}
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="outline" disabled={busy} onClick={() => { setStage("idle"); setProblem(""); }}>
             Cancel
@@ -194,7 +194,7 @@ export function RegenerateRecoveryCode({
       >
         Regenerate recovery code
       </Button>
-      {problem ? <p className="text-sm text-destructive">{problem}</p> : null}
+      {problem ? <p role="alert" className="text-xs text-destructive">{problem}</p> : null}
     </div>
   );
 }

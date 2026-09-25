@@ -91,13 +91,16 @@ export function AppearanceSettings() {
       </div>
 
       <div>
-        <div className="mb-1 text-xs font-medium text-muted-foreground">{t("settings.appearance.mode")}</div>
-        <div className="flex w-fit gap-1">
+        <div id="appearance-mode-label" className="mb-1 text-xs font-medium text-muted-foreground">{t("settings.appearance.mode")}</div>
+        {/* The chosen mode was carried by fill colour alone. `aria-pressed` says it to a screen
+            reader too, and the group is named by the label above it. */}
+        <div role="group" aria-labelledby="appearance-mode-label" className="flex w-fit gap-1">
           {MODES.map((m) => (
             <Button
               key={m}
               size="sm"
               variant={mode === m ? "default" : "outline"}
+              aria-pressed={mode === m}
               className="capitalize"
               onClick={() => setThemeMode(m)}
             >

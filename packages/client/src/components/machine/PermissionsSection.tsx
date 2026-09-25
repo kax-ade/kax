@@ -14,6 +14,7 @@ import { useT, type MessageKey } from "../../i18n/index.js";
 import { UserCard } from "../UserCard.js";
 import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "../relayOffline.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
+import { Switch } from "../ui/switch.js";
 
 /**
  * Who may use this machine: a grid of workspace roles, and a list of people.
@@ -168,25 +169,27 @@ export function PermissionsSection({
         <p className="text-xs text-muted-foreground">
           {t("machine.sharing.lead", { machine: machineName })}
         </p>
-        <label className="flex items-center gap-2 rounded-md bg-background px-2 py-1.5">
-          <input
-            type="checkbox"
+        {/* A `Switch`, as every other immediate on/off setting is (mirroring, relay-only): the
+            write happens on the flip, with no Save, which is what a switch says and a bare native
+            checkbox in the operating system's colours did not. */}
+        <label className="flex items-center gap-2 rounded-md bg-background px-2 py-1.5" title={lockTitle}>
+          <Switch
             checked={permissions.shared}
             disabled={locked}
-            title={lockTitle}
-            onChange={(event) =>
+            aria-label={t("machine.sharing.label")}
+            onCheckedChange={(checked) =>
               void run(() =>
                 writeMachineSharing(
                   server.relayUrl,
                   { userId: server.userId, publicKey: server.publicKey, secretKey: server.secretKey },
                   machineId,
-                  event.target.checked,
+                  checked,
                   fetchImpl,
                 ),
               )
             }
           />
-          <span className="text-sm">{t("machine.sharing.label")}</span>
+          <span className="text-sm" aria-hidden>{t("machine.sharing.label")}</span>
         </label>
         {/* The consequence, spelled out beside the control -- the same reason the people list prints
             `effective` next to each grant. "Not shared" alone does not tell an owner that the roles

@@ -86,12 +86,12 @@ export function MachinesSection() {
         {[...machines.values()].map((machine) => (
           <li key={machine.machineId}>
             <div className="flex items-center">
-              <div className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm">
+              <div className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-left text-sm">
                 {/* The same three-state mark the chat list draws, `h-2` here because this row is
                     larger. One component, so the roster and the sidebar cannot disagree about what
                     red means. */}
                 <MachineStatusDot machineId={machine.machineId} online={machine.online} className="h-2 w-2" />
-                <span>{machine.name}</span>
+                <span className="min-w-0 truncate" title={machine.name}>{machine.name}</span>
                 <NoAccessBadge machineId={machine.machineId} />
                 {machine.machineId === thisMachineId ? <ThisMachineBadge /> : null}
               </div>
@@ -104,10 +104,12 @@ export function MachinesSection() {
                   the one that passes `returnTo`: the workspace settings page it replaces is not
                   underneath the way a chat is, and dismissing to the editor would strand a reader
                   who came here to check one machine in a roster of six. */}
-              <button
+              <Button
                 type="button"
+                size="xs"
+                variant="ghost"
                 title={`permissions for ${machine.name}`}
-                className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent"
+                className="shrink-0 text-muted-foreground"
                 onClick={() =>
                   openMachineSettings({
                     machineId: machine.machineId,
@@ -118,7 +120,7 @@ export function MachinesSection() {
                 }
               >
                 permissions
-              </button>
+              </Button>
             </div>
             {/* Under the name, above the capability chips: what the reader may do here qualifies the
                 machine itself, whereas the chips describe what it can run. Same indent as the chips
