@@ -973,13 +973,15 @@ impl cadre_forwarder::MachineKeyPinStore for MemoryPins {
     fn get(&self, machine_id: &str) -> Option<String> {
         self.0.lock().expect("pins").get(machine_id).cloned()
     }
-    fn trust(&self, machine_id: &str, public_key: &str) -> String {
-        self.0
-            .lock()
-            .expect("pins")
-            .entry(machine_id.to_owned())
-            .or_insert_with(|| public_key.to_owned())
-            .clone()
+    fn trust(&self, machine_id: &str, public_key: &str) -> Option<String> {
+        Some(
+            self.0
+                .lock()
+                .expect("pins")
+                .entry(machine_id.to_owned())
+                .or_insert_with(|| public_key.to_owned())
+                .clone(),
+        )
     }
 }
 
@@ -1155,7 +1157,7 @@ impl cadre_forwarder::MachineKeyPinStore for RacedPins {
     fn get(&self, _machine_id: &str) -> Option<String> {
         None
     }
-    fn trust(&self, machine_id: &str, _public_key: &str) -> String {
+    fn trust(&self, machine_id: &str, _public_key: &str) -> Option<String> {
         self.inner.trust(machine_id, &self.winner)
     }
 }
@@ -1169,8 +1171,8 @@ fn the_file_pin_store_keeps_the_first_key_per_relay() {
     let _ = std::fs::remove_file(&path);
     use cadre_forwarder::MachineKeyPinStore as _;
     let a = cadre_forwarder::FileMachineKeyPins::new(&path, "https://relay.a");
-    assert_eq!(a.trust("m-1", "key-first"), "key-first");
-    assert_eq!(a.trust("m-1", "key-second"), "key-first");
+    assert_eq!(a.trust("m-1", "key-first").as_deref(), Some("key-first"));
+    assert_eq!(a.trust("m-1", "key-second").as_deref(), Some("key-first"));
     let again = cadre_forwarder::FileMachineKeyPins::new(&path, "https://relay.a");
     assert_eq!(again.get("m-1").as_deref(), Some("key-first"));
     let other = cadre_forwarder::FileMachineKeyPins::new(&path, "https://relay.b");
@@ -2498,7 +2500,9 @@ fn racing_writers_agree_on_one_pinned_key() {
             std::thread::spawn(move || {
                 let store = cadre_forwarder::FileMachineKeyPins::new(&path, "https://relay.a");
                 barrier.wait();
-                store.trust("m-1", &format!("key-{i}"))
+                store
+                    .trust("m-1", &format!("key-{i}"))
+                    .expect("decided within the budget")
             })
         })
         .collect::<Vec<_>>()

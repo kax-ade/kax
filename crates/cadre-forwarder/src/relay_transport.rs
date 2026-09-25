@@ -292,7 +292,10 @@ pub trait MachineKeyPinStore: Send + Sync {
     /// is trusted now -- the one just stored, or the one that was already there. One step, so two
     /// processes establishing a pin at once agree on one winner and the loser is refused rather than
     /// installed. Never replaces an existing pin.
-    fn trust(&self, machine_id: &str, public_key: &str) -> String;
+    ///
+    /// `None` is "cannot decide right now" -- another process holds the pin file -- and the grant
+    /// that asked is refused; the next one asks again.
+    fn trust(&self, machine_id: &str, public_key: &str) -> Option<String>;
 }
 
 /// A [`MachineKeyPinStore`] in one JSON file, `{ relayUrl: { machineId: publicKey } }` -- the CLI's
@@ -345,20 +348,35 @@ impl MachineKeyPinStore for FileMachineKeyPins {
             })
     }
 
-    fn trust(&self, machine_id: &str, public_key: &str) -> String {
+    fn trust(&self, machine_id: &str, public_key: &str) -> Option<String> {
         if let Some(existing) = self.get(machine_id) {
-            return existing;
+            return Some(existing);
         }
-        // Read, decide and write under a lock file, so two processes pinning at once agree on one
-        // winner: the second finds the first's pin on its re-read and answers it. A lock this
-        // process could not take within the budget falls back to an unlocked write -- pinning is a
-        // defence, not a precondition for connecting -- and says so.
-        let lock = PinFileLock::acquire(&self.path);
-        if lock.is_none() {
-            eprintln!(
-                "[cadre:relay] could not lock {} to record a machine key pin; recording it anyway",
-                self.path.display()
-            );
+        // Read, decide and write under an OS advisory lock on a sibling file, so two processes
+        // pinning at once agree on one winner: the second finds the first's pin on its re-read. The
+        // kernel releases the lock when its holder exits, so nothing is ever left stale.
+        let lock = match std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(self.path.with_extension("json.lock"))
+        {
+            Ok(file) => file,
+            // No usable filesystem at all, so no other process can be recording a pin here either:
+            // this session's memory is the only store there is.
+            Err(_) => return Some(self.remember(machine_id, public_key)),
+        };
+        let deadline = std::time::Instant::now() + PIN_LOCK_BUDGET;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                // Somebody else is deciding and has not finished: this grant is refused rather than
+                // trusted on a guess, and the next one asks again.
+                Err(_) => return None,
+            }
         }
         let mut all = self.read();
         let entry = all
@@ -371,77 +389,47 @@ impl MachineKeyPinStore for FileMachineKeyPins {
                     raced.to_owned()
                 } else {
                     pins.insert(machine_id.to_owned(), Value::String(public_key.to_owned()));
-                    if let Ok(text) = serde_json::to_string_pretty(&Value::Object(all)) {
-                        // Written to a file of its own and renamed over, so a crash mid-write
-                        // cannot leave half a file that would read as "no pins".
-                        let temp = self
-                            .path
-                            .with_extension(format!("json.{}.tmp", std::process::id()));
-                        if std::fs::write(&temp, text).is_ok()
-                            && std::fs::rename(&temp, &self.path).is_err()
-                        {
-                            let _ = std::fs::remove_file(&temp);
-                        }
-                    }
+                    self.write(&Value::Object(all));
                     public_key.to_owned()
                 }
             }
         };
-        drop(lock);
+        let _ = lock.unlock();
+        Some(self.remember(machine_id, &trusted))
+    }
+}
+
+/// How long [`FileMachineKeyPins::trust`] waits for another process to finish recording a pin.
+const PIN_LOCK_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl FileMachineKeyPins {
+    fn remember(&self, machine_id: &str, public_key: &str) -> String {
         self.memory
             .lock()
             .expect("pin memory mutex poisoned")
-            .insert(machine_id.to_owned(), trusted.clone());
-        trusted
+            .insert(machine_id.to_owned(), public_key.to_owned());
+        public_key.to_owned()
     }
-}
 
-/// An exclusive lock on a pin file, held as a sibling `.lock` file created with `create_new`.
-///
-/// A lock left behind by a process that died is taken over once it is older than
-/// [`PinFileLock::STALE`], which is far longer than any read-modify-write of a few kilobytes.
-struct PinFileLock {
-    path: std::path::PathBuf,
-}
-
-impl PinFileLock {
-    const STALE: std::time::Duration = std::time::Duration::from_secs(10);
-    const BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
-
-    fn acquire(target: &std::path::Path) -> Option<Self> {
-        let path = target.with_extension("json.lock");
-        let deadline = std::time::Instant::now() + Self::BUDGET;
-        loop {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(_) => return Some(Self { path }),
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let stale = std::fs::metadata(&path)
-                        .and_then(|meta| meta.modified())
-                        .ok()
-                        .and_then(|at| at.elapsed().ok())
-                        .is_some_and(|age| age > Self::STALE);
-                    if stale {
-                        let _ = std::fs::remove_file(&path);
-                        continue;
-                    }
-                }
-                Err(_) => return None,
-            }
-            if std::time::Instant::now() >= deadline {
-                return None;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+    /// Written to a file of its own and renamed over, so a crash mid-write cannot leave half a file
+    /// that would read as "no pins", and no two writes ever share a temporary file.
+    fn write(&self, all: &Value) {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let Ok(text) = serde_json::to_string_pretty(all) else {
+            return;
+        };
+        let temp = self.path.with_extension(format!(
+            "json.{}.{}.tmp",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
+        if std::fs::write(&temp, text).is_err() || std::fs::rename(&temp, &self.path).is_err() {
+            let _ = std::fs::remove_file(&temp);
+            eprintln!(
+                "[cadre:relay] could not record a machine key pin in {}; it holds for this session only",
+                self.path.display()
+            );
         }
-    }
-}
-
-impl Drop for PinFileLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
     }
 }
 
@@ -1410,10 +1398,15 @@ impl RelayTransportClient {
         // unless another process established a different one first, which then wins.
         if pinned.is_none() {
             if let Some(pins) = &self.inner.pins {
-                let trusted = pins.trust(&self.inner.machine_id, &grant.sender_public_key);
-                if trusted != grant.sender_public_key {
-                    self.report_pin_mismatch(grant, &trusted);
-                    return false;
+                match pins.trust(&self.inner.machine_id, &grant.sender_public_key) {
+                    Some(trusted) if trusted == grant.sender_public_key => {}
+                    Some(trusted) => {
+                        self.report_pin_mismatch(grant, &trusted);
+                        return false;
+                    }
+                    // Undecided: another process is recording this machine's pin. Refused for now;
+                    // the next grant or re-fetch asks again.
+                    None => return false,
                 }
             }
         }

@@ -47,6 +47,11 @@ describe("localMachineKeyPins", () => {
     expect(mine.trust("m-1", "key-mine")).toBe("key-other-tab");
   });
 
+  it("hands every client of one relay the same store, so a memory-only pin still binds", () => {
+    expect(localMachineKeyPins("https://relay.shared")).toBe(localMachineKeyPins("https://relay.shared"));
+    expect(localMachineKeyPins("https://relay.shared")).not.toBe(localMachineKeyPins("https://relay.other"));
+  });
+
   it("shortens a key for a sentence", () => {
     expect(keyFingerprint("ABCDEFGHIJKLMNOPQRSTUVWXYZ")).toBe("ABCDEFGHIJKL…");
   });
