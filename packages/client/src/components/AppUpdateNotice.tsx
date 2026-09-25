@@ -7,6 +7,7 @@ import {
   installAppUpdate,
   type AppUpdateStatus,
 } from "../platform/appUpdate.js";
+import { Button } from "./ui/button.js";
 
 /** The dismissal a failed check records: not a version, so it cannot hide an update banner. */
 const FAILED_DISMISSED = "\u0000failed";
@@ -148,13 +149,13 @@ export function AppUpdateNotice({
         className="m-2 flex items-start gap-2 rounded-md bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
       >
         <p className="flex-1">{t("connection.appUpdate.checkFailed", { reason: status.reason })}</p>
-        <button
+        <Button
           type="button"
-          className="rounded px-2 py-0.5 text-2xs hover:bg-accent"
+          size="xs" variant="ghost"
           onClick={() => setDismissed(FAILED_DISMISSED)}
         >
           {t("connection.appUpdate.checkFailedDismiss")}
-        </button>
+        </Button>
       </div>
     );
   }
@@ -186,22 +187,22 @@ export function AppUpdateNotice({
       {failed ? (
         <p className="mt-1 text-warn">{t("connection.appUpdate.failed")}</p>
       ) : null}
-      <div className="mt-2 flex gap-2">
-        <button
+      <div className="mt-2 flex flex-wrap gap-2">
+        <Button
           type="button"
-          className="rounded bg-accent px-2 py-0.5 text-2xs hover:bg-accent/70"
+          size="xs" variant="outline"
           aria-busy={installing}
           disabled={installing}
           onClick={onInstall}
         >
           {installing ? t("connection.appUpdate.installing") : t("connection.appUpdate.install")}
-        </button>
+        </Button>
         {/* Offered only while the answer is still "ask". Once someone has opted in this branch is
             unreachable anyway, because the effect above installs before the banner renders. */}
         {auto ? null : (
-          <button
+          <Button
             type="button"
-            className="rounded px-2 py-0.5 text-2xs hover:bg-accent"
+            size="xs" variant="ghost"
             disabled={installing}
             onClick={() => {
               setAuto(true);
@@ -209,15 +210,15 @@ export function AppUpdateNotice({
             }}
           >
             {t("connection.appUpdate.always")}
-          </button>
+          </Button>
         )}
-        <button
+        <Button
           type="button"
-          className="rounded px-2 py-0.5 text-2xs hover:bg-accent"
+          size="xs" variant="ghost"
           onClick={() => setDismissed(status.version)}
         >
           {t("connection.appUpdate.dismiss")}
-        </button>
+        </Button>
       </div>
     </div>
   );

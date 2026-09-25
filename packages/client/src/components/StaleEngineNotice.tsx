@@ -3,6 +3,7 @@ import { useLocalDaemonControls } from "../daemon/context.js";
 import { daemonVersionSkew, engineBuildSkew } from "../daemon/status.js";
 import { useT } from "../i18n/index.js";
 import { APP_BUILD, BUILD_VERSION, type BuildStamp } from "../platform/buildVersion.js";
+import { Button } from "./ui/button.js";
 
 /**
  * "The engine on this machine is older than the app" (#451).
@@ -95,10 +96,10 @@ export function StaleEngineNotice({
           appCommit: skew.appCommit,
         })}
       </p>
-      <div className="mt-2 flex gap-2">
-        <button
+      <div className="mt-2 flex flex-wrap gap-2">
+        <Button
           type="button"
-          className="rounded bg-accent px-2 py-0.5 text-2xs hover:bg-accent/70"
+          size="xs" variant="outline"
           aria-busy={daemon.busy === "restart"}
           disabled={daemon.busy !== null}
           onClick={daemon.restart}
@@ -106,14 +107,14 @@ export function StaleEngineNotice({
           {daemon.busy === "restart"
             ? t("connection.staleEngine.restarting")
             : t("connection.staleEngine.restart")}
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
-          className="rounded px-2 py-0.5 text-2xs hover:bg-accent"
+          size="xs" variant="ghost"
           onClick={() => setDismissedBoot(boot)}
         >
           {t("connection.staleEngine.dismiss")}
-        </button>
+        </Button>
       </div>
     </div>
   );

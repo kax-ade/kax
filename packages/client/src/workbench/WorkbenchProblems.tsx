@@ -5,6 +5,7 @@ import {
   workbenchProblems,
   type WorkbenchProblem,
 } from "./problems.js";
+import { Button } from "../components/ui/button.js";
 
 /**
  * The one place a workbench failure is on screen.
@@ -54,28 +55,28 @@ function ProblemCard({ problem }: { problem: WorkbenchProblem }) {
           user behind it, and a message that cannot be closed is one they will work around by
           reloading - which is the more destructive of the two answers.
         */}
-        <button
+        <Button
           type="button"
-          className="h-control rounded-md bg-accent px-3 text-sm hover:bg-[color-mix(in_srgb,var(--foreground)_14%,transparent)]"
+          variant="outline" className="h-control px-3"
           onClick={() => clearWorkbenchProblem(problem.id)}
         >
           Dismiss
-        </button>
+        </Button>
         {problem.offerReload ? (
-          <button
+          <Button
             type="button"
             data-workbench-problem-reload
-            className="h-control rounded-md bg-accent px-3 text-sm hover:bg-[color-mix(in_srgb,var(--foreground)_14%,transparent)]"
+            variant="outline" className="h-control px-3"
             onClick={() => window.location.reload()}
           >
             Reload
-          </button>
+          </Button>
         ) : null}
         {problem.retry ? (
-          <button
+          <Button
             type="button"
             data-workbench-problem-retry
-            className="h-control rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:opacity-90"
+            variant="default" className="h-control px-3"
             onClick={() => {
               // Cleared first, so a retry that fails the same way re-reports rather than looking
               // like nothing happened - `reportWorkbenchProblem` keys on `what`, so the card comes
@@ -85,7 +86,7 @@ function ProblemCard({ problem }: { problem: WorkbenchProblem }) {
             }}
           >
             Retry
-          </button>
+          </Button>
         ) : null}
       </div>
     </div>

@@ -26,6 +26,7 @@ import { APP_BUILD, BUILD_VERSION } from "../platform/buildVersion.js";
 import { buildDiagnostics, describeServerRequests } from "../diagnostics/bundle.js";
 import { clientTransportLog } from "../diagnostics/clientLog.js";
 import { CopyDiagnostics } from "./CopyDiagnostics.js";
+import { Button } from "./ui/button.js";
 
 export interface ErrorBoundaryProps {
   children: ReactNode;
@@ -121,22 +122,22 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         */}
         <p className="max-w-xl break-words font-mono text-xs text-destructive">{describeError(error)}</p>
         <div className="flex items-center gap-2">
-          <button
+          <Button
             type="button"
-            className="h-control rounded-md px-3 text-sm hover:bg-accent"
+            variant="ghost" className="h-control px-3"
             onClick={this.retry}
           >
             {t("misc.errorBoundary.tryAgain")}
-          </button>
+          </Button>
           <CopyDiagnostics build={() => boundaryDiagnostics(label, error)} />
           {this.props.offerReload ? (
-            <button
+            <Button
               type="button"
-              className="h-control rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:opacity-90"
+              variant="default" className="h-control px-3"
               onClick={() => window.location.reload()}
             >
               {t("misc.errorBoundary.reload")}
-            </button>
+            </Button>
           ) : null}
         </div>
       </div>

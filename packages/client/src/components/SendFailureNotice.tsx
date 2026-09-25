@@ -1,5 +1,6 @@
 import { useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
+import { Button } from "./ui/button.js";
 
 /**
  * "You did that and nothing happened", for one session.
@@ -32,13 +33,13 @@ export function SendFailureNotice({ sessionId, className }: { sessionId: string;
             ? t("spawn.sendFailureNotice.withReason", { what: failure.what, reason: failure.reason })
             : t("spawn.sendFailureNotice.noConnection", { what: failure.what })}
         </p>
-        <button
+        <Button
           type="button"
-          className="shrink-0 rounded px-2 py-0.5 text-2xs hover:bg-accent"
+          size="xs" variant="ghost" className="shrink-0"
           onClick={() => setSendFailure(sessionId)}
         >
           {t("spawn.sendFailureNotice.dismiss")}
-        </button>
+        </Button>
       </div>
       {failure.draft ? (
         <p className="mt-1 whitespace-pre-wrap break-words rounded bg-muted px-2 py-1 text-xs text-foreground">

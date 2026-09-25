@@ -11,6 +11,7 @@ import { SecurityTier, type SecurityTierProps } from "./SecurityTier.js";
 import { DeviceApprovals, type DeviceApprovalsProps } from "./DeviceApprovals.js";
 import { ExportRecoveryKey, type ExportRecoveryKeyProps } from "./ExportRecoveryKey.js";
 import { DeleteAccount, type DeleteAccountProps } from "./DeleteAccount.js";
+import { Button } from "../ui/button.js";
 
 /**
  * Your account on each server you have joined: the picture people see you as, and recovery.
@@ -425,23 +426,23 @@ function AvatarControl({ server, injected }: { server: JoinedServer; injected: A
               });
             }}
           />
-          <button
+          <Button
             type="button"
             disabled={token === undefined || busy}
-            className="rounded border border-border px-2 py-0.5 text-xs disabled:opacity-50"
+            size="xs" variant="outline"
             onClick={() => picker.current?.click()}
           >
             {url === undefined ? "Upload a picture" : "Replace"}
-          </button>
+          </Button>
           {url === undefined ? null : (
-            <button
+            <Button
               type="button"
               disabled={busy}
-              className="rounded px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
+              size="xs" variant="ghost" className="text-muted-foreground hover:text-foreground"
               onClick={() => void run((bearer) => deleteAvatar(server.relayUrl, bearer, fetchImpl))}
             >
               Remove
-            </button>
+            </Button>
           )}
         </div>
         {error === undefined ? (

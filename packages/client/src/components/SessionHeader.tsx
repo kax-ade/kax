@@ -5,6 +5,7 @@ import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { FOCUS_RING } from "./ui/focus.js";
+import { buttonVariants } from "./ui/button.js";
 import { MODE_BADGE_ANCHOR_ATTR, SessionModeBadge } from "./SessionModeBadge.js";
 import { PresenceAvatars } from "./PresenceAvatars.js";
 import { setDoneReason, useIsSessionObserver } from "./session-done.js";
@@ -17,9 +18,12 @@ import {
  * have made three controls look like two more labels. They take a resting fill instead, the same
  * one `ui/button.tsx`'s outline variant now takes, and the foreground colour that separates a thing
  * you can press from a thing that merely says something.
+ *
+ * Now literally that variant, at the compact `xs` size every notice and card action uses: the
+ * hand-written copy had drifted to `text-2xs` (smaller than any other action in the app) and three
+ * of the five call sites had no focus ring.
  */
-const HEADER_ACTION =
-  "rounded bg-accent px-2 py-0.5 text-2xs text-foreground hover:bg-[color-mix(in_srgb,var(--foreground)_14%,transparent)]";
+const HEADER_ACTION = `${buttonVariants({ variant: "outline", size: "xs" })} text-foreground`;
 
 /**
  * How long the undo stays on offer after a Done that left this client.
@@ -205,7 +209,6 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
         aria-disabled={doneReason !== undefined || undefined}
         className={cn(
           HEADER_ACTION,
-          FOCUS_RING,
           "shrink-0",
           doneReason !== undefined && "cursor-default opacity-40 hover:bg-accent",
         )}
@@ -236,7 +239,7 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
           {undoable ? t("session.sessionHeader.doneMarked") : t("session.sessionHeader.doneCleared")}
           <button
             type="button"
-            className={cn(HEADER_ACTION, FOCUS_RING)}
+            className={HEADER_ACTION}
             onClick={() => {
               // The inverse of what was asked for. `session.sessionId` is safe to use here *because*
               // `undoable` is only ever defined when it equals `asked.sessionId` - the render guard

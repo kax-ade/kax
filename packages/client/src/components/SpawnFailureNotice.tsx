@@ -1,5 +1,6 @@
 import { useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
+import { Button } from "./ui/button.js";
 
 /**
  * "You pressed Spawn and no session appeared."
@@ -35,13 +36,13 @@ export function SpawnFailureNotice() {
         <p className="min-w-0 flex-1 text-destructive">
           {t("spawn.spawnFailureNotice.noSession", { reason: failure.reason })}
         </p>
-        <button
+        <Button
           type="button"
-          className="shrink-0 rounded px-2 py-0.5 text-2xs hover:bg-accent"
+          size="xs" variant="ghost" className="shrink-0"
           onClick={() => setSpawnFailure(undefined)}
         >
           {t("spawn.spawnFailureNotice.dismiss")}
-        </button>
+        </Button>
       </div>
     </div>
   );

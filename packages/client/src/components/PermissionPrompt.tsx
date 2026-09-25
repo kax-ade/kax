@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Ban, Check, X } from "lucide-react";
 import { isTypingTarget } from "../hooks/useKeybindings.js";
 import { useT } from "../i18n/index.js";
+import { Button } from "./ui/button.js";
 
 /**
  * How long **Allow** stays inert after a request appears.
@@ -204,26 +205,26 @@ export function PermissionPrompt({
               approved by a click aimed at its predecessor. `aria-disabled` is not enough here - this
               must not be actionable, not merely announced as inert.
             */}
-            <button
-              className="rounded-md bg-primary px-3 py-1 text-primary-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            <Button
+              size="sm" variant="default"
               disabled={decided || !armed}
               onClick={() => { setSentFor(requestId); onDecide(requestId, "allow"); }}
             >
               {decided ? t("spawn.permissionPrompt.sending") : t("spawn.permissionPrompt.allow")}
-            </button>
+            </Button>
             {/*
               **Deny is never delayed and never gated on `armed`.** It is the conservative answer, and
               a design that makes the safe direction harder to reach than the dangerous one has the
               trade backwards. It is still disabled once decided, because sending twice is noise.
             */}
-            <button
+            <Button
               ref={denyButton}
-              className="rounded-md px-3 py-1 hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+              size="sm" variant="ghost"
               disabled={decided}
               onClick={() => { setSentFor(requestId); onDecide(requestId, "deny"); }}
             >
               {decided ? t("spawn.permissionPrompt.sending") : t("spawn.permissionPrompt.deny")}
-            </button>
+            </Button>
           </>
         )}
       </span>
