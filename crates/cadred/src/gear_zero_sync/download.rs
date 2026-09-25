@@ -195,6 +195,9 @@ impl Router {
             ));
         }
         let title = text(&binding, "title")?.to_owned();
+        // Kept in the shape of the rule it enforces -- owner or editor, or a helper on this very
+        // help request -- rather than the De Morgan form clippy's `nonminimal_bool` proposes.
+        #[allow(clippy::nonminimal_bool)]
         if !matches!(binding["role"].as_str(), Some("owner" | "editor"))
             && !(binding["role"] == "helper"
                 && binding["helpRequestId"] == params["helpRequestId"]

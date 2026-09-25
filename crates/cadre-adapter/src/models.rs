@@ -198,6 +198,7 @@ type TakeStamp = Box<dyn Fn(&str) -> Option<Stamp> + Send + Sync>;
 /// racing to overwrite each other's.
 pub struct ModelCatalog {
     stamp: TakeStamp,
+    #[allow(clippy::type_complexity)] // read in place; an alias would name a one-use type
     memo: Mutex<HashMap<(Vendor, String), (Option<Stamp>, Vec<MachineModel>)>>,
     /// What became of the **last** harvest attempt, per vendor.
     ///

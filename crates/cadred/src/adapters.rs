@@ -1207,9 +1207,7 @@ mod tests {
             );
         }
         assert!(
-            registrations()
-                .iter()
-                .any(|a| dm::AgentAdapter::can_set_model(a)),
+            registrations().iter().any(dm::AgentAdapter::can_set_model),
             "nobody claims it, so the comparison proves nothing"
         );
     }

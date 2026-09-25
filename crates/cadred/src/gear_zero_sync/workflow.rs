@@ -478,9 +478,9 @@ async fn build(root: &Path, dir: &Path, state: &mut State, godot: Option<&str>) 
                 .map(str::trim)
                 .filter(|l| l.starts_with("renderer/rendering_method"))
             {
-                if !line
+                if line
                     .split_once('=')
-                    .is_some_and(|(_, v)| v.trim() == "\"gl_compatibility\"")
+                    .is_none_or(|(_, v)| v.trim() != "\"gl_compatibility\"")
                 {
                     return Err(fail(
                         "GODOT_WEB_CONFIG",
@@ -576,7 +576,10 @@ async fn build(root: &Path, dir: &Path, state: &mut State, godot: Option<&str>) 
     project::contained(root, &state.build.output_dir)
 }
 
+// Placed beside the packaging code it smokes rather than at the end of the file; moving it is a
+// 380-line diff in a file under active work, for a lint about layout.
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod packaging_smoke {
     use super::*;
 
@@ -1814,6 +1817,6 @@ impl Router {
             return self.finish_push(dir, state);
         }
         phase(dir, state, "applying", "上传成功，保存本地共同版本")?;
-        writeback_upload(root, dir, &op, state, text(&result, "head")?)
+        writeback_upload(root, dir, op, state, text(&result, "head")?)
     }
 }

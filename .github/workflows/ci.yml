@@ -915,6 +915,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
         with:
           toolchain: '1.96.0'
+          # For the lint floor (#737) below. Both ship with the toolchain, so pinning it pins them.
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
@@ -944,6 +946,15 @@ jobs:
       - name: Build the Go relay for the live interop suite
         working-directory: services/api
         run: go build -o "${{ runner.temp }}/cadre-relay" ./cmd/cadre-relay
+
+      # #737. Both Cargo workspaces: this one and the Tauri shell, which is a workspace of its own
+      # and would otherwise be formatted by nobody. `rustfmt` reads sources only, so checking the
+      # shell here needs none of the WebKitGTK packages building it would. The one-time pass is
+      # listed in `.git-blame-ignore-revs`.
+      - name: Format (rustfmt)
+        run: |
+          cargo fmt --all --check
+          cargo fmt --all --check --manifest-path ../packages/client/src-tauri/Cargo.toml
 
       # `timeout-minutes` on the **step**, not only on the job, for the reason the `node` job's
       # `Test` step records from two 30-minute cancellations of its own: when the job's limit fires
@@ -1003,10 +1014,22 @@ jobs:
       # among themselves, and nothing available here can. The value of writing it down is that the
       # next reader starts from a mechanism instead of from "it fails on `main` too".
       - name: Test
+        # Runs even when `Format` failed: a formatting slip must not hide whether the tests pass.
+        if: ${{ !cancelled() }}
         timeout-minutes: 30
         env:
           CADRE_GO_RELAY_BIN: ${{ runner.temp }}/cadre-relay
         run: cargo test --workspace --locked --no-fail-fast
+
+      # #737. After `Test` rather than before it, so it reads the dependency graph the test build
+      # just compiled, and `!cancelled()` so a red test does not also hide the lint verdict. Warnings
+      # are errors: a lint the team decides against is an `#[allow(...)]` with a reason at the site,
+      # which is how this workspace already records them (`too_many_arguments` and friends), not a
+      # flag here. `--all-features` so feature-gated code is linted too.
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
   # `rust (daemon crates, windows)` used to be here, behind `workflow_dispatch` for the Windows
   # bill. It runs nightly now, beside a macOS job, in `.github/workflows/nightly.yml` (#754) - a

@@ -2739,6 +2739,8 @@ fn lock_plugin_writes(
         .read(true)
         .write(true)
         .create(true)
+        // A lock file: nothing is ever written to it, so there is nothing to truncate.
+        .truncate(false)
         .open(state_dir.join(".plugins.lock"))?;
     file.lock()?;
     Ok((process, file))

@@ -25,10 +25,8 @@ fn collect_jsonl(root: &std::path::Path, out: &mut Vec<PathBuf>) {
         let path = entry.path();
         match entry.file_type() {
             Ok(kind) if kind.is_dir() => collect_jsonl(&path, out),
-            Ok(kind) if kind.is_file() => {
-                if path.extension().is_some_and(|ext| ext == "jsonl") {
-                    out.push(path);
-                }
+            Ok(kind) if kind.is_file() && path.extension().is_some_and(|ext| ext == "jsonl") => {
+                out.push(path);
             }
             _ => {}
         }

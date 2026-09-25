@@ -211,7 +211,7 @@ fn current_uid(home: &str) -> u32 {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
-        return std::fs::metadata(home).map(|meta| meta.uid()).unwrap_or(0);
+        std::fs::metadata(home).map(|meta| meta.uid()).unwrap_or(0)
     }
     #[cfg(not(unix))]
     {

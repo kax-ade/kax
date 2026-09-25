@@ -962,7 +962,7 @@ impl AgentSession for CodexAppServerSession {
                 result = &mut confirmation => { result?; }
                 result = &mut request => {
                     if let Err(message) = result {
-                        if !self.turns.borrow().interruption.as_ref().is_some_and(|p| p.terminal.is_some()) {
+                        if self.turns.borrow().interruption.as_ref().is_none_or(|p| p.terminal.is_none()) {
                             return Err(AdapterError::Other(message));
                         }
                     }
