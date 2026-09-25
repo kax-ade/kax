@@ -2478,3 +2478,39 @@ async fn the_transport_reports_itself_as_relay_and_carries_relay_only() {
     assert_eq!(info.mode, TransportMode::Relay);
     assert!(info.relay_only);
 }
+
+/// Independent review of #876: the file store's first-use write must pick one winner even when
+/// several processes race it. Independent store instances over one file stand in for processes --
+/// each has its own memory, so only the file and its lock are shared. Red without the lock: callers
+/// answer their own keys while the file keeps one of them.
+#[test]
+fn racing_writers_agree_on_one_pinned_key() {
+    use cadre_forwarder::MachineKeyPinStore as _;
+    let dir = std::env::temp_dir().join(format!("cadre-pins-race-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("known_machines.json");
+    let _ = std::fs::remove_file(&path);
+    let barrier = Arc::new(std::sync::Barrier::new(8));
+    let answers: Vec<String> = (0..8)
+        .map(|i| {
+            let path = path.clone();
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                let store = cadre_forwarder::FileMachineKeyPins::new(&path, "https://relay.a");
+                barrier.wait();
+                store.trust("m-1", &format!("key-{i}"))
+            })
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|handle| handle.join().expect("writer"))
+        .collect();
+    let on_disk = cadre_forwarder::FileMachineKeyPins::new(&path, "https://relay.a")
+        .get("m-1")
+        .expect("a pin was written");
+    assert!(
+        answers.iter().all(|answer| *answer == on_disk),
+        "writers disagree about the pin: {answers:?} vs {on_disk}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

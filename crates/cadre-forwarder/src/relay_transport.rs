@@ -349,45 +349,99 @@ impl MachineKeyPinStore for FileMachineKeyPins {
         if let Some(existing) = self.get(machine_id) {
             return existing;
         }
-        self.memory
-            .lock()
-            .expect("pin memory mutex poisoned")
-            .insert(machine_id.to_owned(), public_key.to_owned());
+        // Read, decide and write under a lock file, so two processes pinning at once agree on one
+        // winner: the second finds the first's pin on its re-read and answers it. A lock this
+        // process could not take within the budget falls back to an unlocked write -- pinning is a
+        // defence, not a precondition for connecting -- and says so.
+        let lock = PinFileLock::acquire(&self.path);
+        if lock.is_none() {
+            eprintln!(
+                "[cadre:relay] could not lock {} to record a machine key pin; recording it anyway",
+                self.path.display()
+            );
+        }
         let mut all = self.read();
         let entry = all
             .entry(self.relay_url.clone())
             .or_insert_with(|| Value::Object(serde_json::Map::new()));
-        let Some(pins) = entry.as_object_mut() else {
-            return public_key.to_owned();
-        };
-        // Read again right before the write: another process may have pinned since `get` above.
-        if let Some(raced) = pins.get(machine_id).and_then(Value::as_str) {
-            let raced = raced.to_owned();
-            self.memory
-                .lock()
-                .expect("pin memory mutex poisoned")
-                .insert(machine_id.to_owned(), raced.clone());
-            return raced;
-        }
-        pins.insert(machine_id.to_owned(), Value::String(public_key.to_owned()));
-        if let Ok(text) = serde_json::to_string_pretty(&Value::Object(all)) {
-            // Written to a file of its own and renamed over, so a crash mid-write cannot leave half
-            // a file that would read as "no pins", and two writers never share one temporary file.
-            // Two processes adding *different* machines at the same instant can still lose one of
-            // the two additions; that pin is simply established again on its next connect.
-            let unique = format!(
-                "json.{}.{}.tmp",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |elapsed| elapsed.as_nanos())
-            );
-            let temp = self.path.with_extension(unique);
-            if std::fs::write(&temp, text).is_ok() && std::fs::rename(&temp, &self.path).is_err() {
-                let _ = std::fs::remove_file(&temp);
+        let trusted = match entry.as_object_mut() {
+            None => public_key.to_owned(),
+            Some(pins) => {
+                if let Some(raced) = pins.get(machine_id).and_then(Value::as_str) {
+                    raced.to_owned()
+                } else {
+                    pins.insert(machine_id.to_owned(), Value::String(public_key.to_owned()));
+                    if let Ok(text) = serde_json::to_string_pretty(&Value::Object(all)) {
+                        // Written to a file of its own and renamed over, so a crash mid-write
+                        // cannot leave half a file that would read as "no pins".
+                        let temp = self
+                            .path
+                            .with_extension(format!("json.{}.tmp", std::process::id()));
+                        if std::fs::write(&temp, text).is_ok()
+                            && std::fs::rename(&temp, &self.path).is_err()
+                        {
+                            let _ = std::fs::remove_file(&temp);
+                        }
+                    }
+                    public_key.to_owned()
+                }
             }
+        };
+        drop(lock);
+        self.memory
+            .lock()
+            .expect("pin memory mutex poisoned")
+            .insert(machine_id.to_owned(), trusted.clone());
+        trusted
+    }
+}
+
+/// An exclusive lock on a pin file, held as a sibling `.lock` file created with `create_new`.
+///
+/// A lock left behind by a process that died is taken over once it is older than
+/// [`PinFileLock::STALE`], which is far longer than any read-modify-write of a few kilobytes.
+struct PinFileLock {
+    path: std::path::PathBuf,
+}
+
+impl PinFileLock {
+    const STALE: std::time::Duration = std::time::Duration::from_secs(10);
+    const BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+    fn acquire(target: &std::path::Path) -> Option<Self> {
+        let path = target.with_extension("json.lock");
+        let deadline = std::time::Instant::now() + Self::BUDGET;
+        loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(_) => return Some(Self { path }),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let stale = std::fs::metadata(&path)
+                        .and_then(|meta| meta.modified())
+                        .ok()
+                        .and_then(|at| at.elapsed().ok())
+                        .is_some_and(|age| age > Self::STALE);
+                    if stale {
+                        let _ = std::fs::remove_file(&path);
+                        continue;
+                    }
+                }
+                Err(_) => return None,
+            }
+            if std::time::Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        public_key.to_owned()
+    }
+}
+
+impl Drop for PinFileLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 

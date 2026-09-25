@@ -89,12 +89,6 @@ export interface DecryptInputs {
   maxBytes?: number;
   /** Optional fetch override for tests. */
   fetchImpl?: typeof fetch;
-  /**
-   * The key this app trusts for the archive's machine (issue #876), when it has one. A `grant`
-   * unwrap is a machine's box to this user, so one sealed by any other key is a substitution and is
-   * refused, exactly as the live transport refuses the grant.
-   */
-  pinnedMachineKey?: string;
 }
 
 export interface ArchiveReadResult {
@@ -478,9 +472,6 @@ function moreActionable(current: ArchiveReadError | undefined, next: ArchiveRead
 }
 
 function unwrapSessionKey(unwrap: ArchiveContentsResponse["unwraps"][number], inputs: DecryptInputs): string {
-  if (unwrap.kind === "grant" && inputs.pinnedMachineKey !== undefined && unwrap.senderPublicKey !== inputs.pinnedMachineKey) {
-    throw new ArchiveReadError("decrypt-failed", "grant sealed by a key other than the machine's pinned key");
-  }
   const senderPub = convertPublicKey(unwrap.senderPublicKey);
   if (senderPub === null) throw new ArchiveReadError("decrypt-failed", "invalid sender public key");
 

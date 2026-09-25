@@ -28,9 +28,25 @@ function read(storage: Storage): Pins {
   }
 }
 
+/**
+ * One store per relay for the app's lifetime, so every client of that relay shares one in-memory
+ * copy of its pins: when the storage cannot be written, a pin established by one connection still
+ * binds the next rather than living only in the store that happened to make it.
+ */
+const shared = new Map<string, MachineKeyPinStore>();
+
 /** A pin store over `storage` (default: `localStorage`) for machines behind `relayUrl`. */
 export function localMachineKeyPins(relayUrl: string, storage?: Storage): MachineKeyPinStore {
-  const backing = storage ?? (typeof localStorage === "undefined" ? undefined : localStorage);
+  if (storage !== undefined) return createPinStore(relayUrl, storage);
+  let store = shared.get(relayUrl);
+  if (store === undefined) {
+    store = createPinStore(relayUrl, typeof localStorage === "undefined" ? undefined : localStorage);
+    shared.set(relayUrl, store);
+  }
+  return store;
+}
+
+function createPinStore(relayUrl: string, backing: Storage | undefined): MachineKeyPinStore {
   const memory = new Map<string, string>();
   const store: MachineKeyPinStore = {
     get(machineId) {

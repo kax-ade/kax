@@ -1,4 +1,3 @@
-import { localMachineKeyPins } from "../relay/machineKeyPins.js";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { relayAuthenticate } from "@cadre/transport/client";
@@ -205,11 +204,8 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
         const token = server.accessToken ?? await relayAuthenticate(server.relayUrl, server.publicKey, server.secretKey, fetchImpl);
         const archiveContents = await getArchiveContents(server.relayUrl, token, sessionId, fetchImpl);
         if (!cancelled) setContents(archiveContents);
-        const machineId = archiveContents.archive.machineId;
-        const pinnedMachineKey = machineId === undefined ? undefined : localMachineKeyPins(server.relayUrl).get(machineId);
         const result = await readArchive(archiveContents, {
           ...keyInputs,
-          ...(pinnedMachineKey !== undefined ? { pinnedMachineKey } : {}),
           fetchImpl,
           ...(windowBytes !== undefined ? { windowBytes } : {}),
         });
