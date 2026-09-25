@@ -165,7 +165,7 @@ const DialogHeader = ({
       // Clear of the close control, which is absolute in the corner: a long title ran underneath it.
       // Only when the dialog has one (`data-close` on the content), and symmetric while the header is
       // centred on narrow screens, so a centred title stays centred.
-      "flex flex-col space-y-1.5 text-center sm:text-left [[data-close=true]_&]:px-6 sm:[[data-close=true]_&]:pl-0",
+      "flex flex-col space-y-1.5 text-center sm:text-left [[data-close=true]_&]:pr-6 max-sm:[[data-close=true]_&]:pl-6",
       className
     )}
     {...props}

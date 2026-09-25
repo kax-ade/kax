@@ -107,6 +107,7 @@ export const search = {
     listAria: "search results",
     open: "Open",
     openAria: "open {{session}}",
+    openHitAria: "open {{session}}: {{excerpt}}",
     /** The author badge on a card. Four values, one key each, because they are labels not data. */
     authorUser: "You",
     authorAgent: "Agent",

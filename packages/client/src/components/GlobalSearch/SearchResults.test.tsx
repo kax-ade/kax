@@ -44,3 +44,26 @@ describe("Highlight", () => {
     expect(marked).toEqual(["deploy"]);
   });
 });
+
+// Every hit in one session used to carry the same accessible name ("open relay rollout"), so arrowing
+// through a session's matches announced one sentence over and over. Each is named by its own words.
+describe("hit names", () => {
+  it("tells two hits in the same session apart", async () => {
+    const { screen } = await import("@testing-library/react");
+    const { SearchResults } = await import("./SearchResults.js");
+    const base = {
+      sessionId: "s-1", machineId: "m-1", vendor: "claude", ts: "2026-08-20T10:00:00.000Z",
+      author: "user", kind: "user_message", has: [], ranges: [], score: 1, sessionName: "relay rollout",
+    } as const;
+    render(
+      <SearchResults
+        hits={[{ ...base, excerpt: "the deploy went out at noon" }, { ...base, ts: "2026-08-20T11:00:00.000Z", excerpt: "rolled the deploy back" }] as never}
+        machineName={() => "Studio"}
+        onOpen={() => undefined}
+      />,
+    );
+    const names = screen.getAllByRole("button").map((button) => button.getAttribute("aria-label"));
+    expect(new Set(names).size).toBe(2);
+    expect(names[0]).toMatch(/^open relay rollout: /);
+  });
+});

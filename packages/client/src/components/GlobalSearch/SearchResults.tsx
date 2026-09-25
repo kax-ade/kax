@@ -148,8 +148,11 @@ export function SearchResults({ hits, machineName, onOpen }: SearchResultsProps)
                       rows.current[at] = node;
                     }}
                     data-cadre-search-hit
-                    aria-label={t("search.results.openAria", {
+                    // The session *and* this hit's own words: every hit in a session used to share one
+                    // name, so arrowing through them announced the same thing over and over.
+                    aria-label={t("search.results.openHitAria", {
                       session: group.sessionName || group.sessionId,
+                      excerpt: hit.excerpt.replace(/\s+/g, " ").trim().slice(0, 80),
                     })}
                     title={t("search.results.opensSession")}
                     onClick={() => onOpen(hit)}
