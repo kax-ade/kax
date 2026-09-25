@@ -23,10 +23,10 @@ name: CI verdict on main
 #
 # It dispatches **at most once per head**: if its own dispatch also ends without a verdict, the next
 # tick says so and stops, since a gate that keeps being cancelled is a problem for a person rather
-# than for another run every two hours. It also leaves a head younger than 15 minutes alone, because
-# GitHub can take minutes to create the push run and a dispatch in that window would be a second
-# full gate beside it; and it re-reads the head just before dispatching, since the dispatch API takes
-# a branch, not a commit.
+# than for another run every two hours. It also leaves a head younger than 15 minutes alone while
+# the head has no push run yet, because GitHub can take minutes to create one and a dispatch in that
+# window would be a second full gate beside it; and it re-reads the head just before dispatching,
+# since the dispatch API takes a branch, not a commit.
 #
 # The dispatched run lands in `ci.yml`'s `workflow_dispatch` concurrency group, not the push one, so
 # the next merge cannot displace it in turn. That does mean it can run beside the push group's run:
@@ -43,6 +43,17 @@ on:
   schedule:
     # Every two hours, at :37 because GitHub's scheduled queue is longest on the hour.
     - cron: '37 */2 * * *'
+  # And whenever a `CI` run on `main` ends, which is the moment a head can be left without a
+  # verdict: a cancelled run is a completed one. The schedule alone is not enough, because this
+  # repository has received no `schedule` event since 2026-09-01 -- neither this workflow's :37
+  # ticks on 2026-09-25 nor `audit.yml`'s or `nightly.yml`'s daily ones ran. Most completions find
+  # the head's own run still pending and do nothing; the ones that matter find it ended, and the
+  # rules in `scripts/ci-verdict.mjs` (settle window, one dispatch per head) apply unchanged, so the
+  # completion of a run this job dispatched cannot start another.
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -63,10 +74,6 @@ jobs:
       # it is one of the two documented exceptions to the no-recursion rule.
       actions: write
     steps:
-      # The whole tree, not a sparse checkout of the one script. This runner keeps one working
-      # copy for every workflow of the repository, and a sparse checkout outlives its job: it left
-      # `fuji-runner-01` checking out nothing but `scripts/ci-verdict.mjs` for every later job
-      # (2026-09-25). See rule 3 of `scripts/check-workflow-shared-state.mjs`.
       # Undo a sparse checkout an earlier job left in this runner's shared working copy, which
       # would otherwise make this checkout sparse too: rule 3 of
       # `scripts/check-workflow-shared-state.mjs`.
@@ -74,6 +81,10 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
 
+      # The whole tree, not a sparse checkout of the one script. This runner keeps one working
+      # copy for every workflow of the repository, and a sparse checkout outlives its job: it left
+      # `fuji-runner-01` checking out nothing but `scripts/ci-verdict.mjs` for every later job
+      # (2026-09-25). See rule 3 of `scripts/check-workflow-shared-state.mjs`.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Look up main's head and its CI runs
