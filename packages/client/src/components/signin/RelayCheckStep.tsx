@@ -113,7 +113,7 @@ export function RelayCheckStep({
       {problem === "" && insecure === null ? (
         <div className="flex items-center gap-3 py-2" role="status">
           <span className="h-2 w-2 animate-pulse rounded-full bg-primary" aria-hidden />
-          <span className="text-sm text-muted-foreground">
+          <span className="min-w-0 text-sm text-muted-foreground [overflow-wrap:anywhere]">
             {t("signin.relayStep.checkingRelay", { host })}
           </span>
         </div>

@@ -619,7 +619,7 @@ export function TerminalView({
           rebind that is *refused* is not left to this text: it arrives as a named refusal notice above.
         */}
         {size === undefined && sinkError === undefined ? (
-          <p role="status" aria-label="terminal pending" className="absolute max-w-md text-center text-xs text-muted-foreground">
+          <p role="status" aria-label="terminal pending" className="absolute inset-0 m-auto h-fit max-h-full max-w-md overflow-y-auto p-6 text-center text-xs text-muted-foreground">
             {!noTerminal
               ? "Waiting for the terminal…"
               /*
@@ -669,7 +669,7 @@ export function TerminalView({
           </p>
         ) : null}
         {sinkError !== undefined ? (
-          <p role="alert" aria-label="terminal failed" className="absolute max-w-md text-center text-xs text-destructive">
+          <p role="alert" aria-label="terminal failed" className="absolute inset-0 m-auto h-fit max-h-full max-w-md overflow-y-auto p-6 text-center text-xs text-destructive">
             The terminal could not be started: {sinkError}
           </p>
         ) : null}

@@ -148,10 +148,10 @@ export function AppUpdateNotice({
         aria-label={t("connection.appUpdate.checkFailedAria")}
         className="m-2 flex items-start gap-2 rounded-md bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
       >
-        <p className="flex-1">{t("connection.appUpdate.checkFailed", { reason: status.reason })}</p>
+        <p className="min-w-0 flex-1 break-words">{t("connection.appUpdate.checkFailed", { reason: status.reason })}</p>
         <Button
           type="button"
-          size="xs" variant="ghost"
+          size="xs" variant="ghost" className="shrink-0"
           onClick={() => setDismissed(FAILED_DISMISSED)}
         >
           {t("connection.appUpdate.checkFailedDismiss")}
