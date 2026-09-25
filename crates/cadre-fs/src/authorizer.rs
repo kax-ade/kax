@@ -340,7 +340,11 @@ impl FsProtectedRoot {
 ///    the one property a relaxation like this could spend without anyone noticing.
 /// 3. **Reads only.** A write outside every root is still `outside-roots`. Opening a file to look at
 ///    it is what the feature needs; a webview that can write anywhere on the machine is a much
-///    larger hole than one that can read, and nothing in the feature asks for it.
+///    larger hole than one that can read, and nothing in the feature asks for it. This bounds *this
+///    rule*, not the owner: a local owner can create a new root (`project.add`, which refuses
+///    over-broad roots since #878, or a session whose working directory becomes one, which is not
+///    checked) and has an interactive shell, so for a local connection "no write outside every
+///    root" is not a security boundary. DESIGN.md §10 states the full reach.
 ///
 /// # What it does cost, stated rather than discovered later
 ///
