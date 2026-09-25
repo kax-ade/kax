@@ -49,7 +49,7 @@ Sizes are Tailwind's scale plus one step below it:
 
 | class | size / line | use |
 |---|---|---|
-| `text-2xs` | 11 / 16px | badges, timestamps, counts, eyebrows, row metadata. **This is the smallest size in the product.** |
+| `text-2xs` | 11 / 16px | badges, timestamps, counts, eyebrows, row metadata. **This is the smallest size in the product**, with one exception: avatar initials scale with the avatar (`Avatar.tsx`), so a 14px presence dot carries 8px letters. |
 | `text-xs` | 12 / 16px | secondary text, helper and explanatory text, error messages, paths, dense controls (`Button size="sm"`) |
 | `text-sm` | 14 / 20px | body text, form controls, menu items, dialog copy |
 | `text-base`, `text-lg` | 16 / 24px, 18 / 28px | dialog and page titles |

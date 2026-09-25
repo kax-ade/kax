@@ -37,7 +37,7 @@ export function WorktreeHeader({ session }: { session: SessionSummary }) {
           <span
             className={cn(
               "ml-auto rounded px-1 text-2xs",
-              status.state === "dirty" && "bg-warn/15 text-warn",
+              status.state === "dirty" && "bg-warn/15 text-foreground",
               status.state === "conflict" && "bg-destructive/10 text-destructive",
               // `text-foreground`, not `text-muted-foreground`: #513 moved `--muted` a measured step
               // off the card, and `--muted-foreground` on that fill is 3.88 — under the body-text

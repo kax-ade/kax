@@ -977,7 +977,7 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
                           <span
                             role="note"
                             aria-label={t("workspace.pluginStore.needsNodeAria", { plugin: plugin.manifest.name })}
-                            className="mt-0.5 block text-2xs text-destructive"
+                            className="mt-0.5 block text-xs text-destructive"
                           >
                             {t("workspace.pluginStore.needsNode")}
                           </span>

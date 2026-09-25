@@ -1365,11 +1365,11 @@ function ExecutableStatus({ vendor, executable }: { vendor: Vendor; executable: 
         </p>
       ) : null}
       {rejected ? (
-        <p className="text-2xs text-destructive">
+        <p className="text-xs text-destructive">
           {t("machine.providers.executable.rejected", { vendor: label, detail: executable.detail ?? "" })}
         </p>
       ) : executable.detail === undefined || executableStillChecking(executable) ? null : (
-        <p className={cn("text-2xs", blocked ? "text-destructive" : "text-muted-foreground")}>
+        <p className={cn("text-xs", blocked ? "text-destructive" : "text-muted-foreground")}>
           {executable.detail}
         </p>
       )}
@@ -1851,7 +1851,7 @@ function AuthGroup({
                 {report?.profileId === profile.id ? (
                   <span
                     role={report.failed ? "alert" : "status"}
-                    className={cn("basis-full text-2xs", report.failed ? "text-destructive" : "text-muted-foreground")}
+                    className={cn("basis-full text-xs", report.failed ? "text-destructive" : "text-muted-foreground")}
                   >
                     {report.text}
                   </span>

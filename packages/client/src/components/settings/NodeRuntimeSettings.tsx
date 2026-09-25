@@ -320,7 +320,7 @@ export function NodeRuntimeSettings({
                       })}
                     </span>
                   ) : state.reason !== undefined ? (
-                    <span className="break-all text-2xs text-destructive">{state.reason}</span>
+                    <span className="break-all text-xs text-destructive">{state.reason}</span>
                   ) : state.source === "bundled" ? (
                     <span className="text-2xs text-muted-foreground">
                       {t("settings.connection.nodeBundledAbsent", { version: resolution.managedVersion })}

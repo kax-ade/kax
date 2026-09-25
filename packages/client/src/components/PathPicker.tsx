@@ -331,7 +331,7 @@ export function PathPicker({ machineId, machineName, select, initialPath, onSele
           ) : null}
 
           {failed ? (
-            <p role="alert" className="text-2xs text-destructive">
+            <p role="alert" className="text-xs text-destructive">
               {failed.path
                 ? t("project.pathPicker.errorPath", { path: failed.path, message: failed.message })
                 : t("project.pathPicker.errorMachine", { message: failed.message })}
@@ -340,13 +340,13 @@ export function PathPicker({ machineId, machineName, select, initialPath, onSele
 
           {/* Entries the daemon withheld. Without this a truncated folder just looks small. */}
           {truncated ? (
-            <p className="break-all text-2xs text-muted-foreground">
+            <p className="break-all text-xs text-muted-foreground">
               {t("project.pathPicker.truncated", { path: truncated })}
             </p>
           ) : null}
 
           {/* What `Select` will do, which the flat list never said. */}
-          <p className="min-h-[1rem] break-all text-2xs text-muted-foreground" data-testid="path-selection">
+          <p className="min-h-[1rem] break-all text-xs text-muted-foreground" data-testid="path-selection">
             {chosen
               ? t("project.pathPicker.selecting", { path: chosen.path })
               : t(select === "file" ? "project.pathPicker.selectNoFile" : "project.pathPicker.selectNothing")}

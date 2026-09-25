@@ -291,7 +291,7 @@ function MirrorSwitch({ daemon }: { daemon: LocalDaemonControls }): ReactElement
       <p
         role="status"
         aria-label={tr("connection.daemonControls.mirrorStatusAria")}
-        className={`text-2xs ${status.pending ? "text-warn" : "text-muted-foreground"}`}
+        className={`text-xs ${status.pending ? "text-warn" : "text-muted-foreground"}`}
       >
         {status.message}
       </p>

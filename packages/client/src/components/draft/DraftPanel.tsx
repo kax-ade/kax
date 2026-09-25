@@ -664,12 +664,12 @@ export function DraftPanel({ machineId }: { machineId: string }) {
           ) : null}
           {/* The adapter's own complaint - a file too big, or a write the machine refused. */}
           {attachments.problem !== undefined ? (
-            <p role="alert" className="text-2xs text-destructive">
+            <p role="alert" className="text-xs text-destructive">
               {attachments.problem}
             </p>
           ) : null}
           {error !== undefined ? (
-            <p id={errorId} role="alert" className="text-2xs text-destructive">
+            <p id={errorId} role="alert" className="text-xs text-destructive">
               {error}
             </p>
           ) : null}

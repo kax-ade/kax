@@ -95,7 +95,7 @@ export function AddThisMachineCallout({
         </span>
       ) : null}
       {error !== null ? (
-        <p id={errorId} role="alert" className="text-2xs leading-4 text-destructive">
+        <p id={errorId} role="alert" className="text-xs leading-4 text-destructive">
           {error}
         </p>
       ) : null}

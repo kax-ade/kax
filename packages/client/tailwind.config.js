@@ -128,7 +128,8 @@ export default {
         text as five arbitrary pixel sizes - `text-[8px]` through `text-[12px]`, 184 call sites - so
         "a caption" had no single answer and the smallest of them sat well under what a reader can
         take in at 100% scaling. `2xs` is 11px on a 16px line: every badge, timestamp, eyebrow and
-        piece of row metadata uses it, and nothing in the product is smaller.
+        piece of row metadata uses it, and nothing in the product is smaller
+        except avatar initials, which scale with the avatar itself (`Avatar.tsx`).
 
         Explanatory, error and path text - anything a user reads to make a decision - is `text-xs`
         or larger, not `2xs`. `src/design-tokens.test.ts` fails on a new arbitrary pixel size, so

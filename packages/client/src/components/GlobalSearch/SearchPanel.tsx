@@ -396,7 +396,7 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
       />
 
       {error ? (
-        <p role="alert" aria-label={t("search.panel.errorAria")} className="text-2xs text-destructive">
+        <p role="alert" aria-label={t("search.panel.errorAria")} className="text-xs text-destructive">
           {error}
         </p>
       ) : null}

@@ -136,7 +136,7 @@ export function PermissionModePicker({
               */
               disabled={unsupported}
               description={
-                <span className="block text-2xs text-muted-foreground">
+                <span className="block text-xs text-muted-foreground">
                   {unsupported && vendor !== undefined
                     ? t("session.permissions.planUnsupported", { vendor: VENDOR_LABELS[vendor] })
                     : detail(value)}
@@ -157,7 +157,7 @@ export function PermissionModePicker({
           <SelectItem
             value={current}
             description={
-              <span className="block text-2xs text-muted-foreground">
+              <span className="block text-xs text-muted-foreground">
                 {t("session.permissions.unknownDetail")}
               </span>
             }

@@ -48,19 +48,26 @@ function scan(pattern: RegExp, allow: ReadonlySet<string> = new Set()): Hit[] {
 const report = (hits: Hit[]) => hits.map((hit) => `${hit.file}:${hit.line}  ${hit.text}`).join("\n");
 
 /**
- * A font size in absolute units written as an arbitrary value. `em` is allowed: it is how Markdown
- * sizes inline code and footnotes *relative to the text around them*, which no fixed token can do.
+ * A font size in absolute units written as an arbitrary value, in each spelling Tailwind accepts:
+ * `text-[10px]`, the type-hinted `text-[length:10px]`, and the arbitrary property
+ * `[font-size:10px]`. `em` is allowed: it is how Markdown sizes inline code and footnotes *relative
+ * to the text around them*, which no fixed token can do.
  */
-const ARBITRARY_FONT_SIZE = /(?<![\w-])text-\[\d*\.?\d+(?:px|rem|pt)\]/g;
+const ARBITRARY_FONT_SIZE =
+  /(?<![\w-])(?:text-\[(?:length:)?|\[font-size:)\d*\.?\d+(?:px|rem|pt)\]/g;
 
 /** Tailwind's built-in colour families, which bypass every theme. */
 const PALETTE =
   "slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose";
-const COLOR_UTILITY = "bg|text|border|ring|ring-offset|outline|fill|stroke|from|via|to|divide|decoration|shadow|caret|accent|placeholder";
+const COLOR_UTILITY =
+  "bg|text|border(?:-[xytrblse])?|ring|ring-offset|outline|fill|stroke|from|via|to|divide|decoration|shadow|caret|accent|placeholder";
 const RAW_PALETTE = new RegExp(String.raw`(?<![\w-])(?:${COLOR_UTILITY})-(?:${PALETTE})-\d{2,3}\b`, "g");
 
-/** A hex colour written straight into a utility: `bg-[#1769aa]`, `text-[#fff]`. */
-const ARBITRARY_HEX = /(?<![\w-])[a-z-]+-\[#[0-9a-fA-F]{3,8}\]/g;
+/**
+ * A hex colour written straight into a class: `bg-[#1769aa]`, the type-hinted `text-[color:#fff]`,
+ * and the arbitrary property `[color:#fff]`.
+ */
+const ARBITRARY_HEX = /(?<![\w-])(?:[a-z-]+-\[(?:color:)?|\[[a-z-]+:)#[0-9a-fA-F]{3,8}\]/g;
 
 /**
  * Where a fixed palette is the point rather than the defect. Each of these is a colour that must
@@ -96,13 +103,27 @@ describe("design tokens are the only source of type size and colour", () => {
       "text-[0.8rem]",
       "text-[11.5px]",
     ]);
-    expect(all(ARBITRARY_FONT_SIZE, `"text-[0.85em] text-xs text-2xs"`)).toEqual([]);
+    expect(all(ARBITRARY_FONT_SIZE, `"text-[length:10px] [font-size:12px]"`)).toEqual([
+      "text-[length:10px]",
+      "[font-size:12px]",
+    ]);
+    expect(all(ARBITRARY_FONT_SIZE, `"text-[0.85em] text-xs text-2xs [font-size:0.9em]"`)).toEqual([]);
     expect(all(RAW_PALETTE, `"bg-emerald-500 dark:text-amber-400 ring-zinc-200/50"`)).toEqual([
       "bg-emerald-500",
       "text-amber-400",
       "ring-zinc-200",
     ]);
-    expect(all(RAW_PALETTE, `"bg-ok text-warn ring-primary bg-black/80"`)).toEqual([]);
-    expect(all(ARBITRARY_HEX, `"bg-[#1769aa] hover:text-[#fff]"`)).toEqual(["bg-[#1769aa]", "text-[#fff]"]);
+    expect(all(RAW_PALETTE, `"border-t-red-500 border-x-emerald-600"`)).toEqual([
+      "border-t-red-500",
+      "border-x-emerald-600",
+    ]);
+    expect(all(RAW_PALETTE, `"bg-ok text-warn ring-primary bg-black/80 border-t-border"`)).toEqual([]);
+    expect(all(ARBITRARY_HEX, `"bg-[#1769aa] hover:text-[#fff] text-[color:#abc] [color:#123456]"`)).toEqual([
+      "bg-[#1769aa]",
+      "text-[#fff]",
+      "text-[color:#abc]",
+      "[color:#123456]",
+    ]);
+    expect(all(ARBITRARY_HEX, `"bg-[var(--primary)] text-[color:var(--x)]"`)).toEqual([]);
   });
 });
