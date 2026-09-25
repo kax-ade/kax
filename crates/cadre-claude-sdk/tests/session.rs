@@ -1787,6 +1787,24 @@ async fn an_init_frame_that_reports_a_bypassed_gate_says_so() {
     session.close().await.expect("close");
 }
 
+/// #893: `auto` is the CLI's classifier approving tool calls — the CLI answering for itself.
+#[tokio::test]
+async fn an_init_frame_in_auto_mode_says_the_gate_is_open() {
+    let (session, mut events, mut cli) = scripted();
+    cli.send(&json!({
+        "type": "system",
+        "subtype": "init",
+        "session_id": "s-1",
+        "permissionMode": "auto"
+    }))
+    .await;
+    match next_event(&mut events).await {
+        Event::PermissionGateDisabled { permission_mode } => assert_eq!(permission_mode, "auto"),
+        other => panic!("auto mode must be reported, got {other:?}"),
+    }
+    session.close().await.expect("close");
+}
+
 /// …and the mode the recordings actually carry raises no alarm, so the signal means something.
 #[tokio::test]
 async fn an_init_frame_with_a_gating_mode_raises_no_alarm() {

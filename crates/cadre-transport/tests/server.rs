@@ -440,45 +440,68 @@ async fn an_authenticated_connection_outlives_the_deadline() {
 }
 
 /// #893: only so many connections may sit unauthenticated at once, each able to send a large frame
-/// inside the deadline. One over the limit is closed at accept; a slot comes back as soon as its
-/// holder authenticates.
+/// inside the deadline. Over the limit the **oldest** is dropped to admit the newcomer, so idle
+/// sockets cannot lock the owner's clients out.
 #[tokio::test]
-async fn refuses_a_connection_over_the_unauthenticated_limit_until_one_authenticates() {
+async fn evicts_the_oldest_unauthenticated_connection_rather_than_refusing_a_new_one() {
     let host = FakeSessionHost::text_only();
     let options = TransportServerOptions {
         max_unauthenticated_connections: Some(1),
         ..with_token("sekrit")
     };
     let (server, port) = started(Arc::clone(&host), options).await;
-    let mut first = open(port).await;
+    let mut idle = open(port).await;
 
-    let refused = tokio::time::timeout(
-        Duration::from_secs(2),
-        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}")),
-    )
-    .await
-    .expect("answered, not hung");
+    // A second connection is admitted, and it is the idle first one that goes.
+    let mut owner = open(port).await;
     assert!(
-        refused.is_err(),
-        "a second unauthenticated connection was upgraded"
+        is_closed(&mut idle, 1000).await,
+        "the oldest waiting connection was kept"
     );
-
-    send(&mut first, &hello("U", Some("sekrit"), None)).await;
-    send(&mut first, &input()).await;
+    send(&mut owner, &hello("U", Some("sekrit"), None)).await;
+    send(&mut owner, &input()).await;
     wait_for(
         || host.received_len() == 1,
         2000,
-        "the first connection authenticated",
+        "the newcomer authenticated",
     )
     .await;
 
-    let mut third = open(port).await;
-    send(&mut third, &hello("V", Some("sekrit"), None)).await;
-    send(&mut third, &input()).await;
+    // An authenticated connection holds no slot, so it is never evicted.
+    let _waiting = open(port).await;
+    let _another = open(port).await;
+    send(&mut owner, &input()).await;
     wait_for(
         || host.received_len() == 2,
         2000,
-        "a slot freed by authenticating",
+        "the authenticated connection survived",
+    )
+    .await;
+    server.stop().await;
+}
+
+/// A slot comes back when its holder goes away without authenticating, too — a wrong token or a
+/// disconnect — so nothing leaks a place.
+#[tokio::test]
+async fn a_connection_that_leaves_unauthenticated_gives_its_slot_back() {
+    let host = FakeSessionHost::text_only();
+    let options = TransportServerOptions {
+        max_unauthenticated_connections: Some(1),
+        ..with_token("sekrit")
+    };
+    let (server, port) = started(Arc::clone(&host), options).await;
+    let mut wrong = open(port).await;
+    send(&mut wrong, &hello("U", Some("nope"), None)).await;
+    assert!(is_closed(&mut wrong, 2000).await);
+    drop(open(port).await);
+
+    let mut owner = open(port).await;
+    send(&mut owner, &hello("U", Some("sekrit"), None)).await;
+    send(&mut owner, &input()).await;
+    wait_for(
+        || host.received_len() == 1,
+        2000,
+        "a later connection authenticated",
     )
     .await;
     server.stop().await;

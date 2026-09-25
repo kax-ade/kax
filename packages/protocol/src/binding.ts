@@ -1579,6 +1579,9 @@ export const RESERVED_CLI_FLAGS: Record<Vendor, readonly string[]> = {
     // handler while the resolved mode still reads `default`. Not measured; reserved fail-closed
     // because it is CADRE's own plumbing. `crates/cadre-protocol/src/binding.rs` carries the rest.
     "--permission-prompt-tool",
+    // `claude --help` (2.1.280): --safe-mode disables hooks, and only policy settings still apply;
+    // CADRE's pty gate is a `--settings` hook. Read off the help text, not measured (#893).
+    "--safe-mode",
     "--",
   ],
   codex: [],
@@ -1678,6 +1681,11 @@ export function reservedCliFlag(vendor: Vendor, args: Record<string, unknown> | 
  * `conversationId` to continue a durable conversation, `session.rebind` to move one), which the
  * message names so a refused caller is redirected rather than stopped.
  */
+/** Claude's reserved flags that guard the approval gate rather than conversation identity. */
+const CLAUDE_GATE_FLAGS: readonly string[] = [
+  "--settings", "--setting-sources", "--bare", "--permission-prompt-tool", "--safe-mode", "--",
+];
+
 export function reservedCliFlagRefusal(flag: string, vendor: Vendor): string {
   // Gemini's reservations are the *approval-gate* class, not the identity class, so the identity
   // sentence below would be a false explanation — there is no `gemini` flag that joins an existing
@@ -1690,6 +1698,13 @@ export function reservedCliFlagRefusal(flag: string, vendor: Vendor): string {
       + "exactly like a session that needed no approvals. Approvals are the daemon's to arbitrate; "
       + "if you want them relaxed, relax them in CADRE where the decision is recorded against a "
       + "person.";
+  }
+  // Claude's gate-class entries likewise: naming a conversation would be a false explanation (#893).
+  if (vendor === "claude" && CLAUDE_GATE_FLAGS.includes(flag)) {
+    return `${flag} is reserved by the daemon and cannot be passed in args.cliArgs: CADRE's approval `
+      + "gate depends on it, and passing it would let tool calls run without that gate asking anyone "
+      + "while the session looks ordinary. Approvals are the daemon's to arbitrate; if you want them "
+      + "relaxed, choose a permission mode in CADRE, where the decision is recorded.";
   }
   return `${flag} is reserved by the daemon and cannot be passed in args.cliArgs: it decides which `
     + `${vendor} conversation the process joins, and cliArgs is appended after the identity the `

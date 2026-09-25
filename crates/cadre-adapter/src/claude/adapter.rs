@@ -1144,30 +1144,53 @@ fn inherits_vendor_mcp(opts: &SpawnOptions) -> bool {
 /// never asked about them (#893).
 ///
 /// Not reserved: DESIGN.md §10 leaves them to the binding owner, and refusing them would break a
-/// deliberate choice. They are *reported* instead, because two of them are invisible otherwise:
+/// deliberate choice. They are *reported* instead, because one of them is invisible otherwise:
 /// `--allowedTools` self-approves the tools it names while the resolved mode still reads `default`,
 /// so the `PermissionGateDisabled` report never fires for it. The mode flags are listed too, since a
-/// report that names the flag is clearer than one that names only the mode it resolved to.
+/// report that names the flag is clearer than one that names only the mode it resolved to — and
+/// `--inherit-permission-mode` (hidden in `--help`, present in 2.1.280) is one the resolved-mode
+/// report would otherwise be the only witness to.
+///
+/// `--allow-dangerously-skip-permissions` is absent on purpose: it makes bypass *available* to a
+/// later mode switch, and every mode switch on this path is CADRE's own.
 const SELF_APPROVING_CLI_FLAGS: &[&str] = &[
     "--allowedTools",
     "--allowed-tools",
     "--dangerously-skip-permissions",
-    "--allow-dangerously-skip-permissions",
-    "--permission-mode",
 ];
 
+/// Flags naming a permission **mode**: self-approving only for some values.
+const PERMISSION_MODE_CLI_FLAGS: &[&str] = &["--permission-mode", "--inherit-permission-mode"];
+
+/// Modes under which the CLI still asks (or denies) rather than approving on its own. Anything
+/// else — `acceptEdits`, `auto`, `bypassPermissions`, a mode newer than this list, or no value at
+/// all — is reported, so an unfamiliar mode is loud rather than trusted.
+const ASKING_PERMISSION_MODES: &[&str] = &["default", "manual", "plan", "dontAsk"];
+
 /// The self-approving flags in this spawn's `cliArgs`, in order, each once. Matches a bare flag
-/// and its `--flag=value` spelling.
+/// and its `--flag=value` spelling; a mode flag counts only when its value is not an asking mode.
 fn self_approving_cli_flags(opts: &SpawnOptions) -> Vec<&'static str> {
     let mut found = Vec::new();
     let Some(args) = opts.args.get("cliArgs").and_then(|v| v.as_array()) else {
         return found;
     };
-    for arg in args.iter().filter_map(|a| a.as_str()) {
-        let name = arg.split_once('=').map_or(arg, |(name, _)| name);
-        if let Some(flag) = SELF_APPROVING_CLI_FLAGS.iter().find(|flag| **flag == name) {
-            if !found.contains(flag) {
-                found.push(*flag);
+    let args: Vec<&str> = args.iter().filter_map(|a| a.as_str()).collect();
+    for (index, arg) in args.iter().enumerate() {
+        let (name, attached) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (*arg, None),
+        };
+        let flag = if let Some(flag) = SELF_APPROVING_CLI_FLAGS.iter().find(|f| **f == name) {
+            Some(*flag)
+        } else if let Some(flag) = PERMISSION_MODE_CLI_FLAGS.iter().find(|f| **f == name) {
+            let value = attached.or_else(|| args.get(index + 1).copied());
+            (!value.is_some_and(|v| ASKING_PERMISSION_MODES.contains(&v))).then_some(*flag)
+        } else {
+            None
+        };
+        if let Some(flag) = flag {
+            if !found.contains(&flag) {
+                found.push(flag);
             }
         }
     }
@@ -1286,31 +1309,62 @@ mod tests {
     /// `--allowedTools` the resolved-mode report cannot see; an ordinary spawn says nothing.
     #[test]
     fn self_approving_cli_args_are_reported() {
-        let mut opts = SpawnOptions::new(".");
-        assert_eq!(self_approving_cli_args_message(&opts), None);
-        opts.args.insert(
-            "cliArgs".into(),
-            json!([
-                "--verbose",
-                "--allowedTools",
-                "Bash(*)",
-                "--permission-mode=acceptEdits",
-                "--allowedTools",
-                "Edit"
-            ]),
+        let with = |args: serde_json::Value| {
+            let mut opts = SpawnOptions::new(".");
+            opts.args.insert("cliArgs".into(), args);
+            opts
+        };
+        assert_eq!(
+            self_approving_cli_args_message(&SpawnOptions::new(".")),
+            None
         );
+        let opts = with(json!([
+            "--verbose",
+            "--allowedTools",
+            "Bash(*)",
+            "--permission-mode=acceptEdits",
+            "--allowedTools",
+            "Edit",
+            "--inherit-permission-mode",
+            "auto"
+        ]));
         assert_eq!(
             self_approving_cli_flags(&opts),
-            ["--allowedTools", "--permission-mode"]
+            [
+                "--allowedTools",
+                "--permission-mode",
+                "--inherit-permission-mode"
+            ]
         );
         let message = self_approving_cli_args_message(&opts).expect("a report");
         assert!(
             message.contains("--allowedTools, --permission-mode"),
             "{message}"
         );
-        opts.args
-            .insert("cliArgs".into(), json!(["--verbose", "--model", "opus"]));
-        assert_eq!(self_approving_cli_args_message(&opts), None);
+        // Modes that still ask are not reported; an unfamiliar or missing one is.
+        for quiet in [
+            json!(["--permission-mode", "default"]),
+            json!(["--permission-mode=plan"]),
+            json!(["--permission-mode", "dontAsk"]),
+            json!(["--allow-dangerously-skip-permissions"]),
+            json!(["--verbose", "--model", "opus"]),
+        ] {
+            assert_eq!(
+                self_approving_cli_args_message(&with(quiet.clone())),
+                None,
+                "{quiet}"
+            );
+        }
+        for loud in [
+            json!(["--permission-mode", "some-future-mode"]),
+            json!(["--permission-mode"]),
+            json!(["--dangerously-skip-permissions"]),
+        ] {
+            assert!(
+                self_approving_cli_args_message(&with(loud.clone())).is_some(),
+                "{loud}"
+            );
+        }
     }
 
     #[test]
@@ -1743,6 +1797,44 @@ mod tests {
             catalog.harvest_of(Vendor::Claude).map(|h| h.outcome),
             Some(cadre_protocol::generated::ModelHarvestOutcome::TimedOut),
         );
+    }
+
+    /// #893, end to end: the report reaches the session's event stream at start, before any
+    /// vendor frame. A stub stands in for `claude` — it answers `--version` and otherwise reads
+    /// stdin until closed — so what is asserted is the adapter's own emission, not the CLI's.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_self_approving_cli_arg_is_reported_in_the_session_at_start() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let stub = dir.path().join("claude");
+        std::fs::write(
+            &stub,
+            "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.218 (Claude Code)'; exit 0;; esac\ncat >/dev/null\n",
+        )
+        .expect("stub");
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let adapter = ClaudeAdapter::with_executable(stub.to_string_lossy().into_owned());
+        let mut opts = SpawnOptions::new(dir.path().to_string_lossy().into_owned());
+        opts.args
+            .insert("cliArgs".into(), json!(["--allowedTools", "Bash(*)"]));
+        let (session, mut events) = adapter.start(opts).await.expect("start");
+        let reported = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while let Some(event) = events.recv().await {
+                if event.kind == EventKind::Error
+                    && event.data["message"]
+                        .as_str()
+                        .is_some_and(|m| m.contains("--allowedTools"))
+                {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false);
+        let _ = session.stop().await;
+        assert!(reported, "no error event named the self-approving flag");
     }
 
     #[tokio::test]

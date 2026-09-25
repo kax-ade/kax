@@ -99,11 +99,77 @@ pub const DEFAULT_MAX_OUTBOX_BYTES: u64 = 1024 * 1024 * 1024;
 /// deadline, before the server knows whether the token is coming. The size limit cannot be lowered
 /// for that window alone — `tokio-tungstenite` offers no way to change a split stream's config after
 /// the upgrade — so what is bounded instead is how many such windows can be open together, which is
-/// what bounds the memory a flood of them can pin. Legitimate clients authenticate within
-/// milliseconds of connecting, so this is far above what a desktop, its CLI invocations and the
-/// Godot bridge ever hold at once. A connection over the limit is closed at accept, before its
-/// upgrade is read.
+/// what bounds the memory a flood of them can pin.
+///
+/// **Over the limit, the oldest unauthenticated connection is dropped to admit the new one** —
+/// not the new one refused. Refusing would trade the memory bound for a lockout: 32 idle sockets,
+/// replaced every two seconds, would keep the owner's own clients from ever connecting. Evicting
+/// the oldest instead means a slot is only held by being newer than everyone else's, and a real
+/// client holds one for the milliseconds between connecting and sending its token, so crowding it
+/// out takes a continuous flood rather than a few idle sockets. Far above what a desktop, its CLI
+/// invocations and the Godot bridge ever hold unauthenticated at once.
 pub const DEFAULT_MAX_UNAUTHENTICATED_CONNECTIONS: usize = 32;
+
+/// The unauthenticated connections, oldest first, each with the signal that evicts it.
+struct PreAuthSlots {
+    limit: usize,
+    next_id: AtomicU64,
+    queue: Mutex<std::collections::VecDeque<(u64, Arc<Notify>)>>,
+}
+
+/// One connection's place in [`PreAuthSlots`]. Dropping it — on authenticating, or when the
+/// connection ends — gives the place back.
+struct PreAuthSlot {
+    slots: Arc<PreAuthSlots>,
+    id: u64,
+    evicted: Arc<Notify>,
+}
+
+impl PreAuthSlots {
+    fn new(limit: usize) -> Arc<Self> {
+        Arc::new(Self {
+            limit: limit.max(1),
+            next_id: AtomicU64::new(0),
+            queue: Mutex::new(std::collections::VecDeque::new()),
+        })
+    }
+
+    /// Admit a connection, evicting the oldest unauthenticated one if the limit is reached.
+    /// Answers whether anything was evicted, so the caller can report it.
+    fn admit(self: &Arc<Self>) -> (PreAuthSlot, bool) {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let evicted = Arc::new(Notify::new());
+        let mut queue = self.queue.lock().expect("pre-auth slots poisoned");
+        let mut evicted_any = false;
+        while queue.len() >= self.limit {
+            let Some((_, oldest)) = queue.pop_front() else {
+                break;
+            };
+            // `notify_one` stores the permit when nobody is waiting yet, so an eviction that lands
+            // before the connection's task first polls is still seen.
+            oldest.notify_one();
+            evicted_any = true;
+        }
+        queue.push_back((id, Arc::clone(&evicted)));
+        drop(queue);
+        (
+            PreAuthSlot {
+                slots: Arc::clone(self),
+                id,
+                evicted,
+            },
+            evicted_any,
+        )
+    }
+}
+
+impl Drop for PreAuthSlot {
+    fn drop(&mut self) {
+        if let Ok(mut queue) = self.slots.queue.lock() {
+            queue.retain(|(id, _)| *id != self.id);
+        }
+    }
+}
 
 /// Answerable before authentication, **once** per connection: it is the adoption handshake, and
 /// publishes only ids, versions and paths. Everything else waits for the token.
@@ -140,11 +206,10 @@ pub enum ServerError {
         /// The budget, [`TransportServerOptions::max_outbox_bytes`].
         limit: u64,
     },
-    /// A connection was refused at accept because
-    /// [`TransportServerOptions::max_unauthenticated_connections`] were already open and
-    /// unauthenticated.
-    #[error("refused a connection: too many connections have not authenticated yet")]
-    TooManyUnauthenticated,
+    /// The oldest unauthenticated connection was dropped to admit a new one, because
+    /// [`TransportServerOptions::max_unauthenticated_connections`] were already open.
+    #[error("dropped the oldest connection that had not authenticated: too many were waiting")]
+    EvictedUnauthenticated,
     /// A queued frame could not be written; the connection is torn down after this.
     #[error("writing to a connection failed: {0}")]
     Write(#[source] tokio_tungstenite::tungstenite::Error),
@@ -313,11 +378,11 @@ impl TransportServer {
         let accept_alive = alive.clone();
         let spawn_alive = alive.clone();
         let mut accept_shutdown = shutdown_rx.clone();
-        let pre_auth = Arc::new(tokio::sync::Semaphore::new(
+        let pre_auth = PreAuthSlots::new(
             options
                 .max_unauthenticated_connections
                 .unwrap_or(DEFAULT_MAX_UNAUTHENTICATED_CONNECTIONS),
-        ));
+        );
         tokio::spawn(async move {
             // `accept_alive` is moved in and never sent on; it exists so that `stop()` cannot
             // observe "all done" while the accept loop is still capable of spawning one more.
@@ -329,16 +394,16 @@ impl TransportServer {
                 };
                 match accepted {
                     Ok((stream, peer)) => {
-                        // Over the unauthenticated limit: dropped here, so the peer's upgrade is
-                        // never read and nothing it sends is buffered.
-                        let Ok(permit) = Arc::clone(&pre_auth).try_acquire_owned() else {
-                            drop(stream);
+                        // Over the unauthenticated limit, the oldest such connection is dropped to
+                        // make room. See `DEFAULT_MAX_UNAUTHENTICATED_CONNECTIONS` for why it is
+                        // the oldest and not this one.
+                        let (permit, evicted) = pre_auth.admit();
+                        if evicted {
                             report(
                                 options.on_error.as_ref(),
-                                &ServerError::TooManyUnauthenticated,
+                                &ServerError::EvictedUnauthenticated,
                             );
-                            continue;
-                        };
+                        }
                         spawn_connection(
                             Arc::clone(&host),
                             Arc::clone(&options),
@@ -405,7 +470,7 @@ fn spawn_connection(
     peer: Option<SocketAddr>,
     shutdown: watch::Receiver<bool>,
     alive: mpsc::Sender<()>,
-    pre_auth_permit: tokio::sync::OwnedSemaphorePermit,
+    pre_auth_permit: PreAuthSlot,
 ) {
     tokio::spawn(async move {
         let _alive = alive;
@@ -426,9 +491,11 @@ fn spawn_connection(
         // It also races the auth deadline (#874): a peer that opens a connection and never finishes
         // the upgrade would otherwise hold a task and a descriptor for as long as it liked, before
         // the deadline in `serve_upgraded` had even started.
+        let evicted = Arc::clone(&pre_auth_permit.evicted);
         let upgraded = tokio::select! {
             result = tokio_tungstenite::accept_hdr_async(stream, check) => result,
             _ = handshake_shutdown.changed() => return,
+            () = evicted.notified() => return,
             () = tokio::time::sleep(std::time::Duration::from_millis(AUTH_DEADLINE_MS)) => return,
         };
         if let Some(origin) = refused_origin {
@@ -507,7 +574,7 @@ pub async fn serve_upgraded<S>(
     options: Arc<TransportServerOptions>,
     ws: WebSocketStream<S>,
     peer: Option<String>,
-    mut shutdown: watch::Receiver<bool>,
+    shutdown: watch::Receiver<bool>,
 ) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
 {
@@ -522,7 +589,7 @@ async fn serve_upgraded_holding<S>(
     ws: WebSocketStream<S>,
     peer: Option<String>,
     mut shutdown: watch::Receiver<bool>,
-    mut pre_auth_permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    mut pre_auth_permit: Option<PreAuthSlot>,
 ) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
 {
@@ -553,6 +620,11 @@ async fn serve_upgraded_holding<S>(
     // declares none by never saying hello at all — a gate you can walk around is not a gate. It has
     // no effect while the flag is off, which is the default and the compatibility promise.
     let mut authenticated = required.is_none() && !options.require_protocol_version;
+    // Fires if a newer unauthenticated connection takes this one's slot. Only ever awaited while
+    // unauthenticated; once the slot is given back nothing can signal it.
+    let evicted = pre_auth_permit
+        .as_ref()
+        .map(|slot| Arc::clone(&slot.evicted));
     if authenticated {
         // Nothing to wait for, so the slot is not this connection's to hold.
         drop(pre_auth_permit.take());
@@ -605,6 +677,7 @@ async fn serve_upgraded_holding<S>(
                     // only because the next thing that happens is the socket being dropped.
                     _ = shutdown.changed() => break,
                     () = &mut auth_deadline, if !authenticated => break,
+                    () = until_evicted(evicted.as_deref()), if !authenticated => break,
                     () = channel.overflow.notified() => {
                         report_slow_consumer(&options, &channel);
                         break;
@@ -736,6 +809,7 @@ async fn serve_upgraded_holding<S>(
                 .await;
                 break;
             }
+            () = until_evicted(evicted.as_deref()), if !authenticated => break,
             () = channel.overflow.notified() => {
                 report_slow_consumer(&options, &channel);
                 break;
@@ -750,6 +824,14 @@ async fn serve_upgraded_holding<S>(
     // presence.
     drop(subscription);
     host.on_disconnect(&connection_id);
+}
+
+/// Resolves when `evicted` is signalled; never, for a connection that holds no slot.
+async fn until_evicted(evicted: Option<&Notify>) {
+    match evicted {
+        Some(evicted) => evicted.notified().await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Forward every host event to this connection.
@@ -1013,5 +1095,21 @@ mod tests {
         let reason = crate::version::describe_protocol_mismatch("0.1.0", &"→".repeat(80));
         let cut = truncate_utf8(&reason, 123);
         assert!(cut.len() <= 123 && reason.starts_with(&cut));
+    }
+
+    /// #893: a slot given back — by authenticating or by leaving — is free for the next
+    /// connection, so only a genuinely full table evicts anyone.
+    #[test]
+    fn a_released_slot_is_reused_without_evicting_anyone() {
+        let slots = super::PreAuthSlots::new(2);
+        let (first, evicted) = slots.admit();
+        assert!(!evicted);
+        let (_second, evicted) = slots.admit();
+        assert!(!evicted);
+        drop(first);
+        let (_third, evicted) = slots.admit();
+        assert!(!evicted, "a returned slot was not reused");
+        let (_fourth, evicted) = slots.admit();
+        assert!(evicted, "a full table admits by evicting the oldest");
     }
 }

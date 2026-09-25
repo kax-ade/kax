@@ -327,7 +327,7 @@ describe("reservedCliFlag", () => {
     expect([...RESERVED_CLI_FLAGS.claude].sort()).toEqual(
       [
         "--", "--bare", "--continue", "--fork-session", "--from-pr", "--permission-prompt-tool",
-        "--resume", "--session-id", "--setting-sources", "--settings", "-c", "-r",
+        "--resume", "--safe-mode", "--session-id", "--setting-sources", "--settings", "-c", "-r",
       ],
     );
   });
@@ -354,6 +354,17 @@ describe("reservedCliFlag", () => {
       "--permission-prompt-tool",
     );
     expect(reservedCliFlag("codex", { cliArgs: ["--permission-prompt-tool"] })).toBeUndefined();
+  });
+
+  /** #893: a gate flag is refused for the gate's reason, not with the resume remedy. */
+  it("refuses a gate flag for the approval gate's reason", () => {
+    for (const flag of ["--permission-prompt-tool", "--safe-mode", "--bare", "--settings"]) {
+      const refusal = reservedCliFlagRefusal(flag, "claude");
+      expect(refusal).toContain("approval");
+      expect(refusal).not.toContain("args.resume");
+    }
+    expect(reservedCliFlagRefusal("--resume", "claude")).toContain("args.resume");
+    expect(reservedCliFlag("claude", { cliArgs: ["--safe-mode"] })).toBe("--safe-mode");
   });
 
   /** The approval hook cannot be replaced through the raw argv escape hatch. */
