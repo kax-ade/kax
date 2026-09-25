@@ -51,7 +51,8 @@ export default function Legal({
   }, [doc, t]);
   return (
     <main className="shell">
-      <article className="panel legal">
+      {/* The documents exist in English only; say so, or a zh-CN page labels them Chinese. */}
+      <article className="panel legal" lang="en">
         <Markdown
           remarkPlugins={[remarkGfm]}
           components={{

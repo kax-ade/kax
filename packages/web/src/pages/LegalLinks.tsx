@@ -35,10 +35,13 @@ export function LegalLinks({
     />
   );
   if (variant === "consent") {
+    // A new tab, not an in-app navigation: the consent line sits under a half-filled register form,
+    // and navigating away would unmount it and throw away what the reader has typed.
+    const tab = (path: string) => <a href={path} target="_blank" rel="noopener noreferrer" />;
     return (
       <p className="hint legal-links" data-testid="legal-consent">
         {/* One key through `Trans`: where the two links fall inside the sentence belongs to the language. */}
-        <Trans i18nKey="legal.consent" components={{ terms: link(LEGAL_PATHS.terms), privacy: link(LEGAL_PATHS.privacy) }} />
+        <Trans i18nKey="legal.consent" components={{ terms: tab(LEGAL_PATHS.terms), privacy: tab(LEGAL_PATHS.privacy) }} />
       </p>
     );
   }
