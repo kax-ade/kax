@@ -368,6 +368,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
     }
 
+    /// A cold start: pins this process has never seen are read from the file.
+    #[test]
+    fn a_file_written_before_this_process_is_read() {
+        let path = temp_path("cold");
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&path, r#"{"u-1":{"root":"root-a","strict":true}}"#).expect("seed");
+        let store = FileRootPins::new(&path);
+        assert_eq!(
+            store.get("u-1"),
+            Some(PinnedRoot {
+                root: "root-a".into(),
+                strict: true
+            })
+        );
+        assert_eq!(store.trust("u-1", "root-b").root, "root-a");
+        let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
     /// A file that cannot be written still pins for this process.
     #[test]
     fn an_unwritable_file_still_pins_in_memory() {

@@ -1840,29 +1840,38 @@ impl RelayForwarder {
         if !spawn {
             return;
         }
+        // One worker, flagged as running until it finds nothing left to do: a push arriving while
+        // it refreshes only adds to the set, and the next round picks it up. The flag is cleared
+        // under the same lock that finds the set empty, so no push can be left with neither a
+        // worker nor a queued round. Raised in review: clearing it at the *start* of each task let
+        // a stream of pushes queue a task apiece.
         let forwarder = self.clone();
         tokio::spawn(async move {
-            // Taken before the refresh, so a push arriving during it queues another round rather
-            // than being folded into a read that may predate it.
-            let users = {
-                let mut deferred = forwarder
-                    .inner
-                    .deferred_sharees
-                    .lock()
-                    .expect("deferred sharees mutex poisoned");
-                deferred.1 = false;
-                std::mem::take(&mut deferred.0)
-            };
-            if forwarder.inner.uplink_finished.load(Ordering::SeqCst) {
-                return;
-            }
-            forwarder.refresh_grantees().await;
-            // What `admit_sharee` would have done for a sharee first seen in a push:
-            // `replace_shares` deliberately does not publish to a first sighting, so without this a
-            // new sharee whose first push was deferred would hold nothing until the next rotation.
-            // A repeat for one already sealed to costs duplicate rows the relay upserts.
-            for user_id in users {
-                forwarder.publish_all_to_held(&user_id);
+            loop {
+                let users = {
+                    let mut deferred = forwarder
+                        .inner
+                        .deferred_sharees
+                        .lock()
+                        .expect("deferred sharees mutex poisoned");
+                    if deferred.0.is_empty()
+                        || forwarder.inner.uplink_finished.load(Ordering::SeqCst)
+                    {
+                        deferred.0.clear();
+                        deferred.1 = false;
+                        return;
+                    }
+                    std::mem::take(&mut deferred.0)
+                };
+                forwarder.refresh_grantees().await;
+                // What `admit_sharee` would have done for a sharee first seen in a push:
+                // `replace_shares` deliberately does not publish to a first sighting, so without
+                // this a new sharee whose first push was deferred would hold nothing until the next
+                // rotation. A repeat for one already sealed to costs duplicate rows the relay
+                // upserts.
+                for user_id in users {
+                    forwarder.publish_all_to_held(&user_id);
+                }
             }
         });
     }
@@ -1930,30 +1939,30 @@ impl RelayForwarder {
         }
     }
 
-    /// Pin the owner's root under their **user id** too, once the reported owner agrees with the
-    /// owner pin.
+    /// Pin the owner's root under their **user id** too, once a certificate proves the two belong
+    /// together.
     ///
     /// Without this, a relay could report a different owner for a while -- which moves who
     /// `names_the_owner` protects -- and then send a share naming the real owner, whose id would
     /// have no pin and be trusted on first use with a root the relay chose. Pinned by id, that
-    /// share is checked against the real owner's root and refused. Only when the reported root
-    /// matches the pin: a mismatched answer is exactly the one whose id must not be trusted.
+    /// share is checked against the real owner's root and refused.
+    ///
+    /// **Only on a verified certificate**, never on a reported root that merely matches: the root
+    /// is public, so a relay could report any id beside it and permanently tie that id to the
+    /// wrong root. A certificate that verified against the pin names this very user id -- the
+    /// verifier checks `cert.userId` -- so it is the one thing here that authenticates the pairing.
+    /// Raised in review, twice.
     fn pin_owner_by_id(
         &self,
         owner: &MachineOwnerResponse,
         pin: Option<&PinnedRoot>,
         certified: bool,
     ) {
-        let Some(pin) = pin else { return };
-        if owner
-            .upk
-            .as_deref()
-            .is_some_and(|reported| reported != pin.root)
-        {
+        let Some(pin) = pin.filter(|_| certified) else {
             return;
-        }
+        };
         let held = self.inner.root_pins.trust(&owner.user_id, &pin.root);
-        if held.root == pin.root && (pin.strict || certified) {
+        if held.root == pin.root {
             self.inner.root_pins.make_strict(&owner.user_id, &pin.root);
         }
     }

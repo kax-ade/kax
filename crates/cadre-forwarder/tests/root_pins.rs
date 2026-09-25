@@ -14,6 +14,7 @@
 //! | `an_uncertified_push_for_a_strict_sharee_defers_to_the_share_list` | re-reading the list instead of applying a refused push |
 //! | `a_relay_that_moves_the_owner_cannot_then_share_to_the_real_owner` | pinning the owner's root by user id too |
 //! | `turning_strict_prunes_a_held_uncertified_device_even_if_the_refresh_fails` | pruning on a refused push |
+//! | `a_reported_owner_id_is_not_pinned_without_a_certificate` | binding an owner id only on a verified certificate |
 
 mod common;
 
@@ -727,4 +728,64 @@ async fn turning_strict_prunes_a_held_uncertified_device_even_if_the_refresh_fai
         before,
         "a device refused once the account proved it certifies still received a new key"
     );
+}
+
+/// The owner's root is public, so a relay reporting some *other* id beside it proves nothing about
+/// that id. Pinning it would tie that account to the wrong root for good and refuse its own genuine
+/// devices; only a certificate naming the id binds it.
+#[tokio::test]
+async fn a_reported_owner_id_is_not_pinned_without_a_certificate() {
+    let root = generate_signing_key_pair();
+    let other_root = generate_signing_key_pair();
+    let other_device = generate_signing_key_pair();
+    let stray = generate_signing_key_pair();
+    let first = Arc::new(std::sync::Mutex::new(None::<Value>));
+    let slot = Arc::clone(&first);
+    let h = harness_with_rest(
+        "m-owner-id",
+        vec![summary("s-1")],
+        move |rest| {
+            let answer = owner_answer(
+                &rest.owner,
+                &root,
+                vec![certified(&root, "u-owner", "d-first", &rest.owner)],
+            );
+            *slot.lock().expect("slot") = Some(answer.clone());
+            *rest.owner_answer.lock().expect("owner answer") = Some(answer);
+        },
+        |_| {},
+    )
+    .await;
+    h.relay
+        .wait_for("the owner's first grant", |r| {
+            !grants_to(&r.grants(), "d-first").is_empty()
+        })
+        .await;
+    let genuine = first.lock().expect("slot").clone().expect("answer");
+
+    // The relay names another account as owner, beside the real owner's root and no certificate.
+    let mut stray_answer = genuine.clone();
+    stray_answer["userId"] = json!("u-other");
+    stray_answer["devices"] = json!([uncertified("d-stray", &stray)]);
+    *h.rest.owner_answer.lock().expect("owner answer") = Some(stray_answer);
+    rotate_and_wait_any(&h).await;
+    *h.rest.owner_answer.lock().expect("owner answer") = Some(genuine);
+    rotate_and_wait_any(&h).await;
+
+    // That account is later shared the machine, under its own root and a device it certified.
+    *h.rest.shares.lock().expect("shares mutex") = Vec::new();
+    let share = json!({
+        "machineId": "m-owner-id", "userId": "u-other", "role": "collaborator",
+        "publicKey": other_device.public_key, "displayName": "Other",
+        "upk": other_root.public_key,
+        "devices": [certified(&other_root, "u-other", "d-other", &other_device)],
+    });
+    *h.rest.shares.lock().expect("shares mutex") =
+        vec![serde_json::from_value(share.clone()).expect("a share parses")];
+    h.relay.push("share", share);
+    h.relay
+        .wait_for("the other account's genuine device sealed to", |r| {
+            !grants_to(&r.grants(), "d-other").is_empty()
+        })
+        .await;
 }
