@@ -24,8 +24,9 @@ export function PluginAgentTargetDialog() {
       <p className="max-h-24 overflow-y-auto whitespace-pre-wrap text-xs text-muted-foreground">{request?.text}</p>
       {/* The app's own `Select`, as every other picker is: a native `<select>` here drew the platform's
           popup and an outlined field that no sibling dialog has. An empty `value` shows the placeholder,
-          which is what the native element's blank first option used to be. */}
-      {sessions.length ? <Select value={selected === "" ? undefined : selected} onValueChange={setSelected}>
+          which is what the native element's blank first option used to be - and the same goes for a
+          chat that was chosen and then revoked, which would otherwise leave a blank trigger. */}
+      {sessions.length ? <Select value={sessions.some((s) => s.sessionId === selected) ? selected : ""} onValueChange={setSelected}>
         <SelectTrigger aria-label={t("workspace.pluginSidebar.chooseChat")} className="w-full">
           <SelectValue placeholder={t("workspace.pluginSidebar.chooseChat")} />
         </SelectTrigger>

@@ -47,6 +47,8 @@ it("removes a revoked target before confirmation", async () => {
   await userEvent.click(screen.getByRole("option", { name: "Game chat" }));
   act(() => store.getState().applyEvent({ type: "presence", sessionId: "good", viewers: [{ userId: store.getState().userId, name: "Me", role: "observer", verified: true }] }));
   expect(screen.getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(true);
+  // The picker asks for a new choice rather than going blank.
+  expect(screen.getByRole("combobox", { name: "Choose a chat" }).textContent).toBe("Choose a chat");
   await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(await selected).toBeUndefined();
 });

@@ -268,6 +268,8 @@ export function AgentQuestionCard({ state, onAnswer, readOnlyReason }: AgentQues
                 <span className="text-xs text-muted-foreground">{t("session.question.other")}</span>
                 <Input
                   type="text"
+                  // Prose, unlike the ids and paths `Input` turns spell check off for.
+                  spellCheck
                   value={draft.other.get(question.id) ?? ""}
                   disabled={!answerable || dispatched}
                   onChange={(e) => {
