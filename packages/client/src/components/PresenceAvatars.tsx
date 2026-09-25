@@ -6,6 +6,8 @@ import { Avatar } from "./Avatar.js";
 import { useRelayOffline } from "./relayOffline.js";
 import { UserCard } from "./UserCard.js";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
+import { FOCUS_RING } from "./ui/focus.js";
+import { HIT_TARGET_24 } from "./ui/hit-target.js";
 
 /**
  * Who else is in this conversation, as faces on the session header.
@@ -160,12 +162,17 @@ function OverflowViewers({ sessionId, viewers, fetchImpl }: {
       <PopoverTrigger
         type="button"
         aria-label={label}
-        className="rounded px-0.5 text-2xs text-muted-foreground hover:text-foreground"
+        className={`rounded px-0.5 text-2xs text-muted-foreground hover:text-foreground ${HIT_TARGET_24} ${FOCUS_RING}`}
         onClick={(event) => event.stopPropagation()}
       >
         +{viewers.length}
       </PopoverTrigger>
-      <PopoverContent align="start" aria-label={label} className="w-52 p-1">
+      <PopoverContent
+        align="start"
+        aria-label={label}
+        // Bounded like the dropdown menus: a long roster scrolls instead of running off the window.
+        className="max-h-[var(--radix-popover-content-available-height)] w-52 overflow-y-auto p-1 scrollbar-monaco"
+      >
         <ul className="flex flex-col">
           {viewers.map((viewer) => (
             <li key={viewer.userId}>

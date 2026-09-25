@@ -7,6 +7,8 @@ import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { MachinePermissionIcon } from "./MachinePermissionIcon.js";
 import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "./relayOffline.js";
+import { FOCUS_RING } from "./ui/focus.js";
+import { HIT_TARGET_24 } from "./ui/hit-target.js";
 
 /**
  * **Whether this machine is on offer to anybody else** — one glyph on your own machine's row.
@@ -141,7 +143,8 @@ export function MachineSharingToggle({ machineId, className }: { machineId: stri
       disabled={busy || server === undefined || relayOffline}
       onClick={flip}
       className={cn(
-        "inline-flex shrink-0 rounded text-muted-foreground hover:text-foreground disabled:opacity-60",
+        // A 12px glyph: the 24px target is drawn around it, so it can be hit without growing the row.
+        `inline-flex shrink-0 rounded text-muted-foreground hover:text-foreground disabled:opacity-60 ${HIT_TARGET_24} ${FOCUS_RING}`,
         className,
       )}
     >

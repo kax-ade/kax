@@ -5,6 +5,7 @@ import { useT } from "../i18n/index.js";
 import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu.js";
 import { openMachineSettings } from "./workspacePages/route.js";
 import type { ProjectCheckout, ProjectEntry } from "./session-list.js";
+import { Button } from "./ui/button.js";
 
 /**
  * The project-level actions the retired Projects pane owned, re-homed on the switcher.
@@ -107,17 +108,21 @@ export function ProjectHealthAction({ entry }: { entry: ProjectEntry }) {
         // after it so a translation can put it where it belongs.
         const vars = { count: broken.length, project: entry.name, machine: machineName(machines, checkout) };
         return (
-          <button
+          <Button
             key={checkoutKey(checkout)}
             type="button"
+            size="xs"
+            variant="outline"
             aria-label={t("project.projectActions.reconnectAria", vars)}
-            className="rounded bg-destructive/10 px-2 py-0.5 text-2xs text-destructive hover:opacity-90"
+            // The shared compact action, in the destructive ink: a broken checkout is a problem to fix,
+            // which the tinted 20px chip it replaces said with no focus ring and no disabled state.
+            className="text-destructive hover:text-destructive"
             onClick={() => controller.reconnectProject(checkout.project.projectId)}
           >
             {checkout.project.health === "unauthenticated"
               ? t("project.projectActions.signInLabel", vars)
               : t("project.projectActions.reconnectLabel", vars)}
-          </button>
+          </Button>
         );
       })}
     </div>
