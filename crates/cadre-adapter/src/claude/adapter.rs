@@ -368,6 +368,12 @@ impl AgentAdapter for ClaudeAdapter {
                 json!({ "phase": MCP_CONFIG_SKIPPED_PHASE, "detail": ambient.skipped.join("\n") }),
             );
         }
+        // Said before the first turn, like the resolved-mode report: a flag that lets the CLI
+        // approve tool calls itself is the owner's to pass, but a session carrying one must not
+        // look like a session whose every tool call CADRE gated (#893).
+        if let Some(message) = self_approving_cli_args_message(&opts) {
+            sink.emit(EventKind::Error, json!({ "message": message }));
+        }
 
         // The model harvest, in a **detached** task and never awaited here.
         //
@@ -1134,6 +1140,53 @@ fn inherits_vendor_mcp(opts: &SpawnOptions) -> bool {
         .unwrap_or(true)
 }
 
+/// `claude` flags that let the CLI **approve tool calls itself**, so CADRE's `can_use_tool` gate is
+/// never asked about them (#893).
+///
+/// Not reserved: DESIGN.md §10 leaves them to the binding owner, and refusing them would break a
+/// deliberate choice. They are *reported* instead, because two of them are invisible otherwise:
+/// `--allowedTools` self-approves the tools it names while the resolved mode still reads `default`,
+/// so the `PermissionGateDisabled` report never fires for it. The mode flags are listed too, since a
+/// report that names the flag is clearer than one that names only the mode it resolved to.
+const SELF_APPROVING_CLI_FLAGS: &[&str] = &[
+    "--allowedTools",
+    "--allowed-tools",
+    "--dangerously-skip-permissions",
+    "--allow-dangerously-skip-permissions",
+    "--permission-mode",
+];
+
+/// The self-approving flags in this spawn's `cliArgs`, in order, each once. Matches a bare flag
+/// and its `--flag=value` spelling.
+fn self_approving_cli_flags(opts: &SpawnOptions) -> Vec<&'static str> {
+    let mut found = Vec::new();
+    let Some(args) = opts.args.get("cliArgs").and_then(|v| v.as_array()) else {
+        return found;
+    };
+    for arg in args.iter().filter_map(|a| a.as_str()) {
+        let name = arg.split_once('=').map_or(arg, |(name, _)| name);
+        if let Some(flag) = SELF_APPROVING_CLI_FLAGS.iter().find(|flag| **flag == name) {
+            if !found.contains(flag) {
+                found.push(*flag);
+            }
+        }
+    }
+    found
+}
+
+/// The error event text for [`self_approving_cli_flags`], or `None` when there are none.
+fn self_approving_cli_args_message(opts: &SpawnOptions) -> Option<String> {
+    let flags = self_approving_cli_flags(opts);
+    if flags.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "this Claude session was started with {} in its CLI arguments, which lets the CLI approve \
+         some tool calls itself; CADRE does not see or gate those",
+        flags.join(", ")
+    ))
+}
+
 /// The `SpawnArgs.args` key [`inherits_vendor_mcp`] reads.
 pub const INHERIT_VENDOR_MCP_ARG: &str = "inheritVendorMcp";
 
@@ -1228,6 +1281,37 @@ fn claude_options(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #893: a self-approving flag in `cliArgs` is named in the session, including the
+    /// `--allowedTools` the resolved-mode report cannot see; an ordinary spawn says nothing.
+    #[test]
+    fn self_approving_cli_args_are_reported() {
+        let mut opts = SpawnOptions::new(".");
+        assert_eq!(self_approving_cli_args_message(&opts), None);
+        opts.args.insert(
+            "cliArgs".into(),
+            json!([
+                "--verbose",
+                "--allowedTools",
+                "Bash(*)",
+                "--permission-mode=acceptEdits",
+                "--allowedTools",
+                "Edit"
+            ]),
+        );
+        assert_eq!(
+            self_approving_cli_flags(&opts),
+            ["--allowedTools", "--permission-mode"]
+        );
+        let message = self_approving_cli_args_message(&opts).expect("a report");
+        assert!(
+            message.contains("--allowedTools, --permission-mode"),
+            "{message}"
+        );
+        opts.args
+            .insert("cliArgs".into(), json!(["--verbose", "--model", "opus"]));
+        assert_eq!(self_approving_cli_args_message(&opts), None);
+    }
 
     #[test]
     fn provider_probes_disable_persistence_but_ordinary_sessions_keep_it() {

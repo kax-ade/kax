@@ -1574,6 +1574,11 @@ export const RESERVED_CLI_FLAGS: Record<Vendor, readonly string[]> = {
     // leaving the session looking entirely ordinary. That is the same failure `--settings` and
     // `--` are reserved against, reached through a flag that was not.
     "--bare",
+    // The SDK path's approval gate by name (#893): prompts reach CADRE through
+    // `--permission-prompt-tool stdio`, and a second one in `cliArgs` could route them to any other
+    // handler while the resolved mode still reads `default`. Not measured; reserved fail-closed
+    // because it is CADRE's own plumbing. `crates/cadre-protocol/src/binding.rs` carries the rest.
+    "--permission-prompt-tool",
     "--",
   ],
   codex: [],

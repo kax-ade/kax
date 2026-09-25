@@ -439,6 +439,51 @@ async fn an_authenticated_connection_outlives_the_deadline() {
     server.stop().await;
 }
 
+/// #893: only so many connections may sit unauthenticated at once, each able to send a large frame
+/// inside the deadline. One over the limit is closed at accept; a slot comes back as soon as its
+/// holder authenticates.
+#[tokio::test]
+async fn refuses_a_connection_over_the_unauthenticated_limit_until_one_authenticates() {
+    let host = FakeSessionHost::text_only();
+    let options = TransportServerOptions {
+        max_unauthenticated_connections: Some(1),
+        ..with_token("sekrit")
+    };
+    let (server, port) = started(Arc::clone(&host), options).await;
+    let mut first = open(port).await;
+
+    let refused = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}")),
+    )
+    .await
+    .expect("answered, not hung");
+    assert!(
+        refused.is_err(),
+        "a second unauthenticated connection was upgraded"
+    );
+
+    send(&mut first, &hello("U", Some("sekrit"), None)).await;
+    send(&mut first, &input()).await;
+    wait_for(
+        || host.received_len() == 1,
+        2000,
+        "the first connection authenticated",
+    )
+    .await;
+
+    let mut third = open(port).await;
+    send(&mut third, &hello("V", Some("sekrit"), None)).await;
+    send(&mut third, &input()).await;
+    wait_for(
+        || host.received_len() == 2,
+        2000,
+        "a slot freed by authenticating",
+    )
+    .await;
+    server.stop().await;
+}
+
 /* ------------------------------------------------------------------ *
  * ReplyContext.local
  * ------------------------------------------------------------------ */

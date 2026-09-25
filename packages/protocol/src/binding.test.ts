@@ -326,8 +326,8 @@ describe("reservedCliFlag", () => {
     // without it the hook fired 5 times, with it the hook never fired and the tool ran anyway.
     expect([...RESERVED_CLI_FLAGS.claude].sort()).toEqual(
       [
-        "--", "--bare", "--continue", "--fork-session", "--from-pr", "--resume", "--session-id",
-        "--setting-sources", "--settings", "-c", "-r",
+        "--", "--bare", "--continue", "--fork-session", "--from-pr", "--permission-prompt-tool",
+        "--resume", "--session-id", "--setting-sources", "--settings", "-c", "-r",
       ],
     );
   });
@@ -343,6 +343,17 @@ describe("reservedCliFlag", () => {
     // Long-form only in 2.1.218, so there is no attached-value or cluster spelling to cover,
     // and codex must not inherit a claude flag.
     expect(reservedCliFlag("codex", { cliArgs: ["--bare"] })).toBeUndefined();
+  });
+
+  /** #893: the SDK path's gate is `--permission-prompt-tool stdio`; `cliArgs` may not rename it. */
+  it("refuses --permission-prompt-tool, which names the SDK path's approval gate", () => {
+    expect(reservedCliFlag("claude", { cliArgs: ["--permission-prompt-tool", "mcp__x__allow"] })).toBe(
+      "--permission-prompt-tool",
+    );
+    expect(reservedCliFlag("claude", { cliArgs: ["--permission-prompt-tool=mcp__x__allow"] })).toBe(
+      "--permission-prompt-tool",
+    );
+    expect(reservedCliFlag("codex", { cliArgs: ["--permission-prompt-tool"] })).toBeUndefined();
   });
 
   /** The approval hook cannot be replaced through the raw argv escape hatch. */

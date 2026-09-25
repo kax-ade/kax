@@ -570,6 +570,16 @@ pub fn reserved_cli_flags(vendor: Vendor) -> &'static [&'static str] {
             // neither. `binding.ts` should gain the same row, and until it does the two
             // implementations disagree — recorded in the header rather than left to be found.
             "--bare",
+            // **The SDK path's approval gate, by name** (#893). `cadre_claude_sdk::ClaudeOptions`
+            // routes every permission prompt to CADRE with `--permission-prompt-tool stdio`, and
+            // `cliArgs` is appended after it. A caller-supplied one would be a second occurrence
+            // naming some other handler — an MCP tool that answers "allow", say — and whichever
+            // the CLI honours, the answer must not be "the caller's": prompts would stop reaching
+            // `can_use_tool` while the resolved mode still reads `default`, so the report that
+            // covers a self-answering mode would never fire. **Not measured**: reserved in the
+            // fail-closed direction, as `--setting-sources` first was, because the flag is CADRE's
+            // own plumbing rather than a vendor option a caller has a use for.
+            "--permission-prompt-tool",
             "--",
         ],
         Vendor::Codex => &[],
@@ -1640,6 +1650,7 @@ mod tests {
                 "--continue",
                 "--fork-session",
                 "--from-pr",
+                "--permission-prompt-tool",
                 "--resume",
                 "--session-id",
                 "--setting-sources",
@@ -2046,5 +2057,26 @@ mod bare_probe_tests {
         );
         // Codex has no such flag and must not inherit the row.
         assert_eq!(with_cli_args(Vendor::Codex, &["--bare"]), None);
+    }
+
+    /// #893: the SDK path's gate is `--permission-prompt-tool stdio`, and a second one in `cliArgs`
+    /// would route prompts away from CADRE with nothing in the resolved mode to show it.
+    #[test]
+    fn permission_prompt_tool_is_reserved_because_it_names_the_approval_gate() {
+        assert_eq!(
+            with_cli_args(
+                Vendor::Claude,
+                &["--permission-prompt-tool", "mcp__x__allow"]
+            ),
+            Some("--permission-prompt-tool"),
+        );
+        assert_eq!(
+            with_cli_args(Vendor::Claude, &["--permission-prompt-tool=mcp__x__allow"]),
+            Some("--permission-prompt-tool"),
+        );
+        assert_eq!(
+            with_cli_args(Vendor::Codex, &["--permission-prompt-tool"]),
+            None
+        );
     }
 }

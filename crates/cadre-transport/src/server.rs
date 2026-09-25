@@ -93,6 +93,18 @@ const DEADLINE_CLOSE_GRACE_MS: u64 = 250;
 /// `cadre-fs` is what would let it come down.
 pub const DEFAULT_MAX_OUTBOX_BYTES: u64 = 1024 * 1024 * 1024;
 
+/// How many connections may be open and **not yet authenticated** at once (#893).
+///
+/// Each one can be sent a frame of up to tungstenite's `max_message_size` (64 MiB) inside the auth
+/// deadline, before the server knows whether the token is coming. The size limit cannot be lowered
+/// for that window alone — `tokio-tungstenite` offers no way to change a split stream's config after
+/// the upgrade — so what is bounded instead is how many such windows can be open together, which is
+/// what bounds the memory a flood of them can pin. Legitimate clients authenticate within
+/// milliseconds of connecting, so this is far above what a desktop, its CLI invocations and the
+/// Godot bridge ever hold at once. A connection over the limit is closed at accept, before its
+/// upgrade is read.
+pub const DEFAULT_MAX_UNAUTHENTICATED_CONNECTIONS: usize = 32;
+
 /// Answerable before authentication, **once** per connection: it is the adoption handshake, and
 /// publishes only ids, versions and paths. Everything else waits for the token.
 fn is_pre_auth_command(command: &ClientCommand) -> bool {
@@ -128,6 +140,11 @@ pub enum ServerError {
         /// The budget, [`TransportServerOptions::max_outbox_bytes`].
         limit: u64,
     },
+    /// A connection was refused at accept because
+    /// [`TransportServerOptions::max_unauthenticated_connections`] were already open and
+    /// unauthenticated.
+    #[error("refused a connection: too many connections have not authenticated yet")]
+    TooManyUnauthenticated,
     /// A queued frame could not be written; the connection is torn down after this.
     #[error("writing to a connection failed: {0}")]
     Write(#[source] tokio_tungstenite::tungstenite::Error),
@@ -187,6 +204,9 @@ pub struct TransportServerOptions {
     /// The per-connection outbox budget in bytes. `None` is [`DEFAULT_MAX_OUTBOX_BYTES`];
     /// injectable so the bound is testable without queuing a gigabyte.
     pub max_outbox_bytes: Option<u64>,
+    /// How many connections may be unauthenticated at once. `None` is
+    /// [`DEFAULT_MAX_UNAUTHENTICATED_CONNECTIONS`]; injectable so the bound is testable.
+    pub max_unauthenticated_connections: Option<usize>,
 }
 
 impl std::fmt::Debug for TransportServerOptions {
@@ -200,6 +220,10 @@ impl std::fmt::Debug for TransportServerOptions {
             .field("require_protocol_version", &self.require_protocol_version)
             .field("origin_policy", &self.origin_policy)
             .field("max_outbox_bytes", &self.max_outbox_bytes)
+            .field(
+                "max_unauthenticated_connections",
+                &self.max_unauthenticated_connections,
+            )
             .finish()
     }
 }
@@ -289,6 +313,11 @@ impl TransportServer {
         let accept_alive = alive.clone();
         let spawn_alive = alive.clone();
         let mut accept_shutdown = shutdown_rx.clone();
+        let pre_auth = Arc::new(tokio::sync::Semaphore::new(
+            options
+                .max_unauthenticated_connections
+                .unwrap_or(DEFAULT_MAX_UNAUTHENTICATED_CONNECTIONS),
+        ));
         tokio::spawn(async move {
             // `accept_alive` is moved in and never sent on; it exists so that `stop()` cannot
             // observe "all done" while the accept loop is still capable of spawning one more.
@@ -300,6 +329,16 @@ impl TransportServer {
                 };
                 match accepted {
                     Ok((stream, peer)) => {
+                        // Over the unauthenticated limit: dropped here, so the peer's upgrade is
+                        // never read and nothing it sends is buffered.
+                        let Ok(permit) = Arc::clone(&pre_auth).try_acquire_owned() else {
+                            drop(stream);
+                            report(
+                                options.on_error.as_ref(),
+                                &ServerError::TooManyUnauthenticated,
+                            );
+                            continue;
+                        };
                         spawn_connection(
                             Arc::clone(&host),
                             Arc::clone(&options),
@@ -307,6 +346,7 @@ impl TransportServer {
                             Some(peer),
                             shutdown_rx.clone(),
                             spawn_alive.clone(),
+                            permit,
                         );
                     }
                     Err(err) => {
@@ -365,6 +405,7 @@ fn spawn_connection(
     peer: Option<SocketAddr>,
     shutdown: watch::Receiver<bool>,
     alive: mpsc::Sender<()>,
+    pre_auth_permit: tokio::sync::OwnedSemaphorePermit,
 ) {
     tokio::spawn(async move {
         let _alive = alive;
@@ -402,7 +443,8 @@ fn spawn_connection(
                 // The peer address is read **from the accepted socket, once, before any frame** —
                 // so it describes the connection rather than anything the peer went on to claim.
                 let peer = peer.map(|addr| addr.ip().to_string());
-                serve_upgraded(host, options, ws, peer, shutdown).await;
+                serve_upgraded_holding(host, options, ws, peer, shutdown, Some(pre_auth_permit))
+                    .await;
             }
             Err(err) => report(options.on_error.as_ref(), &ServerError::Handshake(err)),
         }
@@ -469,6 +511,21 @@ pub async fn serve_upgraded<S>(
 ) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
 {
+    serve_upgraded_holding(host, options, ws, peer, shutdown, None).await;
+}
+
+/// [`serve_upgraded`], holding one of the server's unauthenticated-connection slots until the
+/// connection authenticates (or ends). See [`DEFAULT_MAX_UNAUTHENTICATED_CONNECTIONS`].
+async fn serve_upgraded_holding<S>(
+    host: Arc<dyn SessionHost>,
+    options: Arc<TransportServerOptions>,
+    ws: WebSocketStream<S>,
+    peer: Option<String>,
+    mut shutdown: watch::Receiver<bool>,
+    mut pre_auth_permit: Option<tokio::sync::OwnedSemaphorePermit>,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+{
     let connection_id = uuid::Uuid::new_v4().to_string();
     let daemon_version = options
         .protocol_version
@@ -496,6 +553,10 @@ pub async fn serve_upgraded<S>(
     // declares none by never saying hello at all — a gate you can walk around is not a gate. It has
     // no effect while the flag is off, which is the default and the compatibility promise.
     let mut authenticated = required.is_none() && !options.require_protocol_version;
+    if authenticated {
+        // Nothing to wait for, so the slot is not this connection's to hold.
+        drop(pre_auth_permit.take());
+    }
     // Set once the version gate has refused: everything after is ignored while the close lands.
     let mut refused = false;
     // Distinct from `authenticated`, which starts true when nothing is required — this one answers
@@ -626,6 +687,8 @@ pub async fn serve_upgraded<S>(
                             let is_handshake = !hello_seen;
                             hello_seen = true;
                             authenticated = true;
+                            // Authenticated: the slot goes back for the next connection.
+                            drop(pre_auth_permit.take());
                             if subscription.is_none() {
                                 subscription = Some(subscribe(host.as_ref(), &ctx));
                             }
