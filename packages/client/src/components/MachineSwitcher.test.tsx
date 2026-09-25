@@ -472,5 +472,10 @@ describe("MachineSwitcher selection", () => {
     expect(machines).toHaveLength(2);
     const checked = machines.filter((item) => item.getAttribute("aria-checked") === "true");
     expect(checked).toHaveLength(1);
+    // ...and each says where it stands, which its name alone does not.
+    for (const item of machines) {
+      const described = document.getElementById(item.getAttribute("aria-describedby") ?? "")?.textContent ?? "";
+      expect(described.trim().length).toBeGreaterThan(0);
+    }
   });
 });

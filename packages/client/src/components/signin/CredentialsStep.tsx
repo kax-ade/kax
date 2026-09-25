@@ -212,7 +212,7 @@ export function CredentialsStep({
       <div className="grid gap-4" role="status">
         <div>
           <h3 className="font-display text-sm font-semibold">{t("signin.credentialsStep.checkEmailTitle")}</h3>
-          <p className="mt-1 text-sm text-muted-foreground">
+          <p className="mt-1 text-sm text-muted-foreground [overflow-wrap:anywhere]">
             {/* One key for the whole sentence, through `Trans`: the emphasised address sits inside
                 it, and splitting it would hand a translator "before you can sign in" on its own. */}
             <Trans
@@ -240,7 +240,7 @@ export function CredentialsStep({
       <div className="grid gap-4" role="status">
         <div>
           <h3 className="font-display text-sm font-semibold">{t("signin.credentialsStep.createdTitle")}</h3>
-          <p className="mt-1 text-sm text-muted-foreground">
+          <p className="mt-1 text-sm text-muted-foreground [overflow-wrap:anywhere]">
             {t("signin.credentialsStep.createdBody", { email: phase.email, detail: phase.detail })}
           </p>
         </div>
