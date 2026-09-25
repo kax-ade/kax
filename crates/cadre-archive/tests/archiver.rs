@@ -26,6 +26,7 @@
 //! | `post_key_wrap` reporting `Ok(true)` for an unconvertible key | `refuses_an_epoch_whose_only_recovery_key_cannot_be_sealed_to` |
 //! | the unconvertible-key skip made a hard `Err` | `archives_when_one_of_two_recovery_keys_is_unusable` |
 //! | the `posted == 0` check moved *above* the org branch | `archives_when_only_the_org_recovery_key_is_usable` |
+//! | `trusts` answering `true` for any relay-named key (#881) | `does_not_seal_the_session_key_to_a_relay_substituted_owner_key`, `does_not_seal_to_a_substituted_owner_key_when_resuming`, `skips_an_untrusted_org_key_and_still_wraps_to_the_pinned_owner`, `with_only_the_owner_pinned_no_org_key_is_sealed_to`, `trusts_no_recovery_key_by_default` |
 //!
 //! Two of these did **not** fail on the first attempt and the tests were strengthened until they
 //! did, which is the whole reason for running the exercise:
@@ -86,7 +87,42 @@ fn deps(
         on_session_key_rotated: None,
         transcript,
         now: Arc::new(|| 0),
+        trusted_recovery_keys: trusted(),
     }
+}
+
+/// The recovery keys every test's relay names, fixed so [`deps`] can pin them (#881). Generated
+/// once per test binary: a real keypair, because the archiver converts the key to seal to it.
+static OWNER: std::sync::LazyLock<cadre_crypto::SigningKeyPairB64> =
+    std::sync::LazyLock::new(generate_signing_key_pair);
+static ORG: std::sync::LazyLock<cadre_crypto::SigningKeyPairB64> =
+    std::sync::LazyLock::new(generate_signing_key_pair);
+
+/// This machine's trust: the owner root and the org key above.
+fn trusted() -> cadre_archive::TrustedRecoveryKeys {
+    cadre_archive::TrustedRecoveryKeys {
+        owner: Some(OWNER.public_key.clone()),
+        org: Some(ORG.public_key.clone()),
+    }
+}
+
+/// `deps` with its trust replaced: for a test whose relay names a key the default pins do not.
+fn trusting(mut deps: ArchiverDeps, owner: Option<&str>, org: Option<&str>) -> ArchiverDeps {
+    deps.trusted_recovery_keys = cadre_archive::TrustedRecoveryKeys {
+        owner: owner.map(str::to_owned),
+        org: org.map(str::to_owned),
+    };
+    deps
+}
+
+/// The owner recovery keypair the relay names in these tests.
+fn owner_key() -> cadre_crypto::SigningKeyPairB64 {
+    OWNER.clone()
+}
+
+/// The org recovery keypair the relay names in these tests.
+fn org_key() -> cadre_crypto::SigningKeyPairB64 {
+    ORG.clone()
 }
 
 /// The register body a lease-less daemon sends. Pre-F1 bodies had exactly these two fields, and
@@ -98,7 +134,7 @@ fn register_body(index: i64, expected_key_id: i64) -> serde_json::Value {
 #[tokio::test]
 async fn creates_an_archive_and_posts_the_owner_key_wrap() {
     let client = MockClient::new();
-    let owner = generate_signing_key_pair();
+    let owner = owner_key();
     client.script(|s| {
         s.find_archive.always_ok(None);
         s.create_archive
@@ -125,6 +161,148 @@ async fn creates_an_archive_and_posts_the_owner_key_wrap() {
         unreachable!()
     };
     assert_eq!(wrap["recipient"], "owner");
+    archiver.stop();
+}
+
+/// #881: a relay that names **its own** key as the owner's recovery key gets no wrap of K_s. The
+/// pinned owner root is the only owner key sealed to, so with no other trusted recipient the epoch
+/// has no usable wrap and the archive is refused rather than written under the relay's key.
+#[tokio::test]
+async fn does_not_seal_the_session_key_to_a_relay_substituted_owner_key() {
+    let client = MockClient::new();
+    let relay_key = generate_signing_key_pair();
+    client.script(|s| {
+        s.find_archive.always_ok(None);
+        s.create_archive
+            .always_ok(archive_info(Some(relay_key.public_key.clone())));
+        s.post_key_wrap.always_ok(());
+    });
+    let archiver = SessionArchiver::new(
+        init("S", "M", generate_symmetric_key()),
+        deps(client.clone(), ZeroTranscript::new(0)),
+    );
+
+    let err = archiver
+        .start()
+        .await
+        .expect_err("an untrusted owner key must not be archived to");
+    assert!(
+        err.to_string().contains("none this machine trusts"),
+        "{err}"
+    );
+    assert_eq!(
+        client.count("postKeyWrap"),
+        0,
+        "K_s was sealed to the relay's key"
+    );
+    assert_eq!(client.count("registerChunk"), 0);
+    archiver.stop();
+}
+
+/// #881, the org half: an org recovery key this machine does not trust is skipped, while the pinned
+/// owner root is still sealed to — one untrusted recipient must not stop archiving for the other.
+#[tokio::test]
+async fn skips_an_untrusted_org_key_and_still_wraps_to_the_pinned_owner() {
+    let client = MockClient::new();
+    let mut info = archive_info(Some(owner_key().public_key));
+    info.org_recovery_public_key = Some(generate_signing_key_pair().public_key);
+    client.script(|s| {
+        s.find_archive.always_ok(None);
+        s.create_archive.always_ok(info);
+        s.post_key_wrap.always_ok(());
+    });
+    let archiver = SessionArchiver::new(
+        init("S", "M", generate_symmetric_key()),
+        deps(client.clone(), ZeroTranscript::new(0)),
+    );
+
+    archiver.start().await.expect("start");
+    let recipients: Vec<String> = client
+        .calls_named("postKeyWrap")
+        .into_iter()
+        .map(|call| {
+            let Call::PostKeyWrap(_, wrap) = call else {
+                unreachable!()
+            };
+            wrap["recipient"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(recipients, ["owner"]);
+    archiver.stop();
+}
+
+/// The configuration a daemon actually has today: the owner root pinned, no org key trusted. A
+/// valid org key the relay names is then not sealed to, whatever it is.
+#[tokio::test]
+async fn with_only_the_owner_pinned_no_org_key_is_sealed_to() {
+    let client = MockClient::new();
+    let mut info = archive_info(Some(owner_key().public_key));
+    info.org_recovery_public_key = Some(org_key().public_key);
+    client.script(|s| {
+        s.find_archive.always_ok(None);
+        s.create_archive.always_ok(info);
+        s.post_key_wrap.always_ok(());
+    });
+    let archiver = SessionArchiver::new(
+        init("S", "M", generate_symmetric_key()),
+        trusting(
+            deps(client.clone(), ZeroTranscript::new(0)),
+            Some(&OWNER.public_key),
+            None,
+        ),
+    );
+
+    archiver.start().await.expect("start");
+    assert_eq!(client.count("postKeyWrap"), 1);
+    let Call::PostKeyWrap(_, wrap) = &client.calls_named("postKeyWrap")[0] else {
+        unreachable!()
+    };
+    assert_eq!(wrap["recipient"], "owner");
+    archiver.stop();
+}
+
+/// The resume path claims a new epoch and wraps for it from the manifest `find_archive` returns;
+/// a substituted owner key there is refused exactly as on creation.
+#[tokio::test]
+async fn does_not_seal_to_a_substituted_owner_key_when_resuming() {
+    let client = MockClient::new();
+    let mut info = archive_info(Some(generate_signing_key_pair().public_key));
+    info.current_key_id = 2.0;
+    info.chunk_count = 3.0;
+    info.total_bytes = 4096.0;
+    client.script(|s| {
+        s.find_archive.always_ok(Some(info));
+        s.rotate_key_epoch
+            .always_ok(ArchiveRotateKeyResponse { new_key_id: 3.0 });
+        s.post_key_wrap.always_ok(());
+    });
+    let archiver = SessionArchiver::new(
+        init("S", "M", generate_symmetric_key()),
+        deps(client.clone(), ZeroTranscript::new(4096)),
+    );
+
+    assert!(archiver.start().await.is_err());
+    assert_eq!(client.count("postKeyWrap"), 0);
+    archiver.stop();
+}
+
+/// With nothing pinned — the default — no relay-named key is trusted, so nothing is sealed.
+#[tokio::test]
+async fn trusts_no_recovery_key_by_default() {
+    let client = MockClient::new();
+    let mut info = archive_info(Some(owner_key().public_key));
+    info.org_recovery_public_key = Some(org_key().public_key);
+    client.script(|s| {
+        s.find_archive.always_ok(None);
+        s.create_archive.always_ok(info);
+        s.post_key_wrap.always_ok(());
+    });
+    let mut unpinned = deps(client.clone(), ZeroTranscript::new(0));
+    unpinned.trusted_recovery_keys = cadre_archive::TrustedRecoveryKeys::default();
+    let archiver = SessionArchiver::new(init("S", "M", generate_symmetric_key()), unpinned);
+
+    assert!(archiver.start().await.is_err());
+    assert_eq!(client.count("postKeyWrap"), 0);
     archiver.stop();
 }
 
@@ -193,7 +371,11 @@ async fn refuses_an_epoch_whose_only_recovery_key_cannot_be_sealed_to() {
     });
     let archiver = SessionArchiver::new(
         init("S", "M", generate_symmetric_key()),
-        deps(client.clone(), ZeroTranscript::new(4096)),
+        trusting(
+            deps(client.clone(), ZeroTranscript::new(4096)),
+            Some("not-a-public-key"),
+            None,
+        ),
     );
 
     let started = archiver.start().await;
@@ -213,7 +395,7 @@ async fn refuses_an_epoch_whose_only_recovery_key_cannot_be_sealed_to() {
 #[tokio::test]
 async fn archives_when_one_of_two_recovery_keys_is_unusable() {
     let client = MockClient::new();
-    let owner = generate_signing_key_pair();
+    let owner = owner_key();
     let mut info = archive_info(Some(owner.public_key));
     info.org_recovery_public_key = Some("not-a-public-key".to_owned());
     client.script(|s| {
@@ -223,7 +405,11 @@ async fn archives_when_one_of_two_recovery_keys_is_unusable() {
     });
     let archiver = SessionArchiver::new(
         init("S", "M", generate_symmetric_key()),
-        deps(client.clone(), ZeroTranscript::new(0)),
+        trusting(
+            deps(client.clone(), ZeroTranscript::new(0)),
+            Some(&OWNER.public_key),
+            Some("not-a-public-key"),
+        ),
     );
 
     archiver.start().await.expect("start");
@@ -249,7 +435,7 @@ async fn archives_when_one_of_two_recovery_keys_is_unusable() {
 #[tokio::test]
 async fn archives_when_only_the_org_recovery_key_is_usable() {
     let client = MockClient::new();
-    let org = generate_signing_key_pair();
+    let org = org_key();
     let mut info = archive_info(Some("not-a-public-key".to_owned()));
     info.org_recovery_public_key = Some(org.public_key);
     client.script(|s| {
@@ -259,7 +445,11 @@ async fn archives_when_only_the_org_recovery_key_is_usable() {
     });
     let archiver = SessionArchiver::new(
         init("S", "M", generate_symmetric_key()),
-        deps(client.clone(), ZeroTranscript::new(0)),
+        trusting(
+            deps(client.clone(), ZeroTranscript::new(0)),
+            Some("not-a-public-key"),
+            Some(&ORG.public_key),
+        ),
     );
 
     archiver
@@ -278,7 +468,7 @@ async fn archives_when_only_the_org_recovery_key_is_usable() {
 #[tokio::test]
 async fn includes_parent_session_id_for_a_forked_archive() {
     let client = MockClient::new();
-    let owner = generate_signing_key_pair();
+    let owner = owner_key();
     client.script(|s| {
         s.find_archive.always_ok(None);
         s.create_archive
@@ -329,7 +519,7 @@ async fn disables_itself_when_create_returns_412() {
 #[tokio::test]
 async fn flushes_a_delta_in_register_put_confirm_order() {
     let client = MockClient::new();
-    let owner = generate_signing_key_pair();
+    let owner = owner_key();
     let transcript = FakeTranscript::new();
     client.script(|s| {
         s.find_archive.always_ok(None);
@@ -379,8 +569,8 @@ async fn flushes_a_delta_in_register_put_confirm_order() {
 #[tokio::test]
 async fn rotates_k_s_leaving_earlier_chunks_readable() {
     let client = MockClient::new();
-    let owner = generate_signing_key_pair();
-    let org = generate_signing_key_pair();
+    let owner = owner_key();
+    let org = org_key();
     let transcript = FakeTranscript::new();
     let mut info = archive_info(Some(owner.public_key));
     info.org_recovery_public_key = Some(org.public_key);
@@ -494,7 +684,7 @@ async fn rotates_k_s_leaving_earlier_chunks_readable() {
 #[tokio::test]
 async fn waits_for_an_in_flight_flush_before_patching_complete() {
     let client = MockClient::new();
-    let owner = generate_signing_key_pair();
+    let owner = owner_key();
     let put_gate = Gate::new();
     let transcript = FakeTranscript::new();
     transcript.set(vec![3u8; usize::try_from(FLUSH_SIZE_THRESHOLD).unwrap()]);
@@ -549,7 +739,7 @@ async fn waits_for_an_in_flight_flush_before_patching_complete() {
 #[tokio::test]
 async fn resumes_from_manifest_counters() {
     let client = MockClient::new();
-    let owner = generate_signing_key_pair();
+    let owner = owner_key();
     let mut info = archive_info(Some(owner.public_key));
     info.chunk_count = 3.0;
     info.total_bytes = 4096.0;
@@ -576,9 +766,9 @@ async fn resumes_from_manifest_counters() {
 #[tokio::test]
 async fn posts_wraps_at_the_archives_own_epoch_for_a_fresh_archive() {
     let client = MockClient::new();
-    let owner = generate_signing_key_pair();
+    let owner = owner_key();
     let mut info = archive_info(Some(owner.public_key));
-    info.org_recovery_public_key = Some(generate_signing_key_pair().public_key);
+    info.org_recovery_public_key = Some(org_key().public_key);
     client.script(|s| {
         s.find_archive.always_ok(None);
         s.create_archive.always_ok(info);
@@ -608,12 +798,12 @@ async fn posts_wraps_at_the_archives_own_epoch_for_a_fresh_archive() {
 #[tokio::test]
 async fn claims_a_new_epoch_when_resuming() {
     let client = MockClient::new();
-    let owner = generate_signing_key_pair();
+    let owner = owner_key();
     let mut info = archive_info(Some(owner.public_key));
     info.current_key_id = 2.0;
     info.chunk_count = 3.0;
     info.total_bytes = 4096.0;
-    info.org_recovery_public_key = Some(generate_signing_key_pair().public_key);
+    info.org_recovery_public_key = Some(org_key().public_key);
     client.script(|s| {
         s.find_archive.always_ok(Some(info));
         s.rotate_key_epoch
@@ -650,7 +840,7 @@ async fn claims_a_new_epoch_when_resuming() {
 #[tokio::test]
 async fn claims_a_new_epoch_even_when_the_manifest_shows_no_chunks() {
     let client = MockClient::new();
-    let owner = generate_signing_key_pair();
+    let owner = owner_key();
     let mut info = archive_info(Some(owner.public_key));
     info.current_key_id = 4.0;
     info.chunk_count = 0.0;
@@ -682,7 +872,7 @@ async fn claims_a_new_epoch_even_when_the_manifest_shows_no_chunks() {
 #[tokio::test]
 async fn ignores_the_rotate_echo_for_an_epoch_it_claimed_itself() {
     let client = MockClient::new();
-    let owner = generate_signing_key_pair();
+    let owner = owner_key();
     let mut info = archive_info(Some(owner.public_key));
     info.chunk_count = 1.0;
     let rotate_gate = Gate::new();
@@ -758,7 +948,7 @@ async fn ignores_the_rotate_echo_for_an_epoch_it_claimed_itself() {
 #[tokio::test]
 async fn resyncs_counters_after_a_lost_confirmation() {
     let client = MockClient::new();
-    let owner = generate_signing_key_pair();
+    let owner = owner_key();
     let info = archive_info(Some(owner.public_key));
     let mut resynced = info.clone();
     resynced.chunk_count = 1.0;
@@ -806,7 +996,7 @@ async fn resyncs_counters_after_a_lost_confirmation() {
 #[tokio::test]
 async fn re_seals_instead_of_uploading_when_the_epoch_moved() {
     let client = MockClient::new();
-    let owner = generate_signing_key_pair();
+    let owner = owner_key();
     client.script(|s| {
         s.find_archive.always_ok(None);
         s.create_archive
@@ -860,7 +1050,7 @@ async fn re_seals_instead_of_uploading_when_the_epoch_moved() {
 #[tokio::test]
 async fn does_not_seal_a_queued_flush_after_a_failed_rotation() {
     let client = MockClient::new();
-    let owner = generate_signing_key_pair();
+    let owner = owner_key();
     let wrap_gate = Gate::new();
     client.script(|s| {
         s.find_archive.always_ok(None);
@@ -906,7 +1096,7 @@ async fn does_not_seal_a_queued_flush_after_a_failed_rotation() {
 #[tokio::test]
 async fn retries_the_epoch_claim_once_with_the_same_operation_id() {
     let client = MockClient::new();
-    let owner = generate_signing_key_pair();
+    let owner = owner_key();
     let mut info = archive_info(Some(owner.public_key));
     info.current_key_id = 2.0;
     info.chunk_count = 1.0;
@@ -951,7 +1141,7 @@ async fn retries_the_epoch_claim_once_with_the_same_operation_id() {
 #[tokio::test]
 async fn does_not_retry_the_epoch_claim_when_the_relay_refuses_it() {
     let client = MockClient::new();
-    let owner = generate_signing_key_pair();
+    let owner = owner_key();
     let mut info = archive_info(Some(owner.public_key));
     info.current_key_id = 1.0;
     info.chunk_count = 1.0;
@@ -979,7 +1169,7 @@ async fn does_not_retry_the_epoch_claim_when_the_relay_refuses_it() {
 #[tokio::test]
 async fn does_not_archive_at_all_when_claiming_a_new_epoch_fails() {
     let client = MockClient::new();
-    let owner = generate_signing_key_pair();
+    let owner = owner_key();
     let mut info = archive_info(Some(owner.public_key));
     info.current_key_id = 1.0;
     info.chunk_count = 2.0;
@@ -1011,7 +1201,7 @@ async fn does_not_archive_at_all_when_claiming_a_new_epoch_fails() {
 #[tokio::test]
 async fn advertises_the_epoch_only_after_its_wraps_exist() {
     let client = MockClient::new();
-    let owner = generate_signing_key_pair();
+    let owner = owner_key();
     let mut info = archive_info(Some(owner.public_key));
     info.current_key_id = 7.0;
     client.script(|s| {
@@ -1042,7 +1232,7 @@ async fn advertises_the_epoch_only_after_its_wraps_exist() {
 #[tokio::test]
 async fn transitions_to_failed_after_max_consecutive_failures() {
     let client = MockClient::new();
-    let owner = generate_signing_key_pair();
+    let owner = owner_key();
     client.script(|s| {
         s.find_archive.always_ok(None);
         s.create_archive
@@ -1077,7 +1267,7 @@ async fn transitions_to_failed_after_max_consecutive_failures() {
 #[tokio::test]
 async fn archives_arbitrary_byte_splits_without_parsing_json_lines() {
     let client = MockClient::new();
-    let owner = generate_signing_key_pair();
+    let owner = owner_key();
     client.script(|s| {
         s.find_archive.always_ok(None);
         s.create_archive
@@ -1178,7 +1368,7 @@ fn lease() -> WriterLease {
 #[tokio::test]
 async fn presents_the_lease_on_every_archive_mutating_call() {
     let client = MockClient::new();
-    let owner = generate_signing_key_pair();
+    let owner = owner_key();
     let info = archive_info(Some(owner.public_key));
     client.script(|s| {
         s.find_archive.always_ok(Some(info.clone())); // resumed, so it also rotates
@@ -1226,7 +1416,7 @@ async fn presents_the_lease_on_every_archive_mutating_call() {
 #[tokio::test]
 async fn presents_nothing_when_no_lease_was_claimed() {
     let client = MockClient::new();
-    let owner = generate_signing_key_pair();
+    let owner = owner_key();
     client.script(|s| {
         s.find_archive.always_ok(None);
         s.create_archive
@@ -1255,7 +1445,7 @@ async fn presents_nothing_when_no_lease_was_claimed() {
 #[tokio::test]
 async fn stops_archiving_for_good_when_the_relay_fences_the_identity() {
     let client = MockClient::new();
-    let owner = generate_signing_key_pair();
+    let owner = owner_key();
     client.script(|s| {
         s.find_archive.always_ok(None);
         s.create_archive
@@ -1290,7 +1480,7 @@ async fn stops_archiving_for_good_when_the_relay_fences_the_identity() {
 #[tokio::test]
 async fn retries_instead_of_stopping_while_its_lease_is_not_established() {
     let client = MockClient::new();
-    let owner = generate_signing_key_pair();
+    let owner = owner_key();
     client.script(|s| {
         s.find_archive.always_ok(None);
         s.create_archive
@@ -1330,7 +1520,7 @@ async fn retries_instead_of_stopping_while_its_lease_is_not_established() {
 #[tokio::test]
 async fn a_fenced_confirmation_is_terminal_too() {
     let client = MockClient::new();
-    let owner = generate_signing_key_pair();
+    let owner = owner_key();
     client.script(|s| {
         s.find_archive.always_ok(None);
         s.create_archive

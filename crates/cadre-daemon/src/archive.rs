@@ -106,6 +106,20 @@ pub trait ArchiveEnvironment: Send + Sync {
 
     /// Which workspace they belong to. Same `None` contract.
     async fn workspace_id_for(&self, machine_id: &str, binding_id: Option<&str>) -> Option<String>;
+
+    /// The recovery keys session keys on this binding may be sealed to, **from this machine's own
+    /// records** — never from the relay (#881). The owner key is the root pinned at pairing
+    /// (`Binding::owner_recovery_public_key`); an org key has no trust anchor yet and should stay
+    /// `None`. The default trusts nothing, so an environment that does not answer cannot archive:
+    /// the archiver refuses to start and grants are released at epoch zero.
+    async fn trusted_recovery_keys_for(
+        &self,
+        machine_id: &str,
+        binding_id: Option<&str>,
+    ) -> cadre_archive::TrustedRecoveryKeys {
+        let _ = (machine_id, binding_id);
+        cadre_archive::TrustedRecoveryKeys::default()
+    }
 }
 
 /// Where a vendor keeps the transcript for a session, if it is on disk now.
@@ -419,6 +433,9 @@ impl SessionManager {
             return;
         };
 
+        let trusted_recovery_keys = env
+            .trusted_recovery_keys_for(&summary.machine_id, binding_id.as_deref())
+            .await;
         let key_store = Arc::clone(&self.inner.deps.session_key_store);
         let session_key = key_store.ensure(&session_id);
         let client = env
@@ -444,6 +461,7 @@ impl SessionManager {
                 on_session_key_rotated: self.inner.deps.on_session_key_rotated.clone(),
                 transcript: Arc::new(FsTranscriptSource),
                 now: Arc::new(|| chrono::Utc::now().timestamp_millis()),
+                trusted_recovery_keys,
             },
         );
         self.inner.with_state(|state| {

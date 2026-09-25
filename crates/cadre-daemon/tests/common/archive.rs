@@ -92,6 +92,11 @@ struct ClientLog {
     rotations: Vec<String>,
 }
 
+/// The owner recovery root the fake relay names **and** the test environment pins, so archiving
+/// is admitted (#881). A test that wants a relay naming some other key builds its own client.
+pub static TEST_OWNER_ROOT: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| cadre_crypto::generate_signing_key_pair().public_key);
+
 pub struct RecordingArchiveClient {
     log: Mutex<ClientLog>,
     owner_public_key: String,
@@ -110,7 +115,7 @@ impl RecordingArchiveClient {
     pub fn new() -> Self {
         Self {
             log: Mutex::new(ClientLog::default()),
-            owner_public_key: cadre_crypto::generate_signing_key_pair().public_key,
+            owner_public_key: TEST_OWNER_ROOT.clone(),
             next_key_id: Mutex::new(1),
         }
     }
@@ -322,6 +327,17 @@ impl ArchiveEnvironment for TestArchiveEnv {
     ) -> Option<String> {
         self.asked.lock().unwrap().push(machine_id.to_string());
         self.workspace.clone()
+    }
+
+    async fn trusted_recovery_keys_for(
+        &self,
+        _machine_id: &str,
+        _binding_id: Option<&str>,
+    ) -> cadre_archive::TrustedRecoveryKeys {
+        cadre_archive::TrustedRecoveryKeys {
+            owner: Some(TEST_OWNER_ROOT.clone()),
+            org: None,
+        }
     }
 }
 
