@@ -80,6 +80,7 @@ import type { Theme, ThemeMode } from "../theme/schema.js";
 import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 import { isLocaleSetting, type LocaleSetting } from "../i18n/locale.js";
 import { DEFAULT_LOG_LEVEL, isLogLevel, type LogLevel } from "../components/transcript/levels.js";
+import { keptFolderAdditions } from "../components/keptFolders.js";
 // Types only, and from a module that imports no VS Code: the store holds buddy
 // mode's per-session memory (I4) but knows nothing about editor groups.
 import type { BuddyReferenceMemory } from "../workbench/buddyLayout.js";
@@ -364,6 +365,41 @@ export interface SessionState {
    * store to watch every project list for the purpose.
    */
   lastFolders: Record<string, string>;
+  /**
+   * The unclaimed folders the local workspace still lists as projects (#944), by chat-list entry
+   * key (`cwd:<folder>`).
+   *
+   * **A local workspace no longer turns every folder a session ran in into a project.** It lists
+   * what the user created or imported, plus these. A fresh install keeps none, and "Import all local
+   * sessions" is how its folders come in. An install that upgraded keeps the folders it was showing:
+   * see {@link localKeptBefore}, which fills this list as the daemon reports its sessions.
+   *
+   * Nothing here writes to the daemon. Registering a folder widens what its conversations may be
+   * published to (`cadred::mirror::publish_scope`), so an upgrade must not register anything the
+   * user did not ask for. Keeping a folder listed is a client-side view; importing it is the user's
+   * action.
+   */
+  localKeptFolders: readonly string[];
+  /**
+   * When this install upgraded past #944, or `undefined` for one that started after it.
+   *
+   * Set once, the first time a settings document written before #944 is read, and written back. From
+   * then on every local session whose conversation was last written at or before this moment has its
+   * folder added to {@link localKeptFolders} (`keptFolderAdditions`). A rule over sessions rather
+   * than a snapshot, because the daemon reports older conversations in the background after it
+   * boots, and a snapshot of the first list would miss them.
+   *
+   * A document that cannot be read or parsed is treated as an upgrade too, the safe direction: it
+   * may hold settings from before #944, and treating it as fresh would hide every folder it listed.
+   */
+  localKeptBefore: string | undefined;
+  /**
+   * Keep promoted folders in memory only, never writing them: this launch's settings came from a
+   * document that could not be parsed, and boot leaves such a document on disk so it can be
+   * recovered by hand. A promotion is not something the user did, so it must not be the write that
+   * replaces it. A setting the user changes still writes, exactly as before #944.
+   */
+  localKeptVolatile: boolean;
   /** Unsent chats, one per machine. See `drafts.ts`. */
   drafts: DraftMap;
   connection: ConnectionState;
@@ -995,6 +1031,8 @@ export interface SessionState {
   setSessionPinned(machineId: string, sessionId: string, pinned: boolean): void;
   /** Pin a project to the top of the chat list. See {@link SessionState.pinnedProjects}. */
   setProjectPinned(entryKey: string, pinned: boolean): void;
+  /** Keep these unclaimed local folders listed. See {@link SessionState.localKeptFolders}. */
+  keepLocalFolders(entryKeys: readonly string[]): void;
   /** Pin one plugin contribution above the chats. See {@link SessionState.pinnedPlugins}. */
   setPluginPinned(machineId: string, contributionRef: string, pinned: boolean): void;
   /** Scope the sidebar to one machine. See {@link SessionState.activeMachineId}. */
@@ -1089,6 +1127,18 @@ interface PersistedSettings {
   pinnedProjects: Record<string, true>;
   pinnedPlugins: Record<string, true>;
   lastFolders: Record<string, string>;
+  /** See {@link SessionState.localKeptFolders}. */
+  localKeptFolders: string[];
+  /**
+   * See {@link SessionState.localKeptBefore}. A document with neither this nor `localKeptFolders`
+   * predates #944, and reading one sets it.
+   */
+  localKeptBefore: string | undefined;
+  /**
+   * Set only on the fallback for a document that could not be parsed, and never written: see
+   * {@link SessionState.localKeptVolatile}.
+   */
+  settingsUnreadable?: true;
   drafts: DraftMap;
   /** Past search queries, newest first. See {@link SessionState.recentSearches}. */
   recentSearches: string[];
@@ -1177,9 +1227,32 @@ function defaultSettings(): PersistedSettings {
     pinnedProjects: {},
     pinnedPlugins: {},
     lastFolders: {},
+    // A launch with nothing stored is a fresh install: it infers no project (#944).
+    localKeptFolders: [],
+    localKeptBefore: undefined,
     drafts: emptyDrafts(),
     recentSearches: [],
   };
+}
+
+/** The stored kept-folder list, validated entry by entry. Anything that is not a list is none. */
+function loadKeptFolders(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((entry): entry is string => typeof entry === "string" && entry.length > 0);
+}
+
+/**
+ * The #944 upgrade moment for a document that exists, or `undefined` for one written after it.
+ *
+ * A stored moment is kept. A document with no kept list at all was written before #944, so this
+ * launch is the upgrade and the moment is now. A document with a kept list and no moment was written
+ * by a fresh install of this version, which keeps nothing it did not import.
+ */
+function loadKeptBefore(parsed: { localKeptFolders?: unknown; localKeptBefore?: unknown }): string | undefined {
+  if (typeof parsed.localKeptBefore === "string" && !Number.isNaN(Date.parse(parsed.localKeptBefore))) {
+    return parsed.localKeptBefore;
+  }
+  return Array.isArray(parsed.localKeptFolders) ? undefined : new Date().toISOString();
 }
 
 /**
@@ -1299,9 +1372,27 @@ function loadLastFolders(value: unknown): Record<string, string> {
  * `upgraded` is the caller's cue to write the result back; this function never writes, because the
  * two callers write to different places.
  */
-function parseSettings(raw: string | null | undefined): { settings: PersistedSettings; upgraded: boolean } {
+function parseSettings(raw: string | null | undefined): {
+  settings: PersistedSettings;
+  upgraded: boolean;
+  /**
+   * This read upgraded the document past #944: it set `localKeptBefore`. Reported apart from
+   * `upgraded` because it is the one upgrade both targets write back, once. An unwritten moment
+   * would be re-taken as a later "now" at every launch, and a folder first used in between would be
+   * kept as though it predated the upgrade.
+   */
+  keptBeforeSet: boolean;
+} {
   const fallback = defaultSettings();
-  if (!raw) return { settings: fallback, upgraded: false };
+  if (raw === null || raw === undefined) return { settings: fallback, upgraded: false, keptBeforeSet: false };
+  /*
+    A document that exists and is empty -- a truncated file -- is not a fresh install: it may be what
+    is left of settings from before #944, and treating it as fresh would hide every folder it listed.
+    It has nothing in it to recover, so the moment is written like any upgrade's.
+  */
+  if (raw.trim() === "") {
+    return { settings: { ...fallback, localKeptBefore: new Date().toISOString() }, upgraded: false, keptBeforeSet: true };
+  }
   try {
     const parsed = JSON.parse(raw) as Partial<Omit<PersistedSettings, "servers" | "pinnedWorkspaces">> & {
       pinnedWorkspaces?: unknown;
@@ -1553,6 +1644,10 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       pinnedProjects: loadProjectPins(parsed.pinnedProjects),
       pinnedPlugins: loadPluginPins(parsed.pinnedPlugins),
       lastFolders: loadLastFolders(parsed.lastFolders),
+      // After the spread and never defaulted: the fallback is the *fresh-install* answer, and a
+      // document that exists but lacks the keys is an upgrade, which must keep what it shows.
+      localKeptFolders: loadKeptFolders(parsed.localKeptFolders),
+      localKeptBefore: loadKeptBefore(parsed),
       // Same rule again, and for these two the *reason* is a member this build added: see
       // `loadKeybindings` on why a spread leaves an older document one chord short.
       keybindings: loadKeybindings(persistedFields.keybindings, fallback.keybindings),
@@ -1573,6 +1668,7 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
     return {
       settings,
       upgraded: upgraded || Object.prototype.hasOwnProperty.call(parsed, "relayUser"),
+      keptBeforeSet: settings.localKeptBefore !== undefined && parsed.localKeptBefore !== settings.localKeptBefore,
     };
   } catch (error) {
     // Said rather than swallowed. Falling back to the defaults is right - a client that cannot boot
@@ -1581,7 +1677,13 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
     // is left on disk: boot only writes when it is migrating (see `ResolvedSettings.migrated`), so
     // it stays recoverable by hand. Raised by an independent review.
     console.warn("[cadre] stored settings could not be read and were ignored", error);
-    return { settings: fallback, upgraded: false };
+    // An upgrade as far as #944 is concerned: the document exists and may predate it, so its
+    // folders are kept rather than hidden. Not written, for the reason above.
+    return {
+      settings: { ...fallback, localKeptBefore: new Date().toISOString(), settingsUnreadable: true },
+      upgraded: false,
+      keptBeforeSet: false,
+    };
   }
 }
 
@@ -1593,10 +1695,10 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
  */
 function loadSettings(): PersistedSettings {
   if (typeof localStorage === "undefined") return defaultSettings();
-  const { settings, upgraded } = parseSettings(localStorage.getItem(STORAGE_KEY));
+  const { settings, upgraded, keptBeforeSet } = parseSettings(localStorage.getItem(STORAGE_KEY));
   // Written back only when something was actually upgraded, so a boot that changed nothing does not
   // touch storage. See the note above `parseSettings` for why the write is the caller's job.
-  if (upgraded) saveSettings(settings);
+  if (upgraded || keptBeforeSet) saveSettings(settings);
   return settings;
 }
 
@@ -1798,6 +1900,11 @@ export interface ResolvedSettings {
    * by an independent review.
    */
   migrated: boolean;
+  /**
+   * The machine's document was read and this launch upgraded it past #944 (`localKeptBefore`), so
+   * boot writes it back once. Not `migrated`, which also forgets the `localStorage` copy.
+   */
+  persist?: boolean;
   /** Why the machine store was not used, when it was meant to be. Logged, not thrown. */
   problem?: string;
 }
@@ -1826,11 +1933,16 @@ export async function resolveSettings(config: ConfigStore): Promise<ResolvedSett
   if (!config.external) return { settings: loadSettings(), external: false, migrated: false };
   try {
     const raw = await config.read(SETTINGS_DOC);
-    if (raw !== undefined) return { settings: settingsFromDocument(raw), external: true, migrated: false };
+    if (raw !== undefined) {
+      const { settings, keptBeforeSet } = parseSettings(raw);
+      return { settings, external: true, migrated: false, ...(keptBeforeSet ? { persist: true } : {}) };
+    }
     return { settings: loadSettings(), external: true, migrated: true };
   } catch (error) {
+    const settings = loadSettings();
     return {
-      settings: loadSettings(),
+      // A document that could not be read may predate #944: keep its folders (see `localKeptBefore`).
+      settings: { ...settings, localKeptBefore: settings.localKeptBefore ?? new Date().toISOString() },
       external: false,
       migrated: false,
       problem: error instanceof Error ? error.message : String(error),
@@ -1938,6 +2050,22 @@ export function adoptCredentials(resolved: ResolvedCredentials): JoinedServer[] 
  * launch that migrated and then closed left the whole secret-bearing blob behind - the one thing the
  * migration exists to remove. Raised by an independent review.
  */
+/**
+ * Whether boot writes the settings document once, before anything else could.
+ *
+ * Only when there is something to finish: credentials that moved out, a `localStorage` copy being
+ * migrated to the machine, or the #944 upgrade moment this launch took (`ResolvedSettings.persist`),
+ * which would otherwise be re-taken as a later "now" on every launch until some setting happened to
+ * be written. Writing on **every** launch turned two open windows from ordinary last-writer-wins
+ * into "whichever started later silently reverts the other".
+ */
+export function bootWritesSettings(
+  credentials: { external: boolean },
+  settings: Pick<ResolvedSettings, "migrated" | "persist">,
+): boolean {
+  return credentials.external || settings.migrated || settings.persist === true;
+}
+
 export function persistSettingsNow(store: StoreApi<SessionState>): void {
   saveSettings(currentSettings(() => store.getState()));
 }
@@ -1989,6 +2117,8 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     pinnedProjects: s.pinnedProjects,
     pinnedPlugins: s.pinnedPlugins,
     lastFolders: s.lastFolders,
+    localKeptFolders: [...s.localKeptFolders],
+    localKeptBefore: s.localKeptBefore,
     /*
       `persistableDrafts` rather than `durableDrafts`, which is the only asymmetry between this and
       the boot path above, and it is deliberate (#438). The text cap belongs to the *write*: applied
@@ -2360,6 +2490,9 @@ export function createSessionStore(options: {
     pinnedProjects: initial.pinnedProjects,
     pinnedPlugins: initial.pinnedPlugins,
     lastFolders: initial.lastFolders,
+    localKeptFolders: initial.localKeptFolders,
+    localKeptBefore: initial.localKeptBefore,
+    localKeptVolatile: initial.settingsUnreadable === true,
     drafts: initial.drafts,
     // Projected, not stored. The store is always constructed on the local context - `boot.ts`
     // switches to the restored one afterwards, which restores that scope's own entry - so this is
@@ -3461,6 +3594,12 @@ export function createSessionStore(options: {
       set({ pinnedProjects: next });
       saveSettings(currentSettings(get));
     },
+    keepLocalFolders: (entryKeys) => {
+      const next = [...new Set([...get().localKeptFolders, ...entryKeys])];
+      if (next.length === get().localKeptFolders.length) return;
+      set({ localKeptFolders: next });
+      if (!get().localKeptVolatile) saveSettings(currentSettings(get));
+    },
     setPluginPinned: (machineId, contributionRef, pinned) => {
       const key = pluginPinKey(machineId, contributionRef);
       const next = { ...get().pinnedPlugins };
@@ -3778,6 +3917,17 @@ export function createSessionStore(options: {
       });
     },
     applyEvent: (event, contextId) => {
+      /**
+       * An upgraded install keeps the folders of the conversations it already had (#944), as the
+       * daemon reports them: the first list and the background hydration after it alike. See
+       * `SessionState.localKeptBefore`. Local only, because only a local workspace ever listed them.
+       */
+      const keepUpgradedFolders = (target: string, sessions: readonly SessionSummary[]): void => {
+        const { localKeptBefore, localKeptFolders, contexts } = get();
+        if (localKeptBefore === undefined || contexts.get(target)?.kind !== "local") return;
+        const added = keptFolderAdditions(sessions, localKeptBefore, localKeptFolders);
+        if (added !== undefined) get().keepLocalFolders(added);
+      };
       switch (event.type) {
         case "session.list.result": {
           const target = contextId ?? get().active.contextId;
@@ -3788,6 +3938,7 @@ export function createSessionStore(options: {
           });
           const dropped = forgetPtyStateForNonPty(get(), event.sessions);
           if (dropped) set(dropped);
+          keepUpgradedFolders(target, event.sessions);
           break;
         }
         case "session.lifecycle": {
@@ -3813,6 +3964,7 @@ export function createSessionStore(options: {
           });
           const dropped = forgetPtyStateForNonPty(get(), [event.summary]);
           if (dropped) set(dropped);
+          keepUpgradedFolders(target, [event.summary]);
           break;
         }
         case "project.list.result": {

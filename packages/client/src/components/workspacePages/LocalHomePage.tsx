@@ -64,6 +64,7 @@ import {
   type SetupStepId,
 } from "../home/setupSteps.js";
 import { openMachineSettings, type MachineSettingsSection } from "./route.js";
+import { CreateProjectAction, ImportLocalSessions, useLocalImport } from "./StartActions.js";
 import { EXPERIMENTAL_VENDORS } from "../machine/sections.js";
 import { PAGE_TITLE, SECTION_LABEL } from "../ui/typography.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
@@ -534,6 +535,12 @@ export function LocalHomePage({
   const projectCount = useSessionState((s) => s.projects.size);
   const openNewChat = useOpenNewChat();
   const [adding, setAdding] = useState(false);
+  /**
+   * "Import all local sessions" (#944), owned here rather than by the button: the import is what
+   * finishes the folder step, so it moves the page from the step that drew the button to the hub,
+   * and its result has to survive the move. See `useLocalImport`.
+   */
+  const importer = useLocalImport();
 
   /*
     **The connection is what "the engine is up" means here**, not the local process probe. A browser
@@ -791,9 +798,41 @@ export function LocalHomePage({
                   {t("workspace.home.addFolder")}
                 </Button>
               ) : null}
+
             </StepRow>
           </ul>
         )}
+
+        {/*
+          **Import, beside the checklist rather than in it** (#944). A local workspace no longer makes
+          a project of every folder a session ran in, so a machine with conversations on disk would
+          show none of them until this is pressed -- and it needs only the engine, not an agent: the
+          conversations are already there to read. Inside the folder step it would wait behind the
+          agent step, and the checklist keeps its one live control (§D5). Offered only when there is
+          something to import, and kept while an import's result is worth reading.
+        */}
+        {!ready && connected && (importer.folders.length > 0 || importer.busy || importer.result !== undefined) ? (
+          <section className="flex flex-col gap-3 border-t border-divider pt-3">
+            <ImportLocalSessions importer={importer} />
+          </section>
+        ) : null}
+
+        {/*
+          Projects, in the hub (#944): the two ways a project comes into a local workspace now that
+          none is inferred. Create is the switcher's own "Add project…" dialog, and import is shown
+          even when there is nothing to import, so the hub always says where the folders went.
+        */}
+        {ready ? (
+          <section
+            aria-label={t("workspace.home.projectsHeading")}
+            data-testid="home-projects"
+            className="flex flex-col gap-3 border-t border-divider pt-3"
+          >
+            <p className={SECTION_LABEL}>{t("workspace.home.projectsHeading")}</p>
+            <CreateProjectAction variant="outline" ariaLabel={t("workspace.home.createProjectAria")} />
+            <ImportLocalSessions importer={importer} />
+          </section>
+        ) : null}
 
         {/*
           **The four machine-settings links belong to the hub, and only to the hub.**

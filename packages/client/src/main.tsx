@@ -13,7 +13,7 @@ import { loopbackTokenSource } from "./daemon/loopbackToken.js";
 import { PlatformProvider } from "./platform/context.js";
 import { LocalDaemonProvider } from "./daemon/context.js";
 import { createEngine } from "./engine/engine.js";
-import { adoptConfig, adoptCredentials, configWritesSettled, createSessionStore, forgetLocalSettings, persistSettingsNow, resolveSettings, type SessionState } from "./store/store.js";
+import { adoptConfig, adoptCredentials, bootWritesSettings, configWritesSettled, createSessionStore, forgetLocalSettings, persistSettingsNow, resolveSettings, type SessionState } from "./store/store.js";
 import { resolveCredentials } from "./store/credentials.js";
 import { selectLocalMachineId, type MachineRow } from "./store/context.js";
 import { createController } from "./store/controller.js";
@@ -27,6 +27,7 @@ import { noteTransportLine } from "./diagnostics/clientLog.js";
 import { setFileDecorations, worktreeFileDecorations } from "./workbench/fileDecorations.js";
 import { explorerRoots, explorerScope, type ExplorerScope } from "./workbench/roots.js";
 import { buildChatListModel } from "./components/session-list.js";
+import { inferredFoldersFor } from "./components/localFolders.js";
 // From `hostPlatform`, not from `fsProvider` which re-exports it: this is the boot path, and
 // `fsProvider` statically imports VS Code's `uri`, `event` and `files` modules.
 import { pathStylesOf, type MachinePathStyles } from "./workbench/hostPlatform.js";
@@ -150,7 +151,7 @@ async function main(): Promise<void> {
    * windows from ordinary last-writer-wins into "whichever started later silently reverts the
    * other", from a snapshot it had just read, with no user change involved.
    */
-  if (resolvedCredentials.external || resolvedSettings.migrated) persistSettingsNow(store);
+  if (bootWritesSettings(resolvedCredentials, resolvedSettings)) persistSettingsNow(store);
   /*
    * And the clearing waits for that write to *land*. `saveSettings` is synchronous and only queues
    * the write, so clearing on the next line meant a rejected `invoke` - or a process that exited
@@ -317,6 +318,7 @@ async function main(): Promise<void> {
         // workbench through this model is that the tree and the chat list agree about which project
         // the window is on, and two different entry lists is exactly that disagreement.
         contextKind: s.contexts.get(s.active.contextId)?.kind === "relay" ? "relay" : "local",
+        inferredFolders: inferredFoldersFor(s.localKeptFolders),
       }),
     );
     return scopeCache;

@@ -126,6 +126,8 @@ function mount(options: {
   store?: ReturnType<typeof localStore>;
   providers?: MachineProvider[];
   readProviders?: () => Promise<MachineProvidersSnapshot>;
+  /** More of the controller, for the cases that press something beyond the provider reads. */
+  controller?: Partial<Controller>;
 } = {}) {
   const readMachineProviders = vi.fn(options.readProviders ?? (async () => snapshot(options.providers ?? [])));
   /*
@@ -140,7 +142,7 @@ function mount(options: {
     async (_machineId: string, _options?: { vendors?: readonly Vendor[]; force?: boolean }) =>
       snapshot(options.providers ?? []),
   );
-  const controller = { readMachineProviders, probeMachineProviders } as unknown as Controller;
+  const controller = { readMachineProviders, probeMachineProviders, ...options.controller } as unknown as Controller;
   render(
     <PlatformProvider value={desktopPlatform()}>
       <AppProvider value={{ store: options.store ?? localStore(), controller }}>
@@ -217,6 +219,61 @@ describe("LocalHomePage", () => {
     expect(stepButtons()).toEqual(["Choose a folder"]);
   });
 
+  /**
+   * #944: a local workspace no longer makes a project of every folder a session ran in, so a machine
+   * with sessions is offered those folders in one press -- beside "Choose a folder", because both
+   * finish the same step.
+   */
+  it("offers importing the local sessions' folders beside the checklist, and imports each once", async () => {
+    const store = localStore({ capabilities: ["claude"] });
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [
+        { sessionId: "a", machineId: "local", vendor: "claude", cwd: "C:/work/api", repoRoot: "C:/work/api", name: "", status: "running", startedAt: "2026-09-25T09:00:00.000Z", lastSeq: -1, state: "dead" },
+        { sessionId: "b", machineId: "local", vendor: "codex", cwd: "C:/work/api-wt", repoRoot: "C:/work/api", name: "", status: "running", startedAt: "2026-09-25T09:00:00.000Z", lastSeq: -1, state: "dead" },
+        { sessionId: "c", machineId: "local", vendor: "claude", cwd: "C:/scratch/notes", name: "", status: "running", startedAt: "2026-09-25T09:00:00.000Z", lastSeq: -1, state: "dead" },
+      ],
+    });
+    const addDaemonProject = vi.fn(async (machineId: string, path: string) => {
+      const project = { projectId: `p-${path}`, machineId, name: path, path, vcs: "git", createdAt: "2026-09-25T09:00:00.000Z" };
+      store.getState().applyEvent({ type: "project.lifecycle", change: "added", project } as never);
+      return { projectId: project.projectId, path };
+    });
+    mount({ store, providers: [signedIn("claude")], controller: { addDaemonProject } });
+
+    await waitFor(() => expect(offered()).toBe("folder"));
+    // The checklist keeps its one live control; the import is beside it.
+    expect(stepButtons()).toEqual(["Choose a folder"]);
+    expect(screen.getByLabelText("import every folder with local sessions as a project").textContent).toBe("Import 2 folders");
+    expect(screen.getByText(/If this machine is shared with a workspace/)).toBeDefined();
+
+    await userEvent.setup().click(screen.getByLabelText("import every folder with local sessions as a project"));
+    await waitFor(() => expect(addDaemonProject).toHaveBeenCalledTimes(2));
+    // The worktree's session is in its repository's folder, so the repository is imported once.
+    expect(addDaemonProject.mock.calls.map(([, path]) => path)).toEqual(["C:/work/api", "C:/scratch/notes"]);
+    // Both are projects now, so the step is done, and the hub has nothing left to import.
+    await waitFor(() => expect(screen.getByText("No local sessions outside a project.")).toBeDefined());
+    expect(screen.getByText("Added 2 projects.")).toBeDefined();
+  });
+
+  it("offers the import while an agent is still outstanding, and not while the engine is down", async () => {
+    const sessions = [
+      { sessionId: "a", machineId: "local", vendor: "claude", cwd: "C:/work/api", name: "", status: "running", startedAt: "2026-09-25T09:00:00.000Z", lastSeq: -1, state: "dead" },
+    ] as never;
+    const store = localStore({ capabilities: ["claude"] });
+    store.getState().applyEvent({ type: "session.list.result", sessions });
+    mount({ store, providers: [signedOut("claude")] });
+    await waitFor(() => expect(offered()).toBe("agent"));
+    expect(screen.getByLabelText("import every folder with local sessions as a project").textContent).toBe("Import 1 folder");
+    cleanup();
+
+    const down = localStore({ connected: false });
+    down.getState().applyEvent({ type: "session.list.result", sessions });
+    mount({ daemon: daemonAt("stopped"), store: down });
+    await waitFor(() => expect(offered()).toBe("engine"));
+    expect(screen.queryByLabelText("import every folder with local sessions as a project")).toBeNull();
+  });
+
   it("offers one agent even when two are in trouble", async () => {
     /*
       The defect the first screenshot of this page showed: Claude signed out beside an absent Codex
@@ -261,6 +318,24 @@ describe("LocalHomePage", () => {
     // No checklist left: a set-up machine is not shown three ticks for ever.
     expect(document.querySelectorAll("li[data-step]")).toHaveLength(0);
     expect(screen.getByText(/Claude ready · 2 folders/)).toBeDefined();
+  });
+
+  it("offers creating a project and importing local sessions from the hub (#944)", async () => {
+    mount({
+      store: localStore({ capabilities: ["claude"], projects: 2 }),
+      providers: [signedIn("claude")],
+    });
+
+    const projects = await screen.findByLabelText("Projects");
+    expect(projects.textContent).toContain("Create project");
+    expect(projects.textContent).toContain("Import all local sessions");
+    // Nothing to import: said, rather than a button that would import nothing.
+    expect(projects.textContent).toContain("No local sessions outside a project.");
+    expect(screen.queryByLabelText("import every folder with local sessions as a project")).toBeNull();
+
+    await userEvent.setup().click(screen.getByLabelText("create a project on this machine"));
+    // The switcher's own local dialog: pick the machine, pick the directory.
+    expect(await screen.findByText("Add project")).toBeDefined();
   });
 
   it("routes into this machine's settings from the hub", async () => {

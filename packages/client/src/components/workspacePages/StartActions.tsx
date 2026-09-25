@@ -1,0 +1,161 @@
+import { useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
+import type { SessionEventMsg } from "@cadre/protocol";
+import { useT } from "../../i18n/index.js";
+import { useController, useSessionState } from "../../react/context.js";
+import { AddProjectDialog, useAddProjectTarget } from "../AddProjectDialog.js";
+import { importLocalFolders, type ImportLocalResult } from "../localFolders.js";
+import { buildChatListModel, type DiscoveredFolder } from "../session-list.js";
+import { Button } from "../ui/button.js";
+
+/**
+ * The two project actions a start page offers when nothing is open (#944): **Create project**, in
+ * either kind of workspace, and **Import all local sessions**, in the local one.
+ *
+ * Both are the existing flows rather than new ones. Create opens `AddProjectDialog` with the target
+ * the project switcher's own "Add project…" uses, so a start page cannot create a project the menu
+ * would not. Import is `addFolder` once per discovered folder (`importLocalFolders`).
+ */
+
+const NO_TRANSCRIPTS = new Map<string, SessionEventMsg[]>();
+
+/**
+ * Every folder a local session ran in that no project holds: what an import would add.
+ *
+ * The chat-list model's own `discovered`, so the count on the button is the list the import walks,
+ * grouped by #933's rules (a worktree under its repository). Built without transcripts, because
+ * titles are the only thing they feed and the folder list does not read them: the page re-derives
+ * this when a session or project changes, not on every transcript line.
+ */
+export function useDiscoveredLocalFolders(): DiscoveredFolder[] {
+  const machines = useSessionState(useShallow((s) => [...s.machines.values()]));
+  const sessions = useSessionState(useShallow((s) => [...s.sessions.values()]));
+  const projects = useSessionState(useShallow((s) => [...s.projects.values()]));
+  const worktrees = useSessionState((s) => s.worktrees);
+  const local = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind === "local");
+  return useMemo(
+    () => (local
+      ? buildChatListModel({ machines, sessions, projects, worktrees, transcripts: NO_TRANSCRIPTS, contextKind: "local" }).discovered
+      : []),
+    [local, machines, sessions, projects, worktrees],
+  );
+}
+
+/** Create a project in whatever the active workspace is, through the dialog the switcher opens. */
+export function CreateProjectAction({ variant = "default", ariaLabel }: { variant?: "default" | "outline"; ariaLabel: string }) {
+  const t = useT();
+  const target = useAddProjectTarget();
+  const [open, setOpen] = useState(false);
+  const label = t(target.kind === "local" ? "workspace.home.createProject" : "workspace.start.createProject");
+
+  if (target.kind === "none") {
+    return <p className="text-xs text-muted-foreground">{t("workspace.start.createNone")}</p>;
+  }
+  return (
+    <div className="flex flex-col items-start gap-1">
+      <Button
+        variant={variant}
+        size="sm"
+        aria-label={ariaLabel}
+        data-testid="start-create-project"
+        disabled={target.kind === "pending"}
+        onClick={() => setOpen(true)}
+      >
+        {label}
+      </Button>
+      {target.kind === "pending" ? (
+        <p role="status" className="text-xs text-muted-foreground">{t("workspace.start.createPending")}</p>
+      ) : null}
+      {open ? <AddProjectDialog target={target} onClose={() => setOpen(false)} /> : null}
+    </div>
+  );
+}
+
+/** One import's state: what it would add, whether it is running, and what the last run did. */
+export interface LocalImport {
+  folders: DiscoveredFolder[];
+  busy: boolean;
+  result: ImportLocalResult | undefined;
+  run(): Promise<void>;
+}
+
+/**
+ * The import, as state the **page** owns rather than the button.
+ *
+ * The local home page draws the button in its setup face and again in its hub, and a successful
+ * import is exactly what moves the page from one to the other: the folder step is done once a
+ * project exists. State held by the button would unmount with the face it was drawn in, taking the
+ * "added" line and every failure with it at the moment they were worth reading.
+ */
+export function useLocalImport(): LocalImport {
+  const controller = useController();
+  const folders = useDiscoveredLocalFolders();
+  const projects = useSessionState(useShallow((s) => [...s.projects.values()]));
+  const org = useSessionState((s) => s.org);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<ImportLocalResult | undefined>();
+  const running = useRef(false);
+
+  async function run(): Promise<void> {
+    // A second press while the first is still walking the list would send every folder twice.
+    if (running.current) return;
+    running.current = true;
+    setBusy(true);
+    setResult(undefined);
+    try {
+      setResult(await importLocalFolders(folders, { projects, org }, controller));
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  }
+  return { folders, busy, result, run };
+}
+
+/**
+ * **Import all local sessions**, with what it does said beside it and the count of what it would add.
+ *
+ * Local only by construction: the folder list is empty in any other context, and the pages that
+ * render this are the local ones. The explanation includes the sharing consequence, because
+ * registering a folder is what lets its conversations be published (`cadred::mirror::publish_scope`),
+ * and that is the one effect of the button a reader could not guess from its label.
+ */
+export function ImportLocalSessions({ importer, variant = "outline" }: { importer: LocalImport; variant?: "default" | "outline" }) {
+  const t = useT();
+  const { folders, busy, result, run } = importer;
+  return (
+    <section data-testid="start-import-local" className="flex flex-col items-start gap-2">
+      <h3 className="text-sm font-medium">{t("workspace.home.importTitle")}</h3>
+      <p className="max-w-prose text-xs text-muted-foreground">{t("workspace.home.importLead")}</p>
+      {folders.length === 0 && !busy ? (
+        <p className="text-xs text-muted-foreground">{t("workspace.home.importNone")}</p>
+      ) : (
+        <Button
+          variant={variant}
+          size="sm"
+          aria-label={t("workspace.home.importAria")}
+          aria-busy={busy}
+          disabled={busy}
+          data-testid="start-import-local-button"
+          onClick={() => void run()}
+        >
+          {busy ? t("workspace.home.importing") : t("workspace.home.importCta", { count: folders.length })}
+        </Button>
+      )}
+      {result !== undefined && result.added.length > 0 ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          {t("workspace.home.importDone", { count: result.added.length })}
+        </p>
+      ) : null}
+      {result !== undefined && result.failed.length > 0 ? (
+        <ul role="alert" className="flex flex-col gap-0.5 text-xs text-destructive">
+          {result.failed.map((failure) => (
+            <li key={failure.path} className="break-all">
+              {t("workspace.home.importFailed", { path: failure.path, message: failure.message })}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  );
+}
