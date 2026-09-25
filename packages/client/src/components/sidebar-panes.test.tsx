@@ -1290,10 +1290,9 @@ describe("chat list horizon", () => {
   }
 
   /*
-    Open the switcher, pick a span. `role="radio"` rather than `menuitemradio`: the spans are drawn
-    as a `radiogroup` inside the menu rather than as menu items, precisely so that picking one does
-    **not** dismiss it -- `Group by`, `Sort by` and `Show` sit together and a reader adjusting two of
-    them should not have to reopen the menu in between.
+    Open the switcher, pick a span. The spans are `menuitemradio`s - in the menu's own keyboard order -
+    whose selection is prevented from dismissing it, so `Group by`, `Sort by` and `Show` sit together
+    and a reader adjusting two of them does not have to reopen the menu in between.
 
     Which is also why the Escape is not optional. Radix marks the rest of the document `aria-hidden`
     while a menu is open, so without this every `getByLabelText` below looks into a hidden subtree
@@ -1306,7 +1305,7 @@ describe("chat list horizon", () => {
     expected: string,
   ): Promise<void> {
     await user.click(screen.getByLabelText("Switch machine"));
-    await user.click(await screen.findByRole("radio", { name: option }));
+    await user.click(await screen.findByRole("menuitemradio", { name: option }));
     // Guard: the pick landed. Without it a menu that swallowed the click would leave the cases below
     // asserting the default horizon and calling it a pass.
     expect(store.getState().machineSessionViews["m-1"]?.window).toBe(expected);

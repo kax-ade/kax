@@ -115,13 +115,15 @@ describe("MachineSwitcher add project", () => {
       people is not in the way here: this is a local context, which has no workspace to invite
       anybody to.
 
-      The `Group by` / `Sort by` / `Show` rows in between are deliberately **not** counted. They are
-      a `radiogroup` of plain buttons rather than menu items, so Radix's roving focus steps straight
-      past them -- which is the property that lets a reader arrow down to a command without walking
-      through nine settings on the way.
+      The `Group by` / `Sort by` / `Show` / batch rows sit in between, and they **are** in the arrow
+      order now. They used to be plain buttons that Radix's roving focus stepped past - which meant no
+      keyboard could reach them at all. Being reachable is worth a few more presses on the way down.
     */
-    await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
-    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "add project" }));
+    const addProject = screen.getByRole("menuitem", { name: "add project" });
+    for (let step = 0; step < 30 && document.activeElement !== addProject; step += 1) {
+      await user.keyboard("{ArrowDown}");
+    }
+    expect(document.activeElement).toBe(addProject);
     // Spec §10.3: a distinct item, separated from the entries above it.
     expect(screen.getAllByRole("separator").length).toBeGreaterThan(0);
 
@@ -132,6 +134,27 @@ describe("MachineSwitcher add project", () => {
 
   // The menu is the only entry point now, so it must open with nothing enrolled at all - otherwise a
   // fresh install has no way to register a first project.
+  // The list settings are reachable from the keyboard, and choosing one keeps the menu open.
+  it("reaches the list settings with the arrow keys and keeps the menu open on a choice", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    store.getState().setMachines([{ machineId: "local", name: "This machine", capabilities: [], online: true, lastSeenAt: "" }]);
+    mount(store);
+
+    screen.getByLabelText("Switch machine").focus();
+    await user.keyboard("{Enter}");
+    const allTime = await screen.findByRole("menuitemradio", { name: "All time" });
+    for (let step = 0; step < 30 && document.activeElement !== allTime; step += 1) {
+      await user.keyboard("{ArrowDown}");
+    }
+    expect(document.activeElement).toBe(allTime);
+    await user.keyboard("{Enter}");
+
+    expect(store.getState().machineSessionViews["local"]?.window).toBe("all");
+    expect(screen.getByRole("menu")).toBeDefined();
+    expect(screen.getByRole("menuitemradio", { name: "All time" }).getAttribute("aria-checked")).toBe("true");
+  });
+
   it("opens with no machines at all", async () => {
     const user = userEvent.setup();
     mount();

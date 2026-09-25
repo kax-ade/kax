@@ -191,6 +191,7 @@ export const signin = {
     deviceAria: "{{label}} {{name}}",
     thresholdLabel: "Threshold",
     thresholdAria: "{{label}} threshold",
+    noDevices: "No device can hold a share yet. Recovery needs at least two of this workspace's signed-in devices; sign in on another device first.",
     savingCta: "Saving",
     saveCta: "Save",
     saved: "Saved",

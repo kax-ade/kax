@@ -138,6 +138,7 @@ export const signin = {
     deviceAria: "{{label}} {{name}}",
     thresholdLabel: "阈值",
     thresholdAria: "{{label}}阈值",
+    noDevices: "还没有可以保管恢复分片的设备。恢复至少需要此工作区中两台已登录的设备，请先在另一台设备上登录。",
     savingCta: "保存中",
     saveCta: "保存",
     saved: "已保存",

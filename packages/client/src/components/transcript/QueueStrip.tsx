@@ -99,7 +99,8 @@ export function QueueStrip({
           </div>
         ) : null}
       </div>
-      <ul className="mt-1 flex flex-col gap-0.5">
+      {/* Bounded: a growing queue scrolls here instead of eating the transcript and composer. */}
+      <ul className="mt-1 flex max-h-40 flex-col gap-0.5 overflow-y-auto scrollbar-monaco">
         {entries.map((entry) => (
           <li key={entry.id} className="flex items-baseline gap-2 text-xs">
             <span className="shrink-0 font-medium text-muted-foreground">{entry.name}</span>
