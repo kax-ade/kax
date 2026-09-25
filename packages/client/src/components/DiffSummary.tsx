@@ -54,7 +54,7 @@ export function DiffSummary({ worktreeId }: { worktreeId: string }) {
           <span aria-label={t("misc.diffSummary.entryAria", { status: entry.status, path: entry.path })} className={cn("w-4", STATUS_CLASS[entry.status])}>
             {STATUS_LETTER[entry.status]}
           </span>
-          <span className="truncate">{entry.path}</span>
+          <span className="min-w-0 flex-1 font-mono [overflow-wrap:anywhere]">{entry.path}</span>
         </li>
       ))}
     </ul>

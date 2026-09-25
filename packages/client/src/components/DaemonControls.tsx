@@ -184,7 +184,7 @@ export function DaemonActions({ onOpenSettings }: { onOpenSettings?: () => void 
         <Note label={tr("connection.daemonControls.skewAria")} tone="warning">{skewNote(skew)}</Note>
       ) : null}
       {daemon.actionError !== null ? (
-        <Note label={tr("connection.daemonControls.actionErrorAria")} tone="warning">{daemon.actionError}</Note>
+        <p role="alert" aria-label={tr("connection.daemonControls.actionErrorAria")} className="w-full text-xs text-destructive">{daemon.actionError}</p>
       ) : null}
     </>
   );

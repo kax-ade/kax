@@ -11,6 +11,7 @@ import { Input } from "./ui/input.js";
 import { Label } from "./ui/label.js";
 import { SignInDialog } from "./SignInDialog.js";
 import { FOCUS_RING } from "./ui/focus.js";
+import { Loader2 } from "lucide-react";
 
 /**
  * The rail's `+`: create a workspace on the server you are on, or join one with an invite code.
@@ -206,7 +207,8 @@ function CreateJoinTabs({
             </p>
           ) : null}
           {problem ? <p role="alert" className="text-xs text-destructive">{problem}</p> : null}
-          <Button type="submit" disabled={busy || !name.trim() || clash !== undefined}>
+          <Button type="submit" disabled={busy || !name.trim() || clash !== undefined} aria-busy={busy}>
+            {busy ? <Loader2 className="animate-spin" aria-hidden /> : null}
             {t("project.workspaceDialog.createCta")}
           </Button>
         </form>
@@ -304,7 +306,8 @@ function CreateJoinTabs({
             </p>
           </div>
           {problem ? <p role="alert" className="text-xs text-destructive">{problem}</p> : null}
-          <Button type="submit" disabled={busy || !inviteCode.trim()}>
+          <Button type="submit" disabled={busy || !inviteCode.trim()} aria-busy={busy}>
+            {busy ? <Loader2 className="animate-spin" aria-hidden /> : null}
             {t("project.workspaceDialog.joinCta")}
           </Button>
         </form>

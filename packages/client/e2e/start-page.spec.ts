@@ -17,7 +17,7 @@ test("a fresh local workspace lists no project for discovered sessions, and impo
   await expect(chats).toContainText("No projects yet.");
 
   const home = page.locator("[data-cadre-workspace-page='home']");
-  await home.getByRole("button", { name: "import every folder with local sessions as a project" }).click();
+  await home.getByTestId("start-import-local-button").click();
 
   // One `project.add` per folder: the worktree's session is in its repository's folder.
   await expect.poll(async () => page.evaluate(() =>

@@ -262,7 +262,7 @@ function TakeKeyboardConfirm({
       role="alertdialog"
       aria-labelledby={titleId}
       aria-describedby={bodyId}
-      className="flex items-center gap-2"
+      className="flex min-w-0 flex-wrap items-center gap-2 [overflow-wrap:anywhere]"
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;
         // Stopped here so a pane-level or workbench-level Escape handler does not also act on a key
@@ -1626,7 +1626,7 @@ export function SessionPanel({
             reader was waiting for.
           */
           tabIndex={-1}
-          className="flex items-center gap-2 px-3 py-1 text-xs text-muted-foreground"
+          className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-1 text-xs text-muted-foreground [overflow-wrap:anywhere]"
         >
           {holder ? (
             <span>
