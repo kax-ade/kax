@@ -54,7 +54,8 @@ function stub(): AddFolderController & {
   deleteCheckout: ReturnType<typeof vi.fn>;
 } {
   return {
-    addDaemonProject: vi.fn(async (_m: string, path: string) => ({ projectId: "p-new", path })),
+    addDaemonProject: vi.fn(async (_m: string, path: string, parentProjectId?: string) =>
+      ({ projectId: "p-new", path, ...(parentProjectId === undefined ? {} : { parentProjectId }) })),
     createCheckout: vi.fn(async () => ({ checkoutId: "co-new" })),
     deleteCheckout: vi.fn(async () => {}),
   } as never;
@@ -460,13 +461,34 @@ describe("addFolder into a local project (#914)", () => {
 
   it("registers an inferred project's own folder first, then files into it", async () => {
     const c = stub();
-    c.addDaemonProject.mockImplementation(async (_m: string, path: string) =>
-      ({ projectId: path === "/scratch/api" ? "p-api" : "p-docs", path }));
+    c.addDaemonProject.mockImplementation(async (_m: string, path: string, parentProjectId?: string) =>
+      ({ projectId: path === "/scratch/api" ? "p-api" : "p-docs", path, ...(parentProjectId === undefined ? {} : { parentProjectId }) }));
     await addFolder({ machineId: "m-1", path: "/work/docs", localProject: { path: "/scratch/api" } }, sources(), c, yes);
     expect(c.addDaemonProject.mock.calls).toEqual([
       ["m-1", "/scratch/api"],
       ["m-1", "/work/docs", "p-api"],
     ]);
+  });
+
+  it("asks before a Browse inside a registered folder takes the root of a project that has others", async () => {
+    // `/work/notes/src` is free by its own spelling, but the daemon registers `/work/notes` -- the
+    // root of a two-folder project -- so this add would move it.
+    const notes = project("p-notes", "/work/notes");
+    const docs = { ...project("p-docs", "/work/docs"), parentProjectId: "p-notes" };
+    const c = stub();
+    const confirm = vi.fn(no);
+    const out = await addFolder({ machineId: "m-1", path: "/work/notes/src", localProject: target }, sources(notes, docs), c, confirm);
+    expect(confirm).toHaveBeenCalledWith({ kind: "daemon", project: notes });
+    expect(out).toEqual({ kind: "cancelled" });
+    expect(c.addDaemonProject).not.toHaveBeenCalled();
+  });
+
+  it("refuses to report success when the daemon did not file the folder", async () => {
+    // A daemon older than `parentProjectId` drops it and registers the folder on its own.
+    const c = stub();
+    c.addDaemonProject.mockImplementation(async (_m: string, path: string) => ({ projectId: "p-docs", path }));
+    await expect(addFolder({ machineId: "m-1", path: "/work/docs", localProject: target }, sources(), c, yes))
+      .rejects.toThrow(/too old/);
   });
 
   it("ignores the local target when an org project is named", async () => {

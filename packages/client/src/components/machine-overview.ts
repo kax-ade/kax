@@ -155,6 +155,7 @@ function byProject(
   sessions: SessionSummary[],
   projects: ProjectInfo[],
   worktrees: ReadonlyMap<string, WorktreeInfo[]>,
+  byRepository: boolean,
 ): ProjectGroup[] {
   if (sessions.length === 0) return [];
 
@@ -193,14 +194,17 @@ function byProject(
       });
     }
     const declared = session.projectId === undefined ? undefined : named.get(session.projectId);
+    /*
+      **The repository the daemon says the cwd belongs to comes first** (#914), in the local
+      workspace. A linked worktree outside the repository directory is not *inside* any project's
+      path, the worktree listing that would otherwise place it is only there once somebody asked for
+      it, and one inside some *other* project's directory would be claimed by that project's prefix.
+      `repoRoot` is git's own answer to all three.
+    */
+    const repository = byRepository ? session.repoRoot : undefined;
     const existing = declared
-      ?? named.get(projectIdForCwd(session.cwd, projects, worktrees) ?? "")
-      /*
-        Then the repository the daemon says the cwd belongs to (#914). A linked worktree outside the
-        repository directory is not *inside* any project's path, and the worktree listing that would
-        otherwise place it is only there once somebody asked for it; `repoRoot` is git's own answer.
-      */
-      ?? (session.repoRoot === undefined ? undefined : named.get(projectIdForCwd(session.repoRoot, projects, worktrees) ?? ""));
+      ?? (repository === undefined ? undefined : named.get(projectIdForCwd(repository, projects, worktrees) ?? ""))
+      ?? named.get(projectIdForCwd(session.cwd, projects, worktrees) ?? "");
     if (existing) {
       // Pushed on first use so the order follows the sessions, and a project with nothing running
       // does not take up a heading here — the sidebar is where the full project list lives.
@@ -215,7 +219,10 @@ function byProject(
       else -- and every subdirectory somebody ran a session in became a folder of its own, splitting
       one repository into as many "projects" as it had checkouts.
     */
-    const folder = sessionFolder(session);
+    // Local only: a shared workspace's checkouts are matched by the directory they name, and a
+    // checkout *of a worktree* would stop matching anything once its sessions were keyed on the
+    // repository instead.
+    const folder = byRepository ? sessionFolder(session) : session.cwd;
     const directory = normalizePath(folder);
     let group = byDirectory.get(directory);
     if (!group) {
@@ -235,6 +242,12 @@ export function groupSessionsByMachine(
   projects: ProjectInfo[] = [],
   /** Passed through to {@link projectIdForCwd}; empty by default, which is the old behaviour. */
   worktrees: ReadonlyMap<string, WorktreeInfo[]> = new Map(),
+  /**
+   * Group sessions by the repository the daemon resolved (`SessionSummary.repoRoot`) rather than
+   * the raw cwd -- the local workspace's rule (#914). Off by default and in a shared workspace, where
+   * an org checkout names the directory it covers and must keep matching it.
+   */
+  byRepository = false,
 ): MachineGroup[] {
   const knownSessions = new Map(machines.map((machine) => [machine.machineId, [] as SessionSummary[]]));
   const unknownSessions = new Map<string, SessionSummary[]>();
@@ -289,7 +302,7 @@ export function groupSessionsByMachine(
 
   const withProjects: MachineGroup[] = orderedGroups.map((group) => ({
     ...group,
-    projects: byProject(group.sessions, forMachine(group.machine.machineId), worktrees),
+    projects: byProject(group.sessions, forMachine(group.machine.machineId), worktrees, byRepository),
   }));
 
   for (const [machineId, machineSessions] of unknownSessions) {
@@ -307,7 +320,7 @@ export function groupSessionsByMachine(
       machine: { machineId, name: machineId, online: false, capabilities: [], lastSeenAt: "" },
       known: false,
       sessions: machineSessions,
-      projects: byProject(machineSessions, forMachine(machineId), worktrees),
+      projects: byProject(machineSessions, forMachine(machineId), worktrees, byRepository),
     });
   }
 

@@ -827,8 +827,7 @@ function orgMatchForGroup(index: OrgIndex, group: ProjectGroup, machineId: strin
     const byId = index.byDaemonProject.get(`${machineId}:${group.projectId}`);
     if (byId !== undefined) return byId;
     if (path) return orgMatchForPath(index, path);
-    const first = group.sessions[0];
-    const cwd = first === undefined ? undefined : sessionFolder(first);
+    const cwd = group.sessions[0]?.cwd;
     return cwd ? orgMatchForPath(index, cwd, true) : undefined;
   }
   if (group.key === NO_DIRECTORY_KEY) return undefined;
@@ -863,7 +862,16 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
   // A subagent is listed under the chat that started it (`SubagentStrip`, the previewer's empty
   // page), not beside it - see `topLevelSessions` for the one case that still lists a child here.
   const sessions = topLevelSessions(input.sessions);
-  const groups = groupSessionsByMachine(machines, sessions, projects, worktrees);
+  /**
+   * The local workspace's rules (#914): sessions grouped by repository, and folders filed under a
+   * project listed as that project's. Neither applies in a shared workspace, whose grouping is its
+   * org tree -- an org tree is a relay artefact, so its absence is part of the test, as it is for
+   * the always-listed local machine row below.
+   */
+  const localRules = contextKind === "local" && org === undefined;
+  const groups = groupSessionsByMachine(machines, sessions, projects, worktrees, localRules);
+  /** The folder a bucket's sessions are in, by the same rule the grouping used. */
+  const folderOf = (session: SessionSummary): string => (localRules ? sessionFolder(session) : session.cwd);
 
   /** Every daemon project, so an org checkout can resolve to the record its actions address. */
   const daemonProjects = new Map<string, ProjectInfo>();
@@ -897,7 +905,7 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
    * statement about any workspace but this one.
    */
   const filed = new Map<string, ProjectEntry>();
-  const localFiling = contextKind === "local" && index === undefined;
+  const localFiling = localRules;
   const parentOf = (project: ProjectInfo): ProjectInfo | undefined => {
     if (!localFiling || project.parentProjectId === undefined) return undefined;
     // A parent on another machine, or one this client has not been told about, files nothing: the
@@ -1032,7 +1040,7 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
           // The repository the sessions are in, which the key was built from -- not the first
           // session's cwd, which may be a worktree or a subdirectory of it (#914).
           const first = project.sessions[0];
-          entry = entryFor(project.key, project.name, first === undefined ? undefined : sessionFolder(first), "inferred");
+          entry = entryFor(project.key, project.name, first === undefined ? undefined : folderOf(first), "inferred");
           inferred.set(project.key, entry);
         }
         /*
@@ -1042,7 +1050,7 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
           folder discovered on one could never be acted on.
         */
         const first = project.sessions[0];
-        const cwd = first === undefined ? undefined : sessionFolder(first);
+        const cwd = first === undefined ? undefined : folderOf(first);
         // `registrableFolder` drops the paths that can never be a project however many sessions ran
         // there -- see its own note on why the filter stops at filesystem roots.
         if (cwd && group.known && registrableFolder(cwd)) {

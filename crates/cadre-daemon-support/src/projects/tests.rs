@@ -1932,3 +1932,36 @@ async fn project_add_with_a_parent_announces_refiled_folders_before_the_answer()
         ]
     );
 }
+
+/// #878 holds through the fold: a worktree of a checkout rooted at the home directory is not
+/// re-pointed at home on upgrade, which would silently widen what the machine lets a writer touch.
+#[tokio::test]
+async fn hydrate_never_repoints_a_worktree_project_onto_an_over_broad_root() {
+    let base = TempDir::new("cadre-wt-broad");
+    let home = base.join("me");
+    std::fs::create_dir_all(home.join(".git")).unwrap();
+    let worktree = base.join("dotfiles-wt");
+    linked_worktree(&home, &worktree, "dotfiles-wt");
+    let store = Arc::new(MemStore::default());
+    store
+        .save(&[stored("p-wt", &worktree, None)])
+        .await
+        .unwrap();
+    let mut vcs = VcsRegistry::new();
+    vcs.register(Arc::new(cadre_vcs::NoneProvider));
+    let registry = ProjectRegistry::new(
+        Arc::new(vcs),
+        Arc::clone(&store) as Arc<dyn ProjectStore>,
+        counter_ids(),
+    )
+    .with_home(home.clone());
+
+    registry.hydrate().await.unwrap();
+
+    let project = registry.get("p-wt").expect("kept");
+    assert!(
+        cadre_vcs::path::paths_equal(&project.path, &worktree),
+        "{}",
+        project.path
+    );
+}

@@ -41,7 +41,7 @@ impl ProjectRegistry {
     /// When the store cannot be read, or holds something that is not a project list.
     pub async fn hydrate(&self) -> Result<(), StoreError> {
         let mut loaded = self.store.load().await?;
-        let migrated = fold_linked_worktrees(&mut loaded);
+        let migrated = fold_linked_worktrees(&mut loaded, &self.home);
         *self.projects.lock().expect("projects") = loaded;
         if migrated {
             self.persist().await?;
@@ -325,7 +325,7 @@ fn promote_children(projects: &mut [ProjectInfo], project_id: &str) -> Vec<Proje
 ///   the repository's project.
 ///
 /// Returns whether anything changed, so the caller persists only then.
-fn fold_linked_worktrees(projects: &mut Vec<ProjectInfo>) -> bool {
+fn fold_linked_worktrees(projects: &mut Vec<ProjectInfo>, home: &std::path::Path) -> bool {
     let mut changed = false;
     let mut index = 0;
     while index < projects.len() {
@@ -335,7 +335,6 @@ fn fold_linked_worktrees(projects: &mut Vec<ProjectInfo>) -> bool {
             index += 1;
             continue;
         };
-        changed = true;
         let machine = projects[index].machine_id.clone();
         let id = projects[index].project_id.clone();
         let repo = projects.iter().position(|p| {
@@ -360,6 +359,13 @@ fn fold_linked_worktrees(projects: &mut Vec<ProjectInfo>) -> bool {
                     }
                 }
                 projects.remove(index);
+                changed = true;
+            }
+            // **Never onto a root `add` would refuse** (#878). A worktree of a dotfiles checkout rooted
+            // at the home directory stays the worktree it was: re-pointing it would widen what the
+            // machine lets a writer touch to the whole home directory, silently, on upgrade.
+            None if super::root_guard::over_broad_root(&main, home).is_some() => {
+                index += 1;
             }
             None => {
                 let project = &mut projects[index];
@@ -369,6 +375,7 @@ fn fold_linked_worktrees(projects: &mut Vec<ProjectInfo>) -> bool {
                     .filter(|name| !name.is_empty())
                     .map_or_else(|| main.display().to_string(), str::to_string);
                 project.path = main.display().to_string();
+                changed = true;
                 index += 1;
             }
         }

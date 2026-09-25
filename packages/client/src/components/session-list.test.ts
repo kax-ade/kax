@@ -1764,3 +1764,40 @@ describe("local projects with several folders (#914)", () => {
     expect(model.discovered.map((folder) => [folder.path, folder.sessionCount])).toEqual([["D:/scratch/api", 2]]);
   });
 });
+
+describe("repository grouping is the local workspace's rule (#914)", () => {
+  it("keeps matching a shared workspace's checkout of a worktree by the directory it names", () => {
+    // An org checkout *of a worktree*: keyed on the repository instead, its session would stop
+    // matching the checkout and fall out of the project it belongs to.
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [session("s-1", { cwd: "C:/work/api-feature", repoRoot: "C:/work/api" })],
+      projects: [],
+      transcripts: new Map(),
+      contextKind: "relay",
+      workspaceId: "ws-core",
+      activeKey: `${ORG_PROJECT_PREFIX}op-feature`,
+      org: orgTree([{
+        workspaceId: "ws-core",
+        name: "Core",
+        projects: [
+          orgProject("op-api", "ws-core", "api", [checkout("op-api", "m-1", "C:/work/api", null)]),
+          orgProject("op-feature", "ws-core", "feature", [checkout("op-feature", "m-1", "C:/work/api-feature", null)]),
+        ],
+      }]),
+    });
+    expect(model.buckets.map((bucket) => bucket.entryKey)).toEqual([`${ORG_PROJECT_PREFIX}op-feature`]);
+  });
+
+  it("files a worktree inside another project's directory under its own repository", () => {
+    // `api`'s worktree lives inside `mono`'s checkout. The cwd prefix names `mono`; git names `api`.
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [session("s-1", { cwd: "C:/work/mono/wt-api", repoRoot: "C:/work/api" })],
+      projects: [project("p-mono", "mono", "C:/work/mono"), project("p-api", "api", "C:/work/api")],
+      transcripts: new Map(),
+      contextKind: "local",
+    });
+    expect(model.buckets.map((bucket) => bucket.entryKey)).toEqual(["p-api"]);
+  });
+});

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
@@ -13,6 +13,37 @@ import { Button } from "../ui/button.js";
 import { useChatListModel } from "../use-chat-list.js";
 import type { ProjectEntry } from "../session-list.js";
 import { addableFolders } from "./addableFolders.js";
+
+/** What opens the dialog: the project, and the machine it is on. */
+export interface AddFolderTarget {
+  entry: ProjectEntry;
+  machineId: string;
+  machineName: string;
+}
+
+const AddFolderContext = createContext<((target: AddFolderTarget) => void) | undefined>(undefined);
+
+/**
+ * Holds the one open "Add folder…" dialog **above** the sidebar's keyed groups.
+ *
+ * Held in the group that offered it, the dialog closed itself mid-add: adding a folder to an
+ * *inferred* project registers that project first, which re-keys its group from `cwd:…` to the new
+ * project id, and React remounts a re-keyed group with fresh state (found by review).
+ */
+export function AddFolderHost({ children }: { children: ReactNode }) {
+  const [target, setTarget] = useState<AddFolderTarget>();
+  return (
+    <AddFolderContext.Provider value={setTarget}>
+      {children}
+      {target ? <AddFolderToProjectDialog {...target} onClose={() => setTarget(undefined)} /> : null}
+    </AddFolderContext.Provider>
+  );
+}
+
+/** Open the dialog through the nearest {@link AddFolderHost}; `undefined` outside one. */
+export function useOpenAddFolder(): ((target: AddFolderTarget) => void) | undefined {
+  return useContext(AddFolderContext);
+}
 
 /**
  * **Add a folder to a local project** (#914) -- the local workspace's half of what a shared
@@ -43,7 +74,17 @@ export function AddFolderToProjectDialog({
   const projects = useSessionState(useShallow((s) => [...s.projects.values()]));
   const sessions = useSessionState(useShallow((s) => [...s.sessions.values()]));
   const workspaceId = useSessionState((s) => s.active.workspaceId);
-  const { discovered } = useChatListModel();
+  const { discovered, entries } = useChatListModel();
+  /*
+    **The entry as it is now**, not as it was when the dialog opened. An inferred project becomes a
+    registered one on the first add, under a new key; following it by its folder keeps the list and
+    the next add aimed at the project the reader chose.
+  */
+  const opened = normalizePath(entry.path ?? "");
+  const current = entries.find((candidate) => candidate.key === entry.key)
+    ?? entries.find((candidate) => candidate.kind === "registered" && normalizePath(candidate.path ?? "") === opened)
+    ?? entry;
+  entry = current;
   const folders = useMemo(
     () => addableFolders({ entry, machineId, projects, discovered, sessions }),
     [entry, machineId, projects, discovered, sessions],

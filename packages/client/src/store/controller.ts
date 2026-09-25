@@ -624,7 +624,11 @@ export interface Controller {
    * folder to project" (#914) -- moving it out of whichever project held it. Without, a folder that is
    * already filed stays where it is.
    */
-  addDaemonProject(machineId: string, path: string, parentProjectId?: string): Promise<{ projectId: string; path: string }>;
+  addDaemonProject(
+    machineId: string,
+    path: string,
+    parentProjectId?: string,
+  ): Promise<{ projectId: string; path: string; parentProjectId?: string }>;
   /**
    * One machine's whole model advertisement: the vendor-harvested entries and the user-added ids
    * together, exactly as `MachineModel.source` distinguishes them.
@@ -5169,7 +5173,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       return new Promise((resolve, reject) => {
         const requestId = nextRequestId();
         const timer = setTimeout(() => { pendingAdd.delete(requestId); reject(new Error(`project.add timeout: ${path}`)); }, fsTimeoutMs);
-        pendingAdd.set(requestId, { resolve: (project) => resolve({ projectId: project.projectId, path: project.path }), reject, timer, machineId });
+        pendingAdd.set(requestId, {
+          resolve: (project) => resolve({
+            projectId: project.projectId,
+            path: project.path,
+            // The daemon's answer about filing, so a caller can tell a daemon that filed the folder
+            // from one too old to know the field and registered it as a project of its own (#914).
+            ...(project.parentProjectId === undefined ? {} : { parentProjectId: project.parentProjectId }),
+          }),
+          reject,
+          timer,
+          machineId,
+        });
         // Checked, exactly as `askModels` checks it. A frame that never left cannot be answered, so
         // waiting out {@link fsTimeoutMs} to say so leaves the caller with ten seconds of nothing --
         // which is indistinguishable from "selecting a folder did nothing at all".

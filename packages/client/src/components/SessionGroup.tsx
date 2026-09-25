@@ -13,7 +13,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
 import { ProjectActions, ProjectHealthAction } from "./ProjectActions.js";
 import { ProjectSettingsModal } from "./project/ProjectSettingsModal.js";
-import { AddFolderToProjectDialog } from "./project/AddFolderToProjectDialog.js";
+import { AddFolderToProjectDialog, useOpenAddFolder } from "./project/AddFolderToProjectDialog.js";
 import { useOpenNewChat } from "./newChat.js";
 import { projectPinKey } from "../store/pins.js";
 import type { SidebarGroup } from "./sidebar-tree.js";
@@ -159,6 +159,8 @@ export function SessionGroup({
   const localContext = useSessionState((s) => s.active.contextId === "local");
   const canAddFolder = localContext && machine !== undefined && machine.known
     && (group.entry?.kind === "registered" || group.entry?.kind === "inferred");
+  // Opened through the chat list's host when there is one (see `AddFolderHost`), else held here.
+  const openAddFolder = useOpenAddFolder();
   const [addFolderOpen, setAddFolderOpen] = useState(false);
   const Icon = group.kind === "folder" ? Folder : FolderGit2;
 
@@ -251,7 +253,13 @@ export function SessionGroup({
                 entry the heading was built from, so it cannot offer an action for another project. */}
             {group.entry ? <ProjectActions entry={group.entry} /> : null}
             {canAddFolder ? (
-              <DropdownMenuItem onSelect={() => setAddFolderOpen(true)}>
+              <DropdownMenuItem
+                onSelect={() => {
+                  if (openAddFolder && group.entry && machine) {
+                    openAddFolder({ entry: group.entry, machineId: machine.machineId, machineName: machine.name });
+                  } else setAddFolderOpen(true);
+                }}
+              >
                 <FolderPlus className="h-3.5 w-3.5 shrink-0" aria-hidden />
                 <span className="text-sm">{t("session.chatList.addFolderToProject")}</span>
               </DropdownMenuItem>

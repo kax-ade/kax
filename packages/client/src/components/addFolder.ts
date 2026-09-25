@@ -1,4 +1,4 @@
-import type { OrgProjectNode } from "@cadre/protocol";
+import type { OrgProjectNode, ProjectInfo } from "@cadre/protocol";
 import { normalizePath } from "./machine-overview.js";
 import {
   claimFor, localProjectFolders, localProjectOf, relayHeldClaim, type ClaimSources, type FolderClaim,
@@ -72,7 +72,11 @@ export type AddFolderOutcome =
 
 /** The subset of `Controller` this needs, so tests can supply four functions instead of a store. */
 export interface AddFolderController {
-  addDaemonProject(machineId: string, path: string, parentProjectId?: string): Promise<{ projectId: string; path: string }>;
+  addDaemonProject(
+    machineId: string,
+    path: string,
+    parentProjectId?: string,
+  ): Promise<{ projectId: string; path: string; parentProjectId?: string }>;
   createCheckout(
     projectId: string,
     body: { machineId: string; path: string; daemonProjectId?: string },
@@ -253,19 +257,58 @@ async function addToLocalProject(
   if (normalizePath(path) === normalizePath(target.path) && target.projectId !== undefined) {
     return { kind: "already", projectId: target.projectId };
   }
+  const projects = [...sources.projects];
+  const isTarget = (root: ProjectInfo): boolean => target.projectId !== undefined
+    ? root.projectId === target.projectId
+    : normalizePath(root.path) === normalizePath(target.path);
   if (claim.kind === "daemon") {
-    const projects = [...sources.projects];
     const holder = localProjectOf(claim.project, projects);
-    const held = target.projectId !== undefined
-      ? holder.projectId === target.projectId
-      : normalizePath(holder.path) === normalizePath(target.path);
-    if (held) return { kind: "already", projectId: claim.project.projectId };
+    if (isTarget(holder)) return { kind: "already", projectId: claim.project.projectId };
     if (localProjectFolders(holder, projects).length > 1) {
       if (!(await confirmMove({ kind: "daemon", project: holder }))) return { kind: "cancelled" };
+    }
+  } else if (claim.kind === "free") {
+    /*
+      **A folder inside a registered one** -- Browse to `<repo>/src`, or to a worktree inside the
+      repository. The daemon registers a repository at its root, so this add will very likely land on
+      the registered folder and move *it*; asked about here, by containment, so a project that keeps
+      other folders is not emptied of its root without the question a shared workspace asks.
+
+      Only ever a reason to ask, never to answer "already": the path might be a repository of its own
+      nested inside a plain folder, which the daemon would register separately.
+    */
+    const container = containingFolder(machineId, path, projects);
+    if (container !== undefined) {
+      const holder = localProjectOf(container, projects);
+      if (!isTarget(holder) && localProjectFolders(holder, projects).length > 1) {
+        if (!(await confirmMove({ kind: "daemon", project: holder }))) return { kind: "cancelled" };
+      }
     }
   }
   // An inferred project has no record yet: registering its folder is what makes it one.
   const parentProjectId = target.projectId ?? (await controller.addDaemonProject(machineId, target.path)).projectId;
   const registered = await controller.addDaemonProject(machineId, path, parentProjectId);
+  /*
+    **Did the daemon file it?** It answers with the folder's own record, which names the project it
+    is filed under -- or *is* that project, when the path resolved to the target's own folder. A
+    daemon older than the field drops what it does not know and registers the folder as a project
+    of its own, and reporting that as success is the silent no-op this check exists to prevent.
+  */
+  if (registered.projectId !== parentProjectId && registered.parentProjectId !== parentProjectId) {
+    throw new Error("this machine's CADRE daemon is too old to add folders to a project — update CADRE on it");
+  }
   return { kind: "added", projectId: registered.projectId, path: registered.path };
+}
+
+/** The innermost registered folder on `machineId` containing `path` (but not equal to it). */
+function containingFolder(machineId: string, path: string, projects: readonly ProjectInfo[]): ProjectInfo | undefined {
+  const target = normalizePath(path);
+  let best: ProjectInfo | undefined;
+  for (const project of projects) {
+    if (project.machineId !== machineId) continue;
+    const root = normalizePath(project.path);
+    if (!root || !target.startsWith(`${root}/`)) continue;
+    if (best === undefined || root.length > normalizePath(best.path).length) best = project;
+  }
+  return best;
 }

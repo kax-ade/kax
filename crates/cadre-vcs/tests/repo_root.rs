@@ -142,3 +142,24 @@ fn real_git_worktrees_inside_and_outside_the_repository_name_the_main_checkout()
     assert_eq!(main_checkout_root(&inside), Some(normalize(&repo)));
     assert_eq!(main_checkout_root(&outside), Some(normalize(&repo)));
 }
+
+#[test]
+fn a_worktree_of_a_bare_repository_stored_as_dot_git_answers_for_itself() {
+    // The "bare repository in `.git`" layout: `<dir>/.git` is bare, so `<dir>` is no working tree
+    // and must not be named as the main checkout.
+    let (temp, repo) = layout();
+    std::fs::write(
+        repo.join(".git").join("config"),
+        "[core]\n\trepositoryformatversion = 0\n\tbare = true\n",
+    )
+    .unwrap();
+    let worktree = temp.path().join("main-wt");
+    linked(&repo, &worktree, "main-wt", |private| {
+        private.display().to_string()
+    });
+    assert_eq!(main_checkout_root(&worktree), Some(normalize(&worktree)));
+
+    // And a non-bare config says so explicitly, which changes nothing.
+    std::fs::write(repo.join(".git").join("config"), "[core]\n\tbare = false\n").unwrap();
+    assert_eq!(main_checkout_root(&worktree), Some(normalize(&repo)));
+}

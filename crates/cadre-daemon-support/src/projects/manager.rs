@@ -53,6 +53,13 @@ pub struct ProjectManager {
     /// `hydratePromise ??= registry.hydrate()` — hydration happens once, and every command waits
     /// for the same one rather than racing a second read of `state.json`.
     hydrated: tokio::sync::OnceCell<()>,
+    /// Held across a registry write **and** the announcements it produces (#914).
+    ///
+    /// A move is a registry write plus a batch of lifecycle events, and two of them running at once
+    /// could interleave: the second to mutate might persist or announce first, and a client applying
+    /// events in arrival order would end on the older filing. Adds and removes are rare and human-
+    /// paced, so making them take turns costs nothing anyone can see.
+    writes: tokio::sync::Mutex<()>,
 }
 
 impl ProjectManager {
@@ -75,6 +82,7 @@ impl ProjectManager {
             worktrees_by_id: Mutex::new(HashMap::new()),
             watchers: Mutex::new(HashMap::new()),
             hydrated: tokio::sync::OnceCell::new(),
+            writes: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -126,6 +134,7 @@ impl ProjectManager {
                 request_id,
                 parent_project_id,
             } => {
+                let _turn = self.writes.lock().await;
                 let outcome = self
                     .registry
                     .add_filed(&machine_id, &path, parent_project_id.as_deref())
@@ -144,6 +153,7 @@ impl ProjectManager {
                 }));
             }
             ProjectCommand::ProjectRemove { project_id } => {
+                let _turn = self.writes.lock().await;
                 let project = self.require_project(&project_id)?;
                 self.stop_project_watchers(&project_id).await;
                 let refiled = self.registry.remove(&project_id).await?;

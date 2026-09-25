@@ -38,6 +38,38 @@ test("adds a detected folder to a local project from the project menu", async ({
   )).toEqual([expect.objectContaining({ type: "project.add", path: "D:/scratch/api", parentProjectId: "project-cadre" })]);
 });
 
+/**
+ * The whole round trip against the scenario's daemon double (which answers `project.add` as cadred
+ * does): add a registered project's folder to an **inferred** project. The add registers the inferred
+ * folder first -- which re-keys its group, and the dialog must survive that -- then files `cadre`
+ * under it, and the sidebar regroups on the answers.
+ */
+test("adding to an inferred project registers it, files the folder, and regroups the sidebar", async ({ page }) => {
+  await gotoScenario(page, "sidebar-default");
+  const chats = page.getByRole("region", { name: "chats" });
+  await chats.getByRole("button", { name: "actions for api" }).click();
+  await page.getByRole("menuitem", { name: "Add folder…" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "register C:/work/cadre" }).click();
+
+  // `cadre` is its own project's only folder, so no confirm: it moves, and its project goes with it.
+  await expect(dialog.getByRole("status")).toContainText("Added C:/work/cadre to api.");
+  const adds = await page.evaluate(() =>
+    (window.__cadreScenario?.sent ?? []).filter((command) => command.type === "project.add"));
+  expect(adds).toEqual([
+    expect.objectContaining({ path: "D:/scratch/api" }),
+    expect.objectContaining({ path: "C:/work/cadre", parentProjectId: "project-api-machine-studio" }),
+  ]);
+  expect(adds[0]).not.toHaveProperty("parentProjectId");
+
+  await dialog.getByRole("button", { name: "Done" }).click();
+  const headings = chats.getByRole("heading", { level: 3 });
+  await expect(headings.filter({ hasText: /^cadre$/ })).toHaveCount(0);
+  await expect(
+    chats.getByRole("group", { name: "api" }).getByRole("button", { name: /^open session .*Fix the transport race/ }),
+  ).toBeVisible();
+});
+
 test("a folder filed under a project is part of it, and its own project is gone", async ({ page }) => {
   await gotoScenario(page, "sidebar-local-project-folders");
 

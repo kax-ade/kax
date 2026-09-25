@@ -75,10 +75,47 @@ fn linked_main_root(dir: &Path, dot_git: &Path) -> Option<PathBuf> {
     let gitdir = absolutize(dir, gitdir);
     let commondir = std::fs::read_to_string(gitdir.join("commondir")).ok()?;
     let common = absolutize(&gitdir, commondir.trim());
-    if common.file_name()? != ".git" {
+    if common.file_name()? != ".git" || is_bare(&common) {
         return None;
     }
     common.parent().map(Path::to_path_buf)
+}
+
+/// Whether the repository at `common` is bare -- `core.bare = true` in its `config`.
+///
+/// A common directory *named* `.git` is not proof of a main working tree: the popular "bare
+/// repository in `.git`, every checkout a worktree" layout keeps a bare repository at
+/// `<dir>/.git`, and `<dir>` is then no working tree at all. Naming it would register a folder git
+/// cannot work in. Read with the smallest parser that answers the question: the `[core]` section's
+/// `bare` key, case-insensitively, as git itself reads booleans.
+fn is_bare(common: &Path) -> bool {
+    let Ok(config) = std::fs::read_to_string(common.join("config")) else {
+        return false;
+    };
+    let mut in_core = false;
+    for line in config.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_core = line
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .trim()
+                .eq_ignore_ascii_case("core");
+            continue;
+        }
+        if !in_core {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            if key.trim().eq_ignore_ascii_case("bare") {
+                let value = value.split(['#', ';']).next().unwrap_or("").trim();
+                return ["true", "yes", "on", "1"]
+                    .iter()
+                    .any(|t| value.eq_ignore_ascii_case(t));
+            }
+        }
+    }
+    false
 }
 
 fn absolutize(base: &Path, value: &str) -> PathBuf {
