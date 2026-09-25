@@ -13,7 +13,7 @@ export function ExperimentalBadge({ className }: { className?: string }) {
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 items-center rounded border border-border px-1 py-px text-[10px] font-medium uppercase leading-none tracking-wide text-muted-foreground",
+        "inline-flex shrink-0 items-center rounded border border-border px-1 py-px text-2xs font-medium uppercase leading-none tracking-wide text-muted-foreground",
         className,
       )}
     >

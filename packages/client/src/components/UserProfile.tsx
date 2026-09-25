@@ -269,7 +269,7 @@ export function UserProfile({
       )}
 
       {userId === me ? (
-        <p className="text-[11px] italic text-muted-foreground">{t("session.profile.isYou")}</p>
+        <p className="text-2xs italic text-muted-foreground">{t("session.profile.isYou")}</p>
       ) : null}
     </div>
   );

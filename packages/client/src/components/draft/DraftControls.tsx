@@ -230,7 +230,7 @@ export function DraftControls({
                 the offline marker around it is, which is why that is a whole key rather than a word
                 glued to the end of the name.
               */}
-              <SelectLabel className="text-[11px] font-medium text-muted-foreground">
+              <SelectLabel className="text-2xs font-medium text-muted-foreground">
                 <span className="flex items-center gap-1.5">
                   <span className="min-w-0 truncate">
                     {group.online ? group.name : t("spawn.draft.machineOffline", { machine: group.name })}
@@ -324,7 +324,7 @@ export function DraftControls({
                 disabled={!verdict.selectable}
                 description={
                   verdict.reason === undefined ? undefined : (
-                    <span className="text-[10px] text-muted-foreground">
+                    <span className="text-2xs text-muted-foreground">
                       {verdict.reason === "testing"
                         ? t("spawn.draft.vendorTesting")
                         : verdict.detail ?? t("spawn.draft.vendorUnusable")}
@@ -415,7 +415,7 @@ export function DraftControls({
                     <ModelIdLine vendor={draft.vendor} option={model} endpoint={endpoint} />
                   )}
                   {model.description === undefined ? null : (
-                    <span className="line-clamp-2 text-[10px] text-muted-foreground" title={model.description}>
+                    <span className="line-clamp-2 text-2xs text-muted-foreground" title={model.description}>
                       {model.description}
                     </span>
                   )}

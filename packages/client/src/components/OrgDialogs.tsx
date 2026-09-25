@@ -53,7 +53,7 @@ export function NewWorkspaceDialog({ onClose }: { onClose: () => void }) {
             value={name}
             onChange={(event) => setName(event.target.value)}
           />
-          {error ? <p aria-label={t("project.orgDialogs.errorAria")} className="text-[10px] text-destructive">{error}</p> : null}
+          {error ? <p aria-label={t("project.orgDialogs.errorAria")} className="text-2xs text-destructive">{error}</p> : null}
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={onClose}>{t("project.orgDialogs.cancel")}</Button>
             <Button disabled={busy || !name.trim()} onClick={() => void submit()}>{t("project.orgDialogs.createCta")}</Button>

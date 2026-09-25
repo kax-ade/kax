@@ -6,6 +6,7 @@ import { MachineSectionBody } from "../machine/MachineSectionBody.js";
 import { EXPERIMENTAL_VENDORS, MACHINE_SECTIONS, PROVIDER_VENDORS, VENDOR_LABELS, type MachineSettingsSection } from "../machine/sections.js";
 import { ExperimentalBadge } from "../ExperimentalBadge.js";
 import type { MachineSettingsRoute } from "./route.js";
+import { EYEBROW } from "../ui/typography.js";
 
 /**
  * The rail's entries live in `machine/sections.ts`, shared with App Settings › This machine (design
@@ -117,7 +118,7 @@ export function MachineSettingsPage({
             <div key={s.id} className="pt-1">
               <div
                 id="machine-settings-providers-group"
-                className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground"
+                className={`${EYEBROW} px-2 py-1`}
               >
                 {t(s.labelKey)}
               </div>

@@ -50,6 +50,7 @@ import {
 } from "../../search/query.js";
 import { Button } from "../ui/button.js";
 import { describeTokenProblem } from "./tokenProblem.js";
+import { EYEBROW } from "../ui/typography.js";
 
 /** One completion offer. `insert` is what replaces the token's value; `label` is what the row reads. */
 interface Suggestion {
@@ -627,7 +628,7 @@ export function SearchBar({
             {/* Discord's header row, and it earns its line: without it the filter list reads as a
                 completion for the word being typed rather than as the box's whole vocabulary. */}
             {options ? (
-              <div className="border-b border-border px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+              <div className={`${EYEBROW} border-b border-border px-2 py-1`}>
                 {t("search.options.heading")}
               </div>
             ) : null}
@@ -659,14 +660,14 @@ export function SearchBar({
                 >
                   {row.kind === "option" ? (
                     <>
-                      <span className="font-mono text-[12px]">{row.label}</span>
-                      <span className="truncate text-[11px] text-muted-foreground">{row.hint}</span>
+                      <span className="font-mono text-xs">{row.label}</span>
+                      <span className="truncate text-2xs text-muted-foreground">{row.hint}</span>
                     </>
                   ) : (
                     <>
                       <span>{row.label}</span>
                       {row.hint && row.hint !== row.label ? (
-                        <span className="truncate text-[10px] text-muted-foreground">
+                        <span className="truncate text-2xs text-muted-foreground">
                           {row.hint}
                         </span>
                       ) : null}
@@ -688,7 +689,7 @@ export function SearchBar({
                 key={`${chip.start}-${chip.text}`}
                 data-cadre-search-chip
                 {...(problem ? { title: describeTokenProblem(problem, t) } : {})}
-                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-2xs ${
                   problem
                     ? "bg-destructive/15 text-destructive"
                     : "bg-secondary text-secondary-foreground"

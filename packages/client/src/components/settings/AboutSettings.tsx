@@ -132,7 +132,7 @@ export function AboutSettings({
         ) : null}
         {notices.status === "shown" ? (
           <pre
-            className="max-h-72 overflow-auto whitespace-pre rounded-md border border-border bg-muted/40 p-3 font-mono text-[11px] leading-relaxed"
+            className="max-h-72 overflow-auto whitespace-pre rounded-md border border-border bg-muted/40 p-3 font-mono text-2xs leading-relaxed"
             aria-label={t("settings.about.noticesAria")}
             tabIndex={0}
           >

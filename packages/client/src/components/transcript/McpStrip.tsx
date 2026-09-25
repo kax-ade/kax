@@ -63,7 +63,7 @@ export function McpStrip({
         <span
           aria-hidden
           data-testid="mcp-strip-broken"
-          className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-destructive px-0.5 text-[9px] font-semibold leading-none text-destructive-foreground"
+          className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-destructive px-0.5 text-2xs font-semibold leading-none text-destructive-foreground"
         >
           {summary.broken}
         </span>

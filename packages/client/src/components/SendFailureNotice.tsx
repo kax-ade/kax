@@ -34,7 +34,7 @@ export function SendFailureNotice({ sessionId, className }: { sessionId: string;
         </p>
         <button
           type="button"
-          className="shrink-0 rounded px-2 py-0.5 text-[10px] hover:bg-accent"
+          className="shrink-0 rounded px-2 py-0.5 text-2xs hover:bg-accent"
           onClick={() => setSendFailure(sessionId)}
         >
           {t("spawn.sendFailureNotice.dismiss")}

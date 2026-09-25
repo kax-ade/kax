@@ -78,9 +78,9 @@ describe("PresenceAvatars", () => {
       { userId: "u-3", name: "Charlie", role: "observer" },
     ]);
 
-    expect(screen.getByText("A").className).toContain("ring-amber-500");
+    expect(screen.getByText("A").className).toContain("ring-warn");
     expect(screen.getByText("C").className).toContain("opacity-60");
-    expect(screen.getByText("C").className).not.toContain("ring-amber-500");
+    expect(screen.getByText("C").className).not.toContain("ring-warn");
   });
 
   /** Each face opens that person's card, which is where the role control and the facts now live. */

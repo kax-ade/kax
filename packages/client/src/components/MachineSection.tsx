@@ -13,6 +13,7 @@ import { openMachineSettings } from "./workspacePages/route.js";
 import { ThisMachineIcon, useThisMachineId } from "./ThisMachineBadge.js";
 import { useMachineCollapse } from "./useMachineCollapse.js";
 import type { HostGroup } from "./session-list.js";
+import { SECTION_LABEL } from "./ui/typography.js";
 
 /**
  * **Is this machine's session count still outstanding?**
@@ -206,7 +207,7 @@ export function MachineSection({
           which at 12px only made them look washed out. */}
       <h3
         ref={rowRef}
-        className="group flex items-center gap-1.5 px-2 py-1 text-xs font-bold uppercase tracking-wide text-muted-foreground"
+        className={`${SECTION_LABEL} group flex items-center gap-1.5 px-2 py-1`}
         /*
           **The one liveness claim left on the row**, and it is here because the category above it
           cannot make it. A machine the roster never described (`known: false`) sits under OFFLINE

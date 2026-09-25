@@ -39,6 +39,7 @@ import {
 import { cn } from "../../lib/utils.js";
 import { ExperimentalBadge } from "../ExperimentalBadge.js";
 import { EXPERIMENTAL_VENDORS } from "./sections.js";
+import { EYEBROW, SECTION_LABEL } from "../ui/typography.js";
 
 /**
  * Untranslated, for the reason `SessionPanel` gives about the same map: these are product names, and
@@ -1013,7 +1014,7 @@ function ExecutableSection({
 
   return (
     <section className="flex flex-col gap-2">
-      <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+      <h4 className={SECTION_LABEL}>
         {t("machine.providers.executable.heading")}
       </h4>
 
@@ -1023,7 +1024,7 @@ function ExecutableSection({
           aria-label={t("machine.providers.executable.methodAria", { vendor: label })}
           className="flex flex-col gap-1"
         >
-          <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
+          <p className={EYEBROW}>
             {t("machine.providers.executable.methodHeading")}
           </p>
           {[...METHODS, ...(METHODS.includes(method) ? [] : [method])].map((candidate) => {
@@ -1070,9 +1071,9 @@ function ExecutableSection({
                   />
                   <span className="flex min-w-0 flex-col">
                     <span className="font-medium">{name}</span>
-                    {hint === null ? null : <span className="text-[10px] text-muted-foreground">{hint}</span>}
+                    {hint === null ? null : <span className="text-2xs text-muted-foreground">{hint}</span>}
                     {candidate === "env" && envName !== "" ? (
-                      <span className="break-all text-[10px] text-muted-foreground">
+                      <span className="break-all text-2xs text-muted-foreground">
                         {executable.envValue === undefined
                           ? t(
                               restartable === undefined
@@ -1247,7 +1248,7 @@ function DaemonRestartLine({ daemon }: { daemon: LocalDaemonControls }) {
         role="status"
         tabIndex={-1}
         ref={(node) => node?.focus()}
-        className="-mt-1 pl-5 text-[10px] text-muted-foreground"
+        className="-mt-1 pl-5 text-2xs text-muted-foreground"
       >
         {t("machine.providers.executable.restarting")}
       </p>
@@ -1255,7 +1256,7 @@ function DaemonRestartLine({ daemon }: { daemon: LocalDaemonControls }) {
   }
   const running = daemon.status?.info?.activeSessions;
   return (
-    <div className="-mt-1 flex flex-col gap-1 pl-5 text-[10px] text-muted-foreground">
+    <div className="-mt-1 flex flex-col gap-1 pl-5 text-2xs text-muted-foreground">
       <p>
         <Trans
           i18nKey="machine.providers.executable.methodEnvRestart"
@@ -1345,12 +1346,12 @@ function ExecutableStatus({ vendor, executable }: { vendor: Vendor; executable: 
           </span>
           {executable.version === undefined ? (
             executableStillChecking(executable) ? (
-              <span className="shrink-0 text-[10px] text-muted-foreground">
+              <span className="shrink-0 text-2xs text-muted-foreground">
                 {t("machine.providers.executable.checking")}
               </span>
             ) : null
           ) : (
-            <span className="shrink-0 text-[10px] text-muted-foreground">
+            <span className="shrink-0 text-2xs text-muted-foreground">
               {t("machine.providers.executable.version", { version: executable.version })}
             </span>
           )}
@@ -1359,24 +1360,24 @@ function ExecutableStatus({ vendor, executable }: { vendor: Vendor; executable: 
       {/* The `--version` line verbatim where it says more than the number — `claude` names the
           product in it — and only when it is not simply the version repeated. */}
       {executable.raw !== undefined && executable.raw !== executable.version ? (
-        <p className="truncate text-[10px] text-muted-foreground" title={executable.raw}>
+        <p className="truncate text-2xs text-muted-foreground" title={executable.raw}>
           {executable.raw}
         </p>
       ) : null}
       {rejected ? (
-        <p className="text-[10px] text-destructive">
+        <p className="text-2xs text-destructive">
           {t("machine.providers.executable.rejected", { vendor: label, detail: executable.detail ?? "" })}
         </p>
       ) : executable.detail === undefined || executableStillChecking(executable) ? null : (
-        <p className={cn("text-[10px]", blocked ? "text-destructive" : "text-muted-foreground")}>
+        <p className={cn("text-2xs", blocked ? "text-destructive" : "text-muted-foreground")}>
           {executable.detail}
         </p>
       )}
       {executable.state === "unverified" && !executableStillChecking(executable) ? (
-        <p className="text-[10px] text-muted-foreground">{t("machine.providers.executable.unverified")}</p>
+        <p className="text-2xs text-muted-foreground">{t("machine.providers.executable.unverified")}</p>
       ) : null}
       {executable.warning === undefined ? null : (
-        <p className="text-[10px] text-amber-600 dark:text-amber-400">{executable.warning}</p>
+        <p className="text-xs text-warn">{executable.warning}</p>
       )}
     </div>
   );
@@ -1653,7 +1654,7 @@ function AuthGroup({
 
   return (
     <section className="flex flex-col gap-3">
-      <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+      <h4 className={SECTION_LABEL}>
         {t("machine.providers.auth.heading")}
       </h4>
 
@@ -1662,7 +1663,7 @@ function AuthGroup({
         aria-label={t("machine.providers.auth.activeAria", { vendor: label })}
         className="flex flex-col gap-1 rounded bg-accent px-3 py-2"
       >
-        <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
+        <p className={EYEBROW}>
           {t("machine.providers.auth.activeHeading", { vendor: label })}
         </p>
         <ActiveAuthCard vendor={vendor} provider={provider} mode={mode} />
@@ -1691,7 +1692,7 @@ function AuthGroup({
         aria-label={t("machine.providers.auth.modeAria", { vendor: label })}
         className="flex flex-col gap-1"
       >
-        <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
+        <p className={EYEBROW}>
           {t("machine.providers.auth.modeHeading")}
         </p>
         {offered.map((candidate) => {
@@ -1748,7 +1749,7 @@ function AuthGroup({
               />
               <span className="flex min-w-0 flex-col">
                 <span className="font-medium">{name}</span>
-                <span className="text-[10px] text-muted-foreground">{blocked ? blockedReason : hint}</span>
+                <span className="text-2xs text-muted-foreground">{blocked ? blockedReason : hint}</span>
               </span>
             </label>
           );
@@ -1756,14 +1757,14 @@ function AuthGroup({
       </div>
 
       <div className="flex flex-col gap-1">
-        <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
+        <p className={EYEBROW}>
           {t("machine.providers.auth.profilesHeading")}
         </p>
         {/* Only where it is about to be acted on. On a vendor with no profiles and the form shut
             it is a paragraph explaining a thing that is not on screen, and the space it costs is
             paid for by the models half of the page. */}
         {profiles.length === 0 && !adding ? null : (
-          <p className="text-[10px] text-muted-foreground">{t("machine.providers.auth.profilesLead")}</p>
+          <p className="text-2xs text-muted-foreground">{t("machine.providers.auth.profilesLead")}</p>
         )}
         {profiles.length === 0 ? (
           <p className="text-xs text-muted-foreground">
@@ -1784,9 +1785,9 @@ function AuthGroup({
                 <span className="min-w-0 flex-1">
                   <span className="flex min-w-0 items-baseline gap-2">
                     <span className="truncate font-medium">{profile.name}</span>
-                    <span className="truncate text-[10px] text-muted-foreground">{profile.baseUrl}</span>
+                    <span className="truncate text-2xs text-muted-foreground">{profile.baseUrl}</span>
                   </span>
-                  <span className="block truncate text-[10px] text-muted-foreground">
+                  <span className="block truncate text-2xs text-muted-foreground">
                     {/* Whether a token is stored, which is the whole of what a client is told: the
                         secret itself has no field on the read shape at all. Its own element rather
                         than a sibling text node, so it is addressable on its own. */}
@@ -1850,7 +1851,7 @@ function AuthGroup({
                 {report?.profileId === profile.id ? (
                   <span
                     role={report.failed ? "alert" : "status"}
-                    className={cn("basis-full text-[10px]", report.failed ? "text-destructive" : "text-muted-foreground")}
+                    className={cn("basis-full text-2xs", report.failed ? "text-destructive" : "text-muted-foreground")}
                   >
                     {report.text}
                   </span>
@@ -1871,7 +1872,7 @@ function AuthGroup({
           one it never advertised, so the claim runs in both directions.
         */}
         {profiles.length === 0 ? null : (
-          <p className="text-[10px] text-muted-foreground">
+          <p className="text-2xs text-muted-foreground">
             {t("machine.providers.auth.discoverLead", { machine: machineName })}
           </p>
         )}
@@ -1901,7 +1902,7 @@ function AuthGroup({
           addProfile();
         }}
       >
-        <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
+        <p className={EYEBROW}>
           {t("machine.providers.auth.addHeading")}
         </p>
         <div className="flex flex-wrap gap-2">
@@ -1950,8 +1951,8 @@ function AuthGroup({
             {t("machine.providers.auth.add")}
           </Button>
         </div>
-        <p className="text-[10px] text-muted-foreground">{t("machine.providers.auth.tokenHint")}</p>
-        <p className="text-[10px] text-muted-foreground">{t("machine.providers.auth.modelsHint")}</p>
+        <p className="text-2xs text-muted-foreground">{t("machine.providers.auth.tokenHint")}</p>
+        <p className="text-2xs text-muted-foreground">{t("machine.providers.auth.modelsHint")}</p>
       </form>
 
       {/*
@@ -1966,7 +1967,7 @@ function AuthGroup({
         worse than no note at all.
       */}
       {mode === "profile" && profileSupplies ? (
-        <p role="note" className="text-[10px] text-muted-foreground">
+        <p role="note" className="text-2xs text-muted-foreground">
           {t("machine.providers.auth.inUse", { vendor: label })}
         </p>
       ) : null}
@@ -1978,7 +1979,7 @@ function AuthGroup({
         otherwise read as "and therefore obeys the permissions in it".
       */}
       {mode === "settings-file" && READS_A_SETTINGS_FILE[vendor] && fileSupplies ? (
-        <p role="note" className="text-[10px] text-muted-foreground">
+        <p role="note" className="text-2xs text-muted-foreground">
           {t("machine.providers.auth.settingsFileInUse", { vendor: label })}
         </p>
       ) : null}
@@ -2021,7 +2022,7 @@ function settingsFileSupplies(provider: MachineProvider | undefined): boolean {
 function AuthFact({ term, value }: { term: string; value: string }) {
   return (
     <div className="flex min-w-0 items-baseline gap-2">
-      <dt className="shrink-0 text-[10px] uppercase tracking-wide text-muted-foreground">{term}</dt>
+      <dt className={`${EYEBROW} shrink-0`}>{term}</dt>
       <dd className="min-w-0 truncate font-medium">{value}</dd>
     </div>
   );
@@ -2104,7 +2105,7 @@ function ActiveAuthCard({
           />
         </dl>
         {file.paths.length === 0 ? null : (
-          <p className="truncate text-[10px] text-muted-foreground" title={file.paths.join(", ")}>
+          <p className="truncate text-2xs text-muted-foreground" title={file.paths.join(", ")}>
             {t("machine.providers.auth.settingsFilePath", {
               paths: file.paths.join(", "),
               count: file.paths.length,
@@ -2255,7 +2256,7 @@ function ProviderReferenceCard({ vendor, provider }: { vendor: Vendor; provider:
         })}
       </dl>
       {reference.path === undefined ? null : (
-        <p className="truncate text-[10px] text-muted-foreground" title={reference.path}>
+        <p className="truncate text-2xs text-muted-foreground" title={reference.path}>
           {t("machine.providers.auth.referencePath", { path: reference.path })}
         </p>
       )}
@@ -2412,7 +2413,7 @@ function ModelsGroup({
       {/* The heading and the refresh share a row: the control acts on this list, and a button under
           the three explanatory lines below would read as acting on the *editor* at the bottom. */}
       <div className="flex items-center justify-between gap-2">
-        <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        <h4 className={SECTION_LABEL}>
           {t("machine.providers.models.heading")}
         </h4>
         {/*
@@ -2429,17 +2430,17 @@ function ModelsGroup({
           disabled={refreshing || busy}
           onClick={onRefresh}
           title={t("machine.providers.models.refreshWhy", { vendor: label })}
-          className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] text-muted-foreground underline underline-offset-2 hover:bg-accent hover:text-foreground disabled:cursor-default disabled:no-underline disabled:opacity-60 ${FOCUS_RING}`}
+          className={`shrink-0 rounded px-1.5 py-0.5 text-2xs text-muted-foreground underline underline-offset-2 hover:bg-accent hover:text-foreground disabled:cursor-default disabled:no-underline disabled:opacity-60 ${FOCUS_RING}`}
         >
           {t(refreshing ? "machine.providers.models.refreshing" : "machine.providers.models.refresh")}
         </button>
       </div>
-      <p className="text-[10px] text-muted-foreground">
+      <p className="text-2xs text-muted-foreground">
         {t("machine.providers.models.lead", { machine: machineName, vendor: label })}
       </p>
       {/* Never a validity claim. `set_model` answers success for an id that does not exist, so the
           turn is where a wrong pick surfaces -- and an id is accepted or refused per *endpoint*. */}
-      <p className="text-[10px] text-muted-foreground">{t("machine.providers.models.notValidated")}</p>
+      <p className="text-2xs text-muted-foreground">{t("machine.providers.models.notValidated")}</p>
 
       {notice === undefined ? null : (
         <p role="status" className="text-xs text-muted-foreground">
@@ -2452,7 +2453,7 @@ function ModelsGroup({
 
       {rows.offered.length === 0 ? null : (
         <>
-          <p className="mt-1 text-[10px] uppercase tracking-wide text-muted-foreground">
+          <p className={`${EYEBROW} mt-1`}>
             {t("machine.providers.models.offeredHeading")}
           </p>
           <ul className="flex flex-col gap-1">
@@ -2464,16 +2465,16 @@ function ModelsGroup({
                       is a fold key that runs through a table this endpoint contradicts. */}
                   <span className="flex min-w-0 items-baseline gap-2">
                     <span className="truncate font-medium">{row.label}</span>
-                    <span className="truncate text-[10px] text-muted-foreground">
+                    <span className="truncate text-2xs text-muted-foreground">
                       {shownModelId(vendor, row, endpoint)}
                     </span>
                   </span>
                   {row.description ? (
-                    <span className="block truncate text-[10px] text-muted-foreground">{row.description}</span>
+                    <span className="block truncate text-2xs text-muted-foreground">{row.description}</span>
                   ) : null}
                 </span>
                 {/* One badge per provenance, because a model really can be both. */}
-                <span className="flex shrink-0 items-baseline gap-1 text-[10px] text-muted-foreground">
+                <span className="flex shrink-0 items-baseline gap-1 text-2xs text-muted-foreground">
                   {row.longContext ? (
                     <span title={t("machine.providers.models.longContextTitle", { vendor: label })}>
                       {t("machine.providers.models.longContextBadge")}
@@ -2486,7 +2487,7 @@ function ModelsGroup({
             ))}
           </ul>
           {rows.offered.some((row) => row.builtin) ? (
-            <p className="text-[10px] text-muted-foreground">
+            <p className="text-2xs text-muted-foreground">
               {t("machine.providers.models.floorLead", { vendor: label })}
             </p>
           ) : null}
@@ -2559,14 +2560,14 @@ function ModelsGroup({
           non-obvious half: this is the machine's own answer, so it applies to a session somebody
           else starts on it and to `cadre run` in a terminal, not only to this app's composer.
         */}
-        <p className="text-[10px] text-muted-foreground">
+        <p className="text-2xs text-muted-foreground">
           {defaultModel === ""
             ? t("machine.providers.models.defaultHintNone", { machine: machineName, vendor: label })
             : t("machine.providers.models.defaultHint", { machine: machineName, vendor: label })}
         </p>
       </div>
 
-      <p className="mt-1 text-[10px] uppercase tracking-wide text-muted-foreground">
+      <p className={`${EYEBROW} mt-1`}>
         {t("machine.providers.models.customHeading")}
       </p>
       {rows.custom.length === 0 ? (
@@ -2583,7 +2584,7 @@ function ModelsGroup({
               <span className="flex min-w-0 flex-1 items-baseline gap-2">
                 <span className="min-w-0 break-all font-medium">{row.label}</span>
                 {row.label === row.id ? null : (
-                  <span className="min-w-0 break-all text-[10px] text-muted-foreground">{row.id}</span>
+                  <span className="min-w-0 break-all text-2xs text-muted-foreground">{row.id}</span>
                 )}
               </span>
               <Button
@@ -2603,7 +2604,7 @@ function ModelsGroup({
           ))}
         </ul>
       )}
-      <p className="text-[10px] text-muted-foreground">{t("machine.providers.models.customLead")}</p>
+      <p className="text-2xs text-muted-foreground">{t("machine.providers.models.customLead")}</p>
 
       <form
         className="mt-1 flex items-center gap-2"

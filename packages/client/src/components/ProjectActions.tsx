@@ -111,7 +111,7 @@ export function ProjectHealthAction({ entry }: { entry: ProjectEntry }) {
             key={checkoutKey(checkout)}
             type="button"
             aria-label={t("project.projectActions.reconnectAria", vars)}
-            className="rounded bg-destructive/10 px-2 py-0.5 text-[10px] text-destructive hover:opacity-90"
+            className="rounded bg-destructive/10 px-2 py-0.5 text-2xs text-destructive hover:opacity-90"
             onClick={() => controller.reconnectProject(checkout.project.projectId)}
           >
             {checkout.project.health === "unauthenticated"

@@ -217,7 +217,7 @@ export function PreviewEmpty({
         {t("misc.previewEmpty.chooseFile")}
       </Button>
       {machineId === undefined ? (
-        <p className="text-[10px] text-muted-foreground">{t("misc.previewEmpty.needChat")}</p>
+        <p className="text-2xs text-muted-foreground">{t("misc.previewEmpty.needChat")}</p>
       ) : null}
       {/*
         The other thing this column can hold, advertised where the column is empty. Search needs no
@@ -237,7 +237,7 @@ export function PreviewEmpty({
         {t("search.panel.title")}
       </Button>
       {error ? (
-        <p role="alert" className="max-w-[36ch] text-[10px] text-destructive">
+        <p role="alert" className="max-w-[36ch] text-2xs text-destructive">
           {error}
         </p>
       ) : null}

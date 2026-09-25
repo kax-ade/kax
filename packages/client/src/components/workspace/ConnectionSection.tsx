@@ -92,7 +92,7 @@ export function ConnectionSection() {
             className="inline-flex w-fit items-center gap-1 rounded bg-accent px-1.5 py-0.5 text-xs text-muted-foreground"
           >
             <span>{transportLabel}</span>
-            {transportMode.relayOnly === true ? <span className="text-[10px]">relay-only</span> : null}
+            {transportMode.relayOnly === true ? <span className="text-2xs">relay-only</span> : null}
           </span>
         ) : null}
       </div>

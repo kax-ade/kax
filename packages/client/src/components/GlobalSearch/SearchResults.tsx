@@ -128,12 +128,12 @@ export function SearchResults({ hits, machineName, onOpen }: SearchResultsProps)
             <span className="truncate text-xs font-medium">
               {group.sessionName || t("search.results.unnamedSession")}
             </span>
-            <span className="shrink-0 text-[10px] text-muted-foreground">
+            <span className="shrink-0 text-2xs text-muted-foreground">
               {machineName(group.machineId)} · {group.vendor}
             </span>
           </div>
           {group.cwd ? (
-            <div className="truncate px-2 pt-1 text-[10px] text-muted-foreground">{group.cwd}</div>
+            <div className="truncate px-2 pt-1 text-2xs text-muted-foreground">{group.cwd}</div>
           ) : null}
           <ul className="flex flex-col">
             {group.hits.map((hit) => {
@@ -163,7 +163,7 @@ export function SearchResults({ hits, machineName, onOpen }: SearchResultsProps)
                     }}
                     className="flex w-full flex-col gap-1 px-2 py-1.5 text-left hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
                   >
-                    <span className="flex items-baseline gap-2 text-[10px] text-muted-foreground">
+                    <span className="flex items-baseline gap-2 text-2xs text-muted-foreground">
                       <span className="rounded bg-secondary px-1 text-secondary-foreground">
                         {authorLabel(hit.author, t)}
                       </span>

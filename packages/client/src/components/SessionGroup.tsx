@@ -21,6 +21,7 @@ import { pluginHeaderActions } from "./pluginHeaderActions.js";
 import { selectLocalMachineId } from "../store/context.js";
 import { contributionAvailability, openPlugin } from "./openPlugin.js";
 import { closeWorkspacePage } from "./workspacePages/route.js";
+import { SECTION_LABEL } from "./ui/typography.js";
 
 /**
  * **One heading in the chat list, and everything that acts on what is under it.**
@@ -165,7 +166,7 @@ export function SessionGroup({
         so the hierarchy reads the same way round: the thing that owns the block is louder than the
         rows in it, without either of them growing the row.
       */}
-      <h3 className="group flex items-center gap-1 px-2 py-1 text-xs font-bold uppercase tracking-wide text-muted-foreground">
+      <h3 className={`${SECTION_LABEL} group flex items-center gap-1 px-2 py-1`}>
         <Popover>
           <PopoverTrigger
             aria-label={t("session.chatList.projectCardAria", { name: group.name })}
@@ -186,7 +187,7 @@ export function SessionGroup({
               previous home, was retired.
             */}
             {group.entry && group.entry.health !== "ok" ? (
-              <span className="shrink-0 rounded bg-destructive/10 px-1 text-[9px] normal-case tracking-normal text-destructive">
+              <span className="shrink-0 rounded bg-destructive/10 px-1 text-2xs normal-case tracking-normal text-destructive">
                 {t(group.entry.health === "unauthenticated" ? "session.chatList.healthSignIn" : "session.chatList.healthOffline")}
               </span>
             ) : null}
@@ -265,7 +266,7 @@ export function SessionGroup({
           type="button"
           aria-label={t("session.chatList.loadMoreAria", { count: remaining, name: group.name })}
           className={cn(
-            "flex w-full items-center gap-1.5 rounded-md py-1.5 pl-2 pr-2 text-left text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground",
+            "flex w-full items-center gap-1.5 rounded-md py-1.5 pl-2 pr-2 text-left text-2xs text-muted-foreground hover:bg-accent hover:text-foreground",
             FOCUS_RING,
           )}
           onClick={() => {

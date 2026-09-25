@@ -92,7 +92,7 @@ export function PresenceAvatars({ sessionId, fetchImpl }: {
             className={cn(
               // The only ring the sweep left, and at this size it is the whole of the owner marker
               // rather than a decoration on one: there is no room for a second fill or a label.
-              viewer.role === "owner" && "ring-1 ring-amber-500",
+              viewer.role === "owner" && "ring-1 ring-warn",
               viewer.role === "observer" && "opacity-60",
               /*
                 An *unverified* viewer is marked, rather than a verified one.
@@ -160,7 +160,7 @@ function OverflowViewers({ sessionId, viewers, fetchImpl }: {
       <PopoverTrigger
         type="button"
         aria-label={label}
-        className="rounded px-0.5 text-[10px] text-muted-foreground hover:text-foreground"
+        className="rounded px-0.5 text-2xs text-muted-foreground hover:text-foreground"
         onClick={(event) => event.stopPropagation()}
       >
         +{viewers.length}
@@ -182,7 +182,7 @@ function OverflowViewers({ sessionId, viewers, fetchImpl }: {
                   size={20}
                   {...(fetchImpl === undefined ? {} : { fetchImpl })}
                   className={cn(
-                    viewer.role === "owner" && "ring-1 ring-amber-500",
+                    viewer.role === "owner" && "ring-1 ring-warn",
                     viewer.role === "observer" && "opacity-60",
                   )}
                 />

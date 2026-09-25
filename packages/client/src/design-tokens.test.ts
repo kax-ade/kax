@@ -1,0 +1,108 @@
+/**
+ * The guard that keeps the design tokens the only source of type size and colour.
+ *
+ * Before it existed the app had 184 arbitrary pixel font sizes (five of them, 8px to 12px) and 28
+ * raw Tailwind palette classes (`emerald-500`, `amber-600`, `zinc-200`...) that no theme could
+ * reach: a user who picked a palette got that palette everywhere except the status dots, the diff
+ * letters and the plugin store's buttons. Each one was reasonable where it was written. This test
+ * is what stops the next one. The rules, and what to write instead, are in docs/design-system.md.
+ *
+ * Scans the same files Tailwind's `content` globs do - every `.ts`/`.tsx` under `src` except tests -
+ * and scans raw text, comments included, because Tailwind's extractor does too: a class named in a
+ * comment is compiled into the shipped stylesheet like any other.
+ */
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const SRC = resolve(process.cwd(), "src");
+
+function sourceFiles(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return sourceFiles(path);
+    return /\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name) ? [path] : [];
+  });
+}
+
+interface Hit {
+  file: string;
+  line: number;
+  text: string;
+}
+
+function scan(pattern: RegExp, allow: ReadonlySet<string> = new Set()): Hit[] {
+  const files = sourceFiles(SRC);
+  if (files.length === 0) throw new Error("found no source files to scan");
+  const hits: Hit[] = [];
+  for (const path of files) {
+    const file = relative(SRC, path).split("\\").join("/");
+    if (allow.has(file)) continue;
+    readFileSync(path, "utf8").split("\n").forEach((text, index) => {
+      for (const match of text.matchAll(pattern)) hits.push({ file, line: index + 1, text: match[0] });
+    });
+  }
+  return hits;
+}
+
+const report = (hits: Hit[]) => hits.map((hit) => `${hit.file}:${hit.line}  ${hit.text}`).join("\n");
+
+/**
+ * A font size in absolute units written as an arbitrary value. `em` is allowed: it is how Markdown
+ * sizes inline code and footnotes *relative to the text around them*, which no fixed token can do.
+ */
+const ARBITRARY_FONT_SIZE = /(?<![\w-])text-\[\d*\.?\d+(?:px|rem|pt)\]/g;
+
+/** Tailwind's built-in colour families, which bypass every theme. */
+const PALETTE =
+  "slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose";
+const COLOR_UTILITY = "bg|text|border|ring|ring-offset|outline|fill|stroke|from|via|to|divide|decoration|shadow|caret|accent|placeholder";
+const RAW_PALETTE = new RegExp(String.raw`(?<![\w-])(?:${COLOR_UTILITY})-(?:${PALETTE})-\d{2,3}\b`, "g");
+
+/** A hex colour written straight into a utility: `bg-[#1769aa]`, `text-[#fff]`. */
+const ARBITRARY_HEX = /(?<![\w-])[a-z-]+-\[#[0-9a-fA-F]{3,8}\]/g;
+
+/**
+ * Where a fixed palette is the point rather than the defect. Each of these is a colour that must
+ * *not* follow the theme, and says so at the definition.
+ */
+const IDENTITY_PALETTES = new Set([
+  // One colour per person, stable across themes so a face is recognisable wherever it appears.
+  "components/Avatar.tsx",
+  // A plugin's own icon gradient, named in its manifest. Recolouring it per theme would make a
+  // plugin look different on every machine.
+  "components/pluginIcon.tsx",
+]);
+
+describe("design tokens are the only source of type size and colour", () => {
+  it("has no arbitrary pixel or rem font sizes (use text-2xs, text-xs, text-sm...)", () => {
+    expect(report(scan(ARBITRARY_FONT_SIZE))).toBe("");
+  });
+
+  it("has no raw Tailwind palette colours outside the identity palettes (use ok, warn, destructive, primary...)", () => {
+    expect(report(scan(RAW_PALETTE, IDENTITY_PALETTES))).toBe("");
+  });
+
+  it("has no hex colours written into a utility class", () => {
+    expect(report(scan(ARBITRARY_HEX))).toBe("");
+  });
+
+  // The patterns are the guard; a pattern that matches nothing guards nothing. Each is pinned
+  // against the spellings it exists to catch, and against the ones it must leave alone.
+  it("recognises what it is meant to catch", () => {
+    const all = (pattern: RegExp, text: string) => [...text.matchAll(pattern)].map((m) => m[0]);
+    expect(all(ARBITRARY_FONT_SIZE, `"text-[10px] md:text-[0.8rem] text-[11.5px]"`)).toEqual([
+      "text-[10px]",
+      "text-[0.8rem]",
+      "text-[11.5px]",
+    ]);
+    expect(all(ARBITRARY_FONT_SIZE, `"text-[0.85em] text-xs text-2xs"`)).toEqual([]);
+    expect(all(RAW_PALETTE, `"bg-emerald-500 dark:text-amber-400 ring-zinc-200/50"`)).toEqual([
+      "bg-emerald-500",
+      "text-amber-400",
+      "ring-zinc-200",
+    ]);
+    expect(all(RAW_PALETTE, `"bg-ok text-warn ring-primary bg-black/80"`)).toEqual([]);
+    expect(all(ARBITRARY_HEX, `"bg-[#1769aa] hover:text-[#fff]"`)).toEqual(["bg-[#1769aa]", "text-[#fff]"]);
+  });
+});
