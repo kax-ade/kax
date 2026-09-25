@@ -169,15 +169,56 @@ export const workspace = {
     warnTesting: "Testing…",
     warnDismissAria: "hide this warning",
 
+    /**
+     * Projects on this machine (#944). A local workspace no longer makes a project out of every
+     * folder a session ran in, so the page offers the two ways one comes in: create it, or import
+     * the folders the discovered sessions are in.
+     */
+    projectsHeading: "Projects",
+    createProject: "Create project",
+    createProjectAria: "create a project on this machine",
+    importTitle: "Import all local sessions",
+    /**
+     * What the import does, including the part that matters to a machine that is shared: a folder
+     * that is a project may publish its chats (`cadred::mirror::publish_scope`).
+     */
+    importLead: "Adds a project for each folder your Claude and Codex sessions ran in on this machine. A worktree joins its repository, and a folder that is already in a project stays where it is. If this machine is shared with a workspace, chats in these folders can be seen there.",
+    importCta_one: "Import {{count}} folder",
+    importCta_other: "Import {{count}} folders",
+    importAria: "import every folder with local sessions as a project",
+    importNone: "No local sessions outside a project.",
+    importing: "Importing…",
+    importDone_one: "Added {{count}} project.",
+    importDone_other: "Added {{count}} projects.",
+    /** Composed after `importDone`: the folders the daemon refused, each with its own message. */
+    importFailed: "Not added: {{path}} ({{message}})",
+
     linksHeading: "Settings",
     linksAria: "settings for this machine",
     appSettings: "App settings",
     /** The fallback name when the roster has not said what this box is called. */
     thisMachine: "This machine",
   },
+  /**
+   * A shared workspace's start page (#944): what the editor area shows when nothing is open. See
+   * `components/workspacePages/WorkspaceHomePage.tsx`.
+   */
+  start: {
+    title: "Start",
+    lead: "Open a chat from the sidebar, or start something new here.",
+    createProject: "Create project",
+    createProjectAria: "create a project in this workspace",
+    createLead: "A project is a name the workspace shares. Add folders on its machines to it once it exists.",
+    /** The workspace tree has not arrived, so whether this user may create a project is not known yet. */
+    createPending: "Loading this workspace…",
+    createNone: "Your role in this workspace can't create projects.",
+    searchLead: "Find a chat on any machine you can reach.",
+  },
   page: {
     /** The home page's chrome title. It has no back button; see `WorkspacePageHost`'s `backOf`. */
     homeTitle: "This machine",
+    /** The same page in a shared workspace, where it is about the workspace rather than a machine. */
+    startTitle: "Start",
     searchTitle: "Search all chats",
     pluginsTitle: "Plugin Store",
     settingsTitle: "Workspace settings",

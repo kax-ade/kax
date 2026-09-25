@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useSessionState } from "../react/context.js";
 import { buildChatListModel, type ChatListModel } from "./session-list.js";
+import { inferredFoldersFor } from "./localFolders.js";
 
 /**
  * The one model both the project switcher and the chat list read, so the dropdown can never offer
@@ -53,6 +54,12 @@ export function useChatListModel(): ChatListModel {
   const contextKind = useSessionState((s) =>
     s.contexts.get(s.active.contextId)?.kind === "relay" ? "relay" as const : "local" as const,
   );
+  /*
+    Which unclaimed folders the local workspace lists (#944): none on a fresh install, the kept ones
+    on an upgraded one. Without this line the app would go on auto-importing every folder, and every
+    unit test of the model would still pass, because they call `buildChatListModel` directly.
+  */
+  const inferredFolders = inferredFoldersFor(useSessionState((s) => s.localKeptFolders));
   return useMemo(
     () => buildChatListModel({
       machines,
@@ -67,7 +74,8 @@ export function useChatListModel(): ChatListModel {
       org,
       workspaceId,
       contextKind,
+      inferredFolders,
     }),
-    [machines, machineNames, seededMachines, sessions, projects, worktrees, transcripts, liveEventAt, activeKey, org, workspaceId, contextKind],
+    [machines, machineNames, seededMachines, sessions, projects, worktrees, transcripts, liveEventAt, activeKey, org, workspaceId, contextKind, inferredFolders],
   );
 }

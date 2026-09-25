@@ -1268,6 +1268,9 @@ describe("multi-relay settings", () => {
       ],
       pinnedWorkspaces: [{ serverId: "acct-opaque", workspaceId: "w-1" }],
       lastContextId: "acct-opaque",
+      // What this version writes (#944). A blob without it predates #944, and is written back once
+      // with its upgrade moment -- see `store.config.test.ts`.
+      localKeptFolders: [],
     };
     // Seeded through the fixture rather than written, so the store's writes are the only ones counted.
     const { setItem, restore } = recordedStorage({ "cadre.settings": JSON.stringify(settings) });

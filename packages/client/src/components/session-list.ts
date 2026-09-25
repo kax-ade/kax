@@ -349,8 +349,8 @@ export interface ChatListInput {
   /**
    * Which context the window is on, deciding whether unclaimed folders are offered as projects.
    *
-   * `local` is today's behaviour and the default: every unclaimed session directory becomes an
-   * `inferred` entry. `relay` suppresses them, because a workspace's project list is that
+   * `local` is the default: an unclaimed session directory may become an `inferred` entry, and
+   * {@link ChatListInput.inferredFolders} decides which ones do. `relay` suppresses them, because a workspace's project list is that
    * workspace's projects and nothing else (design 2026-08-21 §2 D3). They are still computed and
    * still reported, as {@link ChatListModel.discovered}.
    *
@@ -370,6 +370,21 @@ export interface ChatListInput {
    * registering the folder promotes it into the workspace.
    */
   contextKind?: "local" | "relay";
+  /**
+   * Which unclaimed folders a **local** context lists as `inferred` entries (#944).
+   *
+   * `"all"` is the behaviour before #944: every folder a session ran in became a project on its own.
+   * A set lists only the entry keys in it -- the folders an install that upgraded was already
+   * showing (see `SettingsState.localKeptFolders`) -- and an empty set lists none, which is what a
+   * fresh install starts with: a local workspace holds what the user created or imported and
+   * nothing else. A folder that is not listed is still reported in {@link ChatListModel.discovered},
+   * which is what "Import all local sessions" and "Add folder…" offer from.
+   *
+   * Ignored in a relay context, which lists no inferred entry whatever this says (D3). Optional and
+   * `"all"` by default so a caller that says nothing gets exactly what it got before the field
+   * existed; the app passes the store's answer.
+   */
+  inferredFolders?: "all" | ReadonlySet<string>;
 }
 
 /**
@@ -858,7 +873,11 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
   const {
     machines, machineNames = {}, projects, transcripts, liveEventAt, activeKey, org, workspaceId,
     contextKind = "local", seededMachines = new Set<string>(), worktrees = new Map<string, WorktreeInfo[]>(),
+    inferredFolders = "all",
   } = input;
+  /** Whether an inferred entry is one this context lists. See {@link ChatListInput.inferredFolders}. */
+  const listsInferred = (entry: ProjectEntry): boolean =>
+    contextKind !== "relay" && (inferredFolders === "all" || inferredFolders.has(entry.key));
   // A subagent is listed under the chat that started it (`SubagentStrip`, the previewer's empty
   // page), not beside it - see `topLevelSessions` for the one case that still lists a child here.
   const sessions = topLevelSessions(input.sessions);
@@ -1086,7 +1105,7 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
         fallback below only re-runs the pass when there is an entry to fall back to, so there is
         nothing else to catch it. That is the scoping leaking rather than an ordering nicety.
       */
-      const listable = contextKind !== "relay" || entry.kind !== "inferred";
+      const listable = entry.kind !== "inferred" || listsInferred(entry);
       if (entry.key === activeKey && listable) matched.push(...project.sessions);
       /*
         The same triple, kept for every entry rather than only the active one.
@@ -1249,8 +1268,9 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
   const entries = [
     ...(index?.entries ?? []),
     ...registered.values(),
-    // Unclaimed folders are projects only in a local context (D3). They are still in `discovered`.
-    ...(contextKind === "relay" ? [] : inferred.values()),
+    // Unclaimed folders are projects only in a local context (D3), and there only the ones it keeps
+    // (#944). Every one of them is still in `discovered`.
+    ...[...inferred.values()].filter(listsInferred),
     ...(none ? [none] : []),
   ];
   /*

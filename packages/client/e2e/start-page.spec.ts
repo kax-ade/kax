@@ -1,0 +1,49 @@
+import { expect, test } from "./_fixtures.js";
+import { gotoScenario } from "./_ready";
+
+/**
+ * #944 in a real browser: a fresh local workspace infers no project, its empty editor offers the
+ * import, and a shared workspace's empty editor is a start page without it.
+ *
+ * Its own small file because CI shards `e2e/` by file. Nothing is stored, so it stays parallel.
+ */
+
+test("a fresh local workspace lists no project for discovered sessions, and imports them in one press", async ({ page }) => {
+  await gotoScenario(page, "start-page-local-fresh");
+
+  const chats = page.getByRole("region", { name: "chats" });
+  await expect(chats.getByRole("heading", { level: 3 })).toHaveCount(0);
+  await expect(chats.getByRole("button", { name: /^open session / })).toHaveCount(0);
+  await expect(chats).toContainText("No projects yet.");
+
+  const home = page.locator("[data-cadre-workspace-page='home']");
+  await home.getByRole("button", { name: "import every folder with local sessions as a project" }).click();
+
+  // One `project.add` per folder: the worktree's session is in its repository's folder.
+  await expect.poll(async () => page.evaluate(() =>
+    (window.__cadreScenario?.sent ?? []).filter((command) => command.type === "project.add").map((command) => command.path),
+  )).toEqual(["C:/work/api", "C:/scratch/notes"]);
+
+  // The sidebar now lists both, with the worktree's conversation under the repository.
+  await expect(chats.getByRole("heading", { level: 3, name: "api" })).toHaveCount(1);
+  await expect(chats.getByRole("heading", { level: 3, name: "notes" })).toHaveCount(1);
+  await expect(chats.getByRole("group", { name: "api" }).getByRole("button", { name: /^open session / })).toHaveCount(2);
+  await expect(home).toContainText("No local sessions outside a project.");
+});
+
+test("a shared workspace's empty editor is a start page with create project and no local import", async ({ page }) => {
+  await gotoScenario(page, "start-page-relay");
+
+  const start = page.locator("[data-cadre-workspace-page='home']");
+  await expect(start.getByRole("heading", { level: 2, name: "Start" })).toBeVisible();
+  await expect(start.getByTestId("start-import-local")).toHaveCount(0);
+
+  await start.getByRole("button", { name: "create a project in this workspace" }).click();
+  await expect(page.getByRole("dialog").getByLabel("project name")).toBeVisible();
+});
+
+test("the start page gives way to a file opened with no chat", async ({ page }) => {
+  await gotoScenario(page, "start-page-relay-file-open");
+  await expect(page.locator("[data-cadre-workspace-page='home']")).toHaveCount(0);
+  await expect(page.locator(".monaco-editor").first()).toBeVisible();
+});

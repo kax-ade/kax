@@ -47,6 +47,7 @@ import {
   type WorkspaceRoute,
 } from "./route.js";
 import { LocalHomePage } from "./LocalHomePage.js";
+import { WorkspaceHomePage } from "./WorkspaceHomePage.js";
 import { MachineSettingsPage } from "./MachineSettingsPage.js";
 import { MembersPage } from "./MembersPage.js";
 import { ArchivedPage } from "./ArchivedPage.js";
@@ -83,6 +84,8 @@ export function WorkspacePageHost({
   const t = useT();
   const route = useWorkspaceRoute();
   const activeSessionId = useSessionState((s) => s.activeSessionId);
+  /** Home is the local machine's page in the local workspace and the start page elsewhere (#944). */
+  const local = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind === "local");
 
   /*
    * Close when the user goes to a conversation - and *only* then.
@@ -150,7 +153,7 @@ export function WorkspacePageHost({
   }, [route]);
 
   if (!route) return null;
-  const title = titleOf(route, t);
+  const title = route.page === "home" && !local ? t("workspace.page.startTitle") : titleOf(route, t);
   const back = backOf(route);
 
   return (
@@ -197,7 +200,8 @@ export function WorkspacePageHost({
       {/* `min-h-0` so the body, not the column, is what scrolls - without it a long roster grows
           the flex item and pushes the header off the top of the panel. */}
       <div className="min-h-0 flex-1 overflow-hidden">
-        {route.page === "home" ? <LocalHomePage onOpenSettings={onOpenSettings} /> : null}
+        {route.page === "home" && local ? <LocalHomePage onOpenSettings={onOpenSettings} /> : null}
+        {route.page === "home" && !local ? <WorkspaceHomePage /> : null}
         {route.page === "search" ? <SearchPage /> : null}
         {route.page === "plugins" ? <PluginStorePage preferredMachineId={route.machineId} /> : null}
         {route.page === "settings" ? (
