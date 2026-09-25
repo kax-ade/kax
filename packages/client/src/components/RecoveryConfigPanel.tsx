@@ -216,7 +216,7 @@ function DeviceChooser({
               checked={selectedIds.includes(device.deviceId)}
               onChange={() => onToggle(device.deviceId)}
             />
-            <span className="min-w-0 truncate text-sm">{device.name}</span>
+            <span className="min-w-0 text-sm [overflow-wrap:anywhere]">{device.name}</span>
           </label>
         ))}
       </div>

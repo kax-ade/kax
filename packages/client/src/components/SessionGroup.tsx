@@ -246,8 +246,12 @@ export function SessionGroup({
             {assets && machine && isLocal ? group.folders.map(folder => <DropdownMenuItem
               key={`assets:${folder.path}`}
               disabled={contributionAvailability(store.getState(), assets, { machineId: machine.machineId, workspacePath: folder.path }) !== undefined}
+              aria-label={group.folders.length > 1 ? `${assets.title} · ${folder.path}` : undefined}
               onSelect={() => { void openAssets(folder.path); }}>
-              <span className="truncate text-sm" title={folder.path}>{assets.title}{group.folders.length > 1 ? ` · ${folder.path}` : ""}</span>
+              <span className="min-w-0 text-sm">
+                {assets.title}
+                {group.folders.length > 1 ? <span className="block font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">{folder.path}</span> : null}
+              </span>
             </DropdownMenuItem>) : null}
             {/* `Share…`, the health action and anything else a project affords. It reads the same
                 entry the heading was built from, so it cannot offer an action for another project. */}

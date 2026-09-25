@@ -69,7 +69,7 @@ export function AddThisMachineCallout({
         variant="outline"
         size="sm"
         aria-label={t("session.chatList.addThisMachineAria")}
-        aria-describedby={error === null ? undefined : errorId}
+        aria-describedby={[error === null ? undefined : errorId, relayOffline ? `${errorId}-offline` : undefined].filter(Boolean).join(" ") || undefined}
         title={
           relayOffline
             ? t(RELAY_OFFLINE_TOOLTIP)
@@ -89,6 +89,8 @@ export function AddThisMachineCallout({
         {inFlight ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : null}
         {inFlight ? t("session.chatList.addingThisMachine") : t("session.chatList.addThisMachineCta")}
       </Button>
+      {/* Said, not only hovered: a disabled Button takes neither pointer nor focus. */}
+      {relayOffline ? <p id={`${errorId}-offline`} className="text-xs text-muted-foreground">{t(RELAY_OFFLINE_TOOLTIP)}</p> : null}
       {inFlight ? (
         <span className="sr-only" role="status" aria-live="polite">
           {t("session.chatList.addingThisMachine")}

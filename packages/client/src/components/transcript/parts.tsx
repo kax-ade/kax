@@ -1293,12 +1293,12 @@ const ThinkingPart: DataMessagePartComponent<CadreThinkingData> = ({ data }) => 
         type="button"
         aria-expanded={open}
         aria-controls={bodyId}
-        className={`flex w-full items-center gap-1.5 rounded-sm text-left hover:opacity-80 ${FOCUS_RING_ROW}`}
+        className={`flex w-full items-center gap-1.5 rounded-sm text-left hover:text-foreground ${FOCUS_RING_ROW}`}
         onClick={() => setOpen((was) => !was)}
       >
         <span aria-hidden>{"✻"}</span>
         <span className="font-medium">{t("session.transcript.thinking")}</span>
-        {meta === undefined ? null : <span className="opacity-70">{meta}</span>}
+        {meta === undefined ? null : <span className="text-muted-foreground">{meta}</span>}
       </button>
       {/* `line-clamp-3` is what bounds it, and it has to come off when the reader expands, or the
           clamp keeps winning over the taller content. */}
