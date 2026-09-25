@@ -339,7 +339,8 @@ fn host_stamp(path: &str) -> Option<Stamp> {
 /// genuine CLI**. A failure is conclusive only when no correct build could have produced it: the OS
 /// refusing the file as a program (`ENOEXEC`, `ERROR_BAD_EXE_FORMAT`), or the program running and
 /// exiting non-zero on its own account. Everything else a genuine CLI can meet — a timeout, a
-/// transient spawn error (`EAGAIN`, `EMFILE`, a Windows scanner holding the file), a signal, and the
+/// transient spawn error (`EAGAIN`, `EMFILE`, a Windows scanner holding the file, and `ETXTBSY`,
+/// which is first retried: see [`retrying_busy`]), a signal, and the
 /// shell's own 126/127 when an npm shim's `#!/usr/bin/env node` finds no `node` — is inconclusive.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunFailure {
@@ -383,25 +384,65 @@ fn not_a_program(err: &std::io::Error) -> bool {
     }
 }
 
-async fn host_run(path: &str) -> Result<String, RunFailure> {
-    let mut command = tokio::process::Command::new(path);
-    command.arg("--version").stdin(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        // CREATE_NO_WINDOW: a GUI-launched daemon flashes a console window per spawn
-        // without it, and this one runs once per vendor at startup, so a restart flashes several at once. `tokio::process::Command`
-        // carries its own `creation_flags` on Windows, so no `CommandExt` import is
-        // needed (it would warn as unused). See `cadre-vcs`'s git runner.
-        command.creation_flags(0x0800_0000);
+/// How many times a spawn refused with `ETXTBSY` is retried, and the first pause; each pause
+/// doubles, so the whole allowance is 20 + 40 + 80 + 160 = 300 ms.
+const BUSY_RETRIES: u32 = 4;
+const BUSY_FIRST_PAUSE: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// Run `spawn` again while the OS refuses the file with `ETXTBSY` ("text file busy").
+///
+/// Linux refuses to `exec` a file that any process holds open for writing, and the holder is often
+/// not the writer: a process that `fork`s while another thread has the file open inherits the
+/// descriptor until its own `exec` closes it. So the refusal is **transient** by nature — a CLI
+/// being rewritten by its own upgrade, or, in this crate's tests, a stand-in script written a moment
+/// before a concurrently spawned child let go of it (which is how it failed on Linux CI, in
+/// `cadred`'s `the_verdict_holds_for_real_programs`). Retried a few times, briefly, and then
+/// reported as before — still inconclusive, never a verdict against the program.
+async fn retrying_busy<F, Fut>(mut spawn: F) -> std::io::Result<std::process::Output>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<std::process::Output>>,
+{
+    let mut pause = BUSY_FIRST_PAUSE;
+    for _ in 0..BUSY_RETRIES {
+        match spawn().await {
+            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                tokio::time::sleep(pause).await;
+                pause *= 2;
+            }
+            done => return done,
+        }
     }
-    let output = match tokio::time::timeout(PROBE_TIMEOUT, command.output()).await {
+    spawn().await
+}
+
+async fn host_run(path: &str) -> Result<String, RunFailure> {
+    let run = retrying_busy(|| {
+        let mut command = tokio::process::Command::new(path);
+        command.arg("--version").stdin(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            // CREATE_NO_WINDOW: a GUI-launched daemon flashes a console window per spawn
+            // without it, and this one runs once per vendor at startup, so a restart flashes several at once. `tokio::process::Command`
+            // carries its own `creation_flags` on Windows, so no `CommandExt` import is
+            // needed (it would warn as unused). See `cadre-vcs`'s git runner.
+            command.creation_flags(0x0800_0000);
+        }
+        async move { command.output().await }
+    });
+    let output = match tokio::time::timeout(PROBE_TIMEOUT, run).await {
         Err(_) => {
             return Err(RunFailure::inconclusive(format!(
                 "{path} --version did not answer within {PROBE_TIMEOUT:?}"
             )));
         }
         Ok(Err(err)) => {
-            let reason = format!("{path} --version could not be run: {err}");
+            let retried = if err.kind() == std::io::ErrorKind::ExecutableFileBusy {
+                format!(" (after {} attempts)", BUSY_RETRIES + 1)
+            } else {
+                String::new()
+            };
+            let reason = format!("{path} --version could not be run{retried}: {err}");
             return Err(if not_a_program(&err) {
                 RunFailure::failed(reason)
             } else {
@@ -902,5 +943,121 @@ mod tests {
                 "{vendor} at {path} answered {found:?}"
             );
         }
+    }
+
+    fn exited() -> std::process::Output {
+        std::process::Output {
+            status: std::process::ExitStatus::default(),
+            stdout: b"1.0.0".to_vec(),
+            stderr: Vec::new(),
+        }
+    }
+
+    fn busy() -> std::io::Error {
+        std::io::Error::from(std::io::ErrorKind::ExecutableFileBusy)
+    }
+
+    #[tokio::test]
+    async fn a_busy_file_is_retried_until_it_lets_go() {
+        let attempts = std::sync::atomic::AtomicU32::new(0);
+        let output = retrying_busy(|| {
+            let n = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move {
+                if n < 2 {
+                    Err(busy())
+                } else {
+                    Ok(exited())
+                }
+            }
+        })
+        .await
+        .expect("the third attempt runs");
+        assert_eq!(output.stdout, b"1.0.0");
+        assert_eq!(attempts.into_inner(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_stays_busy_is_given_up_on_and_reported() {
+        let attempts = std::sync::atomic::AtomicU32::new(0);
+        let err = retrying_busy(|| {
+            attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async { Err(busy()) }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::ExecutableFileBusy);
+        assert_eq!(attempts.into_inner(), BUSY_RETRIES + 1);
+    }
+
+    #[tokio::test]
+    async fn any_other_spawn_error_is_not_retried() {
+        let attempts = std::sync::atomic::AtomicU32::new(0);
+        let err = retrying_busy(|| {
+            attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async { Err(std::io::Error::from(std::io::ErrorKind::NotFound)) }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(attempts.into_inner(), 1);
+    }
+
+    /// The real refusal, not a stand-in: Linux will not `exec` a file some process holds open for
+    /// writing. macOS has no such rule, so there is nothing to observe there.
+    ///
+    /// The descriptor is let go *between* attempts rather than after a delay, so the test neither
+    /// races the backoff nor passes without the kernel ever refusing: the first attempt has to come
+    /// back busy, or the setup has not reproduced what this is for.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_script_still_held_open_for_writing_is_run_once_it_is_released() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("claude");
+        std::fs::write(&path, "#!/bin/sh\necho '2.1.251 (Claude Code)'\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // What a concurrently forked child holds between its `fork` and its `exec`.
+        let held = std::sync::Mutex::new(Some(
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap(),
+        ));
+        let first = std::sync::Mutex::new(None);
+        let attempts = std::sync::atomic::AtomicU32::new(0);
+        let output = retrying_busy(|| {
+            if attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                held.lock().unwrap().take();
+            }
+            let mut command = tokio::process::Command::new(&path);
+            command.arg("--version");
+            let first = &first;
+            async move {
+                let result = command.output().await;
+                first
+                    .lock()
+                    .unwrap()
+                    .get_or_insert_with(|| result.as_ref().err().map(std::io::Error::kind));
+                result
+            }
+        })
+        .await
+        .expect("runs once the descriptor is let go");
+        assert_eq!(
+            first.into_inner().unwrap(),
+            Some(Some(std::io::ErrorKind::ExecutableFileBusy)),
+            "the first attempt must be refused as busy, or this test reproduces nothing"
+        );
+        // At least two, but not exactly two: a child another test forks in this process inherits
+        // the write descriptor too, until its own `exec`, so the second attempt may also be busy.
+        let attempts = attempts.into_inner();
+        assert!(
+            (2..=BUSY_RETRIES + 1).contains(&attempts),
+            "{attempts} attempts"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            "2.1.251 (Claude Code)"
+        );
     }
 }
