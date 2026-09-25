@@ -368,14 +368,18 @@ mod tests {
         result.result.clone().unwrap()
     }
 
-    /// A router over the studio's echo service: one session whose cwd is `dir`, granted as a
-    /// session root, and every requester holding `role`.
+    /// A router over the studio's echo service: one session whose cwd is `dir`, and every
+    /// requester holding `role`.
+    ///
+    /// `dir` is granted as a **project** root, where a real session's cwd sits. A bare session cwd
+    /// is a root for the machine owner only (issue #877), and these tests are about what each role
+    /// may do inside a granted workspace, not about which kinds of grant a sharee is given.
     fn router(dir: &std::path::Path, role: Option<cadre_protocol::generated::Role>) -> Router {
         let workspace = dir.to_string_lossy().into_owned();
         let roots = {
             let cwd = workspace.clone();
             cadre_fs::FsRootSources::new()
-                .sessions(move || vec![cadre_fs::RootSource::new("s1", cwd.clone())])
+                .projects(move || vec![cadre_fs::RootSource::new("p1", cwd.clone())])
                 .build()
         };
         let fs = Arc::new(cadre_fs::FsAuthorizer::new(

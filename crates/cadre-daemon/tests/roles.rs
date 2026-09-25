@@ -688,6 +688,8 @@ async fn drops_the_relay_viewer_and_re_announces_presence() {
 #[tokio::test]
 async fn releases_the_turn_the_departing_relay_viewer_was_holding() {
     let h = owned().await;
+    // Taking the turn is a write, and a relay principal needs a share to make one (issue #867).
+    h.manager.set_default_role("u-remote", Role::Collaborator);
     let remote = quiet_ctx(RELAY_CONN, Some(("u-remote", "Remote")));
     h.manager.handle(attach("s-1"), &remote).await;
     h.manager

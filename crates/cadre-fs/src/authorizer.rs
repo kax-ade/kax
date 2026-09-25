@@ -662,6 +662,9 @@ pub struct FsAuthorizer {
     flavor: Flavor,
     unscoped_owner_reads: bool,
     protected: Vec<FsProtectedRoot>,
+    /// The machine user's home directory, for [`Self::grants_to`]'s over-broad test. `None` keeps
+    /// only the filesystem-root half of that test.
+    home: Option<String>,
 }
 
 impl std::fmt::Debug for FsAuthorizer {
@@ -689,6 +692,52 @@ impl FsAuthorizer {
             flavor: Flavor::host(),
             unscoped_owner_reads: false,
             protected: Vec::new(),
+            home: None,
+        }
+    }
+
+    /// The machine user's home directory. A grant at it or above it is never a non-owner's root;
+    /// see [`Self::grants_to`].
+    #[must_use]
+    pub fn with_home_dir(mut self, home: impl Into<String>) -> Self {
+        self.home = Some(home.into());
+        self
+    }
+
+    /// Whether `root` is a root **for this role** (issue #877).
+    ///
+    /// The grant list is one list for every caller, and it used to be honoured for every caller.
+    /// Two kinds of entry in it are the machine owner's alone:
+    ///
+    /// 1. **Session working directories.** They include every conversation *discovered* on disk —
+    ///    mirroring is on by default — so a user who once ran `claude` in `~` had, in effect, shared
+    ///    `~` with every observer of the machine. That contradicts the rule [`unscoped_read`] states
+    ///    ("sharing a machine read-only shares the *project*"), and it was reachable without any
+    ///    privilege. A session CADRE started sits in a project or a worktree, which are granted in
+    ///    their own right, so a sharee loses nothing they were meant to have.
+    /// 2. **Over-broad paths**: a filesystem root, the home directory, or anything above it. A
+    ///    project registered at `/` or `~` shares the disk rather than a project; the owner may work
+    ///    there, a sharee may not.
+    ///
+    /// An owner is unaffected: they could already read anywhere ([`unscoped_read`]), and a session
+    /// cwd is still where their writes are allowed.
+    fn grants_to(&self, root: &FsRootGrant, role: Role) -> bool {
+        if role == Role::Owner {
+            return true;
+        }
+        if root.kind == FsRootKind::Session {
+            return false;
+        }
+        let Some(path) = self.resolved_root(root) else {
+            // Not a fully qualified path, so it contains nothing either way.
+            return true;
+        };
+        if paths::compute_parent(self.flavor, &path).is_none() {
+            return false;
+        }
+        match &self.home {
+            Some(home) => !paths::is_under_root(&path, home),
+            None => true,
         }
     }
 
@@ -765,14 +814,19 @@ impl FsAuthorizer {
         (self.role_for)(requester)
     }
 
-    /// The roots this caller may see. An `owner` sees every grant; so does everyone else — the
-    /// grants *are* the sharing boundary, and a machine-level share covers all of them.
+    /// The roots this caller may see. An `owner` sees every grant; a sharee sees the projects,
+    /// worktrees and checkouts that are not over-broad — never a bare session cwd (issue #877). See
+    /// [`Self::grants_to`], which [`Self::authorize`] applies too, so the listing and the decision
+    /// cannot disagree.
     #[must_use]
     pub fn roots_for(&self, requester: &FsRequester) -> Vec<FsRootGrant> {
-        if self.role_of(requester).is_none() {
+        let Some(role) = self.role_of(requester) else {
             return Vec::new();
-        }
+        };
         (self.roots_of)()
+            .into_iter()
+            .filter(|root| self.grants_to(root, role))
+            .collect()
     }
 
     /// Decide one path.
@@ -824,8 +878,10 @@ impl FsAuthorizer {
 
         let roots = (self.roots_of)();
         let matched = roots.into_iter().find(|root| {
-            self.resolved_root(root)
-                .is_some_and(|root| paths::is_under_root(&root, &absolute))
+            self.grants_to(root, role)
+                && self
+                    .resolved_root(root)
+                    .is_some_and(|root| paths::is_under_root(&root, &absolute))
         });
         let Some(matched) = matched else {
             return self.unscoped_read(role, access, &absolute).await;
@@ -1672,6 +1728,106 @@ mod tests {
                 .await,
             FsDecision::denied(FsDenialReason::OutsideRoots)
         );
+    }
+
+    // ---------------------------------------------------------------- //
+    // Issue #877: which grants are a sharee's
+    // ---------------------------------------------------------------- //
+
+    /// A discovered conversation's cwd, outside every project, the way mirroring registers one.
+    fn discovered_home_session() -> FsRootGrant {
+        FsRootGrant::new("mirror-1", FsRootKind::Session, "/home/me")
+    }
+
+    fn shared_authz(grants: Vec<FsRootGrant>, role: Role) -> FsAuthorizer {
+        authorizer(grants, Some(role))
+            .with_probe(Arc::new(MapProbe::new()))
+            .with_home_dir("/home/me")
+    }
+
+    #[tokio::test]
+    async fn a_sharee_cannot_read_under_a_discovered_session_cwd_outside_every_project() {
+        for role in [Role::Observer, Role::Collaborator] {
+            let authz = shared_authz(vec![project(), discovered_home_session()], role);
+            assert_eq!(
+                authz
+                    .authorize(&remote(), "/home/me/.ssh/id_ed25519", FsAccess::Read)
+                    .await,
+                FsDecision::denied(FsDenialReason::OutsideRoots),
+                "{role:?}"
+            );
+            assert_eq!(
+                authz
+                    .roots_for(&remote())
+                    .into_iter()
+                    .map(|root| root.id)
+                    .collect::<Vec<_>>(),
+                vec!["p1".to_string()],
+                "{role:?}: fs.roots offers the project and not the session cwd"
+            );
+            // ...and the project itself is still theirs.
+            assert!(matches!(
+                authz
+                    .authorize(&remote(), "/srv/project/src/lib.rs", FsAccess::Read)
+                    .await,
+                FsDecision::Allowed { .. }
+            ));
+        }
+    }
+
+    /// Session roots are not merely dropped from the listing: a session cwd that is not the home
+    /// directory, and not under a project, is refused too — the rule is about the kind of grant.
+    #[tokio::test]
+    async fn a_sharee_is_given_no_session_root_of_any_kind() {
+        let session = FsRootGrant::new("s-1", FsRootKind::Session, "/opt/scratch");
+        let authz = shared_authz(vec![session], Role::Collaborator);
+        assert_eq!(
+            authz
+                .authorize(&remote(), "/opt/scratch/notes.md", FsAccess::Write)
+                .await,
+            FsDecision::denied(FsDenialReason::OutsideRoots)
+        );
+    }
+
+    #[tokio::test]
+    async fn the_owner_keeps_session_roots() {
+        let authz = shared_authz(vec![discovered_home_session()], Role::Owner);
+        assert!(matches!(
+            authz
+                .authorize(&remote(), "/home/me/notes.md", FsAccess::Write)
+                .await,
+            FsDecision::Allowed { .. }
+        ));
+        assert_eq!(authz.roots_for(&remote()).len(), 1);
+    }
+
+    /// A project registered at `/`, at the home directory or above it shares the disk, not a project.
+    #[tokio::test]
+    async fn an_over_broad_project_is_not_a_sharees_root() {
+        for path in ["/", "/home/me", "/home"] {
+            let broad = FsRootGrant::new("p-broad", FsRootKind::Project, path);
+            let authz = shared_authz(vec![broad.clone()], Role::Observer);
+            assert_eq!(
+                authz
+                    .authorize(&remote(), "/home/me/.aws/credentials", FsAccess::Read)
+                    .await,
+                FsDecision::denied(FsDenialReason::OutsideRoots),
+                "{path}"
+            );
+            assert!(authz.roots_for(&remote()).is_empty(), "{path}");
+            // The owner registered it and may still work in it.
+            let owner = shared_authz(vec![broad], Role::Owner);
+            assert_eq!(owner.roots_for(&remote()).len(), 1, "{path}");
+        }
+        // A project *inside* the home directory is an ordinary project.
+        let inside = FsRootGrant::new("p-code", FsRootKind::Project, "/home/me/code/app");
+        let authz = shared_authz(vec![inside], Role::Observer);
+        assert!(matches!(
+            authz
+                .authorize(&remote(), "/home/me/code/app/README.md", FsAccess::Read)
+                .await,
+            FsDecision::Allowed { .. }
+        ));
     }
 
     #[test]

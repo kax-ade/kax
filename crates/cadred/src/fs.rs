@@ -227,6 +227,11 @@ pub fn create_fs_authorizer(
     Arc::new(
         FsAuthorizer::new(roots, role_for)
             .with_protected_roots(vec![protected])
+            .with_home_dir(
+                cadre_daemon_support::home::home_dir()
+                    .to_string_lossy()
+                    .into_owned(),
+            )
             .with_unscoped_owner_reads(true),
     )
 }

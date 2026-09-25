@@ -85,6 +85,89 @@ impl Timers for TokioTimers {
     }
 }
 
+/// Whether a connection arrived over a relay uplink rather than a loopback socket.
+///
+/// The same predicate as `cadre_fs::is_relay_connection`, restated because this crate does not
+/// depend on `cadre-fs`: the id is assigned by whichever transport accepted the socket
+/// (`cadre_forwarder::MACHINE_SCOPE_CONNECTION_PREFIX` is `"relay"`), so a client cannot choose it.
+#[must_use]
+pub fn is_relay_connection(connection_id: &str) -> bool {
+    connection_id.starts_with("relay:")
+}
+
+/// Whether this command, as answered by [`SessionManager::handle`], **changes something or starts
+/// something** on this machine.
+///
+/// It is the list a relay principal with no machine role is refused at the door for. Every command
+/// `handle` answers is named in one arm or the other, so classifying a new one is a visible edit
+/// beside its neighbours; commands owned by another subsystem (`fs.*`, `shell.*`, `project.*`, …)
+/// fall to the wildcard, because `handle` does nothing with them and each of those subsystems
+/// carries its own authorizer. **A new session command added to `handle` must be added here.**
+#[must_use]
+pub(crate) fn is_session_write(command: &ClientCommand) -> bool {
+    match command {
+        ClientCommand::SessionSpawn(_)
+        | ClientCommand::SessionSetModel(_)
+        | ClientCommand::SessionSetPermissionMode(_)
+        | ClientCommand::SessionRebind(_)
+        | ClientCommand::SessionInput(_)
+        | ClientCommand::SessionInterrupt(_)
+        | ClientCommand::SessionMcpRefresh(_)
+        | ClientCommand::SessionQueueRemove(_)
+        | ClientCommand::SessionQueueClear(_)
+        | ClientCommand::SessionQueueFlush(_)
+        | ClientCommand::PermissionDecision(_)
+        | ClientCommand::QuestionAnswer(_)
+        | ClientCommand::SessionRename(_)
+        | ClientCommand::SessionSetDone(_)
+        | ClientCommand::SessionLoopSet(_)
+        | ClientCommand::SessionLoopSetStatus(_)
+        | ClientCommand::SessionTakeover(_)
+        | ClientCommand::RoleGrant(_)
+        | ClientCommand::TurnAcquire(_)
+        | ClientCommand::PtyInput(_)
+        | ClientCommand::PtyResize(_) => true,
+        // Reads, and the bookkeeping of the caller's own connection.
+        ClientCommand::SessionList(_)
+        | ClientCommand::CommandsList(_)
+        | ClientCommand::SessionAttach(_)
+        | ClientCommand::SessionDetach(_)
+        | ClientCommand::ClientHello(_)
+        | ClientCommand::TurnRelease(_)
+        | ClientCommand::PtyAttach(_)
+        | ClientCommand::PtyDetach(_) => false,
+        _ => false,
+    }
+}
+
+/// The session a command names, for addressing its refusal. `None` for a spawn, which has none yet.
+fn command_session_id(command: &ClientCommand) -> Option<String> {
+    let id = match command {
+        ClientCommand::SessionSetModel(c) => &c.session_id,
+        ClientCommand::SessionSetPermissionMode(c) => &c.session_id,
+        ClientCommand::SessionRebind(c) => &c.session_id,
+        ClientCommand::SessionInput(c) => &c.session_id,
+        ClientCommand::SessionInterrupt(c) => &c.session_id,
+        ClientCommand::SessionMcpRefresh(c) => &c.session_id,
+        ClientCommand::SessionQueueRemove(c) => &c.session_id,
+        ClientCommand::SessionQueueClear(c) => &c.session_id,
+        ClientCommand::SessionQueueFlush(c) => &c.session_id,
+        ClientCommand::PermissionDecision(c) => &c.session_id,
+        ClientCommand::QuestionAnswer(c) => &c.session_id,
+        ClientCommand::SessionRename(c) => &c.session_id,
+        ClientCommand::SessionSetDone(c) => &c.session_id,
+        ClientCommand::SessionLoopSet(c) => &c.session_id,
+        ClientCommand::SessionLoopSetStatus(c) => &c.session_id,
+        ClientCommand::SessionTakeover(c) => &c.session_id,
+        ClientCommand::RoleGrant(c) => &c.session_id,
+        ClientCommand::TurnAcquire(c) => &c.session_id,
+        ClientCommand::PtyInput(c) => &c.session_id,
+        ClientCommand::PtyResize(c) => &c.session_id,
+        _ => return None,
+    };
+    Some(id.clone())
+}
+
 /// Where a command came from, and how to answer it alone.
 ///
 /// `identity` is what a role check reads. Over the relay it is **stamped by the relay** rather than
@@ -857,6 +940,34 @@ impl SessionManager {
     /// happened or failed by the time this resolves) and it is the reason the tests in this crate
     /// assert directly rather than sleeping.
     pub async fn handle(&self, command: ClientCommand, ctx: &ReplyContext) {
+        /*
+          **A relay principal this machine does not name may change nothing** (issue #867).
+
+          Every session write gate below is phrased `effective_role(..) == Observer`, and
+          `effective_role` answers `collaborator` for an id it has never heard of — the right default
+          for the machine's own user on a loopback socket, and exactly the wrong one for a remote
+          principal the relay's lattice gave no role. Refused here, once, rather than at each of the
+          twenty gates, so a gate added later cannot forget it.
+
+          `session.spawn` is the one write left to its own handler: `spawn` refuses no role too
+          (`ops::spawn_role_refusal`), and only there can the refusal carry the spawn's `requestId`,
+          which is how a client knows which of its spawns was answered.
+        */
+        if is_session_write(&command)
+            && !matches!(command, ClientCommand::SessionSpawn(_))
+            && matches!(self.relay_machine_role(ctx), Some(None))
+        {
+            let session_id = command_session_id(&command).unwrap_or_default();
+            self.inner.with_state(|state| {
+                state.reply_error(
+                    ctx,
+                    &session_id,
+                    "this machine is not shared with you, so you cannot change anything on it",
+                    None,
+                );
+            });
+            return;
+        }
         match command {
             ClientCommand::SessionSpawn(cmd) => self.spawn(cmd, ctx).await,
             // The narrow T0 front door: same machinery, with the tier ceiling pinned at "no
@@ -1415,6 +1526,32 @@ impl SessionManager {
             }
             state.default_roles.get(user_id).copied().flatten()
         })
+    }
+
+    /// The machine-level role of the principal behind `ctx`, **when that principal arrived over the
+    /// relay** — `None` for a local connection, `Some(None)` for a relay principal with no role.
+    ///
+    /// The session-scoped [`State::effective_role`] defaults an unknown user to `collaborator`,
+    /// which is right for the machine's own user on a loopback socket and wrong for a relay
+    /// principal: over the relay the lattice (`services/api/internal/rolelattice`) is the
+    /// authority, and the forwarder mirrors its answer into [`Self::machine_role_for`]. A relay
+    /// principal it does not name has no access, and every write gate that consults this treats
+    /// `Some(None)` as a refusal rather than as the default.
+    ///
+    /// Relay-ness is read off the connection id, which the transport that accepted the socket
+    /// assigns (`cadre_forwarder::MACHINE_SCOPE_CONNECTION_PREFIX`), exactly as
+    /// `cadre_fs::is_relay_connection` does — the two must agree, or the filesystem and the session
+    /// gates would disagree about who is remote.
+    #[must_use]
+    pub(crate) fn relay_machine_role(&self, ctx: &ReplyContext) -> Option<Option<Role>> {
+        if !is_relay_connection(&ctx.connection_id) {
+            return None;
+        }
+        Some(
+            ctx.identity
+                .as_ref()
+                .and_then(|identity| self.machine_role_for(&identity.user_id)),
+        )
     }
 
     /// 3R: this machine's owner, as the relay reports it — the forwarder's `GET

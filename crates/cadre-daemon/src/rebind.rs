@@ -40,7 +40,7 @@ use cadre_protocol::binding::{
 };
 use cadre_protocol::generated::{
     BindingChangedData, BindingSpec, EventKind, McpServerConfig, PermissionMode,
-    PermissionWithdrawalCause, RebindActor, RebindTarget, RebindTier, SessionLifecycleChange,
+    PermissionWithdrawalCause, RebindActor, RebindTarget, RebindTier, Role, SessionLifecycleChange,
     SessionMode, SessionState, SessionSummary, Vendor,
 };
 use serde_json::Value;
@@ -170,6 +170,29 @@ impl SessionManager {
         interrupt: bool,
         ctx: &ReplyContext,
     ) {
+        /*
+          **`endpoint` and `mcpServers` are the machine owner's alone over the relay** (issue #867),
+          for the reason `ops::spawn_role_refusal` gives: an MCP server's `command` runs a program
+          before any tool call is asked about, and an endpoint decides where the host's credentials
+          go. Without this a collaborator could not set them on a spawn but could on the very next
+          command, and a rebind of a discovered conversation is also how one is awakened into a
+          chosen binding. Checked before the ticket, so a refusal queues behind nothing.
+        */
+        let relay_role = self.relay_machine_role(ctx);
+        if (to.endpoint.is_some() || to.mcp_servers.is_some())
+            && relay_role.is_some()
+            && relay_role != Some(Some(Role::Owner))
+        {
+            self.inner.with_state(|state| {
+                state.reply_error(
+                    ctx,
+                    session_id,
+                    "only this machine's owner may change a session's endpoint or MCP servers",
+                    None,
+                );
+            });
+            return;
+        }
         let mut ticket = RebindTicket::take(&self.inner, session_id);
         // `lock_owned` rather than `lock`: an `OwnedMutexGuard` borrows nothing, so the guard can be
         // dropped before the ticket without the borrow checker forcing the two lifetimes together.
