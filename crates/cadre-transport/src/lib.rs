@@ -79,7 +79,7 @@ pub use host::{
 pub use origin::{tauri_origins, OriginPolicy, ALLOWED_ORIGINS_ENV, TAURI_ORIGINS};
 pub use server::{
     is_loopback_address, serve_upgraded, ServerError, TransportServer, TransportServerOptions,
-    AUTH_DEADLINE_MS,
+    AUTH_DEADLINE_MS, DEFAULT_MAX_OUTBOX_BYTES,
 };
 pub use session_transport::{
     can_receive_binary_frames, BinaryHandler, CloseHandler, SessionTransport, TransportCloseInfo,

@@ -980,14 +980,20 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             port: options.port,
             require_token: options.require_token.then(|| token.clone()),
             origin_policy: options.origin_policy.clone(),
-            // Only the Origin refusal is worth a line: it is the one that means a web page tried to
-            // reach this daemon, and a user asking "why can't X connect" needs to see it (#746).
-            // Into the daemon's own log when it has one, because a detached daemon's stderr is
-            // nowhere; the log rotates, so a page retrying in a loop cannot fill the disk.
+            // Two refusals are worth a line: the Origin refusal, which means a web page tried to
+            // reach this daemon and a user asking "why can't X connect" needs to see it (#746); and
+            // a slow consumer dropped for letting its outbox grow past the bound (#874), which
+            // otherwise reads as an unexplained disconnect. Into the daemon's own log when it has
+            // one, because a detached daemon's stderr is nowhere; the log rotates, so a page
+            // retrying in a loop cannot fill the disk.
             on_error: Some({
                 let log = options.log.clone();
                 Arc::new(move |err: &cadre_transport::ServerError| {
-                    if matches!(err, cadre_transport::ServerError::OriginRefused { .. }) {
+                    if matches!(
+                        err,
+                        cadre_transport::ServerError::OriginRefused { .. }
+                            | cadre_transport::ServerError::SlowConsumer { .. }
+                    ) {
                         match &log {
                             Some(DaemonLogHook(hook)) => hook(&err.to_string()),
                             None => eprintln!("[cadre] {err}"),
