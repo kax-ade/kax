@@ -85,8 +85,9 @@ on:
   workflow_dispatch:
 
 # Same policy as `ci.yml`, and for the same reason stated there: only the newest commit on a
-# branch under review has a result anyone acts on, but every push to `main` runs to completion,
-# because "watch the run you merged" is the guardrail the merge-early policy rests on.
+# branch under review has a result anyone acts on, but a run on `main` that has started is never
+# cancelled, because "watch the run you merged" is the guardrail the merge-early policy rests on.
+# As `ci.yml` explains, that does not stop a newer push replacing one still *pending*.
 concurrency:
   group: tauri-shell-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
