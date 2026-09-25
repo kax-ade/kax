@@ -1555,3 +1555,27 @@ func TestChallengeRefusesAPublicKeyThatCannotBeOne(t *testing.T) {
 			recorder.Code)
 	}
 }
+
+// The mint's re-read (#869) catches a revocation that commits between the device lookup and the
+// epoch read. Driven here by handing the mint the stale, un-revoked copy the first lookup would
+// have held, while the row is already revoked: the answer must be the same `device revoked` 403
+// that `verify` gives (#203 §F), not the anonymous 401, and no token.
+func TestAMintRacingItsOwnRevocationIsToldTheDeviceWasRevoked(t *testing.T) {
+	h := newAccountHarness(t, "acct_verify_revoke_race", harnessOptions{})
+	dbtest.SeedUser(t, h.dsn, "u-1", "One", "one@example.com")
+	public, _ := testKeyPair(t)
+	dbtest.SeedDevice(t, h.dsn, "d-racing", "u-1", public, "desktop", "laptop", true)
+
+	stale := identity.Device{ID: "d-racing", UserID: "u-1", PublicKey: public}
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/auth/verify", nil).WithContext(h.ctx)
+	(&accountHandlers{routes: h.routes}).mintDeviceAndWrite(recorder, request, public, stale)
+
+	refused := decode[struct {
+		Error string  `json:"error"`
+		Token *string `json:"token"`
+	}](t, recorder, http.StatusForbidden)
+	if refused.Error != "device revoked" || refused.Token != nil {
+		t.Errorf("answered %+v, want device revoked and no token", refused)
+	}
+}

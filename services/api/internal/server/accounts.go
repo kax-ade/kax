@@ -428,7 +428,12 @@ func (h *accountHandlers) mintDeviceAndWrite(w http.ResponseWriter, r *http.Requ
 	}
 	again, err := h.routes.Identity.DeviceByPublicKey(r.Context(), publicKey)
 	switch {
-	case errors.Is(err, identity.ErrNotFound) || (err == nil && (again.Revoked() || again.ID != device.ID)):
+	case err == nil && again.ID == device.ID && again.Revoked():
+		// Revoked between the two reads: the same answer `verify` gives a revoked device's key
+		// (#203 §F), so a sign-in racing its own revocation is not told something different.
+		writeDeviceRevoked(w)
+		return
+	case errors.Is(err, identity.ErrNotFound) || (err == nil && again.ID != device.ID):
 		writeUnauthorized(w)
 		return
 	case err != nil:
