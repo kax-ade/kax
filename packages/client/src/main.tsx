@@ -27,6 +27,7 @@ import { noteTransportLine } from "./diagnostics/clientLog.js";
 import { setFileDecorations, worktreeFileDecorations } from "./workbench/fileDecorations.js";
 import { explorerRoots, explorerScope, type ExplorerScope } from "./workbench/roots.js";
 import { buildChatListModel } from "./components/session-list.js";
+import { inferredFoldersFor } from "./components/localFolders.js";
 // From `hostPlatform`, not from `fsProvider` which re-exports it: this is the boot path, and
 // `fsProvider` statically imports VS Code's `uri`, `event` and `files` modules.
 import { pathStylesOf, type MachinePathStyles } from "./workbench/hostPlatform.js";
@@ -317,6 +318,7 @@ async function main(): Promise<void> {
         // workbench through this model is that the tree and the chat list agree about which project
         // the window is on, and two different entry lists is exactly that disagreement.
         contextKind: s.contexts.get(s.active.contextId)?.kind === "relay" ? "relay" : "local",
+        inferredFolders: inferredFoldersFor(s.localKeptFolders),
       }),
     );
     return scopeCache;

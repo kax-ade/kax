@@ -683,3 +683,57 @@ describe("settingsFromDocument", () => {
     expect(settingsFromDocument("{not valid json").themeId).toBe("quiet-editorial");
   });
 });
+
+/**
+ * #944's migration rule: a fresh install lists no inferred folder, and an install whose settings
+ * predate #944 keeps the ones it was showing until they have been recorded.
+ */
+describe("the local workspace's kept folders", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetConfigLocationForTests();
+  });
+  afterEach(() => {
+    localStorage.clear();
+    resetConfigLocationForTests();
+  });
+
+  it("starts a fresh install with none kept, which infers no project", () => {
+    expect(settingsFromDocument(undefined).localKeptFolders).toEqual([]);
+    expect(createSessionStore().getState().localKeptFolders).toEqual([]);
+  });
+
+  it("reads a document written before #944 as not yet recorded, which lists every folder", () => {
+    const upgraded = settingsFromDocument(JSON.stringify({ themeId: "quiet-editorial", pinnedProjects: {} }));
+    expect(upgraded.localKeptFolders).toBeUndefined();
+  });
+
+  it("keeps the recorded folders across a relaunch, and an empty record stays empty", async () => {
+    const { store, documents } = machineStore({ [SETTINGS_DOC]: JSON.stringify({ themeId: "quiet-editorial" }) });
+    const session = createSessionStore({ settings: adoptConfig(await resolveSettings(store), store) });
+    expect(session.getState().localKeptFolders).toBeUndefined();
+
+    session.getState().keepLocalFolders(["cwd:c:/work/api", "cwd:c:/work/api"]);
+    await flushConfigWritesForTests();
+    expect(settingsIn(documents).localKeptFolders).toEqual(["cwd:c:/work/api"]);
+    expect(settingsFromDocument(documents.get(SETTINGS_DOC)).localKeptFolders).toEqual(["cwd:c:/work/api"]);
+
+    session.getState().keepLocalFolders([]);
+    await flushConfigWritesForTests();
+    expect(settingsFromDocument(documents.get(SETTINGS_DOC)).localKeptFolders).toEqual([]);
+  });
+
+  it("leaves the record absent when another setting is written before the snapshot", async () => {
+    const { store, documents } = machineStore({ [SETTINGS_DOC]: JSON.stringify({ themeId: "quiet-editorial" }) });
+    const session = createSessionStore({ settings: adoptConfig(await resolveSettings(store), store) });
+    session.getState().setLongContext(false);
+    await flushConfigWritesForTests();
+    expect("localKeptFolders" in settingsIn(documents)).toBe(false);
+    expect(settingsFromDocument(documents.get(SETTINGS_DOC)).localKeptFolders).toBeUndefined();
+  });
+
+  it("reads a hand-edited value that is not a list as not yet recorded, never as none kept", () => {
+    expect(settingsFromDocument(JSON.stringify({ localKeptFolders: "all" })).localKeptFolders).toBeUndefined();
+    expect(settingsFromDocument(JSON.stringify({ localKeptFolders: ["cwd:/a", 3, ""] })).localKeptFolders).toEqual(["cwd:/a"]);
+  });
+});

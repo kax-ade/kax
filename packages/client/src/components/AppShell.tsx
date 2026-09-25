@@ -205,14 +205,15 @@ export function AppShell() {
   }, [daemonNeedsSettings, openSettings, settingsOpen]);
 
   /**
-   * The local workspace's home page, opened by a **condition** rather than by a control (design
+   * The workspace's home page, opened by a **condition** rather than by a control (design
    * 2026-09-06 §4.1).
    *
-   * Three clauses, each load-bearing:
+   * Two clauses, each load-bearing. **Both kinds of workspace** since #944: the empty editor became
+   * a start page in a shared workspace too. Which page is drawn is `WorkspacePageHost`'s decision,
+   * by the context's kind. The local one is about the box the reader is sitting at (D9), and a
+   * shared one gets only workspace-wide actions, so neither offers a button that is not the
+   * reader's to press.
    *
-   * - **local context only** (D9). Every step the page carries is about the box the reader is
-   *   sitting at; on a relay workspace the machine may be somebody else's and none of the buttons
-   *   would be theirs to press. A relay workspace keeps the empty editor it has.
    * - **no session open, and no draft either.** This *is* the empty editor for a local workspace, so
    *   it belongs exactly where the watermark was — but a **new chat is not a session**: `+` opens a
    *   draft tab under a synthetic id and leaves `activeSessionId` alone, so a condition that read
@@ -249,7 +250,7 @@ export function AppShell() {
   useEffect(() => {
     // Inspect this connection before deciding it is empty; a previous connection's snapshot is stale.
     if (workbenchStarted && pluginEditors?.contextId !== activeContextId) return;
-    if (activeContextKind !== "local" || activeId !== undefined || activeDraftMachineId !== undefined || pluginEditors?.open) {
+    if (activeContextKind === undefined || activeId !== undefined || activeDraftMachineId !== undefined || pluginEditors?.open) {
       // A draft that has just been opened has to take the page away, not merely fail to open it:
       // the reader pressed `+` while home was on screen, which is the ordinary route in.
       if (workspaceRoute?.page === "home") closeWorkspacePage();
@@ -260,14 +261,9 @@ export function AppShell() {
   }, [activeContextId, activeContextKind, activeDraftMachineId, activeId, pluginEditors, workbenchStarted, workspaceRoute]);
 
   /*
-    And it goes away when the workspace stops being local -- joining a relay, or switching to one.
-    Without this the home page would sit over a relay workspace describing a machine that workspace
-    has nothing to do with, and its own opening condition could never take it away again.
+    Switching between a local and a shared workspace keeps home open: the page it draws follows the
+    context (#944), so the local machine's page is never left over a shared workspace.
   */
-  useEffect(() => {
-    if (activeContextKind === "local") return;
-    if (workspaceRoute?.page === "home") closeWorkspacePage();
-  }, [activeContextKind, workspaceRoute]);
 
   // Tab titles. The pane module must not import the store, so the store is pushed
   // to it instead - once, and refreshed only when a rename or a first user message

@@ -364,6 +364,28 @@ export interface SessionState {
    * store to watch every project list for the purpose.
    */
   lastFolders: Record<string, string>;
+  /**
+   * The unclaimed folders the local workspace still lists as projects (#944), by chat-list entry
+   * key (`cwd:<folder>`).
+   *
+   * **A local workspace no longer turns every folder a session ran in into a project.** It lists
+   * what the user created or imported. This field is how an install that upgraded keeps the ones it
+   * was already showing:
+   *
+   * - `[]` on a fresh install: nothing is inferred, and "Import all local sessions" is how the
+   *   folders come in.
+   * - `undefined` on an install whose settings predate #944 and that has not yet seen its local
+   *   daemon's session and project lists. Until then the local workspace lists every unclaimed
+   *   folder, exactly as before, so nothing vanishes while the daemon is down. Once both lists have
+   *   arrived, the controller records the folders on screen here (`keepLocalFolders`), once. An
+   *   install that was showing none records `[]` and has the fresh-install default from then on.
+   *
+   * Nothing here writes to the daemon. Registering a folder widens what its conversations may be
+   * published to (`cadred::mirror::publish_scope`), so an upgrade must not register anything the
+   * user did not ask for. Keeping a folder listed is a client-side view; importing it is the user's
+   * action.
+   */
+  localKeptFolders: readonly string[] | undefined;
   /** Unsent chats, one per machine. See `drafts.ts`. */
   drafts: DraftMap;
   connection: ConnectionState;
@@ -995,6 +1017,8 @@ export interface SessionState {
   setSessionPinned(machineId: string, sessionId: string, pinned: boolean): void;
   /** Pin a project to the top of the chat list. See {@link SessionState.pinnedProjects}. */
   setProjectPinned(entryKey: string, pinned: boolean): void;
+  /** Record which unclaimed local folders stay listed. See {@link SessionState.localKeptFolders}. */
+  keepLocalFolders(entryKeys: readonly string[]): void;
   /** Pin one plugin contribution above the chats. See {@link SessionState.pinnedPlugins}. */
   setPluginPinned(machineId: string, contributionRef: string, pinned: boolean): void;
   /** Scope the sidebar to one machine. See {@link SessionState.activeMachineId}. */
@@ -1089,6 +1113,12 @@ interface PersistedSettings {
   pinnedProjects: Record<string, true>;
   pinnedPlugins: Record<string, true>;
   lastFolders: Record<string, string>;
+  /**
+   * See {@link SessionState.localKeptFolders}. **Absent means "not yet recorded"**, which is every
+   * document written before #944; `JSON.stringify` drops the `undefined`, so a write before the
+   * snapshot keeps it absent.
+   */
+  localKeptFolders: string[] | undefined;
   drafts: DraftMap;
   /** Past search queries, newest first. See {@link SessionState.recentSearches}. */
   recentSearches: string[];
@@ -1177,9 +1207,24 @@ function defaultSettings(): PersistedSettings {
     pinnedProjects: {},
     pinnedPlugins: {},
     lastFolders: {},
+    // A launch with nothing stored is a fresh install: it infers no project (#944).
+    localKeptFolders: [],
     drafts: emptyDrafts(),
     recentSearches: [],
   };
+}
+
+/**
+ * The stored kept-folder list, or `undefined` when there is none to read.
+ *
+ * `undefined` for anything that is not an array, not only for an absent key: a hand-edited value
+ * that cannot be read is treated as "not yet recorded", which lists every folder until the next
+ * snapshot. The other direction -- reading it as `[]` -- would hide every folder the install was
+ * showing, and hiding is the failure #944 must not have.
+ */
+function loadKeptFolders(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((entry): entry is string => typeof entry === "string" && entry.length > 0);
 }
 
 /**
@@ -1553,6 +1598,9 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       pinnedProjects: loadProjectPins(parsed.pinnedProjects),
       pinnedPlugins: loadPluginPins(parsed.pinnedPlugins),
       lastFolders: loadLastFolders(parsed.lastFolders),
+      // After the spread and never defaulted: the fallback's `[]` is the *fresh-install* answer, and
+      // a document that exists but lacks the key is an upgrade, which must keep what it shows.
+      localKeptFolders: loadKeptFolders(parsed.localKeptFolders),
       // Same rule again, and for these two the *reason* is a member this build added: see
       // `loadKeybindings` on why a spread leaves an older document one chord short.
       keybindings: loadKeybindings(persistedFields.keybindings, fallback.keybindings),
@@ -1989,6 +2037,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     pinnedProjects: s.pinnedProjects,
     pinnedPlugins: s.pinnedPlugins,
     lastFolders: s.lastFolders,
+    localKeptFolders: s.localKeptFolders === undefined ? undefined : [...s.localKeptFolders],
     /*
       `persistableDrafts` rather than `durableDrafts`, which is the only asymmetry between this and
       the boot path above, and it is deliberate (#438). The text cap belongs to the *write*: applied
@@ -2360,6 +2409,7 @@ export function createSessionStore(options: {
     pinnedProjects: initial.pinnedProjects,
     pinnedPlugins: initial.pinnedPlugins,
     lastFolders: initial.lastFolders,
+    localKeptFolders: initial.localKeptFolders,
     drafts: initial.drafts,
     // Projected, not stored. The store is always constructed on the local context - `boot.ts`
     // switches to the restored one afterwards, which restores that scope's own entry - so this is
@@ -3459,6 +3509,10 @@ export function createSessionStore(options: {
       if (pinned) next[key] = true;
       else delete next[key];
       set({ pinnedProjects: next });
+      saveSettings(currentSettings(get));
+    },
+    keepLocalFolders: (entryKeys) => {
+      set({ localKeptFolders: [...new Set(entryKeys)] });
       saveSettings(currentSettings(get));
     },
     setPluginPinned: (machineId, contributionRef, pinned) => {

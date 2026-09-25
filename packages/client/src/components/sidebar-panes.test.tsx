@@ -129,6 +129,9 @@ function seed(store: ReturnType<typeof createSessionStore>): void {
       session("s-3", { cwd: "D:/scratch/api" }),
     ],
   });
+  // An install that upgraded and kept the unregistered folder it was showing (#944). A fresh one
+  // would list no inferred directory at all, and these cases are about how one is drawn.
+  store.getState().keepLocalFolders(["cwd:d:/scratch/api"]);
   store.getState().setActiveMachineId("m-1");
 }
 
@@ -668,6 +671,8 @@ describe("chat list rows", () => {
       type: "session.list.result",
       sessions: [session("s-filed", { cwd: "D:/scratch/loose", name: "Bump the bundle budget", done: true })],
     });
+    // Kept by an install that upgraded (#944): a fresh one lists no inferred folder to be empty.
+    store.getState().keepLocalFolders(["cwd:d:/scratch/loose"]);
     store.getState().setActiveMachineId("m-1");
     store.getState().setConnection("connected");
     renderSidebar(store);
@@ -1287,6 +1292,9 @@ describe("chat list horizon", () => {
       { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
     ]);
     store.getState().applyEvent({ type: "session.list.result", sessions });
+    // Every folder listed, as on an install that upgraded and has not recorded its folders (#944):
+    // the horizon is what these cases are about, and the sessions are in folders nobody registered.
+    store.setState({ localKeptFolders: undefined });
   }
 
   /*

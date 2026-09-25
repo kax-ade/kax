@@ -13,7 +13,7 @@ import {
   generateSymmetricKey,
   secretboxSeal,
 } from "@cadre/crypto";
-import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, PluginScopeLevelMsg, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, SlashCommand, Vendor, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
+import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, PluginScopeLevelMsg, OrgTree, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, SlashCommand, Vendor, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
@@ -29,6 +29,7 @@ import { BUILD_VERSION } from "../platform/buildVersion.js";
 import type { RoutableSession } from "../workbench/services.js";
 import { explorerRoots, explorerScope, type WorkspaceRootSpec } from "../workbench/roots.js";
 import { ORG_PROJECT_PREFIX, buildChatListModel, type ProjectEntry } from "../components/session-list.js";
+import { inferredFoldersFor } from "../components/localFolders.js";
 import { setFileDecorations, worktreeFileDecorations } from "../workbench/fileDecorations.js";
 import { pathStylesOf } from "../workbench/hostPlatform.js";
 import { reportWorkbenchProblem } from "../workbench/problems.js";
@@ -399,6 +400,13 @@ interface ScenarioOptions {
    * layout and keeps passing unchanged. A scenario that wants buddy says so.
    */
   layoutMode?: LayoutMode;
+  /**
+   * The local workspace's kept folders (#944). **Omitted, every unclaimed folder is listed**, the
+   * view of an install that upgraded and has not recorded its folders yet. That is the default
+   * because it is what every scenario written before #944 seeds its sidebar with: mirrored sessions
+   * in folders nobody registered. `[]` is a fresh install, and the scenarios that picture one say so.
+   */
+  localKeptFolders?: readonly string[];
 }
 
 /*
@@ -614,6 +622,7 @@ function scenarioScope(state: SessionState | undefined): ReturnType<typeof explo
       // Mirrors `main.tsx`: this is the scenario harness's copy of the same scope derivation, so a
       // divergence here would make every scenario render a workbench the real app would not.
       contextKind: state && state.contexts.get(state.active.contextId)?.kind === "relay" ? "relay" : "local",
+      inferredFolders: inferredFoldersFor(state?.localKeptFolders),
     }),
   );
 }
@@ -767,6 +776,23 @@ function answerProjectAdd(mock: MockSessionTransport, store: StoreApi<SessionSta
  * the same advertisement a session in that folder would get, so the draft's menu in a shot is the
  * session's menu. Wrapped over whatever `send` already is, so it stacks with the other answerers.
  */
+/**
+ * Answer `machine.providers.read` and `.probe` with `providers`, the way a daemon does, so a page
+ * that asks what the machine can run (the local home) is photographed with its answer rather than
+ * waiting for one. Wrapped over whatever `send` already is, like the answerers around it.
+ */
+function answerProvidersRead(mock: MockSessionTransport, providers: readonly MachineProvider[]): void {
+  const send = mock.send.bind(mock);
+  (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
+    send(command as never);
+    if (command.type !== "machine.providers.read" && command.type !== "machine.providers.probe") return;
+    const { requestId } = command;
+    queueMicrotask(() => {
+      mock.emit({ type: "machine.providers.result", requestId, providers: [...providers], models: [] } as never);
+    });
+  };
+}
+
 function answerCommandsList(mock: MockSessionTransport, commands: readonly SlashCommand[]): void {
   const send = mock.send.bind(mock);
   (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
@@ -795,6 +821,9 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   state.setActiveSession(undefined);
   state.setActiveScope({ contextId: "local" });
   state.setDockLayout(undefined);
+  // Set on every scenario, `undefined` included: the store read whatever the previous scenario
+  // persisted to this origin.
+  store.setState({ localKeptFolders: options.localKeptFolders });
   // Persisted to the shared origin like the sections below, and narrower than most: a scenario that
   // pointed one machine at "all time" would otherwise leave the next scenario's default unproven.
   state.clearMachineSessionViews();
@@ -2843,6 +2872,12 @@ function workbenchScenario(
      * session -- the roster, the pane, the calls -- is then addressed to that machine.
      */
     remoteMachine?: boolean;
+    /** Conversations discovered on the machine in folders no project holds (#944). */
+    mirroredSessions?: SessionSummary[];
+    /** What `machine.providers.read` answers, for a scenario whose empty editor is the local home. */
+    providers?: MachineProvider[];
+    /** With `remoteMachine`, the workspace tree the relay answered with. Absent is a tree still loading. */
+    orgTree?: OrgTree;
   },
 ): ReactElement {
   // Refused at the fixture rather than ignored: with no project there are no workspace roots, so a
@@ -2864,13 +2899,18 @@ function workbenchScenario(
       [{ machineId: MACHINES[0].machineId, permission: "write", manage: true }],
       RELAY_USER.serverId,
     );
+    if (options.orgTree !== undefined) store.getState().setOrgTree(options.orgTree);
   }
+  if (options.providers !== undefined) answerProvidersRead(mock, options.providers);
   if (options.chooseFile || options.godotPlayEnabled) answerBrowse(mock, options.godotPlayEnabled);
   if (options.openSearch) answerSessionSearch(mock, { partial: options.searchPartial === true });
   workspacePinned = false;
   // Search is the one workbench scenario that needs a roster: the fan-out targets every machine the
   // store says is awake, and the offline one has to be present to be visibly *not* asked.
   seedMachines(store, options.openSearch ? MACHINES : [MACHINES[0]]);
+  if (options.mirroredSessions !== undefined) {
+    store.getState().applyEvent({ type: "session.list.result", sessions: options.mirroredSessions });
+  }
   if (options.pluginEnabled) {
     const enabled = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({
       ...plugin,
@@ -5150,6 +5190,20 @@ function scenarioProvider(vendor: Vendor, signedIn: boolean): MachineProvider {
 }
 
 /**
+ * Conversations a machine found on disk in folders no project holds (#944): a repository, a linked
+ * worktree of it, and a scratch folder. Two folders to import, because the worktree's session is in
+ * its repository's.
+ */
+function START_PAGE_SESSIONS(machineId: string): SessionSummary[] {
+  const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  return [
+    claudeSession("mirror-api", "C:/work/api", { machineId, repoRoot: "C:/work/api", state: "dead", name: "Tidy the router", modifiedAt: at(40) }),
+    claudeSession("mirror-api-wt", "C:/work/api/.claude/worktrees/auth", { machineId, repoRoot: "C:/work/api", vendor: "codex", state: "dead", name: "Rotate the session keys", modifiedAt: at(90) }),
+    claudeSession("mirror-notes", "C:/scratch/notes", { machineId, state: "dead", name: "Outline the talk", modifiedAt: at(300) }),
+  ];
+}
+
+/**
  * The local home page in one stated condition (design 2026-09-06 §4).
  *
  * Renders the page rather than the shell, and seeds the four things it reads: the daemon's state,
@@ -5173,6 +5227,8 @@ function homeScenario(
     providersPending?: boolean;
     providersReadFails?: boolean;
     projects?: number;
+    /** Sessions this machine discovered, for what "Import all local sessions" offers (#944). */
+    sessions?: SessionSummary[];
   },
 ): ReactElement {
   store.getState().setConnection(setup.daemonState === "running" ? "connected" : "error");
@@ -5200,6 +5256,7 @@ function homeScenario(
       })),
     } as never);
   }
+  if (setup.sessions !== undefined) store.getState().applyEvent({ type: "session.list.result", sessions: setup.sessions });
   const snapshot = () => ({
     providers: setup.providers ?? [],
     models: [],
@@ -13812,6 +13869,81 @@ export const SCENARIOS: Scenario[] = [
         capabilities: ["claude", "codex"],
         providers: [scenarioProvider("claude", true), scenarioProvider("codex", true)],
         projects: 2,
+      });
+    },
+  },
+  /*
+    #944: a local workspace no longer makes a project of every folder a session ran in. These two
+    are the page with sessions on the machine and no project holding their folders: at the folder
+    step of a fresh install, and in the hub of a machine that has projects and more to import.
+  */
+  {
+    id: "local-home-import",
+    title: "Local Home - import the local sessions",
+    description:
+      "A fresh install with Claude and Codex conversations already on disk. The folder step offers "
+      + "Choose a folder, and Import 2 folders beside it with what the import does. The worktree's "
+      + "session counts under its repository.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light", localKeptFolders: [] });
+      return homeScenario(store, controller, {
+        daemonState: "running",
+        capabilities: ["claude", "codex"],
+        providers: [scenarioProvider("claude", true), scenarioProvider("codex", true)],
+        sessions: START_PAGE_SESSIONS("local"),
+      });
+    },
+  },
+  {
+    id: "local-home-ready-import",
+    title: "Local Home - the hub, with sessions to import",
+    description:
+      "Set up, with two projects, and conversations in two more folders no project holds. The hub's "
+      + "Projects section offers Create project and Import 2 folders.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light", localKeptFolders: [] });
+      return homeScenario(store, controller, {
+        daemonState: "running",
+        capabilities: ["claude", "codex"],
+        providers: [scenarioProvider("claude", true), scenarioProvider("codex", true)],
+        projects: 2,
+        sessions: START_PAGE_SESSIONS("local"),
+      });
+    },
+  },
+  {
+    id: "start-page-local-fresh",
+    title: "Start page - local workspace, fresh install",
+    description:
+      "The whole window on a fresh install whose machine already has conversations on disk. The "
+      + "sidebar lists no project, because none is inferred any more, and the empty editor is the "
+      + "machine's home page.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        noSession: true,
+        noProject: true,
+        localKeptFolders: [],
+        mirroredSessions: START_PAGE_SESSIONS("machine-studio"),
+        providers: [scenarioProvider("claude", true), scenarioProvider("codex", true)],
+      });
+    },
+  },
+  {
+    id: "start-page-relay",
+    title: "Start page - shared workspace",
+    description:
+      "A shared workspace with nothing open. The empty editor is the start page: Create project and "
+      + "Search all chats, and no local import.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        remoteMachine: true,
+        noSession: true,
+        noProject: true,
+        orgTree: {
+          workspaces: [{ workspaceId: "workspace-core", name: "Core", role: "owner", createdAt: "2026-06-25T00:00:00.000Z", projects: [] }],
+        },
       });
     },
   },

@@ -119,6 +119,8 @@ import {
 import { withRequestTimeout } from "../relay/timeout.js";
 import { readMachineAccess, renameMachine as renameRelayMachine } from "../relay/permissions.js";
 import { machineRosterIsStale } from "../relay/registry.js";
+import { buildChatListModel } from "../components/session-list.js";
+import { keptFolderKeys } from "../components/localFolders.js";
 
 /**
  * One machine's whole Providers page, from one reading.
@@ -1388,6 +1390,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * connection's machine.
    */
   let singleMachineDial: string | undefined;
+  /**
+   * Which of the local daemon's two lists this connection has heard, for the #944 upgrade.
+   *
+   * An upgraded install records the unclaimed folders it was showing (`localKeptFolders`) once, and
+   * the record is only worth taking when both lists are in: without the sessions there are no
+   * folders to keep, and without the projects every registered folder would read as unclaimed and
+   * be kept as a look-alike of its own project. Reset by every dial, so a reconnect cannot pair one
+   * connection's session list with the previous connection's project list.
+   */
+  let localListsHeard = { sessions: false, projects: false };
   let fanoutRetryTimer: ReturnType<typeof setTimeout> | undefined;
   let fanoutRetryAt: number | undefined;
   let orgRetryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -3713,6 +3725,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           : undefined);
       if (single !== undefined) state.settleSessionList(single);
     }
+    if ((event.type === "session.list.result" || event.type === "project.list.result") && singleMachineDial === undefined) {
+      keepLocalFoldersOnce(event.type === "session.list.result" ? "sessions" : "projects");
+    }
     if (event.type === "project.lifecycle" && event.change === "added" && event.requestId) {
       settleAdd(event.requestId, event.project);
     }
@@ -4311,6 +4326,31 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * whatever is in flight.
    */
   let connectGeneration = 0;
+  /**
+   * The #944 upgrade: an install whose settings predate it keeps the folders it was showing.
+   *
+   * Taken from the chat-list model the window was drawing (`inferredFolders: "all"`), after the
+   * event was applied, so it is exactly what was on screen. Once recorded, `localKeptFolders` is an
+   * array and this never runs again; a fresh install starts with `[]` and never runs it at all.
+   * Nothing is sent to the daemon: see `SessionState.localKeptFolders` on why an upgrade registers
+   * nothing.
+   */
+  function keepLocalFoldersOnce(heard: "sessions" | "projects"): void {
+    const state = store.getState();
+    if (state.contexts.get(state.active.contextId)?.kind !== "local") return;
+    localListsHeard[heard] = true;
+    if (!localListsHeard.sessions || !localListsHeard.projects || state.localKeptFolders !== undefined) return;
+    state.keepLocalFolders(keptFolderKeys(buildChatListModel({
+      machines: [...state.machines.values()],
+      sessions: [...state.sessions.values()],
+      projects: [...state.projects.values()],
+      worktrees: state.worktrees,
+      transcripts: new Map(),
+      contextKind: "local",
+      inferredFolders: "all",
+    })));
+  }
+
   function beginConnectAttempt(): () => boolean {
     const mine = ++connectGeneration;
     /*
@@ -4323,6 +4363,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       (Raised by an independent review.)
     */
     singleMachineDial = undefined;
+    localListsHeard = { sessions: false, projects: false };
     // A dial in progress is not a live connection, and the engine announces "disconnected" from
     // inside a failed `connectWith` - so this has to be false before that can be heard, or a
     // failed dial would schedule a redial of its own on top of the one that started it.
