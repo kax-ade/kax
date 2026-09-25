@@ -1488,6 +1488,8 @@ pub struct DaemonBindingInfo {
     pub machine_id: MachineId,
     #[serde(rename = "relayUrl")]
     pub relay_url: String,
+    #[serde(rename = "trustAlerts", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub trust_alerts: Option<Vec<String>>,
     #[serde(rename = "workspaceId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub workspace_id: Option<String>,
 }
@@ -4172,6 +4174,8 @@ pub struct MachineShareInfo {
     #[serde(rename = "publicKey")]
     pub public_key: String,
     pub role: ShareRole,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub upk: Option<String>,
     #[serde(rename = "userId")]
     pub user_id: UserId,
 }

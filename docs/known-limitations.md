@@ -129,6 +129,28 @@ The full table, and what relay-only mode does about IP addresses, is in the
 [user guide §6](./user-guide.md#6-what-the-relay-can-see). A machine that has never been enrolled
 sends nothing to any relay.
 
+## Account keys are trusted on first use
+
+A machine hands session keys only to devices that the account's recovery key has certified. It
+checks those certificates against the account's recovery public key, which it records the first
+time it sees that account. For the owner that is usually at enrolment. For each person the machine
+is shared with, it is the first time they are granted access. Clients record each machine's key
+the same way.
+
+- **The first contact is taken on trust.** Nothing can check a key that arrives before anything
+  was recorded.
+- **A device whose account has no recovery key cannot be certified.** Nothing blocks it for that
+  reason, but nothing vouches for it either.
+- **A reset recovery key is refused.** If someone resets theirs, this machine stops sharing keys
+  with them, and the desktop app shows a notice. The machine cannot tell a real reset from a
+  substituted key, so it does not re-record on its own. To accept the new key, delete that
+  person's entry from `~/.cadre/root_pins/<binding>.json` and restart the engine. For the owner,
+  re-enrol the machine instead.
+- **A device that has never been certified** is refused once that account has shown at least one
+  certified device. Signing in on it again with the recovery key certifies it.
+- **The relay still says who a machine is shared with.** These checks protect the keys of the
+  people it is shared with. They do not confirm that a share the relay reports is one you made.
+
 ## Approvals depend on the agent asking
 
 CADRE routes a tool-call approval only when the agent CLI asks for one:

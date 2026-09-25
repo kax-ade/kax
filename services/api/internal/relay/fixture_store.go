@@ -87,6 +87,9 @@ type FixtureUser struct {
 	DisplayName string      `json:"displayName"`
 	PublicKey   string      `json:"publicKey,omitempty"`
 	Devices     []DeviceKey `json:"devices,omitempty"`
+	// RecoveryPublicKey is the account root, `User."recoveryPublicKey"`. Empty for an account that
+	// never provisioned recovery, which is what every fixture written before issue #924 describes.
+	RecoveryPublicKey string `json:"recoveryPublicKey,omitempty"`
 }
 
 // deviceKeys is the fixture's device set, with the one-device shorthand expanded.
@@ -245,7 +248,10 @@ func (s *FixtureStore) ListWorkspacesForUser(_ context.Context, userID string) (
 func (s *FixtureStore) FindUser(_ context.Context, userID string) (User, error) {
 	for _, user := range s.fixture.Users {
 		if user.ID == userID {
-			return User{ID: user.ID, DisplayName: user.DisplayName, Devices: user.deviceKeys()}, nil
+			return User{
+				ID: user.ID, DisplayName: user.DisplayName, Devices: user.deviceKeys(),
+				RootPublicKey: user.RecoveryPublicKey,
+			}, nil
 		}
 	}
 	return User{}, fmt.Errorf("%w: user %q", ErrNotFound, userID)
