@@ -330,5 +330,11 @@ few controls that are visible but do nothing. [Troubleshooting](./troubleshootin
 symptoms and fixes: a stale build, an agent CLI CADRE cannot find, a relay that will not answer,
 and a session stuck on `starting`.
 
-When you report a problem, include the version from **Settings → About** (or `cadre --version`).
+When you report a problem, include the diagnostics bundle: **Settings → About → Copy
+diagnostics**, or the same button on an error screen. It shows you everything it will copy, and
+lets you edit it, before anything reaches the clipboard. Common token shapes and paths under your
+home directory are masked — but masking is not perfect, and the error screen does not know your
+home directory at all, so read it and remove anything you would rather not share. CADRE sends no
+crash reports of its own. From the command line, `cadre --version` and
+`cadre daemon logs --lines 50` cover most of the same ground.
 Issues go to <https://github.com/AlayaGear/gear-cadre/issues>.

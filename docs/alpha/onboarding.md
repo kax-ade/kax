@@ -100,10 +100,12 @@ If you have time, please also try these:
 When something breaks, open a bug as described in [feedback.md](./feedback.md), and include
 diagnostics.
 
-- **Once your build has it:** Settings → About → **Copy diagnostics** [#750]. It shows you the
-  bundle before copying it, and removes tokens and your home-directory paths. Paste it
-  into the bug template.
-- **Until then**, paste the output of these three commands:
+- **In the app:** Settings → About → **Copy diagnostics**, or the **Copy diagnostics** button on
+  an error screen. It shows you the whole bundle, and lets you edit it, before copying. Common
+  token shapes and your home-directory paths are masked, but masking is not perfect — read it and
+  remove anything you would rather we did not see. Then paste it into the bug template.
+- **From the command line only**, or on a build older than that button, paste the output of
+  these three commands:
 
   ```sh
   cadre --version
@@ -122,14 +124,14 @@ are sent from your machine unless you paste them.
 
 ## Leaving the alpha
 
-To stop CADRE from starting at login, run `cadre daemon disable`. To stop it now, run
-`cadre daemon stop`. Then remove the app as you would any other. Your keys and local state
-are in `~/.cadre`. It holds your machine's keys **and your relay sign-in**, for the app and
-the `cadre` CLI alike. Delete that directory only if you are sure. The app's own webview
-data folder may also keep its settings after the app is removed.
+Quit the app, then run `cadre uninstall`. It stops the background engine and removes its login
+auto-start entry. `cadre uninstall --purge` also deletes `~/.cadre`, which holds your machine's
+keys **and your relay sign-in**, for the app and the `cadre` CLI alike; it lists the keys it will
+destroy and asks you to type `delete` first. Then remove the app as you would any other.
+[docs/uninstall.md](../uninstall.md) has the per-platform steps, where the app's own webview
+data lives, and what stays on the relay.
 
 On the relay, your account, machines, devices and projects stay until the account is
-deleted. A one-step `cadre uninstall` and self-service account deletion are on their way
-[#750, #747]. Until they land, ask the triage owner to delete your account. Deleted data
-can outlive the deletion in the relay's backups for the retention period the Privacy
-Policy states [#753, #748].
+deleted. Self-service account deletion is on its way [#747]. Until it lands, ask the triage
+owner to delete your account. Deleted data can outlive the deletion in the relay's backups for
+the retention period the Privacy Policy states [#753, #748].
