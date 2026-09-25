@@ -305,7 +305,7 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                   {/* The exact instant in the tooltip, the day in the line: a roster is scanned, and
                       a column of timestamps to the second is unscannable. */}
                   <span
-                    className="block truncate text-2xs text-muted-foreground"
+                    className="block truncate text-xs text-muted-foreground"
                     title={member.createdAt}
                   >
                     joined {member.createdAt.slice(0, 10)}
@@ -460,7 +460,7 @@ function Capabilities({ role }: { role: WorkspaceRole }) {
   const capabilities = workspaceRoleCapabilities(role);
   if (capabilities.length === 0) return null;
   return (
-    <span className="block truncate text-2xs text-muted-foreground">
+    <span className="block break-words text-xs text-muted-foreground">
       {t("workspace.members.can")}:{" "}
       {capabilities.map((slug) => t(`workspace.roles.${slug}`)).join(" · ")}
     </span>
@@ -471,7 +471,7 @@ function Capabilities({ role }: { role: WorkspaceRole }) {
 function Reach({ reach }: { reach?: readonly MachineReach[] }) {
   const t = useT();
   return (
-    <span className="block truncate text-2xs text-muted-foreground">
+    <span className="block break-words text-xs text-muted-foreground">
       {t("workspace.members.machines")}:{" "}
       {reach === undefined || reach.length === 0
         ? t("workspace.members.machinesNone")

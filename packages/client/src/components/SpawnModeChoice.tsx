@@ -550,7 +550,7 @@ export function SpawnModeChoice({
           id={UNSUPPORTED_NOTE_ID}
           role="note"
           aria-label={t(UNAVAILABLE_LABEL_KEYS[availability.reason ?? "vendor"])}
-          className="text-2xs text-muted-foreground"
+          className="text-xs text-muted-foreground"
         >
           {availability.reason === "cli-missing" ? (
             /*
@@ -614,7 +614,7 @@ export function SpawnModeChoice({
         </p>
       ) : selected ? (
         <div className="flex flex-col gap-1">
-          <ul aria-label={t("spawn.spawnModeChoice.costsAria")} className="list-disc space-y-0.5 pl-5 text-2xs text-muted-foreground">
+          <ul aria-label={t("spawn.spawnModeChoice.costsAria")} className="list-disc space-y-0.5 pl-5 text-xs text-muted-foreground">
             <li>{t("spawn.spawnModeChoice.costBothViews")}</li>
             {/*
               §3.2, corrected **twice** - once for being too pessimistic and once for the correction being
@@ -680,7 +680,7 @@ export function SpawnModeChoice({
           </ul>
         </div>
       ) : (
-        <p className="text-2xs text-muted-foreground">{t("spawn.spawnModeChoice.chatOnly")}</p>
+        <p className="text-xs text-muted-foreground">{t("spawn.spawnModeChoice.chatOnly")}</p>
       )}
     </div>
   );
@@ -744,7 +744,7 @@ export function VendorUnavailableNote({
       id={SPAWN_UNAVAILABLE_NOTE_ID}
       role="note"
       aria-label="spawn unavailable, no usable cli"
-      className="text-2xs text-muted-foreground"
+      className="text-xs text-muted-foreground"
     >
       {machineName ?? "This machine"} cannot run {vendorName}, so this spawn would be refused.
       {reasonShownAbove ? null : (

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Copy } from "lucide-react";
 import { Button } from "../ui/button.js";
 
@@ -13,6 +13,9 @@ import { Button } from "../ui/button.js";
  */
 export function CopyField({ label, value }: { label: string; value: string }) {
   const [status, setStatus] = useState("");
+  // A new value has not been copied yet: without this, generating another invite code kept the
+  // previous code's "copied" beside it.
+  useEffect(() => setStatus(""), [value]);
 
   async function copy(): Promise<void> {
     if (typeof navigator === "undefined" || !navigator.clipboard) {
@@ -31,7 +34,7 @@ export function CopyField({ label, value }: { label: string; value: string }) {
     <div className="grid gap-1">
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-medium">{label}</span>
-        {status ? <span className="text-2xs text-muted-foreground">{status}</span> : null}
+        <span role="status" className="text-xs text-muted-foreground">{status}</span>
       </div>
       <div className="flex items-center gap-2">
         <code

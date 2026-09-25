@@ -1069,9 +1069,9 @@ function ExecutableSection({
                   />
                   <span className="flex min-w-0 flex-col">
                     <span className="font-medium">{name}</span>
-                    {hint === null ? null : <span className="text-2xs text-muted-foreground">{hint}</span>}
+                    {hint === null ? null : <span className="text-xs text-muted-foreground">{hint}</span>}
                     {candidate === "env" && envName !== "" ? (
-                      <span className="break-all text-2xs text-muted-foreground">
+                      <span className="break-all text-xs text-muted-foreground">
                         {executable.envValue === undefined
                           ? t(
                               restartable === undefined
@@ -1246,7 +1246,7 @@ function DaemonRestartLine({ daemon }: { daemon: LocalDaemonControls }) {
         role="status"
         tabIndex={-1}
         ref={(node) => node?.focus()}
-        className="-mt-1 pl-5 text-2xs text-muted-foreground"
+        className="-mt-1 pl-5 text-xs text-muted-foreground"
       >
         {t("machine.providers.executable.restarting")}
       </p>
@@ -1254,7 +1254,7 @@ function DaemonRestartLine({ daemon }: { daemon: LocalDaemonControls }) {
   }
   const running = daemon.status?.info?.activeSessions;
   return (
-    <div className="-mt-1 flex flex-col gap-1 pl-5 text-2xs text-muted-foreground">
+    <div className="-mt-1 flex flex-col gap-1 pl-5 text-xs text-muted-foreground">
       <p>
         <Trans
           i18nKey="machine.providers.executable.methodEnvRestart"
@@ -1358,7 +1358,7 @@ function ExecutableStatus({ vendor, executable }: { vendor: Vendor; executable: 
       {/* The `--version` line verbatim where it says more than the number — `claude` names the
           product in it — and only when it is not simply the version repeated. */}
       {executable.raw !== undefined && executable.raw !== executable.version ? (
-        <p className="truncate text-2xs text-muted-foreground" title={executable.raw}>
+        <p className="truncate text-xs text-muted-foreground" title={executable.raw}>
           {executable.raw}
         </p>
       ) : null}
@@ -1372,7 +1372,7 @@ function ExecutableStatus({ vendor, executable }: { vendor: Vendor; executable: 
         </p>
       )}
       {executable.state === "unverified" && !executableStillChecking(executable) ? (
-        <p className="text-2xs text-muted-foreground">{t("machine.providers.executable.unverified")}</p>
+        <p className="text-xs text-muted-foreground">{t("machine.providers.executable.unverified")}</p>
       ) : null}
       {executable.warning === undefined ? null : (
         <p className="text-xs text-warn">{executable.warning}</p>
@@ -1747,7 +1747,7 @@ function AuthGroup({
               />
               <span className="flex min-w-0 flex-col">
                 <span className="font-medium">{name}</span>
-                <span className="text-2xs text-muted-foreground">{blocked ? blockedReason : hint}</span>
+                <span className="text-xs text-muted-foreground">{blocked ? blockedReason : hint}</span>
               </span>
             </label>
           );
@@ -1762,7 +1762,7 @@ function AuthGroup({
             it is a paragraph explaining a thing that is not on screen, and the space it costs is
             paid for by the models half of the page. */}
         {profiles.length === 0 && !adding ? null : (
-          <p className="text-2xs text-muted-foreground">{t("machine.providers.auth.profilesLead")}</p>
+          <p className="text-xs text-muted-foreground">{t("machine.providers.auth.profilesLead")}</p>
         )}
         {profiles.length === 0 ? (
           <p className="text-xs text-muted-foreground">
@@ -1783,7 +1783,7 @@ function AuthGroup({
                 <span className="min-w-0 flex-1">
                   <span className="flex min-w-0 items-baseline gap-2">
                     <span className="truncate font-medium">{profile.name}</span>
-                    <span className="truncate text-2xs text-muted-foreground">{profile.baseUrl}</span>
+                    <span className="truncate text-xs text-muted-foreground">{profile.baseUrl}</span>
                   </span>
                   <span className="block truncate text-2xs text-muted-foreground">
                     {/* Whether a token is stored, which is the whole of what a client is told: the
@@ -1870,7 +1870,7 @@ function AuthGroup({
           one it never advertised, so the claim runs in both directions.
         */}
         {profiles.length === 0 ? null : (
-          <p className="text-2xs text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             {t("machine.providers.auth.discoverLead", { machine: machineName })}
           </p>
         )}
@@ -1949,8 +1949,8 @@ function AuthGroup({
             {t("machine.providers.auth.add")}
           </Button>
         </div>
-        <p className="text-2xs text-muted-foreground">{t("machine.providers.auth.tokenHint")}</p>
-        <p className="text-2xs text-muted-foreground">{t("machine.providers.auth.modelsHint")}</p>
+        <p className="text-xs text-muted-foreground">{t("machine.providers.auth.tokenHint")}</p>
+        <p className="text-xs text-muted-foreground">{t("machine.providers.auth.modelsHint")}</p>
       </form>
 
       {/*
@@ -1965,7 +1965,7 @@ function AuthGroup({
         worse than no note at all.
       */}
       {mode === "profile" && profileSupplies ? (
-        <p role="note" className="text-2xs text-muted-foreground">
+        <p role="note" className="text-xs text-muted-foreground">
           {t("machine.providers.auth.inUse", { vendor: label })}
         </p>
       ) : null}
@@ -1977,7 +1977,7 @@ function AuthGroup({
         otherwise read as "and therefore obeys the permissions in it".
       */}
       {mode === "settings-file" && READS_A_SETTINGS_FILE[vendor] && fileSupplies ? (
-        <p role="note" className="text-2xs text-muted-foreground">
+        <p role="note" className="text-xs text-muted-foreground">
           {t("machine.providers.auth.settingsFileInUse", { vendor: label })}
         </p>
       ) : null}
@@ -2021,7 +2021,7 @@ function AuthFact({ term, value }: { term: string; value: string }) {
   return (
     <div className="flex min-w-0 items-baseline gap-2">
       <dt className={`${EYEBROW} shrink-0`}>{term}</dt>
-      <dd className="min-w-0 truncate font-medium">{value}</dd>
+      <dd className="min-w-0 font-medium [overflow-wrap:anywhere]">{value}</dd>
     </div>
   );
 }
@@ -2103,7 +2103,7 @@ function ActiveAuthCard({
           />
         </dl>
         {file.paths.length === 0 ? null : (
-          <p className="truncate text-2xs text-muted-foreground" title={file.paths.join(", ")}>
+          <p className="truncate text-xs text-muted-foreground" title={file.paths.join(", ")}>
             {t("machine.providers.auth.settingsFilePath", {
               paths: file.paths.join(", "),
               count: file.paths.length,
@@ -2254,7 +2254,7 @@ function ProviderReferenceCard({ vendor, provider }: { vendor: Vendor; provider:
         })}
       </dl>
       {reference.path === undefined ? null : (
-        <p className="truncate text-2xs text-muted-foreground" title={reference.path}>
+        <p className="truncate text-xs text-muted-foreground" title={reference.path}>
           {t("machine.providers.auth.referencePath", { path: reference.path })}
         </p>
       )}
@@ -2428,17 +2428,17 @@ function ModelsGroup({
           disabled={refreshing || busy}
           onClick={onRefresh}
           title={t("machine.providers.models.refreshWhy", { vendor: label })}
-          className={`shrink-0 rounded px-1.5 py-0.5 text-2xs text-muted-foreground underline underline-offset-2 hover:bg-accent hover:text-foreground disabled:cursor-default disabled:no-underline disabled:opacity-60 ${FOCUS_RING}`}
+          className={`shrink-0 rounded px-1.5 py-0.5 text-xs text-muted-foreground underline underline-offset-2 hover:bg-accent hover:text-foreground disabled:cursor-default disabled:no-underline disabled:opacity-60 ${FOCUS_RING}`}
         >
           {t(refreshing ? "machine.providers.models.refreshing" : "machine.providers.models.refresh")}
         </button>
       </div>
-      <p className="text-2xs text-muted-foreground">
+      <p className="text-xs text-muted-foreground">
         {t("machine.providers.models.lead", { machine: machineName, vendor: label })}
       </p>
       {/* Never a validity claim. `set_model` answers success for an id that does not exist, so the
           turn is where a wrong pick surfaces -- and an id is accepted or refused per *endpoint*. */}
-      <p className="text-2xs text-muted-foreground">{t("machine.providers.models.notValidated")}</p>
+      <p className="text-xs text-muted-foreground">{t("machine.providers.models.notValidated")}</p>
 
       {notice === undefined ? null : (
         <p role="status" className="text-xs text-muted-foreground">
@@ -2485,7 +2485,7 @@ function ModelsGroup({
             ))}
           </ul>
           {rows.offered.some((row) => row.builtin) ? (
-            <p className="text-2xs text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               {t("machine.providers.models.floorLead", { vendor: label })}
             </p>
           ) : null}
@@ -2558,7 +2558,7 @@ function ModelsGroup({
           non-obvious half: this is the machine's own answer, so it applies to a session somebody
           else starts on it and to `cadre run` in a terminal, not only to this app's composer.
         */}
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           {defaultModel === ""
             ? t("machine.providers.models.defaultHintNone", { machine: machineName, vendor: label })
             : t("machine.providers.models.defaultHint", { machine: machineName, vendor: label })}
@@ -2602,7 +2602,7 @@ function ModelsGroup({
           ))}
         </ul>
       )}
-      <p className="text-2xs text-muted-foreground">{t("machine.providers.models.customLead")}</p>
+      <p className="text-xs text-muted-foreground">{t("machine.providers.models.customLead")}</p>
 
       <form
         className="mt-1 flex items-center gap-2"

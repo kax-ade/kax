@@ -128,7 +128,7 @@ export function DeviceApprovals({
   }
   if (listing.kind === "unreachable") {
     return (
-      <p className="text-xs text-destructive">
+      <p role="alert" className="text-xs text-destructive">
         {t("settings.deviceApprovals.unreachable", { detail: listing.detail })}
       </p>
     );
@@ -214,7 +214,7 @@ export function DeviceApprovals({
           </div>
         </>
       )}
-      {problem !== "" && <p className="text-xs text-destructive">{problem}</p>}
+      {problem !== "" && <p role="alert" className="text-xs text-destructive">{problem}</p>}
     </div>
   );
 }
