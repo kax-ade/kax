@@ -733,6 +733,13 @@ describe("the local workspace's kept folders", () => {
     expect(again.persist).toBeUndefined();
   });
 
+  it("writes the upgrade moment back to a browser's copy too, once", () => {
+    localStorage.setItem("cadre.settings", JSON.stringify({ themeId: "quiet-editorial" }));
+    const before = createSessionStore().getState().localKeptBefore;
+    expect(before).toBeDefined();
+    expect(JSON.parse(localStorage.getItem("cadre.settings")!).localKeptBefore).toBe(before);
+  });
+
   it("reads a document this version wrote on a fresh install as fresh", () => {
     const fresh = settingsFromDocument(JSON.stringify({ themeId: "quiet-editorial", localKeptFolders: [] }));
     expect(fresh.localKeptBefore).toBeUndefined();
