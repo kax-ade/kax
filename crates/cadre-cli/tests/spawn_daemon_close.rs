@@ -33,12 +33,16 @@ enum Goodbye {
 
 /// Accept one upgrade, say goodbye, and keep the listener alive for the rest of the test.
 async fn stub_daemon(goodbye: Goodbye) -> u16 {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
     let port = listener.local_addr().expect("addr").port();
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             tokio::spawn(async move {
-                let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else { return };
+                let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else {
+                    return;
+                };
                 match goodbye {
                     Goodbye::Coded => {
                         let _ = socket
@@ -90,7 +94,13 @@ fn spawn_against(port: u16, name: &str) -> (Option<i32>, String, Duration) {
     // An empty state directory: no `daemon.lock`, so no token — and nothing of the developer's.
     let state = TempDir::new(name);
     let mut child = Command::new(env!("CARGO_BIN_EXE_cadre"))
-        .args(["spawn", "--vendor", "claude", "--url", &format!("ws://127.0.0.1:{port}")])
+        .args([
+            "spawn",
+            "--vendor",
+            "claude",
+            "--url",
+            &format!("ws://127.0.0.1:{port}"),
+        ])
         .env("CADRE_CONFIG_DIR", &state.0)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -113,23 +123,31 @@ fn spawn_against(port: u16, name: &str) -> (Option<i32>, String, Duration) {
     };
     let elapsed = started.elapsed();
     let mut stderr = String::new();
-    child.stderr.take().expect("stderr").read_to_string(&mut stderr).expect("read stderr");
+    child
+        .stderr
+        .take()
+        .expect("stderr")
+        .read_to_string(&mut stderr)
+        .expect("read stderr");
     (status.and_then(|status| status.code()), stderr, elapsed)
 }
 
 async fn assert_spawn_fails_fast(goodbye: Goodbye, name: &str) -> String {
     let port = stub_daemon(goodbye).await;
     let label = format!("{name}-{port}");
-    let (code, stderr, elapsed) =
-        tokio::task::spawn_blocking(move || spawn_against(port, &label))
-            .await
-            .expect("join");
+    let (code, stderr, elapsed) = tokio::task::spawn_blocking(move || spawn_against(port, &label))
+        .await
+        .expect("join");
     assert!(
         code.is_some(),
         "`cadre spawn` was still running after {elapsed:?} against a daemon that had closed the \
          socket (#799). stderr so far:\n{stderr}"
     );
-    assert_eq!(code, Some(1), "a closed connection is a failure; stderr:\n{stderr}");
+    assert_eq!(
+        code,
+        Some(1),
+        "a closed connection is a failure; stderr:\n{stderr}"
+    );
     assert!(
         stderr.contains("connection closed") || stderr.contains("closed the connection"),
         "the close must be named; stderr:\n{stderr}"
@@ -140,14 +158,23 @@ async fn assert_spawn_fails_fast(goodbye: Goodbye, name: &str) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_close_with_a_code_and_reason_ends_spawn_and_says_both() {
     let stderr = assert_spawn_fails_fast(Goodbye::Coded, "coded").await;
-    assert!(stderr.contains("stub says no"), "the daemon's reason must reach the user:\n{stderr}");
-    assert!(stderr.contains("close code 4001"), "the close code must reach the user:\n{stderr}");
+    assert!(
+        stderr.contains("stub says no"),
+        "the daemon's reason must reach the user:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("close code 4001"),
+        "the close code must reach the user:\n{stderr}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bare_close_like_a_refused_token_ends_spawn_and_names_the_likely_cause() {
     let stderr = assert_spawn_fails_fast(Goodbye::Bare, "bare").await;
-    assert!(stderr.contains("state directory"), "a silent close should name the token:\n{stderr}");
+    assert!(
+        stderr.contains("state directory"),
+        "a silent close should name the token:\n{stderr}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

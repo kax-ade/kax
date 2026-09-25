@@ -371,7 +371,17 @@ fn cadre_spawn_reading_another_state_dir_fails_fast_instead_of_hanging() {
     let cwd = dir.path().to_string_lossy().to_string();
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_cadre"))
-        .args(["spawn", "--vendor", "claude", "--url", &url, "--adapter", "no-such-adapter-0799", "--cwd", &cwd])
+        .args([
+            "spawn",
+            "--vendor",
+            "claude",
+            "--url",
+            &url,
+            "--adapter",
+            "no-such-adapter-0799",
+            "--cwd",
+            &cwd,
+        ])
         // Not the daemon's directory: no lock here, so no token.
         .env("CADRE_CONFIG_DIR", elsewhere.path())
         .env_remove("CADRE_STARTED_BY")
@@ -395,7 +405,8 @@ fn cadre_spawn_reading_another_state_dir_fails_fast_instead_of_hanging() {
         std::thread::sleep(Duration::from_millis(50));
     };
     let mut stderr = String::new();
-    std::io::Read::read_to_string(&mut child.stderr.take().expect("stderr"), &mut stderr).expect("read");
+    std::io::Read::read_to_string(&mut child.stderr.take().expect("stderr"), &mut stderr)
+        .expect("read");
     assert_eq!(status.code(), Some(1), "{stderr}");
     assert!(
         stderr.contains("the daemon closed the connection") && stderr.contains("found none"),

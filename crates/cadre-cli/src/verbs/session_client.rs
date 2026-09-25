@@ -132,7 +132,10 @@ pub enum RunSessionError {
     ///
     /// `info` is what the transport reported; `message` is the whole sentence for the user,
     /// rendered once where the transport's mode (and so the right hint) is known.
-    Closed { info: TransportCloseInfo, message: String },
+    Closed {
+        info: TransportCloseInfo,
+        message: String,
+    },
 }
 
 impl std::fmt::Display for RunSessionError {
@@ -659,8 +662,9 @@ pub async fn run_session(options: RunSessionOptions) -> Result<(), RunSessionErr
     // rather than leave it waiting (#799). A close this run asks for (`client.close()` below) is
     // never reported, so the ordinary end of a run does not trip it.
     let closes = Arc::clone(&session);
-    let close_subscription =
-        client.on_close(Arc::new(move |info: &TransportCloseInfo| closes.on_closed(info)));
+    let close_subscription = client.on_close(Arc::new(move |info: &TransportCloseInfo| {
+        closes.on_closed(info)
+    }));
 
     let outcome = drive(
         &session, &client, &start, &user_id, &name, token, &mut input,
@@ -926,7 +930,12 @@ async fn drive(
     // better sentence. Anything else that saw the connection close ends in failure (#799) — an
     // attach or an adopted session included, because a run whose connection died mid-session did
     // not end the way its user asked it to.
-    let refused = session.state.lock().expect("session state").spawn_refusal.is_some();
+    let refused = session
+        .state
+        .lock()
+        .expect("session state")
+        .spawn_refusal
+        .is_some();
     if !refused {
         if let Some(err) = session.closed_error() {
             return Err(err);
@@ -972,14 +981,21 @@ const GENERIC_DAEMON_CLOSE: &str = "the daemon connection closed";
 /// refuses a `client.hello` it does not recognise by closing without a status — also gets the
 /// likeliest cause named, which is the CLI reading a different state directory than the daemon it
 /// dialled, or dialling it by an address the lock does not record.
-fn closed_error(info: TransportCloseInfo, hint: Option<TokenHint>, unsent: usize) -> RunSessionError {
+fn closed_error(
+    info: TransportCloseInfo,
+    hint: Option<TokenHint>,
+    unsent: usize,
+) -> RunSessionError {
     let reason = info.reason.as_deref().filter(|reason| !reason.is_empty());
     let what = match reason {
         None => "the connection closed".to_string(),
         Some(GENERIC_DAEMON_CLOSE) => "the daemon closed the connection".to_string(),
         Some(reason) => format!("connection closed: {reason}"),
     };
-    let code = info.code.map(|code| format!(" (close code {code})")).unwrap_or_default();
+    let code = info
+        .code
+        .map(|code| format!(" (close code {code})"))
+        .unwrap_or_default();
     let hint = match hint {
         None => "",
         Some(TokenHint::NoneFound) => {
@@ -1086,7 +1102,10 @@ mod tests {
         /// The connection going away on its own — the daemon hanging up, as it does on a refused
         /// loopback token (#799).
         fn hang_up(&self, code: Option<u16>, reason: &str) {
-            let info = TransportCloseInfo { code, reason: Some(reason.to_string()) };
+            let info = TransportCloseInfo {
+                code,
+                reason: Some(reason.to_string()),
+            };
             let handlers = self.close_handlers.lock().expect("close handlers").clone();
             for (_, handler) in handlers {
                 handler(&info);
@@ -1197,10 +1216,16 @@ mod tests {
             let mut next = self.next_handler.lock().expect("next handler");
             let id = *next;
             *next += 1;
-            self.close_handlers.lock().expect("close handlers").push((id, handler));
+            self.close_handlers
+                .lock()
+                .expect("close handlers")
+                .push((id, handler));
             let handlers = Arc::clone(&self.close_handlers);
             Subscription::new(move || {
-                handlers.lock().expect("close handlers").retain(|(found, _)| *found != id);
+                handlers
+                    .lock()
+                    .expect("close handlers")
+                    .retain(|(found, _)| *found != id);
             })
         }
 
@@ -1443,7 +1468,12 @@ mod tests {
     #[tokio::test]
     async fn a_daemon_that_hangs_up_before_the_spawn_is_answered_ends_the_run() {
         let client = Arc::new(FakeTransport::default());
-        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
         flush().await;
         harness.line("hello");
         flush().await;
@@ -1455,7 +1485,10 @@ mod tests {
             panic!("expected a close, got {err:?}");
         };
         assert_eq!(info.code, Some(4001));
-        assert!(message.contains("go away") && message.contains("close code 4001"), "{message}");
+        assert!(
+            message.contains("go away") && message.contains("close code 4001"),
+            "{message}"
+        );
         // A close that carries a status has said why; the token guess would be noise beside it.
         assert!(!message.contains("state directory"), "{message}");
         assert!(message.contains("1 line was not delivered"), "{message}");
@@ -1467,12 +1500,23 @@ mod tests {
     async fn a_silent_close_before_adoption_names_the_token_cause_it_can_see() {
         // The harness sends a token, so the lock it came from is the suspect.
         let client = Arc::new(FakeTransport::default());
-        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
         flush().await;
         client.hang_up(None, "the daemon connection closed");
         let message = harness.await_error().await.to_string();
-        assert!(message.starts_with("the daemon closed the connection"), "{message}");
-        assert!(message.contains("belongs to a different daemon"), "{message}");
+        assert!(
+            message.starts_with("the daemon closed the connection"),
+            "{message}"
+        );
+        assert!(
+            message.contains("belongs to a different daemon"),
+            "{message}"
+        );
 
         // No token at all: the CLI found no lock for this URL.
         let client = Arc::new(FakeTransport::default());
@@ -1501,7 +1545,10 @@ mod tests {
             .expect("join")
             .expect_err("a close is a failure")
             .to_string();
-        assert!(message.contains("found none") && message.contains("state directory"), "{message}");
+        assert!(
+            message.contains("found none") && message.contains("state directory"),
+            "{message}"
+        );
     }
 
     /// A refusal the daemon stamped with this run's spawn, followed by the socket closing: the
@@ -1509,10 +1556,18 @@ mod tests {
     #[tokio::test]
     async fn a_refusal_outranks_the_close_that_follows_it() {
         let client = Arc::new(FakeTransport::default());
-        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
         flush().await;
         let request_id = spawn_request_id(&client);
-        client.emit(&spawn_refusal(Some(&request_id), "no adapter for vendor claude (id fake)"));
+        client.emit(&spawn_refusal(
+            Some(&request_id),
+            "no adapter for vendor claude (id fake)",
+        ));
         client.hang_up(None, "the daemon connection closed");
         let err = tokio::time::timeout(Duration::from_secs(5), harness.await_error())
             .await
@@ -1528,7 +1583,12 @@ mod tests {
     #[tokio::test]
     async fn a_relay_spawn_ends_on_a_terminal_close_without_the_token_hint() {
         let client = Arc::new(FakeTransport::relay());
-        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
         flush().await;
         client.hang_up(None, "the relay closed this connection");
         let err = tokio::time::timeout(Duration::from_secs(5), harness.await_error())
@@ -1536,7 +1596,10 @@ mod tests {
             .expect("well inside the spawn deadline");
         let message = err.to_string();
         assert!(matches!(err, RunSessionError::Closed { .. }), "{message}");
-        assert!(message.contains("the relay closed this connection"), "{message}");
+        assert!(
+            message.contains("the relay closed this connection"),
+            "{message}"
+        );
         assert!(!message.contains("state directory"), "{message}");
     }
 
@@ -1545,7 +1608,12 @@ mod tests {
     #[tokio::test]
     async fn a_close_after_stdin_ended_does_not_wait_out_the_spawn_deadline() {
         let client = Arc::new(FakeTransport::default());
-        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
         flush().await;
         harness.input = None;
         flush().await;
@@ -1554,7 +1622,10 @@ mod tests {
             .await
             .expect("the run must end promptly once the connection closed");
         assert!(matches!(err, RunSessionError::Closed { .. }), "{err:?}");
-        assert!(!err.to_string().contains("close code"), "no code was given: {err}");
+        assert!(
+            !err.to_string().contains("close code"),
+            "no code was given: {err}"
+        );
     }
 
     /// A close mid-session ends an attach too, including one still waiting for its session key.
@@ -1563,7 +1634,9 @@ mod tests {
         let client = Arc::new(FakeTransport::relay_without_the_session_key());
         let mut harness = start(
             Arc::clone(&client),
-            RunSessionStart::Attach { session_id: "s-1".to_string() },
+            RunSessionStart::Attach {
+                session_id: "s-1".to_string(),
+            },
             PermissionPolicy::Allow,
             false,
         );
@@ -1574,7 +1647,10 @@ mod tests {
             .expect("well inside the ten-second key deadline");
         assert!(matches!(err, RunSessionError::Closed { .. }), "{err:?}");
         let message = err.to_string();
-        assert!(message.contains("the relay closed this connection"), "{message}");
+        assert!(
+            message.contains("the relay closed this connection"),
+            "{message}"
+        );
         // Not a direct connection, so the loopback-token hint would be a wrong answer.
         assert!(!message.contains("state directory"), "{message}");
     }
@@ -1584,7 +1660,12 @@ mod tests {
     #[tokio::test]
     async fn a_close_mid_session_ends_the_run_as_a_failure() {
         let client = Arc::new(FakeTransport::default());
-        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
         flush().await;
         client.emit(&spawned("s-1"));
         flush().await;
@@ -1596,7 +1677,10 @@ mod tests {
         // A running session proves the token was accepted; the daemon went away for another
         // reason, and pointing at the state directory would send the user the wrong way.
         assert!(!err.to_string().contains("state directory"), "{err}");
-        assert!(*client.closed.lock().expect("closed"), "the finally still closes the transport");
+        assert!(
+            *client.closed.lock().expect("closed"),
+            "the finally still closes the transport"
+        );
     }
 
     /// `session-client.test.ts`: "sends spawn, captures sessionId, renders text, routes input".
