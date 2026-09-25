@@ -126,10 +126,10 @@ export function SearchResults({ hits, machineName, onOpen }: SearchResultsProps)
       {groups.map((group: HitGroup) => (
         <li key={group.key} data-cadre-search-group className="rounded-md border border-border">
           <div className="flex items-baseline justify-between gap-2 border-b border-border px-2 py-1">
-            <span className="truncate text-xs font-medium">
+            <span className="min-w-0 flex-1 truncate text-xs font-medium">
               {group.sessionName || t("search.results.unnamedSession")}
             </span>
-            <span className="shrink-0 text-2xs text-muted-foreground">
+            <span className="min-w-0 max-w-[50%] shrink-0 truncate text-2xs text-muted-foreground">
               {machineName(group.machineId)} · {group.vendor}
             </span>
           </div>

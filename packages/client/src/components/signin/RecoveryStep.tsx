@@ -66,7 +66,7 @@ export function ShowRecoveryCode({
   return (
     <div className="grid gap-3 rounded-md border border-border bg-background p-4" role="status" aria-live="polite">
       <div>
-        <h2 className="text-sm font-semibold">{t("signin.recoveryStep.saveTitle")}</h2>
+        <h2 className="font-display text-sm font-semibold">{t("signin.recoveryStep.saveTitle")}</h2>
         <p className="mt-1 text-sm text-muted-foreground">
           {t("signin.recoveryStep.saveBody")}
         </p>
@@ -177,7 +177,7 @@ export function RecoverWithCode({
   return (
     <div className="grid gap-3 rounded-md border border-border bg-background p-4">
       <div>
-        <h2 className="text-sm font-semibold">{t("signin.recoveryStep.recoverTitle")}</h2>
+        <h2 className="font-display text-sm font-semibold">{t("signin.recoveryStep.recoverTitle")}</h2>
         <p className="mt-1 text-sm text-muted-foreground">
           {t("signin.recoveryStep.recoverBody")}
         </p>

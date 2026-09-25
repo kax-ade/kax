@@ -725,7 +725,7 @@ const SessionRow = memo(function SessionRow({
             autoFocus
             aria-label={t("session.chatList.sessionNameAria")}
             spellCheck={false}
-            className={`min-w-0 flex-1 rounded border border-border bg-background px-1 text-sm leading-5 ${FOCUS_RING}`}
+            className={`min-w-0 flex-1 rounded-sm bg-accent px-1 text-sm leading-5 ${FOCUS_RING}`}
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
             onBlur={commit}
@@ -892,7 +892,9 @@ const SessionRow = memo(function SessionRow({
           using a keyboard: the actions appear on focus, and without this they would be drawn on top
           of a timestamp that never moved.
         */}
-        <span className="shrink-0 text-2xs tabular-nums text-muted-foreground opacity-100 transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">
+        {/* `min-w-12 text-right`: a short time ("2m ago") left less room than the Pin and Archive it
+            gives way to, so they overlapped the end of the title. The gutter is now at least theirs. */}
+        <span className="min-w-12 shrink-0 text-right text-2xs tabular-nums text-muted-foreground opacity-100 transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">
           {when}
         </span>
       </button>
@@ -1007,6 +1009,7 @@ function RowAction({
           aimed at vanish. Raised by an independent review.
         */
         "absolute top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground opacity-0 pointer-events-none",
+        FOCUS_RING,
         "group-focus-within:pointer-events-auto group-focus-within:opacity-100",
         "group-hover:pointer-events-auto group-hover:opacity-100",
         blocked ? "cursor-default" : "hover:bg-accent hover:text-foreground",

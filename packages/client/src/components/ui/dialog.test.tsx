@@ -41,3 +41,11 @@ it("spaces footer buttons in both orientations", () => {
   expect(footer.className).toContain("gap-2");
   expect(footer.className).not.toContain("space-x-2");
 });
+
+// The close control is absolute in the corner, so the header reserves its width: a long or
+// translated title used to run underneath it.
+it("keeps a dialog title clear of the close control", async () => {
+  const { DialogHeader } = await import("./dialog.js");
+  render(<DialogHeader data-testid="header" />);
+  expect(screen.getByTestId("header").className).toContain("pr-6");
+});

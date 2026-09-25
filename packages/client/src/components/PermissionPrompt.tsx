@@ -181,7 +181,7 @@ export function PermissionPrompt({
         {t("spawn.permissionPrompt.title")}
       </span>
       <span id={bodyId} className="min-w-0 max-w-full [overflow-wrap:anywhere]">{t("spawn.permissionPrompt.body", { tool })}</span>
-      <span className="ml-auto flex shrink-0 gap-2">
+      <span className={`ml-auto flex min-w-0 max-w-full gap-2 [overflow-wrap:anywhere] ${pending ? "shrink-0" : ""}`}>
         {resolution ? (
           /*
             The decision and the decider are one key rather than "Approved" beside a hand-written

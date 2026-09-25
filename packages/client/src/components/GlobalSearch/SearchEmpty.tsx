@@ -9,6 +9,7 @@
 
 import { useT } from "../../i18n/index.js";
 import { EYEBROW } from "../ui/typography.js";
+import { FOCUS_RING, FOCUS_RING_ROW } from "../ui/focus.js";
 
 export interface SearchEmptyProps {
   /** The query that found nothing. Absent means nothing has been searched yet. */
@@ -65,7 +66,7 @@ export function SearchEmpty({
               type="button"
               aria-label={t("search.empty.recentClearAria")}
               onClick={onClearRecent}
-              className="text-xs text-muted-foreground hover:text-foreground"
+              className={`rounded-sm text-xs text-muted-foreground hover:text-foreground ${FOCUS_RING}`}
             >
               {t("search.empty.recentClear")}
             </button>
@@ -78,7 +79,7 @@ export function SearchEmpty({
                   data-cadre-search-recent
                   aria-label={t("search.empty.recentApplyAria", { query })}
                   onClick={() => onPick(query)}
-                  className="w-full truncate rounded px-1 py-0.5 text-left font-mono text-xs hover:bg-accent"
+                  className={`w-full truncate rounded-md px-1 py-0.5 text-left font-mono text-xs hover:bg-accent ${FOCUS_RING_ROW}`}
                 >
                   {query}
                 </button>

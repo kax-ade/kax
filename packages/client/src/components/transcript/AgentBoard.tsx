@@ -110,7 +110,12 @@ export function AgentBoard({
         <span className="truncate">{summary}</span>
       </button>
       {open ? (
-        <div className="border-t border-border px-2 py-1">
+        <div
+          // Bounded, and focusable so it can be scrolled from the keyboard: the board sits outside the
+          // transcript's scroller, and a long plan used to push the composer down the pane.
+          tabIndex={0}
+          className={`max-h-48 overflow-y-auto border-t border-border px-2 py-1 scrollbar-monaco ${FOCUS_RING_ROW}`}
+        >
           {plan && plan.length > 0 ? (
             <ul role="list" className="font-mono">
               {plan.map((entry, index) => (
@@ -179,7 +184,7 @@ function SubagentLine({ row, onOpen }: { row: SubagentRow; onOpen: (sessionId: s
         data-session-id={sessionId}
         title={t("session.subagents.open", { title: row.label })}
         onClick={() => void onOpen(sessionId)}
-        className="flex w-full items-center gap-2 py-0.5 text-left hover:text-foreground"
+        className={`flex w-full items-center gap-2 rounded-sm py-0.5 text-left hover:text-foreground ${FOCUS_RING_ROW}`}
       >
         {body}
       </button>
@@ -212,7 +217,7 @@ function ShellLine({
         data-task-id={row.taskId}
         title={t("session.shells.open", { title: row.label })}
         onClick={() => void onOpen(sessionId, row.taskId)}
-        className="flex w-full items-center gap-2 py-0.5 text-left hover:text-foreground"
+        className={`flex w-full items-center gap-2 rounded-sm py-0.5 text-left hover:text-foreground ${FOCUS_RING_ROW}`}
       >
         <Terminal aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         {/* `input.description`, else the command's first line — model output, rendered as text. */}

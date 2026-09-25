@@ -16,6 +16,7 @@ import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "../relayOffline.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 import { Switch } from "../ui/switch.js";
 import { Button } from "../ui/button.js";
+import { SECTION_LABEL } from "../ui/typography.js";
 
 /**
  * Who may use this machine: a grid of workspace roles, and a list of people.
@@ -167,7 +168,7 @@ export function PermissionsSection({
         machine row instead of something `MaxPermission` could raise.
       */}
       <section className="grid gap-2">
-        <h3 className="text-sm font-medium">{t("machine.sharing.heading")}</h3>
+        <h3 className={SECTION_LABEL}>{t("machine.sharing.heading")}</h3>
         <p className="text-xs text-muted-foreground">
           {t("machine.sharing.lead", { machine: machineName })}
         </p>
@@ -202,7 +203,7 @@ export function PermissionsSection({
       </section>
 
       <section className="grid gap-2">
-        <h3 className="text-sm font-medium">{t("machine.permissions.rolesHeading")}</h3>
+        <h3 className={SECTION_LABEL}>{t("machine.permissions.rolesHeading")}</h3>
         <p className="text-xs text-muted-foreground">
           {t(inWorkspace ? "machine.permissions.rolesLead" : "machine.permissions.rolesNoWorkspace")}
         </p>
@@ -237,7 +238,7 @@ export function PermissionsSection({
       </section>
 
       <section className="grid gap-2">
-        <h3 className="text-sm font-medium">{t("machine.permissions.peopleHeading")}</h3>
+        <h3 className={SECTION_LABEL}>{t("machine.permissions.peopleHeading")}</h3>
         <p className="text-xs text-muted-foreground">{t("machine.permissions.peopleLead")}</p>
         {permissions.users.length === 0 ? (
           <p className="text-sm text-muted-foreground">{t("machine.permissions.peopleEmpty")}</p>

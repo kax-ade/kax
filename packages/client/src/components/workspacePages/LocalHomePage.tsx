@@ -65,7 +65,7 @@ import {
 } from "../home/setupSteps.js";
 import { openMachineSettings, type MachineSettingsSection } from "./route.js";
 import { EXPERIMENTAL_VENDORS } from "../machine/sections.js";
-import { EYEBROW, PAGE_TITLE } from "../ui/typography.js";
+import { EYEBROW, PAGE_TITLE, SECTION_LABEL } from "../ui/typography.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
 
 /** Product names, untranslated — the table `ProvidersSection` and `SessionPanel` both keep. */
@@ -811,7 +811,7 @@ export function LocalHomePage({
         */}
         {machineId === undefined || !ready ? null : (
           <nav aria-label={t("workspace.home.linksAria")} className="flex flex-col gap-1 border-t border-divider pt-3">
-            <p className={EYEBROW}>
+            <p className={SECTION_LABEL}>
               {t("workspace.home.linksHeading")}
             </p>
             <div className="flex flex-wrap gap-x-3 gap-y-1">

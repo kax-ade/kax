@@ -112,7 +112,7 @@ export function AwaitApproval({
   return (
     <div className="grid gap-3 rounded-md border border-border bg-background p-4">
       <div>
-        <h2 className="text-sm font-semibold">{t("signin.awaitApproval.title")}</h2>
+        <h2 className="font-display text-sm font-semibold">{t("signin.awaitApproval.title")}</h2>
         <p className="mt-1 text-sm text-muted-foreground">{t("signin.awaitApproval.body")}</p>
       </div>
       <div className="grid gap-1">

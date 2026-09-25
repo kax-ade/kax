@@ -143,6 +143,12 @@
   input[type="radio"], input[type="checkbox"], input[type="range"], progress {
     accent-color: var(--primary);
   }
+  /* And the same keyboard ring as every other control (`FOCUS_RING`), rather than each engine's own:
+     the native controls on the settings pages were the one place focus looked different. */
+  input[type="radio"]:focus-visible, input[type="checkbox"]:focus-visible, input[type="range"]:focus-visible {
+    outline: 2px var(--ring-style, solid) var(--ring, currentColor);
+    outline-offset: 2px;
+  }
 
   html, body, #root { height: 100%; }
   /* The app shell is a fixed h-screen layout; only inner regions scroll. */

@@ -1111,7 +1111,7 @@ function ExecutableSection({
                       placeholder={t("machine.providers.executable.pathPlaceholder", { command })}
                       value={path}
                       disabled={locked}
-                      className="h-7 min-w-0 flex-1 font-mono text-xs"
+                      className="h-8 min-w-0 flex-1 font-mono text-xs md:text-xs"
                       onChange={(event) => setPath(event.target.value)}
                     />
                     <Button
@@ -1333,7 +1333,7 @@ function ExecutableStatus({ vendor, executable }: { vendor: Vendor; executable: 
   return (
     <div
       role={blocked ? "alert" : undefined}
-      className={cn("flex flex-col gap-0.5 rounded px-3 py-2", blocked ? "bg-destructive/10" : "bg-accent")}
+      className={cn("flex flex-col gap-0.5 rounded-md px-3 py-2", blocked ? "bg-destructive/10" : "bg-accent")}
     >
       {executable.path === undefined ? (
         <p className="text-xs text-destructive">{t("machine.providers.executable.notFound", { vendor: label })}</p>
@@ -1909,7 +1909,7 @@ function AuthGroup({
             disabled={busy || readOnly}
             aria-label={t("machine.providers.auth.nameLabel")}
             placeholder={t("machine.providers.auth.namePlaceholder")}
-            className="h-7 w-32 text-xs"
+            className="h-8 w-32 text-xs md:text-xs"
             onChange={(event) => setDraft((d) => ({ ...d, name: event.target.value }))}
           />
           <Input
@@ -1917,7 +1917,7 @@ function AuthGroup({
             disabled={busy || readOnly}
             aria-label={t("machine.providers.auth.baseUrlLabel")}
             placeholder={t("machine.providers.auth.baseUrlPlaceholder")}
-            className="h-7 w-44 text-xs"
+            className="h-8 w-44 text-xs md:text-xs"
             onChange={(event) => setDraft((d) => ({ ...d, baseUrl: event.target.value }))}
           />
           <Input
@@ -1928,7 +1928,7 @@ function AuthGroup({
             disabled={busy || readOnly}
             aria-label={t("machine.providers.auth.tokenLabel")}
             placeholder={t("machine.providers.auth.tokenPlaceholder")}
-            className="h-7 w-40 text-xs"
+            className="h-8 w-40 text-xs md:text-xs"
             onChange={(event) => setDraft((d) => ({ ...d, token: event.target.value }))}
           />
           <Input
@@ -1936,7 +1936,7 @@ function AuthGroup({
             disabled={busy || readOnly}
             aria-label={t("machine.providers.auth.modelsLabel")}
             placeholder={t("machine.providers.auth.modelsPlaceholder")}
-            className="h-7 w-52 text-xs"
+            className="h-8 w-52 text-xs md:text-xs"
             onChange={(event) => setDraft((d) => ({ ...d, models: event.target.value }))}
           />
           <Button
@@ -2624,7 +2624,7 @@ function ModelsGroup({
           disabled={busy || readOnly}
           aria-label={t("machine.providers.models.addNameAria", { vendor: label })}
           placeholder={t("machine.providers.models.addNamePlaceholder")}
-          className="h-7 w-32 text-xs"
+          className="h-8 w-32 text-xs md:text-xs"
           onChange={(event) => setDraft((d) => ({ ...d, name: event.target.value }))}
         />
         <Input
@@ -2632,7 +2632,7 @@ function ModelsGroup({
           disabled={busy || readOnly}
           aria-label={t("machine.providers.models.addAria", { vendor: label })}
           placeholder={t("machine.providers.models.addPlaceholder")}
-          className="h-7 flex-1 text-xs"
+          className="h-8 flex-1 text-xs md:text-xs"
           onChange={(event) => setDraft((d) => ({ ...d, id: event.target.value }))}
         />
         {/*

@@ -199,7 +199,7 @@ function ServerCard({
           className={`size-2 shrink-0 rounded-full ${dotClass(server.status)}`}
         />
         <span className="truncate font-mono text-xs">{server.name}</span>
-        <span className={`ml-auto shrink-0 text-xs ${broken ? "text-destructive" : "text-muted-foreground"}`}>
+        <span role="status" className={`ml-auto shrink-0 text-xs ${broken ? "text-destructive" : "text-muted-foreground"}`}>
           {asking ? t("session.mcp.refreshing") : statusLabel(t, server.status)}
         </span>
         <Button

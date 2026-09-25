@@ -629,7 +629,7 @@ export function SearchBar({
              * `--popover` in light and still raised above the page in dark, so one token answers
              * both themes without a `dark:` variant, which nothing else in this app uses.
              */
-            className="absolute left-0 right-0 top-full z-20 mt-1 overflow-hidden rounded-md border border-border bg-card shadow-sm"
+            className="surface-pop absolute left-0 right-0 top-full z-20 mt-1 overflow-hidden rounded-md bg-card shadow-sm"
           >
             {/* Discord's header row, and it earns its line: without it the filter list reads as a
                 completion for the word being typed rather than as the box's whole vocabulary. */}

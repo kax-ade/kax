@@ -161,7 +161,8 @@ const DialogHeader = ({
 }: React.HTMLAttributes<HTMLDivElement>) => (
   <div
     className={cn(
-      "flex flex-col space-y-1.5 text-center sm:text-left",
+      // `pr-6`: the close control is absolute in the corner, and a long title ran underneath it.
+      "flex flex-col space-y-1.5 pr-6 text-center sm:text-left",
       className
     )}
     {...props}
