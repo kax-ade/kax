@@ -55,6 +55,17 @@ pub(crate) const NOT_LOGGED_IN: &str = "error: not logged in - run `cadre login 
 /// `||`, not `??`: an empty username falls through to `"cli"`. Rust has no `userInfo()`, so this
 /// is the environment lookup [`crate::autostart::RealHost::detect`] already uses, in the same
 /// order, and the empty-string case is what makes the two spellings agree.
+/// The machine key pins every relay verb shares (issue #876): `known_machines.json` in the state
+/// directory, keyed by relay URL. Trust on first use; see `cadre_forwarder::FileMachineKeyPins`.
+pub(crate) fn machine_key_pins(
+    relay_url: &str,
+) -> std::sync::Arc<dyn cadre_forwarder::MachineKeyPinStore> {
+    std::sync::Arc::new(cadre_forwarder::FileMachineKeyPins::new(
+        cadred::paths::default_config_dir().join("known_machines.json"),
+        relay_url,
+    ))
+}
+
 pub(crate) fn default_identity() -> String {
     let user = std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))

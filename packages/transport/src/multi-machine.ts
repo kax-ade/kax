@@ -19,6 +19,9 @@ export interface MultiMachineTransportOptions {
    */
   onKeyAccessFailure?: RelayTransportClientOptions["onKeyAccessFailure"];
   onKeyAccessRestored?: RelayTransportClientOptions["onKeyAccessRestored"];
+  /** Handed to every machine's client. See `RelayTransportClientOptions.machineKeyPins` (#876). */
+  machineKeyPins?: RelayTransportClientOptions["machineKeyPins"];
+  onMachineKeyChanged?: RelayTransportClientOptions["onMachineKeyChanged"];
   clientHello?: { userId: string; name: string };
   /**
    * Build the client for one machine, or return `undefined` to take the relay default.
@@ -593,6 +596,8 @@ export class MultiMachineTransport implements SessionTransport {
       log: this.options.log,
       onKeyAccessFailure: this.options.onKeyAccessFailure,
       onKeyAccessRestored: this.options.onKeyAccessRestored,
+      machineKeyPins: this.options.machineKeyPins,
+      onMachineKeyChanged: this.options.onMachineKeyChanged,
     });
   }
 

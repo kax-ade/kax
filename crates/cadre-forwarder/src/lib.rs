@@ -202,6 +202,7 @@ pub use multi_machine::{
     MultiMachineTransportOptions, DIAL_BASE_MS, DIAL_MAX_MS,
 };
 pub use relay_transport::{
-    RelayEventHandler, RelayIdentity, RelayTransportClient, RelayTransportClientOptions,
+    FileMachineKeyPins, MachineKeyPinStore, RelayEventHandler, RelayIdentity, RelayTransportClient,
+    RelayTransportClientOptions,
 };
 pub use rest::{RelayRest, RelayRestError};

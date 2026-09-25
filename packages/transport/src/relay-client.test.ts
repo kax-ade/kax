@@ -627,6 +627,87 @@ describe("RelayTransportClient", () => {
     });
   });
 
+  /**
+   * Issue #876: trust on first use. With no out-of-band key the client used to believe whatever
+   * `senderPublicKey` the relay served; now the first grant that opens pins its sender.
+   */
+  describe("trust-on-first-use machine key pinning", () => {
+    const impostorKp = generateSigningKeyPair();
+    const impostorGrant = (scope: "machine" | "session", key: string, sessionId?: string): KeyGrant => {
+      const sealed = boxSeal(key, convertPublicKey(userKp.publicKey)!, convertSecretKey(impostorKp.secretKey));
+      return {
+        scope, machineId: MACHINE_ID, sessionId, granteeUserId: "u-1",
+        boxedKey: sealed.ciphertext, nonce: sealed.nonce, senderPublicKey: impostorKp.publicKey,
+      };
+    };
+    const memoryPins = () => {
+      const pins = new Map<string, string>();
+      return { pins, store: { get: (id: string) => pins.get(id), set: (id: string, key: string) => { pins.set(id, key); } } };
+    };
+    const tofuClient = (store: { get(id: string): string | undefined; set(id: string, key: string): void }, changes: unknown[], explicit?: string) =>
+      new RelayTransportClient({
+        relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+        identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        machineKeyPins: store,
+        onMachineKeyChanged: (change) => changes.push(change),
+        log: () => undefined,
+        ...(explicit === undefined ? {} : { pinnedMachinePublicKey: explicit }),
+      });
+
+    it("pins the first key whose grant opens", async () => {
+      const { pins, store } = memoryPins();
+      client = tofuClient(store, []);
+      await client.connect();
+      expect(pins.get(MACHINE_ID)).toBe(machineKp.publicKey);
+    });
+
+    it("refuses a later grant sealed by another key, and says so once", async () => {
+      const { store } = memoryPins();
+      store.set(MACHINE_ID, machineKp.publicKey);
+      const changes: unknown[] = [];
+      client = tofuClient(store, changes);
+      await client.connect();
+      const planted = generateSymmetricKey();
+      serverSockets[0]!.emit("key.grant", { type: "key.grant", grant: impostorGrant("session", planted, "s-1") });
+      serverSockets[0]!.emit("key.grant", { type: "key.grant", grant: impostorGrant("session", planted, "s-2") });
+      await vi.waitFor(() => expect(changes).toHaveLength(1));
+      expect(changes[0]).toEqual({ machineId: MACHINE_ID, pinned: machineKp.publicKey, offered: impostorKp.publicKey });
+      // The substituted key opens nothing, and the genuine one is still in use.
+      const events: unknown[] = [];
+      client.onEvent((event) => events.push(event));
+      const event = { type: "session.event", sessionId: "s-1", seq: 1, ts: new Date().toISOString(), event: { kind: "status", data: {} } };
+      serverSockets[0]!.emit("frame", { type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-1", ...secretboxSeal(JSON.stringify(event), planted) });
+      serverSockets[0]!.emit("frame", { type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-1", ...secretboxSeal(JSON.stringify(event), sessionKey) });
+      await vi.waitFor(() => expect(events).toHaveLength(1));
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(events).toHaveLength(1);
+    });
+
+    it("stays quiet about a row from another key that this identity cannot open", async () => {
+      const { store } = memoryPins();
+      store.set(MACHINE_ID, machineKp.publicKey);
+      // The fork dialog's own deposit: sealed by this user *to* the machine, served back on /keys.
+      const deposit = boxSeal(generateSymmetricKey(), convertPublicKey(machineKp.publicKey)!, convertSecretKey(userKp.secretKey));
+      grants = [...grants, {
+        scope: "session", machineId: MACHINE_ID, sessionId: "s-forked", granteeUserId: "u-1",
+        boxedKey: deposit.ciphertext, nonce: deposit.nonce, senderPublicKey: userKp.publicKey,
+      }];
+      const changes: unknown[] = [];
+      client = tofuClient(store, changes);
+      await client.connect();
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(changes).toHaveLength(0);
+    });
+
+    it("never writes an explicit pin to the store", async () => {
+      const { pins, store } = memoryPins();
+      client = tofuClient(store, [], machineKp.publicKey);
+      await client.connect();
+      expect(pins.size).toBe(0);
+    });
+  });
+
   it("accepts live key.grant events", async () => {
     await client.connect();
     const lateKey = generateSymmetricKey();

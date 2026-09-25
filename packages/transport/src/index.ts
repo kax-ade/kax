@@ -14,6 +14,7 @@ export {
   RelayTransportClient, relayAuthenticate, relayKeyProof, relayVerifyFailure, RelayCredentialRefusedError,
   type RelayCredentialRefusal,
   type KeyAccessFailure, type RelayIdentity, type RelayTransportClientOptions,
+  type MachineKeyChange, type MachineKeyPinStore,
 } from "./relay-client.js";
 export {
   createRelayWsSocket, relayWsUrl,

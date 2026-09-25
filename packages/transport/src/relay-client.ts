@@ -114,6 +114,41 @@ export interface RelayTransportClientOptions {
    * worse than the boundary it documents.
    */
   pinnedMachinePublicKey?: string;
+  /**
+   * Trust-on-first-use pins for machines this client has no out-of-band key for (issue #876).
+   *
+   * Without {@link pinnedMachinePublicKey} the client used to believe whatever `senderPublicKey`
+   * the relay served, on every grant, forever. With a store, the first grant that actually opens
+   * pins its sender for this machine, and every later grant must come from that key. A machine's
+   * key never changes under the same id -- enrolment refuses a key that is already enrolled, and a
+   * re-enrolled host is a new machine -- so a different sender is a substitution, not a rotation.
+   *
+   * An explicit {@link pinnedMachinePublicKey} wins over the store and is never written to it.
+   */
+  machineKeyPins?: MachineKeyPinStore;
+  /**
+   * Told, once per offending key, when a grant this client *could* open comes from a key other than
+   * the pinned one: a relay substituting its own keypair, or a pin that is wrong. The grant is
+   * refused either way; this is the seam that lets the app say so rather than fall silent.
+   */
+  onMachineKeyChanged?: (change: MachineKeyChange) => void;
+}
+
+/** Where {@link RelayTransportClientOptions.machineKeyPins} keeps what it has trusted. */
+export interface MachineKeyPinStore {
+  /** The key first trusted for this machine, if any. */
+  get(machineId: string): string | undefined;
+  /** Remember the key first trusted for this machine. Called at most once per machine per client. */
+  set(machineId: string, publicKey: string): void;
+}
+
+/** See {@link RelayTransportClientOptions.onMachineKeyChanged}. */
+export interface MachineKeyChange {
+  machineId: string;
+  /** The key this client trusts for the machine. */
+  pinned: string;
+  /** The key the refused grant claims to come from. */
+  offered: string;
 }
 
 /**
@@ -211,6 +246,8 @@ export class RelayTransportClient implements SessionTransport {
    * and is ignored (see acceptGrant). Keys are random, so a genuinely newer grant never carries it.
    */
   private grantClock = 0;
+  /** Offered keys already reported to {@link RelayTransportClientOptions.onMachineKeyChanged}. */
+  private readonly reportedKeyChanges = new Set<string>();
   private readonly appliedAt = new Map<string, number>();
   private readonly handlers = new Set<(event: DaemonEventMsg) => void>();
   private readonly binaryHandlers = new Set<(frame: BinaryFrameMessage) => void>();
@@ -795,27 +832,24 @@ export class RelayTransportClient implements SessionTransport {
    * and is ignored (issue #870).
    */
   private acceptGrant(grant: KeyGrant, fetched = false): boolean {
-    const pinned = this.options.pinnedMachinePublicKey;
-    if (pinned !== undefined && grant.senderPublicKey !== pinned) {
-      // Loud, not silent. Every other drop in this file is an ordinary race — a grant still in
-      // flight, a frame that arrived before its key. This one is not recoverable by retrying and
-      // means either a misconfigured pin or a relay attempting to interpose, and a session that
-      // simply never renders with no line anywhere is indistinguishable from a bug in the transport.
-      const log = this.options.log ?? ((line: string) => console.error(line));
-      log(
-        `[cadre:relay] refused a ${grant.scope} key grant for machine=${grant.machineId}` +
-        `${grant.sessionId ? ` session=${grant.sessionId}` : ""}: it is sealed by a key this client has ` +
-        `not pinned. Either the pinned machine key is stale (re-pair) or the relay substituted its own.`,
-      );
-      return false;
-    }
+    const explicit = this.options.pinnedMachinePublicKey;
+    const pinned = explicit ?? this.options.machineKeyPins?.get(this.options.machineId);
     const senderCurve = convertPublicKey(grant.senderPublicKey);
-    if (!senderCurve) return false;
-    const key = boxOpen(
+    const key = senderCurve === null ? null : boxOpen(
       { ciphertext: grant.boxedKey, nonce: grant.nonce },
       senderCurve, convertSecretKey(this.options.identity.secretKey),
     );
-    if (!key) return false;
+    if (pinned !== undefined && grant.senderPublicKey !== pinned) {
+      // A row that does not open was never addressed to this identity -- the fork dialog's own
+      // deposit, sealed *to* the machine, or another device's box (#180) -- and is dropped as
+      // quietly as any other. One that opens is a key sealed to us by somebody other than the
+      // machine we trust: a substitution, or a wrong pin. Not recoverable by retrying, so loud.
+      if (key !== null) this.reportPinMismatch(grant, pinned);
+      return false;
+    }
+    if (key === null) return false;
+    // Trust on first use (issue #876): the first sender whose grant opens is the machine's key.
+    if (pinned === undefined) this.options.machineKeyPins?.set(this.options.machineId, grant.senderPublicKey);
     if (fetched) {
       const previous = grant.scope === "machine" ? this.previousMachineKey : this.previousSessionKeys.get(grant.sessionId ?? "");
       if (previous !== undefined && key === previous) return false;
@@ -853,6 +887,19 @@ export class RelayTransportClient implements SessionTransport {
     this.keyAccessAnnounced = true;
     this.options.onKeyAccessRestored?.(this.options.machineId);
     return true;
+  }
+
+  /** A grant from a key other than the pinned one: logged every time, announced once per key. */
+  private reportPinMismatch(grant: KeyGrant, pinned: string): void {
+    const log = this.options.log ?? ((line: string) => console.error(line));
+    log(
+      `[cadre:relay] refused a ${grant.scope} key grant for machine=${grant.machineId}` +
+      `${grant.sessionId ? ` session=${grant.sessionId}` : ""}: it is sealed by a key this client has ` +
+      `not pinned. Either the pinned machine key is wrong or the relay substituted its own.`,
+    );
+    if (this.reportedKeyChanges.has(grant.senderPublicKey)) return;
+    this.reportedKeyChanges.add(grant.senderPublicKey);
+    this.options.onMachineKeyChanged?.({ machineId: grant.machineId, pinned, offered: grant.senderPublicKey });
   }
 
   /**

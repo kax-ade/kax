@@ -956,6 +956,150 @@ async fn a_later_fetch_cannot_roll_a_rotated_key_back() {
     );
 }
 
+/// A pin store in memory, shared with the test.
+#[derive(Default)]
+struct MemoryPins(Mutex<std::collections::HashMap<String, String>>);
+
+impl MemoryPins {
+    fn set_for_test(&self, machine_id: &str, key: &str) {
+        self.0
+            .lock()
+            .expect("pins")
+            .insert(machine_id.to_owned(), key.to_owned());
+    }
+}
+
+impl cadre_forwarder::MachineKeyPinStore for MemoryPins {
+    fn get(&self, machine_id: &str) -> Option<String> {
+        self.0.lock().expect("pins").get(machine_id).cloned()
+    }
+    fn set(&self, machine_id: &str, public_key: &str) {
+        self.0
+            .lock()
+            .expect("pins")
+            .entry(machine_id.to_owned())
+            .or_insert_with(|| public_key.to_owned());
+    }
+}
+
+/// Issue #876: trust on first use. The first grant that opens pins its sender.
+#[tokio::test]
+async fn the_first_key_whose_grant_opens_is_pinned() {
+    let pins = Arc::new(MemoryPins::default());
+    let store = Arc::clone(&pins);
+    let harness = connected(move |options| {
+        options.machine_key_pins = Some(store as Arc<dyn cadre_forwarder::MachineKeyPinStore>);
+    })
+    .await;
+    assert_eq!(
+        pins.0.lock().expect("pins").get(MACHINE_ID),
+        Some(&harness.machine.public_key)
+    );
+}
+
+/// **Exploit case** (issue #876). With a pin in place, a grant that opens but comes from another key
+/// -- a relay substituting its own keypair -- is refused and warned about once, and one that does not
+/// open for this identity at all is dropped without an alarm.
+#[tokio::test]
+async fn a_grant_from_a_key_other_than_the_pinned_one_is_refused_and_warned_about_once() {
+    let pins = Arc::new(MemoryPins::default());
+    let store = Arc::clone(&pins);
+    let harness = built(move |options| {
+        options.machine_key_pins = Some(store as Arc<dyn cadre_forwarder::MachineKeyPinStore>);
+    })
+    .await;
+    pins.set_for_test(MACHINE_ID, &harness.machine.public_key);
+    harness.client.connect().await.expect("the client connects");
+
+    let impostor = generate_signing_key_pair();
+    let planted = generate_symmetric_key();
+    for session in ["s-1", "s-2"] {
+        let grant = harness.grant_from(&impostor, FrameScope::Session, &planted, Some(session));
+        harness.relay.push(
+            "key.grant",
+            serde_json::json!({ "type": "key.grant", "grant": grant }),
+        );
+    }
+    // A row sealed *to the machine* by this user -- a fork's own deposit -- does not open here.
+    let stranger = generate_signing_key_pair();
+    let foreign = {
+        let sealed = box_seal(
+            &generate_symmetric_key(),
+            &convert_public_key(&stranger.public_key).expect("converts"),
+            &convert_secret_key(&harness.user.secret_key).expect("converts"),
+        )
+        .expect("seal");
+        KeyGrant {
+            boxed_key: sealed.ciphertext,
+            grantee_user_id: "u-1".to_owned(),
+            grantee_device_id: Some("d-other".to_owned()),
+            key_id: None,
+            machine_id: MACHINE_ID.to_owned(),
+            nonce: sealed.nonce,
+            scope: FrameScope::Session,
+            sender_public_key: harness.user.public_key.clone(),
+            session_id: Some("s-forked".to_owned()),
+        }
+    };
+    harness.relay.push(
+        "key.grant",
+        serde_json::json!({ "type": "key.grant", "grant": foreign }),
+    );
+    until("the warning", || {
+        harness.logged().contains("WARNING: machine m-1")
+    })
+    .await;
+    settle().await;
+    let logged = harness.logged();
+    assert_eq!(
+        logged.matches("WARNING: machine m-1").count(),
+        1,
+        "one warning per offered key: {logged}"
+    );
+    assert!(
+        !logged.contains(&harness.user.public_key),
+        "a row that does not open is not a key change: {logged}"
+    );
+
+    // The planted key opens nothing; the genuine one is still in use.
+    harness.deliver(
+        FrameScope::Session,
+        Some("s-1"),
+        &planted,
+        &a_session_event("s-1", "status"),
+    );
+    harness.deliver(
+        FrameScope::Session,
+        Some("s-1"),
+        &harness.session_key,
+        &a_session_event("s-1", "assistant_text"),
+    );
+    until("the genuine frame", || {
+        harness.events.lock().expect("events mutex").len() == 1
+    })
+    .await;
+    settle().await;
+    assert_eq!(harness.events.lock().expect("events mutex").len(), 1);
+}
+
+/// The file store keeps the first pin per relay and never replaces it.
+#[test]
+fn the_file_pin_store_keeps_the_first_key_per_relay() {
+    let dir = std::env::temp_dir().join(format!("cadre-pins-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("known_machines.json");
+    let _ = std::fs::remove_file(&path);
+    use cadre_forwarder::MachineKeyPinStore as _;
+    let a = cadre_forwarder::FileMachineKeyPins::new(&path, "https://relay.a");
+    a.set("m-1", "key-first");
+    a.set("m-1", "key-second");
+    let again = cadre_forwarder::FileMachineKeyPins::new(&path, "https://relay.a");
+    assert_eq!(again.get("m-1").as_deref(), Some("key-first"));
+    let other = cadre_forwarder::FileMachineKeyPins::new(&path, "https://relay.b");
+    assert_eq!(other.get("m-1"), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// "accepts live key.grant events".
 #[tokio::test]
 async fn a_pushed_key_grant_makes_its_session_readable() {
