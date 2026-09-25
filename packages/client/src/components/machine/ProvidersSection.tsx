@@ -2467,7 +2467,7 @@ function ModelsGroup({
                       is a fold key that runs through a table this endpoint contradicts. */}
                   {/* Wraps rather than truncates: the suffix of an id is often what tells two apart. */}
                   <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-                    <span className="font-medium">{row.label}</span>
+                    <span className="min-w-0 break-all font-medium">{row.label}</span>
                     <span className="break-all font-mono text-xs text-muted-foreground">
                       {shownModelId(vendor, row, endpoint)}
                     </span>

@@ -74,7 +74,7 @@ export const search = {
     listAria: "搜索结果",
     open: "打开",
     openAria: "打开 {{session}}",
-    openHitAria: "打开 {{session}}：{{excerpt}}",
+    openHitAria: "打开 {{session}}，第 {{n}} 处：{{excerpt}}",
     authorUser: "你",
     authorAgent: "智能体",
     authorTool: "工具",

@@ -64,6 +64,16 @@ describe("hit names", () => {
     );
     const names = screen.getAllByRole("button").map((button) => button.getAttribute("aria-label"));
     expect(new Set(names).size).toBe(2);
-    expect(names[0]).toMatch(/^open relay rollout: /);
+    expect(names[0]).toMatch(/^open relay rollout, match 1: /);
+  });
+
+  it("names a hit by the words around its match, cut on code points", async () => {
+    const { hitSnippet } = await import("./SearchResults.js");
+    const long = "x".repeat(200) + " the deploy 🚀 went out";
+    const snippet = hitSnippet({ excerpt: long, ranges: [{ start: 205, len: 6 }] });
+    expect(snippet).toContain("deploy");
+    expect(snippet.startsWith("…")).toBe(true);
+    // No lone surrogate: the rocket survives whole or not at all.
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(snippet)).toBe(false);
   });
 });
