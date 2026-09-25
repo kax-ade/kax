@@ -73,8 +73,16 @@ export function InviteSection({
     <div className="grid gap-4">
       <div className="grid gap-1">
         <h3 className="text-sm font-medium">Invite someone to {workspace.name}</h3>
-        <p className="text-xs text-muted-foreground">
-          They sign in to this server, paste the code or open the link, and land in this workspace.
+        {/*
+          "Paste", never "open" or "click": no `cadre:` URL scheme is registered with the OS (#138),
+          so opening the link does nothing at all, and a teammate told to open it is stuck with no
+          error to read. Pasting it into the rail's + -> Join box is the path that works, and the
+          one sentence here that says where that box is saves them hunting for it.
+        */}
+        <p aria-label="invite instructions" className="text-xs text-muted-foreground">
+          Send them the link or the code. Once they have signed in to this server, they paste it
+          into <span className="font-medium">+ &rarr; Join</span> on the left rail and land in this
+          workspace.
         </p>
       </div>
 

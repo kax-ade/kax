@@ -109,10 +109,14 @@ people in the project can see where it lives (see [§6](#6-what-the-relay-can-se
 3. Send them the invite link. They install CADRE and paste the link into **Join a server**, which
    takes them to your relay, where they sign in or create an account.
 4. Then they press **+** on the workspace rail (**Add a workspace**), open the **Join** tab, paste
-   the same link (or just its code) under **Invite code**, and press **Join workspace**.
+   the same link (or just its code) under **Invite link or code**, and press **Join workspace**.
+
+The link (`cadre://join?code=…&relay=…`) is text to **paste**, not to click: clicking it in a chat
+app or a browser does nothing. See [known limitations](./known-limitations.md#sharing-is-desktop-app-first).
 
 Only the workspace owner and admins can invite people. A workspace has one owner, so an invite can
-never grant ownership. Invites are single-use and expire.
+never grant ownership. Invites are single-use and expire after 15 minutes by default, so create one
+per person, just before you send it.
 
 ### Sharing a machine
 
