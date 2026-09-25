@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Kept so the whole gate can be re-run on demand. The Windows Rust job it once existed for moved
+  # to `nightly.yml`; the Tauri shell has its own workflow, triggered by the paths it depends on.
+  workflow_dispatch:
 
 # Only the newest commit on a *branch under review* has a result anyone acts on, so older runs
 # there are cancelled rather than left to finish against code nobody will merge.
@@ -15,14 +18,24 @@ on:
 # at all, while the second of them broke 39 client tests. The breakage surfaced two merges later,
 # on an unrelated PR, and looked like that PR's fault.
 #
-# So every push to `main` now runs to completion. "Watch the run you merged" is the guardrail the
-# whole merge-early policy rests on, and it cannot hold if the run is cancelled before it reports.
-  # Kept so the whole gate can be re-run on demand. The Windows Rust job it once existed for moved
-  # to `nightly.yml`; the Tauri shell has its own workflow, triggered by the paths it depends on.
-  workflow_dispatch:
-
+# So `cancel-in-progress` is off for `main`: the group's running run is never cancelled by a newer
+# push. That is all it buys. It does **not** give every push a run, because a concurrency group
+# holds one running and at most one *pending* run whatever `cancel-in-progress` says, and a newer
+# push replaces the pending one, which GitHub reports as cancelled. The pending run starts as soon
+# as the running one finishes, so `main` still gets a verdict about once per run length (~50-100
+# minutes) however fast merges land; what a burst costs is *attribution*. Each verdict covers every
+# merge since the last, and a red one cannot say which of them broke it. 61 of the 100 `main` runs
+# from 2026-09-12 to 2026-09-25 were cancelled this way.
+#
+# The group includes the event, so that pushes to `main` still share one group (the self-hosted
+# fleet does not run a full gate per merge) while a `workflow_dispatch` on `main` has a group of its
+# own. A re-run someone asked for, or one `ci-verdict.yml` dispatched because `main`'s head was left
+# with no verdict at all, must not vanish behind the next merge -- and before this, a dispatch would
+# in turn displace the pending push run for the commit it was meant to test. The cost is that a
+# dispatched run on `main` can run beside the push group's, so a manual `gh workflow run ci.yml
+# --ref main` is now a second full gate rather than a place in the queue.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
