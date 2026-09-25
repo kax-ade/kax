@@ -278,6 +278,22 @@ export const signInScenarioNodes: Record<string, ReactNode> = {
       fetchImpl={routedFetch({})}
     />
   ),
+  /*
+   * The create-account tab against the official relay, which is the only relay the hosted beta
+   * terms and privacy notice describe (#753): the consent line sits above the button. Every other
+   * register scenario uses `relay.test` with no official relay, and so shows no links -- which is
+   * also what a self-hosted relay's form looks like.
+   */
+  "signin-register-official": (
+    <CredentialsStep
+      relayUrl="https://relay.test"
+      officialRelayUrl="https://relay.test"
+      initialMode="register"
+      altchaDeps={altchaAt("ready")}
+      onAuthenticated={() => {}}
+      fetchImpl={routedFetch({})}
+    />
+  ),
   "signin-register-no-proof": (
     <CredentialsStep
       relayUrl="https://relay.test"
@@ -404,7 +420,7 @@ function AutoFill({ values, children }: { values: Record<string, string>; childr
  * inside a dialog and Radix portals that to `document.body`: scoping to `node` would find
  * nothing at all, silently, and photograph the unclicked screen.
  */
-function AutoClickText({ text, children }: { text: string; children: ReactNode }) {
+export function AutoClickText({ text, children }: { text: string; children: ReactNode }) {
   return (
     <div
       ref={(node) => {
@@ -459,6 +475,7 @@ export const signInScenarioTitles: Record<string, string> = {
   "signin-register-short-password": "Register - the password is under the minimum",
   "signin-register-solving": "Register - proof of work running",
   "signin-register-verified": "Register - proof of work done",
+  "signin-register-official": "Register - the official relay, with its terms and privacy notice",
   "signin-register-no-proof": "Register - relay asks for no proof",
   "signin-register-stale-proof": "Register - proof expired",
   "signin-await-approval": "Waiting to be approved",
@@ -491,6 +508,8 @@ export const signInScenarioDescriptions: Record<string, string> = {
     "Five characters, and the box has been left: the rule turns into a verdict rather than leaving a grey button unexplained.",
   "signin-register-solving": "The proof of work mid-search. There is nothing for a human to solve.",
   "signin-register-verified": "Solved, and the button is live.",
+  "signin-register-official":
+    "The hosted relay's beta terms and privacy notice, as the sentence the create-account click agrees to.",
   "signin-register-no-proof": "ALTCHA_HMAC_KEY unset on this relay: no proof, and nothing on screen about one.",
   "signin-register-stale-proof": "The challenge expired while the form was being filled in; retry is offered.",
   "signin-await-approval": "This machine's code, to compare against the machine approving it.",

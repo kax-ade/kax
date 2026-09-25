@@ -300,6 +300,7 @@ export function SignInDialog({
         {step.kind === "credentials" ? (
           <CredentialsStep
             relayUrl={step.relayUrl}
+            officialRelayUrl={officialUrl}
             fetchImpl={fetchImpl}
             altchaDeps={altchaDeps}
             onAuthenticated={(credentials) => void enrol(step.relayUrl, credentials)}

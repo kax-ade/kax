@@ -132,6 +132,7 @@ destroy and asks you to type `delete` first. Then remove the app as you would an
 data lives, and what stays on the relay.
 
 On the relay, your account, machines, devices and projects stay until the account is
-deleted. Self-service account deletion is on its way [#747]. Until it lands, ask the triage
-owner to delete your account. Deleted data can outlive the deletion in the relay's backups for
-the retention period the Privacy Policy states [#753, #748].
+deleted. Delete it yourself in the desktop app under **Settings › Account**, or in a browser
+at `/account` on the relay [#747]. Deleted data can outlive the deletion in the relay's
+backups for about a month, as the
+[privacy notice](../legal/privacy-notice.md#how-long-we-keep-it) says [#753, #748].

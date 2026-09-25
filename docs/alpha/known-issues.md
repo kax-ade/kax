@@ -39,7 +39,7 @@ not, for example Delete is still shown greyed out, you are on a pre-alpha build:
 | **On Windows, nothing restarts a crashed daemon** | Task Scheduler starts it at login, but not after a crash. On macOS launchd restarts it, and on Linux systemd does. | `docs/troubleshooting.md` |
 | **UDP-blocked networks fall back to the relay** | TURN over TCP/TLS on port 443 is not enabled yet, so strict networks use the relay's socket. The chip reads **Relay**. It is slower, but it works. | #748, DESIGN.md §13 |
 | **The data path cannot be read from the CLI** | Only the desktop app's transport chip shows Direct, P2P or Relay. | `docs/troubleshooting.md` |
-| **Account deletion goes through us** | `cadre uninstall` removes the app, the daemon and (with `--purge`) your keys, but the relay's records of your machine and devices stay until asked. See [onboarding.md](./onboarding.md#leaving-the-alpha). | #747 |
+| **Uninstalling does not delete your account** | `cadre uninstall` removes the app, the daemon and (with `--purge`) your keys, but the relay's records of your machine and devices stay until you delete your account yourself: desktop **Settings › Account**, or `/account` on the relay. See [onboarding.md](./onboarding.md#leaving-the-alpha). | #747 |
 
 ## Found during the alpha
 

@@ -34,6 +34,13 @@ export const signin = {
       "{{host}} 需要更新版本的 CADRE。当前版本是 {{version}}；它至少需要 {{minimum}}。",
   },
 
+  legal: {
+    consent: "创建账户即表示你同意<terms>测试版条款</terms>，并确认已阅读<privacy>隐私声明</privacy>（两份文件仅有英文版）。",
+    footer: "<terms>测试版条款</terms> · <privacy>隐私声明</privacy>",
+    hosted: "官方托管中继（{{host}}）：<terms>测试版条款</terms> · <privacy>隐私声明</privacy>",
+    openFailed: "无法打开浏览器。页面地址为 {{url}}",
+  },
+
   credentialsStep: {
     relayLine: "登录到 {{host}}",
     checkEmailTitle: "请查收邮件",

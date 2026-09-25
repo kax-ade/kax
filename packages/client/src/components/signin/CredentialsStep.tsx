@@ -4,6 +4,8 @@ import { useAltcha, type AltchaDeps } from "../../altcha/useAltcha.js";
 import { login, register } from "../../relay/accounts.js";
 import { isInsecureRelayUrl } from "../../relay/version.js";
 import { hostOf } from "./useRelayProbe.js";
+import { LegalLinks } from "./LegalLinks.js";
+import { legalUrlsFor } from "../../platform/legalUrls.js";
 import { useT } from "../../i18n/index.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
@@ -66,12 +68,18 @@ export function CredentialsStep({
   fetchImpl,
   altchaDeps,
   initialMode = "signin",
+  officialRelayUrl,
 }: {
   relayUrl: string;
   onAuthenticated: (credentials: Credentials) => void;
   fetchImpl?: typeof fetch;
   altchaDeps?: AltchaDeps;
   initialMode?: Mode;
+  /**
+   * The build's official relay unless given. Only an account on that relay is covered by the
+   * hosted beta terms and privacy notice, so only that relay's form links them (see `legalUrlsFor`).
+   */
+  officialRelayUrl?: string;
 }) {
   const t = useT();
   const [mode, setMode] = useState<Mode>(initialMode);
@@ -111,6 +119,7 @@ export function CredentialsStep({
    * rendering this step on its own.
    */
   const overCleartext = isInsecureRelayUrl(relayUrl);
+  const legalUrls = legalUrlsFor(relayUrl, officialRelayUrl);
 
   // Only fetched for the register tab; signing in needs no proof.
   const { state: altcha, refresh: refreshAltcha } = useAltcha(
@@ -499,6 +508,9 @@ export function CredentialsStep({
           </p>
         ) : null}
 
+        {/* Above the button, so it is read before the click that agrees to it (#753). */}
+        {mode === "register" ? <LegalLinks urls={legalUrls} variant="consent" /> : null}
+
         <Button
           type="submit"
           disabled={busy || proofPending || proofBroken || !canSubmit(mode, email, password, displayName, confirmation)}
@@ -510,6 +522,8 @@ export function CredentialsStep({
               : t("signin.credentialsStep.registerCta")}
         </Button>
       </form>
+
+      {mode === "signin" ? <LegalLinks urls={legalUrls} variant="footer" /> : null}
     </div>
   );
 }

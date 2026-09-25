@@ -2,7 +2,7 @@
   "name": "@cadre/web",
   "version": "0.0.0",
   "private": true,
-  "description": "The browser sign-in surface: /login, /register, /verify, and the `cadre login` device-approval page at /device. Static files served by the gateway; it imports nothing from either Go service and talks to them over same-origin fetch.",
+  "description": "The browser sign-in surface: /login, /register, /verify, the `cadre login` device-approval page at /device, and the privacy notice and beta terms at /privacy and /terms. Static files served by the gateway; it imports nothing from either Go service and talks to them over same-origin fetch.",
   "type": "module",
   "scripts": {
     "predev": "pnpm --filter @cadre/crypto build",
@@ -34,6 +34,8 @@
   "dependencies": {
     "@cadre/crypto": "workspace:*",
     "i18next": "^26.4.2",
-    "react-i18next": "^17.0.14"
+    "react-i18next": "^17.0.14",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1"
   }
 }

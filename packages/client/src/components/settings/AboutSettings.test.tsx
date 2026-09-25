@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { AboutSettings } from "./AboutSettings.js";
 import { AppProvider } from "../../react/context.js";
 import { createSessionStore } from "../../store/store.js";
@@ -22,6 +22,66 @@ describe("AboutSettings", () => {
     // "dev" wherever the IPC was absent. `findByText` because the version arrives from an effect.
     expect(await screen.findByText(BUILD_VERSION)).toBeDefined();
     expect(BUILD_VERSION).not.toBe("dev");
+  });
+
+  it("carries the non-affiliation disclaimer (DESIGN.md Appendix B, #753)", () => {
+    const store = createSessionStore();
+    render(
+      <AppProvider value={{ store, controller: noop() }}>
+        <AboutSettings />
+      </AppProvider>,
+    );
+    expect(screen.getByTestId("about-trademark").textContent).toBe(
+      "Claude and Claude Code are trademarks of Anthropic, PBC. Codex is a trademark of OpenAI. CADRE is an independent project and is not affiliated with, endorsed by, or sponsored by Anthropic or OpenAI.",
+    );
+  });
+
+  it("links the hosted relay's terms and privacy notice, and only when the build has one", () => {
+    const store = createSessionStore();
+    const { unmount } = render(
+      <AppProvider value={{ store, controller: noop() }}>
+        <AboutSettings officialRelayUrl="https://cadre.example.com" />
+      </AppProvider>,
+    );
+    // Named as the hosted relay's: this box is read by people on every relay.
+    expect(screen.getByTestId("legal-hosted").textContent).toMatch(/^Hosted relay \(cadre\.example\.com\):/);
+    expect(screen.getByRole("link", { name: "Beta terms" }).getAttribute("href")).toBe("https://cadre.example.com/terms");
+    expect(screen.getByRole("link", { name: "Privacy notice" }).getAttribute("href")).toBe("https://cadre.example.com/privacy");
+    unmount();
+    render(
+      <AppProvider value={{ store, controller: noop() }}>
+        <AboutSettings officialRelayUrl="" />
+      </AppProvider>,
+    );
+    expect(screen.queryByRole("link", { name: "Beta terms" })).toBeNull();
+  });
+
+  it("shows the bundled THIRD_PARTY_NOTICES on request", async () => {
+    const store = createSessionStore();
+    render(
+      <AppProvider value={{ store, controller: noop() }}>
+        <AboutSettings />
+      </AppProvider>,
+    );
+    expect(screen.queryByLabelText("third-party notices")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show third-party notices" }));
+    // The real file, through the real loader: a loader that resolved to nothing would fail here.
+    const notices = await screen.findByLabelText("third-party notices");
+    expect(notices.textContent).toMatch(/^# Third-party notices/);
+    expect(notices.textContent).toContain("MPL-2.0");
+    fireEvent.click(screen.getByRole("button", { name: "Hide third-party notices" }));
+    expect(screen.queryByLabelText("third-party notices")).toBeNull();
+  });
+
+  it("says so when the notices cannot be loaded", async () => {
+    const store = createSessionStore();
+    render(
+      <AppProvider value={{ store, controller: noop() }}>
+        <AboutSettings loadNotices={() => Promise.reject(new Error("chunk failed"))} />
+      </AppProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Show third-party notices" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("The third-party notices could not be loaded.");
   });
 });
 
