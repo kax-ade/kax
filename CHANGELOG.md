@@ -24,13 +24,41 @@ _Written by hand when 0.3.0 is cut._
 - The local daemon socket requires its token by default (from 0.2.16). A client that dials
   `ws://127.0.0.1:<port>` without the token from `daemon.lock` is refused. `ws://localhost` and
   `ws://[::1]` are not handed the token; use `127.0.0.1`.
-- Relays report `minClientVersion` 0.2.16. A relay rebuilt from this tree refuses sign-in from
+- Relays report `minClientVersion` 0.2.17. A relay rebuilt from this tree refuses sign-in from
   any desktop build below it, including builds made from source before the in-tree version moved
-  to 0.2.16. Operators of self-hosted relays should update their users first.
+  to 0.2.17. Operators of self-hosted relays should update their users first.
 
 ### Known issues
 
 _Written by hand when 0.3.0 is cut._
+
+## [0.2.17] — 2026-09-25
+
+**Contains security fixes for machine sharing and the local daemon socket. Update**, especially if
+you share a machine with other people.
+
+- **Machine sharing.** The daemon now enforces each person's share role on everything that arrives
+  over the relay: who may start and resume agents, which launch settings are the owner's alone, and
+  which folders people you share with may browse. Share collaborator only with people you would
+  let run commands on the machine.
+- **Local daemon socket.** Session traffic is sent only to connections that have authenticated,
+  and the socket enforces an authentication deadline and bounds what it buffers.
+- **Projects.** Adding the root of a disk, the home folder or a top-level system folder as a
+  project is refused.
+
+Relay-side security fixes are in the source too: revoking a device now revokes its tokens and
+disconnects it, and the relay tightens how it routes session traffic. They apply to a relay once
+it is rebuilt from this release's source and redeployed.
+
+Also in this build:
+
+- cli: `cadre uninstall`, offered by the Windows uninstaller too; `cadre spawn` ends when the
+  daemon closes its socket.
+- desktop: copy diagnostics from Settings and the error boundary; delete your account from the app;
+  failures that only reached the console are shown; unfinished surfaces are hidden for the alpha.
+- security: export the recovery key; older account backups are pruned; state-directory hardening
+  is bounded and the kit file is saved owner-only.
+- adapter: a version probe the OS refuses as "text file busy" is retried.
 
 ## [0.2.16] — 2026-09-25
 
