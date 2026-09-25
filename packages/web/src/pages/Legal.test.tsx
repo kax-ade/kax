@@ -75,7 +75,9 @@ describe("the privacy notice covers what the alpha promised", () => {
 
   it("says what it cannot read, and no telemetry", () => {
     expect(privacyNotice).toMatch(/end-to-end encrypted/i);
-    expect(privacyNotice).toMatch(/no crash reports|no remote crash reporter|Sentry/i);
+    expect(privacyNotice).toMatch(/send us \*\*no usage data and no crash reports\*\*/);
+    expect(privacyNotice).toMatch(/There is no Sentry or other remote crash reporter/);
+    expect(privacyNotice).toMatch(/off by default and require your explicit opt-in/);
   });
 
   it("names the sub-processors and the deletion routes", () => {
@@ -86,6 +88,10 @@ describe("the privacy notice covers what the alpha promised", () => {
     expect(privacyNotice).toMatch(/Settings › Account/);
     expect(privacyNotice).toMatch(/backed up nightly/i);
     expect(privacyNotice).toMatch(/survive in\s+backups\s+for about a month/);
+    // Deleting an account removes the relay's copies of the archive keys, not every copy: the
+    // notice must not promise that the retained ciphertext is unreadable to everybody.
+    expect(privacyNotice).not.toMatch(/nobody can read them/i);
+    expect(privacyNotice).toMatch(/on your own devices,\s+and in backups until they rotate out/);
   });
 
   it("carries the aggregate-counts paragraph that docs/alpha/metrics.md proposes", () => {
@@ -120,6 +126,33 @@ describe("the links to the documents", () => {
     expect(screen.getByRole("link", { name: "privacy notice" }).getAttribute("href")).toBe("/privacy");
   });
 
+  it("open in a new tab from the register form, so what was typed there survives reading them", async () => {
+    window.history.replaceState(null, "", "/register");
+    render(<App />);
+    const email = screen.getByLabelText(/email/i) as HTMLInputElement;
+    await userEvent.type(email, "reader@example.com");
+    expect(screen.getByTestId("legal-consent").textContent).toMatch(/open in a new tab/);
+    for (const name of ["beta terms", "privacy notice"]) {
+      const link = screen.getByRole("link", { name });
+      expect(link.getAttribute("target")).toBe("_blank");
+      expect(link.getAttribute("rel")).toContain("noopener");
+      await userEvent.click(link);
+      expect(window.location.pathname).toBe("/register");
+      expect((screen.getByLabelText(/email/i) as HTMLInputElement).value).toBe("reader@example.com");
+    }
+  });
+
+  it("mark the documents as English, which they are in every UI language", async () => {
+    window.history.replaceState(null, "", "/terms");
+    render(<App />);
+    const heading = await screen.findByRole("heading", { level: 1 });
+    const english = heading.closest('[lang="en"]');
+    expect(english).not.toBeNull();
+    expect(english).not.toBe(document.documentElement);
+    // The translated button is not part of the English document.
+    expect(english?.contains(screen.getByRole("button"))).toBe(false);
+  });
+
   it("are absent on somebody else's gateway, which serves this same bundle", () => {
     const { container } = render(<LegalLinks navigate={vi.fn()} variant="consent" hosted={false} />);
     expect(container.innerHTML).toBe("");
@@ -140,10 +173,11 @@ describe("the links to the documents", () => {
 });
 
 describe("navigating there", () => {
-  it("follows a click on the register page's terms link without a reload", async () => {
-    window.history.replaceState(null, "", "/register");
+  it("follows a click on the welcome page's terms link without a reload", async () => {
+    // The register form's links open a new tab instead (see "the links to the documents").
+    window.history.replaceState(null, "", "/");
     render(<App />);
-    await userEvent.setup().click(screen.getByRole("link", { name: "beta terms" }));
+    await userEvent.setup().click(screen.getByRole("link", { name: "Beta terms" }));
     expect(window.location.pathname).toBe("/terms");
     expect(await screen.findByRole("heading", { level: 1, name: /beta terms/i })).toBeDefined();
   });
