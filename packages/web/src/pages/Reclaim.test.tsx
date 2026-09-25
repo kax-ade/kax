@@ -137,6 +137,16 @@ describe("where the token is read from", () => {
     expect(JSON.parse(String(calls[0]?.init?.body)).token).toBe("pasted");
   });
 
+  it("takes the same link out of the address bar when it is opened a second time", async () => {
+    window.history.replaceState(null, "", "/reclaim#token=twice");
+    stubFetch(() => json({ ok: true }));
+    render(<Reclaim navigate={vi.fn()} />);
+    await waitFor(() => expect(location.hash).toBe(""));
+    window.history.replaceState(null, "", "/reclaim#token=twice");
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+    await waitFor(() => expect(location.hash).toBe(""));
+  });
+
   it("ignores a token in the query string: links carry it in the fragment", () => {
     window.history.replaceState(null, "", "/reclaim?token=from-a-log");
     stubFetch(() => json({ ok: true }));

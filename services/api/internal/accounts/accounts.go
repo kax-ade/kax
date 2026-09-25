@@ -182,47 +182,39 @@ func unverifiedExpired(ttl, now int) string {
 // too. The two that cascade instead, the recovery key and root wraps, are excluded by
 // unverifiedExpired.
 func (s *Session) ReleaseExpiredUnverified(ctx context.Context, email string, now time.Time) (bool, error) {
+	// Found unlocked, then locked in lockAccountForDeletion's order and re-checked, which is what
+	// keeps this from deadlocking against a reclaim or a confirmation of the same account.
 	rows, err := s.tx.QueryContext(ctx,
-		`SELECT u."id", `+unverifiedExpired(2, 3)+`
-		   FROM public."User" u WHERE lower(u."email") = lower($1) LIMIT 2 FOR UPDATE`,
-		email, EmailVerificationTTL.Seconds(), now.UTC())
+		`SELECT u."id" FROM public."User" u WHERE lower(u."email") = lower($1) LIMIT 2`, email)
 	if err != nil {
 		return false, fmt.Errorf("accounts: reading the holder of an address: %w", err)
 	}
 	var ids []string
-	var expired []bool
 	for rows.Next() {
 		var id string
-		var isExpired bool
-		if err := rows.Scan(&id, &isExpired); err != nil {
+		if err := rows.Scan(&id); err != nil {
 			_ = rows.Close()
 			return false, fmt.Errorf("accounts: reading the holder of an address: %w", err)
 		}
-		ids, expired = append(ids, id), append(expired, isExpired)
+		ids = append(ids, id)
 	}
 	if err := rows.Close(); err != nil {
 		return false, fmt.Errorf("accounts: reading the holder of an address: %w", err)
 	}
-	// Exactly one holder, and it expired unconfirmed. Two holders is a pre-00019 case pair, which
-	// is an operator's to resolve.
-	if len(ids) != 1 || !expired[0] {
+	// Exactly one holder. Two is a pre-00019 case pair, which is an operator's to resolve.
+	if len(ids) != 1 {
 		return false, nil
 	}
-	return s.deleteUnverifiedUser(ctx, ids[0])
+	return s.DeleteExpiredUnverified(ctx, ids[0], now)
 }
 
 // DeleteExpiredUnverified is the sweep's half of ReleaseExpiredUnverified: it deletes one account
 // if -- re-checked under a row lock -- it is still unconfirmed and expired and owns nothing.
 func (s *Session) DeleteExpiredUnverified(ctx context.Context, userID string, now time.Time) (bool, error) {
-	var expired bool
-	err := s.tx.QueryRowContext(ctx,
-		`SELECT `+unverifiedExpired(2, 3)+` FROM public."User" u WHERE u."id" = $1 FOR UPDATE`,
-		userID, EmailVerificationTTL.Seconds(), now.UTC()).Scan(&expired)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && !expired) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("accounts: reading an unverified account: %w", err)
+	expired, found, err := s.lockAccountForDeletion(ctx, userID, unverifiedExpired(2, 3),
+		EmailVerificationTTL.Seconds(), now.UTC())
+	if err != nil || !found || !expired {
+		return false, err
 	}
 	return s.deleteUnverifiedUser(ctx, userID)
 }

@@ -39,7 +39,11 @@ export function Reclaim({ navigate }: { navigate: (path: string) => void }): JSX
   useEffect(() => {
     const update = () => {
       const next = tokenInFragment();
-      if (next) setToken(next);
+      if (!next) return;
+      setToken(next);
+      // Here and not only in the effect below: the same link opened twice leaves the state as it
+      // was, so the effect would not run again and the token would stay in the address bar.
+      history.replaceState(history.state, "", "/reclaim");
     };
     window.addEventListener("hashchange", update);
     return () => window.removeEventListener("hashchange", update);

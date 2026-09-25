@@ -198,15 +198,13 @@ func (s *Session) ConsumeEmailReclaim(ctx context.Context, tokenHash string, now
 //
 // # Locks, and a confirmation racing this
 //
-// The holder is found unlocked, then its *live* confirmation links are locked, then its `User` row,
-// and the "unconfirmed and clean" test is made again under that last lock. That is
-// `GET /auth/verify`'s order (it spends a live link, then stamps the account), so the two serialise
-// rather than deadlock: either the confirmation commits first and this sees a confirmed account and
-// refuses, or this deletes the account first and the confirmation finds no link to spend.
-//
-// Live links only, because those are the only ones a confirmation can lock. The expiry paths lock
-// the `User` row and then delete *every* link, but only for an account with no live link left, so
-// they never hold a row this is waiting for while waiting for one this holds.
+// The holder is found unlocked, then lockAccountForDeletion takes its confirmation links and then
+// its `User` row, and the "unconfirmed and clean" test is made again under those locks. Every path
+// that deletes or confirms an unconfirmed account takes them in that order -- `GET /auth/verify`
+// spends a link and then stamps the account; the expiry paths go through the same helper -- so they
+// serialise rather than deadlock. Here that means: either a confirmation commits first and this
+// sees a confirmed account and refuses, or this deletes the account first and the confirmation
+// finds no link to spend.
 func (s *Session) ReleaseUnverifiedForReclaim(ctx context.Context, store *lifecycle.Store, email string) (bool, error) {
 	if store == nil {
 		return false, errors.New("accounts: a reclaim needs the lifecycle store to revoke the replaced account's tokens")
@@ -237,22 +235,13 @@ func (s *Session) ReleaseUnverifiedForReclaim(ctx context.Context, store *lifecy
 		return false, nil
 	}
 	userID := ids[0]
-	if _, err := s.tx.ExecContext(ctx,
-		`SELECT 1 FROM public."EmailVerification"
-		  WHERE "userId" = $1 AND "consumedAt" IS NULL AND "expiresAt" > $2 FOR UPDATE`,
-		userID, time.Now().UTC()); err != nil {
-		return false, fmt.Errorf("accounts: locking an account's confirmation links: %w", err)
+	clean, found, err := s.lockAccountForDeletion(ctx, userID, unverifiedClean)
+	if err != nil {
+		return false, err
 	}
-	var clean bool
-	err = s.tx.QueryRowContext(ctx,
-		`SELECT `+unverifiedClean+` FROM public."User" u WHERE u."id" = $1 FOR UPDATE`,
-		userID).Scan(&clean)
-	if errors.Is(err, sql.ErrNoRows) {
+	if !found {
 		// Deleted between the two reads -- by the sweep, say. Free now; the insert decides.
 		return true, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("accounts: locking the holder of an address: %w", err)
 	}
 	if !clean {
 		return false, nil
@@ -266,6 +255,27 @@ func (s *Session) ReleaseUnverifiedForReclaim(ctx context.Context, store *lifecy
 		return false, fmt.Errorf("accounts: revoking a replaced account's tokens: %w", err)
 	}
 	return true, nil
+}
+
+// lockAccountForDeletion locks an account's confirmation links and then its `User` row -- the one
+// order every path that deletes or confirms an unconfirmed account uses, so none of them deadlocks
+// against another -- and evaluates `predicate` (over `u`, extra parameters from $2 on) under those
+// locks. found is false when the account is gone.
+func (s *Session) lockAccountForDeletion(ctx context.Context, userID, predicate string, args ...any) (holds, found bool, err error) {
+	if _, err := s.tx.ExecContext(ctx,
+		`SELECT 1 FROM public."EmailVerification" WHERE "userId" = $1 FOR UPDATE`, userID); err != nil {
+		return false, false, fmt.Errorf("accounts: locking an account's confirmation links: %w", err)
+	}
+	err = s.tx.QueryRowContext(ctx,
+		`SELECT `+predicate+` FROM public."User" u WHERE u."id" = $1 FOR UPDATE`,
+		append([]any{userID}, args...)...).Scan(&holds)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, fmt.Errorf("accounts: locking an account: %w", err)
+	}
+	return holds, true, nil
 }
 
 // reclaimCredentials is what a reclaim deletes along with the account, beyond its confirmation
