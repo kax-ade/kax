@@ -23,10 +23,10 @@ name: CI verdict on main
 #
 # It dispatches **at most once per head**: if its own dispatch also ends without a verdict, the next
 # tick says so and stops, since a gate that keeps being cancelled is a problem for a person rather
-# than for another run every two hours. It also leaves a head younger than 15 minutes alone, because
-# GitHub can take minutes to create the push run and a dispatch in that window would be a second
-# full gate beside it; and it re-reads the head just before dispatching, since the dispatch API takes
-# a branch, not a commit.
+# than for another run every two hours. It also leaves a head younger than 15 minutes alone while
+# the head has no push run yet, because GitHub can take minutes to create one and a dispatch in that
+# window would be a second full gate beside it; and it re-reads the head just before dispatching,
+# since the dispatch API takes a branch, not a commit.
 #
 # The dispatched run lands in `ci.yml`'s `workflow_dispatch` concurrency group, not the push one, so
 # the next merge cannot displace it in turn. That does mean it can run beside the push group's run:
