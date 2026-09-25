@@ -215,7 +215,7 @@ export function MachineAccessMark({
 function MachineSharingMark({ shared, className }: { shared: boolean; className?: string }) {
   const t = useT();
   const Icon = shared ? Users : Lock;
-  const label = t(shared ? "machine.sharing.stopTitle" : "machine.sharing.startTitle");
+  const label = t(shared ? "machine.sharing.stateShared" : "machine.sharing.statePrivate");
   return (
     <span role="img" aria-label={label} title={label} className={cn("inline-flex shrink-0 text-muted-foreground", className)}>
       <Icon className="h-3 w-3" aria-hidden />
