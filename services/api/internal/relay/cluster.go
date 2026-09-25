@@ -123,6 +123,10 @@ type FanoutMessage struct {
 	// Carried as raw JSON rather than re-encoded, so the two nodes cannot disagree about what the
 	// event said.
 	Payload json.RawMessage `json:"payload"`
+	// Machine, when set, scopes delivery into `session:` rooms to the connections that joined them
+	// against this machine (Hub.emitScoped). Optional and additive: a node that predates it ignores
+	// the member and delivers to the whole room, which is what every node did before.
+	Machine string `json:"machine,omitempty"`
 }
 
 // Bus is the cross-node fan-out transport. One implementation (Redis pub/sub, redisbus.go); the
@@ -344,6 +348,11 @@ func (c *Cluster) hasShared() bool { return c != nil && c.shared != nil }
 
 // publish queues one payload for the other nodes. Never blocks; see DefaultPublishQueueDepth.
 func (c *Cluster) publish(payload []byte, rooms []string) {
+	c.publishScoped(payload, rooms, "")
+}
+
+// publishScoped is publish with FanoutMessage.Machine set.
+func (c *Cluster) publishScoped(payload []byte, rooms []string, machineID string) {
 	if !c.hasBus() || len(payload) == 0 || len(rooms) == 0 {
 		return
 	}
@@ -351,7 +360,7 @@ func (c *Cluster) publish(payload []byte, rooms []string) {
 	// message outlives this call by however long the publisher goroutine is behind.
 	addressed := make([]string, len(rooms))
 	copy(addressed, rooms)
-	message := FanoutMessage{Node: c.nodeID, Rooms: addressed, Payload: json.RawMessage(payload)}
+	message := FanoutMessage{Node: c.nodeID, Rooms: addressed, Payload: json.RawMessage(payload), Machine: machineID}
 	select {
 	case c.outbound <- message:
 	case <-c.done:
