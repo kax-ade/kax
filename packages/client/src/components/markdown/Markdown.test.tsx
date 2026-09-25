@@ -548,7 +548,6 @@ describe("markdown plugin edge cases", () => {
 // A muted h6 is unreadable on the reader's own primary-filled bubble; there it takes the bubble's ink.
 it("lets an h6 take the bubble's ink inside a primary bubble", async () => {
   const { render } = await import("@testing-library/react");
-  const { Markdown } = await import("./Markdown.js");
-  const { container } = render(<Markdown>{"###### Aside"}</Markdown>);
+  const { container } = render(<MarkdownContent text={"###### Aside"} />);
   expect(container.querySelector("h6")?.className).toContain("[.bg-primary_&]:text-inherit");
 });
