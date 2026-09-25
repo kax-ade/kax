@@ -16,6 +16,7 @@ import {
   type ShellRow,
   type SubagentRow,
 } from "./board.js";
+import { FOCUS_RING_ROW } from "../ui/focus.js";
 
 /**
  * The plan, the sub-agents and the background shells, in one collapsible strip above the activity
@@ -103,7 +104,7 @@ export function AgentBoard({
         aria-expanded={open}
         aria-label={open ? t("session.agent.boardCollapse") : t("session.agent.boardExpand")}
         onClick={() => setOpen((was) => !was)}
-        className="flex w-full items-center gap-1.5 px-2 py-1 text-left text-muted-foreground hover:text-foreground"
+        className={`flex w-full items-center gap-1.5 px-2 py-1 text-left text-muted-foreground hover:text-foreground ${FOCUS_RING_ROW}`}
       >
         <Chevron aria-hidden className="size-3.5 shrink-0" />
         <span className="truncate">{summary}</span>

@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js
 import { Input } from "./ui/input.js";
 import { Label } from "./ui/label.js";
 import { SignInDialog } from "./SignInDialog.js";
+import { FOCUS_RING } from "./ui/focus.js";
 
 /**
  * The rail's `+`: create a workspace on the server you are on, or join one with an invite code.
@@ -378,7 +379,7 @@ function TabButton({
       role="tab"
       aria-selected={selected}
       onClick={onClick}
-      className={`flex-1 rounded px-3 py-1.5 text-sm font-medium transition-colors ${
+      className={`flex-1 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${FOCUS_RING} ${
         selected ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
       }`}
     >

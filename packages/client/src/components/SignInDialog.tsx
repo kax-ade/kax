@@ -13,6 +13,7 @@ import { RelayStep } from "./signin/RelayStep.js";
 import { RelayCheckStep } from "./signin/RelayCheckStep.js";
 import { RecoverWithCode, ShowRecoveryCode } from "./signin/RecoveryStep.js";
 import { AwaitApproval } from "./signin/AwaitApproval.js";
+import { Button } from "./ui/button.js";
 
 /**
  * Joining a server: name it, prove who you are, enrol this device.
@@ -360,13 +361,15 @@ export function SignInDialog({
         {step.kind === "failed" ? (
           <div className="grid gap-3" role="alert">
             <p className="text-sm text-destructive">{step.detail}</p>
-            <button
+            <Button
               type="button"
-              className="text-sm underline underline-offset-4"
+              variant="link"
+              size="sm"
+              className="justify-self-start px-0"
               onClick={() => setStep({ kind: "probe", relayUrl: step.relayUrl })}
             >
               {t("signin.dialog.startAgain")}
-            </button>
+            </Button>
           </div>
         ) : null}
 

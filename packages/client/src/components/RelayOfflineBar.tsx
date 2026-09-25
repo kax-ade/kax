@@ -4,6 +4,7 @@ import { useT } from "../i18n/index.js";
 import { selectBoundLocalMachineId, selectRelayOffline } from "../store/context.js";
 import { machineRosterIsStale } from "../relay/registry.js";
 import { relativeTime } from "./session-list.js";
+import { Button } from "./ui/button.js";
 
 /**
  * **The one place a relay outage is stated.**
@@ -69,10 +70,12 @@ export function RelayOfflineBar() {
             : t("connection.relayOffline.localStillWorks")}
         </span>
       </span>
-      <button
+      <Button
         type="button"
+        size="xs"
+        variant="ghost"
         aria-label={t("connection.relayOffline.retryAria")}
-        className="rounded px-2 py-1 text-primary focus-visible:outline"
+        className="shrink-0 text-primary hover:text-primary"
         onClick={() => {
           /*
             Both halves of coming back, because either can be the one that is stuck.
@@ -87,7 +90,7 @@ export function RelayOfflineBar() {
         }}
       >
         {t("connection.relayOffline.retry")}
-      </button>
+      </Button>
     </div>
   );
 }

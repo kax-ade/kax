@@ -14,7 +14,7 @@ import remarkGfm from "remark-gfm";
 import { usePlatform } from "../../platform/context.js";
 import { reportWorkbenchProblem } from "../../workbench/problems.js";
 import { cn } from "../../lib/utils.js";
-import { FOCUS_RING_ALWAYS } from "../ui/focus.js";
+import { FOCUS_RING_ALWAYS, FOCUS_RING } from "../ui/focus.js";
 import {
   FILE_PATH_ATTRIBUTE,
   FILE_PATH_TAG,
@@ -253,7 +253,7 @@ function Link({ href, children, className }: AnchorHTMLAttributes<HTMLAnchorElem
        * so this has to be turned off rather than merely handled.
        */
       draggable={false}
-      className={className}
+      className={cn(className, FOCUS_RING)}
       data-markdown-link="external"
       data-markdown-link-conceals={concealed}
       title={concealed ? target : undefined}

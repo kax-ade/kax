@@ -9,6 +9,7 @@ import { elapsedMs, formatElapsed } from "./elapsed.js";
 import type { Round } from "./rounds.js";
 import { useAnchoredToggle } from "./useAnchoredToggle.js";
 import { useRoundExpansion } from "./useRoundExpansion.js";
+import { FOCUS_RING_ROW } from "../ui/focus.js";
 
 /**
  * What a message inside a round needs to know about the round it is in.
@@ -457,7 +458,7 @@ function RoundHeader({
           aria-expanded={expanded}
           onClick={() => anchor.hold(onToggle)}
           title={expanded ? tr("session.round.hideWork") : tr("session.round.showWork")}
-          className={cn(HEADER_ROW, "text-left hover:text-foreground")}
+          className={cn(HEADER_ROW, "text-left hover:text-foreground", FOCUS_RING_ROW)}
         >
           {label}
           <span className="sr-only">{expanded ? tr("session.round.hideWork") : tr("session.round.showWork")}</span>
