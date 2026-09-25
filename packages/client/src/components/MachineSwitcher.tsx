@@ -151,7 +151,7 @@ export function MachineSwitcherView({
                 value={host.machineId}
                 aria-label={t("project.machineSwitcher.selectMachineAria", { name: host.name })}
                 // The liveness word is read with the name, which the label would otherwise hide.
-                aria-describedby={`${scopeId}-live-${host.machineId}`}
+                aria-describedby={`${scopeId}-access-${host.machineId} ${scopeId}-live-${host.machineId}`}
                 className={`relative flex cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none transition-colors focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 ${FOCUS_RING_INSET}`}
               >
                 <Check className={cn("h-3.5 w-3.5 shrink-0", host.machineId !== active?.machineId && "opacity-0")} aria-hidden />
@@ -161,7 +161,7 @@ export function MachineSwitcherView({
                   the selection would make "which of these can I actually work on" a question you
                   answer by selecting them one at a time.
                 */}
-                <span data-slot="access" className="flex h-3 w-3 shrink-0 items-center justify-center">
+                <span data-slot="access" id={`${scopeId}-access-${host.machineId}`} className="flex h-3 w-3 shrink-0 items-center justify-center">
                   <MachineAccessMark machineId={host.machineId} interactive={false} />
                 </span>
                 <span data-slot="name" className="min-w-0 flex-1 text-sm [overflow-wrap:anywhere]">{host.name}</span>
