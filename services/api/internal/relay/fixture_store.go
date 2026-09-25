@@ -257,9 +257,7 @@ func (s *FixtureStore) FindUser(_ context.Context, userID string) (User, error) 
 // passed. See FixtureStore.Registry.
 func (s *FixtureStore) ListSharedMachinesForUser(_ context.Context, userID string) ([]string, error) {
 	ids := []string{}
-	for _, share := range s.registry.sharesForUser(userID) {
-		ids = append(ids, share)
-	}
+	ids = append(ids, s.registry.sharesForUser(userID)...)
 	return ids, nil
 }
 

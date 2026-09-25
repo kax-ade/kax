@@ -318,7 +318,7 @@ func describe(s loadgen.Scenario) string {
 func expandSweep(spec string, base loadgen.Scenario) (string, []loadgen.Scenario, error) {
 	key, values, ok := strings.Cut(spec, "=")
 	if !ok {
-		return "", nil, fmt.Errorf("-sweep %q is not key=v1,v2,...", spec)
+		return "", nil, fmt.Errorf("-sweep %q is not of the form key=v1[,v2]", spec)
 	}
 	var steps []loadgen.Scenario
 	for _, raw := range strings.Split(values, ",") {

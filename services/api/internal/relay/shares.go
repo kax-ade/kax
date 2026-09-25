@@ -211,17 +211,3 @@ func lookupShareUser(ctx context.Context, store Store, userID string) (User, boo
 	}
 	return user, true, nil
 }
-
-// toDaemonShareRole maps the four-tier workspace role onto the daemon's two.
-//
-// `toDaemonShareRole` (`effective-role.ts:43-48`): `viewer` -> `observer`, **default** ->
-// `collaborator`. The default arm is what an unrecognised role hits, and it is the permissive one --
-// which is the shipped behaviour and is reproduced rather than tightened, because the Go and
-// TypeScript relays run side by side and a Go relay that granted *less* would show up as a machine
-// that stops accepting a collaborator halfway through a migration.
-func toDaemonShareRole(role Role) ShareRole {
-	if role == RoleViewer {
-		return ShareObserver
-	}
-	return ShareCollaborator
-}

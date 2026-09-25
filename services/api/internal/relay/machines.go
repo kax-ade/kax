@@ -994,47 +994,6 @@ func (m *MachineRoutes) announce(name string, payload any, machineID string) {
 	m.deps.Announce.emitToUplink(machineID, name, payload)
 }
 
-// announceDerivedRole tells one machine's daemon what a user's role there is **now**, after a change
-// that can only take access away.
-//
-// `emitDerivedMachineRole` (`app.ts:317`), and the three rules it encodes are each a way to get a
-// revocation wrong:
-//
-//  1. **The owner is skipped entirely.** A daemon seeds its owner as a grantee from
-//     `GET /machines/{id}/owner`, not from a share, so a revocation naming them is a message it must
-//     refuse anyway -- and one it would be dangerous to honour.
-//  2. **A surviving role is announced as a grant, not a revocation.** EffectiveRole is the same
-//     ladder computeMachineShares walks, so what the daemon is told here is exactly what its next
-//     reconnect would tell it. That is what keeps the live signal and the reconciliation from
-//     disagreeing.
-//  3. **A revocation needs no public key; a grant does.** A user who cannot be granted anything can
-//     still be holding a role the daemon was told about earlier, so the revocation arm is
-//     unconditional while the grant arm is skipped for a keyless user.
-func (m *MachineRoutes) announceDerivedRole(ctx context.Context, machine Machine, userID string) error {
-	if machine.OwnerUserID == userID {
-		return nil
-	}
-	role, err := EffectiveRole(ctx, m.deps.Store, userID, RoleScope{MachineID: machine.ID})
-	if err != nil {
-		return err
-	}
-	if role != RoleNone {
-		user, err := m.deps.Store.FindUser(ctx, userID)
-		if err != nil && !errors.Is(err, ErrNotFound) {
-			return err
-		}
-		if err == nil && len(user.Devices) > 0 {
-			m.announce(machineShareEvent, MachineShareInfo{
-				MachineID: machine.ID, UserID: userID, Role: string(toDaemonShareRole(role)),
-				PublicKey: user.PublicKey(), Devices: user.Devices, DisplayName: user.DisplayName,
-			}, machine.ID)
-			return nil
-		}
-	}
-	m.announce(machineRevokedEvent, ShareRevoked{MachineID: machine.ID, UserID: userID}, machine.ID)
-	return nil
-}
-
 // ---- bodies ----
 
 // maxMachineBodyBytes bounds a request body. The largest legitimate one here is a key grant: a few
