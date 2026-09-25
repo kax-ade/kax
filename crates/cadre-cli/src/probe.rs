@@ -52,9 +52,9 @@ pub async fn tcp_accepting(host: &str, port: u16, timeout_ms: u64) -> bool {
 
 /// P2: ask the daemon to identify itself.
 ///
-/// Answered before authentication by design (§12.3), so the `token` is optional here too — it is
-/// passed when known so the connection is not dropped by a daemon that requires one for anything
-/// further.
+/// Answered before authentication by design (§12.3), so the `token` is optional here too. When it
+/// is known it is presented first, so the connection is authenticated; when it is not, the probe
+/// sends `daemon.info` alone, because a hello without the token is refused outright.
 ///
 /// **The probe deliberately does not declare `protocolVersion` in its hello.** A versioned hello is
 /// gated, and a gated hello against an incompatible daemon is closed before `daemon.info` can
@@ -98,13 +98,19 @@ pub async fn request_daemon_info(
     }));
     let answered = tokio::time::timeout(Duration::from_millis(timeout_ms), async {
         client.connect().await.ok()?;
-        client.send(&ClientCommand::ClientHello(ClientHello {
-            name: "cadre-probe".into(),
-            protocol_version: None,
-            token: token.map(str::to_string),
-            r#type: ClientHello::TYPE.to_string(),
-            user_id: "cadre-probe".into(),
-        }));
+        // Without a token, no hello at all: a token-less hello to a daemon that requires one is a
+        // wrong token, which ends the connection before `daemon.info` is answered — and would make
+        // a healthy daemon read as a port conflict. `daemon.info` alone is answered before
+        // authentication (#868 keeps exactly one).
+        if let Some(token) = token {
+            client.send(&ClientCommand::ClientHello(ClientHello {
+                name: "cadre-probe".into(),
+                protocol_version: None,
+                token: Some(token.to_string()),
+                r#type: ClientHello::TYPE.to_string(),
+                user_id: "cadre-probe".into(),
+            }));
+        }
         client.send(&ClientCommand::DaemonInfoCmd(DaemonInfoCmd {
             r#type: DaemonInfoCmd::TYPE.to_string(),
         }));

@@ -44,6 +44,9 @@ pub struct FakeSessionHost {
     binary: bool,
     /// When set, `handle_binary` echoes the frame back with `.echo` appended to its `type`.
     echo: bool,
+    /// When set, a `daemon.info` is answered with this event — a way to make the server write
+    /// something large to a connection that has not authenticated.
+    pub info_reply: Mutex<Option<DaemonEvent>>,
 }
 
 impl FakeSessionHost {
@@ -97,6 +100,11 @@ impl FakeSessionHost {
 
 impl SessionHost for FakeSessionHost {
     fn handle(&self, command: ClientCommand, ctx: &Arc<ReplyContext>) {
+        if matches!(command, ClientCommand::DaemonInfoCmd(_)) {
+            if let Some(reply) = self.info_reply.lock().unwrap().as_ref() {
+                ctx.reply(reply);
+            }
+        }
         self.received.lock().unwrap().push(command);
         self.contexts.lock().unwrap().push(Arc::clone(ctx));
     }
@@ -169,6 +177,22 @@ pub fn event() -> DaemonEvent {
         event: SessionEventEvent {
             kind: EventKind::AssistantText,
             data: Some(serde_json::json!({ "text": "ok" })),
+        },
+    })
+}
+
+/// A `session.event` whose assistant text is `bytes` long, for filling buffers.
+#[must_use]
+pub fn big_event(bytes: usize) -> DaemonEvent {
+    DaemonEvent::SessionEvent(SessionEvent {
+        r#type: SessionEvent::TYPE.to_owned(),
+        session_id: "s-1".to_owned(),
+        seq: 0,
+        ts: "2026-06-08T10:00:00Z".to_owned(),
+        request_id: None,
+        event: SessionEventEvent {
+            kind: EventKind::AssistantText,
+            data: Some(serde_json::json!({ "text": "x".repeat(bytes) })),
         },
     })
 }
