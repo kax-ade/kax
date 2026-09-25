@@ -333,13 +333,38 @@ func (s *Session) ReplaceUserRecoveryCodeWrap(ctx context.Context, userID, recov
 // Provisioned is a real precondition, as it is for [Session.ReplaceUserRecoveryCodeWrap]: without
 // a `recoveryPublicKey` there is no root for a wrap to be a wrap *of*, and accepting one would
 // store key material that opens to a key nobody can name.
-func (s *Session) UpsertRootWrap(ctx context.Context, userID string, kind RootWrapKind, wrap string) error {
+//
+// # A chosen secure tier is not undone by accident (#872)
+//
+// A `password` wrap written to an account that chose secure tier is refused with
+// ErrSecureTierChosen unless chooseNormalTier says this write *is* the user's switch back, which
+// then clears the choice. So the automatic adoption a password sign-in performs -- from this
+// release's clients and from every earlier one -- cannot put a password wrap back behind the
+// user's back. The flag is read under the `User` row lock HasRecoveryKey takes, so it cannot
+// change between the read and the write.
+func (s *Session) UpsertRootWrap(ctx context.Context, userID string, kind RootWrapKind, wrap string, chooseNormalTier bool) error {
 	provisioned, err := s.HasRecoveryKey(ctx, userID)
 	if err != nil {
 		return err
 	}
 	if !provisioned {
 		return fmt.Errorf("%w: no recovery key for a root wrap to wrap", ErrNotFound)
+	}
+	if kind == RootWrapPassword {
+		var chosen bool
+		if err := s.tx.QueryRowContext(ctx,
+			`SELECT "secureTierChosenAt" IS NOT NULL FROM public."User" WHERE "id" = $1`, userID).Scan(&chosen); err != nil {
+			return fmt.Errorf("recovery: reading the tier choice: %w", err)
+		}
+		if chosen && !chooseNormalTier {
+			return ErrSecureTierChosen
+		}
+		if chosen {
+			if _, err := s.tx.ExecContext(ctx,
+				`UPDATE public."User" SET "secureTierChosenAt" = NULL WHERE "id" = $1`, userID); err != nil {
+				return fmt.Errorf("recovery: clearing the tier choice: %w", err)
+			}
+		}
 	}
 	if _, err := s.tx.ExecContext(ctx,
 		`INSERT INTO public."UserRootWrap" ("userId", kind, wrap)
@@ -447,6 +472,12 @@ func (s *Session) DeleteRootWrap(ctx context.Context, userID string, kind RootWr
 		`DELETE FROM public."UserRootWrap" WHERE "userId" = $1 AND kind = $2`,
 		userID, string(kind)); err != nil {
 		return fmt.Errorf("recovery: deleting a root wrap: %w", err)
+	}
+	// Removing the password wrap is the switch to secure tier -- the only thing that removes it --
+	// so it is recorded as the user's choice, in the same transaction (#872, migration 00018).
+	if _, err := s.tx.ExecContext(ctx,
+		`UPDATE public."User" SET "secureTierChosenAt" = CURRENT_TIMESTAMP WHERE "id" = $1`, userID); err != nil {
+		return fmt.Errorf("recovery: recording the tier choice: %w", err)
 	}
 	// No legacy-column pairing here, and none is needed: `kind` is `password` by the guard at the
 	// top, and the column only ever holds a code wrap. The branch that used to clear it went with

@@ -6905,6 +6905,8 @@ pub struct RecoveryStatusResponse {
     pub root_wrap_kinds: Option<Vec<RootWrapKindSchema>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub secure: Option<bool>,
+    #[serde(rename = "secureTierChosen", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub secure_tier_chosen: Option<bool>,
 }
 
 /// `#/$defs/RecoveryWrapEntry`
@@ -7404,6 +7406,8 @@ pub enum RootWrapKindSchema {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RootWrapPutRequest {
+    #[serde(rename = "chooseNormalTier", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub choose_normal_tier: Option<bool>,
     pub wrap: String,
 }
 

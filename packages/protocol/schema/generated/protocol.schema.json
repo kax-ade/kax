@@ -7270,6 +7270,9 @@
         },
         "secure": {
           "type": "boolean"
+        },
+        "secureTierChosen": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -7842,6 +7845,9 @@
         "wrap": {
           "type": "string",
           "minLength": 1
+        },
+        "chooseNormalTier": {
+          "type": "boolean"
         }
       },
       "required": [

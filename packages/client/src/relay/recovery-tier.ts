@@ -142,6 +142,8 @@ export async function switchToNormal(
   if (refused) return refused;
 
   const wrap = JSON.stringify(await sealRootWithPassword(input.usk as string, input.password));
-  await putRootWrap(input.relayUrl, input.identity, "password", wrap, fetchImpl);
+  // The explicit choice (#872): the only password-wrap write an account that chose secure tier
+  // accepts, and the one that clears that choice.
+  await putRootWrap(input.relayUrl, input.identity, "password", wrap, fetchImpl, { chooseNormalTier: true });
   return { status: "normal" };
 }

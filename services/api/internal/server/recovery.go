@@ -246,6 +246,10 @@ type statusResponse struct {
 	// Secure is `rootWrapKinds` with no "password" in it, computed here so the security claim has
 	// exactly one definition (recovery.SecureTier) rather than one per caller.
 	Secure bool `json:"secure"`
+	// SecureTierChosen is true when the user switched to secure tier on purpose (#872), so a
+	// client must not adopt normal tier on its own: the relay refuses that write anyway, and this
+	// is what lets the client not try. False for an account that is secure only by default.
+	SecureTierChosen bool `json:"secureTierChosen"`
 }
 
 type rootWrapResponse struct {
@@ -357,6 +361,12 @@ func (h *recoveryHandlers) status(w http.ResponseWriter, r *http.Request) {
 			body.RootWrapKinds = append(body.RootWrapKinds, string(wrap.Kind))
 		}
 		body.Secure = recovery.SecureTier(wraps)
+		chosen, err := h.routes.Recovery.SecureTierChosen(r.Context(), principal.ID)
+		if err != nil {
+			writeInternalError(w)
+			return
+		}
+		body.SecureTierChosen = chosen
 
 		devices, err := h.routes.Identity.DevicesByUser(r.Context(), principal.ID)
 		if err != nil {

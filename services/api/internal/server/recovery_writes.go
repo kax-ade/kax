@@ -155,6 +155,10 @@ var (
 	// this in general, and the state is what refuses -- so the remedy is "add the other wrap
 	// first", which is a conflict's sentence and not a permission's.
 	errRouteLastRootWrap = errors.New("that is the last root wrap")
+	// errRouteSecureTierChosen refuses a password wrap to an account that chose secure tier, unless
+	// the write is the explicit switch back (#872). 409 with its own text, so a client can tell it
+	// from a failure: the state refuses, and the remedy is the Settings switch.
+	errRouteSecureTierChosen = errors.New("secure tier chosen")
 )
 
 type recoveryWriteHandlers struct {
@@ -258,6 +262,9 @@ func decodeReplaceCodeWrapRequest(raw []byte) (codeWrapReplaceRequest, error) {
 
 type rootWrapPutRequest struct {
 	Wrap string `json:"wrap"`
+	// ChooseNormalTier marks the write as the user's explicit switch to normal tier (#872): the
+	// only password-wrap write an account that chose secure tier accepts. Optional boolean.
+	ChooseNormalTier bool `json:"chooseNormalTier"`
 }
 
 // valid is one non-empty opaque string, as every blob on this path is. The *kind* is not in the
@@ -269,7 +276,8 @@ func (r rootWrapPutRequest) valid() bool {
 
 func decodeRootWrapPutRequest(raw []byte) (rootWrapPutRequest, error) {
 	return decodeObject(raw, func(r reader) rootWrapPutRequest {
-		return rootWrapPutRequest{Wrap: r.str("wrap")}
+		choose := r.optionalBool("chooseNormalTier")
+		return rootWrapPutRequest{Wrap: r.str("wrap"), ChooseNormalTier: choose != nil && *choose}
 	})
 }
 
@@ -555,9 +563,12 @@ func (h *recoveryWriteHandlers) putRootWrap(w http.ResponseWriter, r *http.Reque
 		if kind != recovery.RootWrapPassword && kind != recovery.RootWrapCode {
 			return errRouteBadRequest
 		}
-		err := session.UpsertRootWrap(ctx, principal.ID, kind, body.Wrap)
+		err := session.UpsertRootWrap(ctx, principal.ID, kind, body.Wrap, body.ChooseNormalTier)
 		if errors.Is(err, recovery.ErrNotFound) {
 			return errRouteNotFound
+		}
+		if errors.Is(err, recovery.ErrSecureTierChosen) {
+			return errRouteSecureTierChosen
 		}
 		return err
 	})
@@ -819,6 +830,8 @@ func (h *recoveryWriteHandlers) writeThen(w http.ResponseWriter, r *http.Request
 		writeAlreadyProvisioned(w)
 	case errors.Is(err, errRouteLastRootWrap):
 		writeLastRootWrap(w)
+	case errors.Is(err, errRouteSecureTierChosen):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": errRouteSecureTierChosen.Error()})
 	default:
 		// A driver error, a failed commit, a missing generation row. Fixed string with no
 		// detail, for the reason writeInternalError gives: a driver error quotes the statement

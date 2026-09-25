@@ -66,16 +66,23 @@ export async function getRootWrap(
   return (await res.json()) as RootWrapResponse;
 }
 
-/** Add or replace one wrap of this account's root. */
+/**
+ * Add or replace one wrap of this account's root.
+ *
+ * `chooseNormalTier` marks a password wrap as the user's explicit switch to normal tier (#872). An
+ * account that chose secure tier refuses a password wrap without it, so only the Settings switch
+ * sets it; automatic adoption and the stale-wrap heal leave it out.
+ */
 export async function putRootWrap(
   relayUrl: string,
   identity: RelayIdentity,
   kind: RootWrapKind,
   wrap: string,
   fetchImpl: typeof fetch = fetch,
+  options: { chooseNormalTier?: boolean } = {},
 ): Promise<void> {
   const token = await bearer(relayUrl, identity, fetchImpl);
-  const body: RootWrapPutRequest = { wrap };
+  const body: RootWrapPutRequest = options.chooseNormalTier ? { wrap, chooseNormalTier: true } : { wrap };
   const res = await fetchImpl(`${relayUrl}/auth/recovery/root-wrap/${kind}`, {
     method: "PUT",
     headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
