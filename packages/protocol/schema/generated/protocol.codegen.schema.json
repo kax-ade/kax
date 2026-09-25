@@ -169,6 +169,9 @@
             "once",
             "session"
           ]
+        },
+        "origin": {
+          "$ref": "#/$defs/AttributionOrigin"
         }
       },
       "required": [
@@ -591,6 +594,12 @@
         "claude",
         "codex",
         "gemini"
+      ]
+    },
+    "AttributionOrigin": {
+      "type": "string",
+      "enum": [
+        "local"
       ]
     },
     "AuthChallengeRequest": {
@@ -6970,6 +6979,9 @@
         },
         "notes": {
           "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/AttributionOrigin"
         }
       },
       "required": [

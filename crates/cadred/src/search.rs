@@ -909,6 +909,7 @@ mod tests {
             Caller::new(
                 cadre_daemon::ReplyContext {
                     binding_id: Some("b1".to_owned()),
+                    local: false,
                     connection_id: format!("relay:m1:{user_id}"),
                     identity: Some(cadre_protocol::generated::Viewer {
                         name: user_id.to_owned(),
@@ -927,6 +928,7 @@ mod tests {
             Caller::new(
                 cadre_daemon::ReplyContext {
                     binding_id: None,
+                    local: false,
                     connection_id: "local-1".to_owned(),
                     identity: None,
                     reply: Arc::new(move |event| wire.events.lock().unwrap().push(event)),
@@ -1427,6 +1429,7 @@ mod tests {
                 }),
                 &cadre_daemon::ReplyContext {
                     binding_id: None,
+                    local: false,
                     connection_id: "c1".to_owned(),
                     identity: None,
                     reply: Arc::new(|_| {}),

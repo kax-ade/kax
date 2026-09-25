@@ -110,6 +110,7 @@ async fn a_lifecycle_change_is_upserted_from_inside_the_managers_own_broadcast()
                 connection_id: "local".to_owned(),
                 identity: None,
                 binding_id: Some("b1".to_owned()),
+                local: false,
                 reply: Arc::new(|_| {}),
             },
         )

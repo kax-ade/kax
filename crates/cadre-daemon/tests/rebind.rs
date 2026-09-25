@@ -2078,6 +2078,7 @@ async fn lists_a_managed_session_only_for_its_owning_binding() {
         connection_id: "relay-b1".to_string(),
         identity: None,
         binding_id: Some("b1".to_string()),
+        local: false,
         reply: Arc::new(|_| {}),
     };
     manager

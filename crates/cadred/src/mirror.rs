@@ -471,6 +471,7 @@ mod tests {
                 avatar: None,
             }),
             binding_id: None,
+            local: false,
             reply: Arc::new(move |event| {
                 if let Ok(json) = serde_json::to_string(&event) {
                     sink.lock().expect("sink").push(json);
@@ -606,6 +607,7 @@ mod tests {
                 avatar: None,
             }),
             binding_id: None,
+            local: false,
             reply: Arc::new(|_| {}),
         };
         let attach = |id: &str| {
@@ -737,6 +739,7 @@ mod tests {
                 avatar: None,
             }),
             binding_id: None,
+            local: false,
             reply: Arc::new(|_| {}),
         };
         manager
@@ -1018,6 +1021,7 @@ mod tests {
                 avatar: None,
             }),
             binding_id: None,
+            local: false,
             reply: Arc::new(|_event| {}),
         };
         // The attach is what materialises the real tailer, and it is what a person reading the
