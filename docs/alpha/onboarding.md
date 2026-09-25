@@ -44,7 +44,8 @@ calls.
 2. **Have the agent CLI installed and signed in**: `claude`, `codex`, or both, working in a
    terminal on that machine. CADRE drives them and does not replace them.
 3. **Create your account** on the hosted relay from the link in your invite. Sign-up asks your
-   browser to solve a short proof-of-work puzzle, then sends a verification email.
+   browser to solve a short proof-of-work puzzle. The hosted relay does not send email yet,
+   so there is no verification email: your account works as soon as it is created.
 
 ## What to try: the golden path
 

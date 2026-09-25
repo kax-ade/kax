@@ -517,7 +517,8 @@ The rest are required only in the mode that uses them:
 
 | Variable | Required when |
 | --- | --- |
-| `ALTCHA_HMAC_KEY`, `CADRE_API_REQUIRE_EMAIL_VERIFICATION=true`, `EMAIL_TRANSPORT=smtp`, an `https://` `WEB_BASE_URL` | `CADRE_API_DEPLOYMENT=public` — see "A public deployment" below |
+| `ALTCHA_HMAC_KEY`, an `https://` `WEB_BASE_URL` | `CADRE_API_DEPLOYMENT=public` — see "A public deployment" below |
+| `CADRE_API_REQUIRE_EMAIL_VERIFICATION=true` | `CADRE_API_DEPLOYMENT=public` with `EMAIL_TRANSPORT=smtp` (with no mail configured, verification is off instead) |
 | `EMAIL_TRANSPORT` | `CADRE_API_REQUIRE_EMAIL_VERIFICATION=true` — you have to say where verification mail goes |
 | `SMTP_URL`, `EMAIL_FROM` | `EMAIL_TRANSPORT=smtp` (the default `cadre-relay@localhost` is undeliverable) |
 | `TURN_SECRET` | `TURN_URL` is set — and vice versa; half a pair issues no TURN credentials at all |
@@ -543,18 +544,35 @@ That is fine on a team's own relay and not on one strangers can reach, so
 mode `cadre-api` refuses to start unless open registration is guarded:
 
 - **ALTCHA** (`ALTCHA_HMAC_KEY`): every registration carries a proof of work.
-- **Email verification** (`CADRE_API_REQUIRE_EMAIL_VERIFICATION=true`) over **real SMTP**
-  (`EMAIL_TRANSPORT=smtp`, `SMTP_URL`, `EMAIL_FROM`). `console` is refused: it prints live
-  verification links to the service log, where nobody signing up can read them and anybody
-  reading the log can.
-- An **`https://`** `WEB_BASE_URL`, since that is the origin of the verification link.
+- An **`https://`** `WEB_BASE_URL` naming the real host: it is the origin of every link the
+  deployment sends (verification, reclaim, the device flow's approval page).
+  `example.com`-style placeholders and `localhost` are refused in public mode.
 
-So a fresh copy of `.env.example` will not boot until you have generated the key and named
-a mail server; the refusal lists what is missing. `WEB_BASE_URL` must also name the real
-host: `example.com`-style placeholders and `localhost` are refused in public mode. The
-switch changes no behaviour on its own. Unset, it is `private`, and `docker-compose.yml`
-does not default it, so an existing `.env` keeps the behaviour it had. The startup line
-prints the mode (`deployment=public`).
+**Email verification depends on whether a mail server is configured** (owner decision,
+2026-09-26):
+
+| Mail settings | Result in public mode |
+| --- | --- |
+| `EMAIL_TRANSPORT=smtp`, `SMTP_URL`, `EMAIL_FROM`, `CADRE_API_REQUIRE_EMAIL_VERIFICATION=true` | verification **on**: a new account cannot log in until it follows the mailed link |
+| none of `EMAIL_TRANSPORT`, `SMTP_URL`, `EMAIL_FROM` set, and `CADRE_API_REQUIRE_EMAIL_VERIFICATION` unset or `false` | verification **off**: boots, logs `WARN public mode without email verification: no SMTP configured` on every start, and `register="served, no email verification"` on the startup line |
+| `EMAIL_TRANSPORT=smtp` missing `SMTP_URL` or `EMAIL_FROM`; `SMTP_URL`/`EMAIL_FROM` without `EMAIL_TRANSPORT=smtp`; `EMAIL_TRANSPORT=smtp` with verification unset or `false`; verification `true` with no transport | **refused** — a half-configured mail server is a typo, not a request to drop the guard |
+| `EMAIL_TRANSPORT=console` | **refused**: it prints live links to the service log, where nobody signing up can read them and anybody reading the log can |
+
+With verification off, anyone can register any address without proving they own it, and the
+things that need mail are off with it: address reclaim (`/auth/reclaim` answers as usual and
+sends nothing; the web pages stop offering it) and the expiry sweep for unconfirmed sign-ups
+(there are none). `GET /auth/config` answers `{"emailVerificationRequired": false}`, which
+is what the web pages read; the desktop app and the web register page follow the register
+response and sign straight in. Turning verification on later is the first row: add the mail
+settings and restart. Accounts created while it was off stay usable (they were recorded as
+confirmed at creation).
+
+So a fresh copy of `.env.example`, which ships the first row, will not boot until you have
+generated the key and named a mail server; the refusal lists what is missing. To run public
+with no mail server, comment out its `CADRE_API_REQUIRE_EMAIL_VERIFICATION` and
+`EMAIL_TRANSPORT` lines instead. The switch changes no behaviour on its own. Unset, it is
+`private`, and `docker-compose.yml` does not default it, so an existing `.env` keeps the
+behaviour it had. The startup line prints the mode (`deployment=public`).
 
 For a private deployment with no mail server, set `CADRE_API_DEPLOYMENT=private` *and* put
 the two mail lines back to `CADRE_API_REQUIRE_EMAIL_VERIFICATION=false` and

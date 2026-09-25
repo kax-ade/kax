@@ -27,7 +27,8 @@ unchecked on purpose.** They are not oversights.
 ## How sign-up and the waves fit together
 
 The owner decided on #747 that the hosted relay's registration is **open**. There is no
-invite code and no waitlist gate. ALTCHA proof-of-work, email verification, the
+invite code and no waitlist gate. ALTCHA proof-of-work, email verification (once the
+relay has SMTP; until then it runs public without it, owner decision 2026-09-26), the
 Redis-backed limiter, per-IP socket caps and the admin CLI guard it instead. Three things
 follow from that:
 
@@ -75,7 +76,9 @@ anything listed under that next wave. Numbers in brackets are the issues that ow
 
 - [ ] The loopback daemon fix is released as a patch build, and the hosted relay's
       `minClientVersion` is raised past the vulnerable builds [#746].
-- [ ] Browser registration works with ALTCHA on [#745], and email verification is on [#747].
+- [ ] Browser registration works with ALTCHA on [#745], and the hosted relay runs
+      `CADRE_API_DEPLOYMENT=public` [#747]: email verification is on once SMTP is configured,
+      and off (with a boot WARN) until then, per the owner's 2026-09-26 decision.
 - [ ] #747's in-scope abuse controls are live on the hosted relay: the shared limiter, the
       `/relay/v1` per-IP socket cap, coturn quotas, and an admin CLI that can suspend or
       delete an account. Sign-up is open, so these guard the first stranger with the link.

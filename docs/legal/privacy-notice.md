@@ -2,7 +2,7 @@
 
 > **Alpha, pre-release text. Not reviewed by a lawyer.** This is a plain-language description of
 > what the hosted CADRE relay stores while CADRE is in alpha. A full, lawyer-reviewed Privacy Policy
-> will replace it before sign-up opens to the general public. Last updated: 25 September 2026.
+> will replace it before sign-up opens to the general public. Last updated: 26 September 2026.
 
 This notice covers the **hosted relay** that the CADRE maintainers run at `cadre.tc-imba.com`: the
 server that the CADRE desktop app, the `cadre` command-line tool and the web pages at that address
@@ -28,7 +28,8 @@ knows that a session exists, on which machine, and when it last changed.
 In plain text, in its database:
 
 - **Your account:** email address, display name, avatar image (if you upload one), when the account
-  was created and when the email address was confirmed, whether it is an administrator, a hash of
+  was created and when the email address was confirmed (while the relay does not confirm
+  addresses, this is recorded as the time the account was created), whether it is an administrator, a hash of
   your password (never the password itself), and hashes of your sign-in and refresh tokens.
 - **Your devices and machines:** the name of each device and machine you enrol (the machine's
   hostname by default) and any name you give it instead, their public keys and device certificates,
@@ -88,8 +89,11 @@ first.
 
 The relay uses these third parties ("sub-processors"):
 
-- **An email provider,** which delivers the email-confirmation messages we send (your address and the
-  message).
+- **An email provider,** which delivers the email-confirmation and address-reclaim messages we send
+  (your address and the message). **For now the hosted relay sends no email:** it has no email
+  provider, so no provider receives your address, and your address is not confirmed when you
+  register. When an email provider is added, this notice will name it, and new accounts will be
+  asked to confirm their address.
 - **A TURN server host,** which carries peer-to-peer traffic when a direct connection is not possible.
   That traffic is still end-to-end encrypted; the host sees IP addresses and the TURN user name.
 - **Tencent EdgeOne,** a content-delivery network that serves the download page and the update feed

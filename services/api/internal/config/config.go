@@ -737,7 +737,10 @@ func Load(env Env) (*Config, error) {
 	deployment := checkDeployment(read(EnvDeployment), publicGuards{
 		altchaKeySet:             altchaHMACKeyRaw != "",
 		requireEmailVerification: requireEmailVerification,
+		emailTransportSet:        read(EnvEmailTransport) != "",
 		emailTransport:           emailTransport,
+		smtpURLSet:               smtpURL != "",
+		emailFromSet:             read(EnvEmailFrom) != "",
 		webBaseURL:               webBaseURL,
 	}, fail)
 
@@ -1020,8 +1023,16 @@ const (
 type publicGuards struct {
 	altchaKeySet             bool
 	requireEmailVerification bool
-	emailTransport           string
-	webBaseURL               string
+	// emailTransportSet is whether EMAIL_TRANSPORT was stated at all. emailTransport defaults
+	// to console, so it alone cannot tell "console" from "nothing configured", and in a public
+	// deployment those are the difference between a refusal and verification being off.
+	emailTransportSet bool
+	emailTransport    string
+	// smtpURLSet and emailFromSet catch the other half of a half-configured mail server: a
+	// server named without EMAIL_TRANSPORT=smtp to use it.
+	smtpURLSet   bool
+	emailFromSet bool
+	webBaseURL   string
 }
 
 // checkDeployment resolves EnvDeployment and, for a public deployment, refuses to start unless
@@ -1031,16 +1042,31 @@ type publicGuards struct {
 //
 // Registration is open by design: anyone who can reach the route can create an account. On a
 // team's own relay that is fine with nothing in front of it. On a relay strangers can reach it is
-// not, and the guards are the ones the owner chose for the public alpha: a proof-of-work on every
-// registration (ALTCHA) and a mailbox the account has to prove it controls (verification over
-// real SMTP -- `console` prints the link to this process's log, which on a public deployment
-// means nobody can verify and anybody reading the log could). Each is already configurable, and
-// each defaults to off so a first boot on a laptop needs no mail server. What was missing is a way
-// to say "this one is public" that makes the absence of a guard a boot failure rather than a
-// discovery. So the switch changes nothing by itself; it only refuses the unsafe combinations.
+// not, so a public deployment must carry a proof-of-work on every registration (ALTCHA). Each
+// guard is already configurable and defaults to off so a first boot on a laptop needs no mail
+// server; what the switch adds is a way to say "this one is public" that makes the absence of a
+// guard a boot failure rather than a discovery. It changes nothing by itself; it only refuses the
+// unsafe combinations.
 //
-// `WEB_BASE_URL` must be https in public mode: it is the origin of the verification link, and an
-// http link sends a live verification token across the network in the clear.
+// # Email verification: required with SMTP, off with no mail at all
+//
+// The owner's decision of 2026-09-26 ("no email verification if no smtp configured") makes the
+// mailbox check conditional on there being a mail server:
+//
+//   - EMAIL_TRANSPORT=smtp (with SMTP_URL and EMAIL_FROM, validated above): verification is
+//     required, exactly as before -- CADRE_API_REQUIRE_EMAIL_VERIFICATION must be true.
+//   - no mail configured at all (EMAIL_TRANSPORT, SMTP_URL and EMAIL_FROM all unset, and the flag
+//     unset or false): verification is off. The deployment starts, and cmd/cadre-api logs a WARN
+//     saying so on every boot.
+//   - anything in between is refused. A half-configured mail server (SMTP_URL without
+//     EMAIL_TRANSPORT=smtp, or the flag true with no transport) is almost always a typo, and
+//     reading it as "verification off" would silently drop a guard the operator meant to have.
+//   - EMAIL_TRANSPORT=console is refused, as it always was here: it prints every verification
+//     link to this process's log, so nobody could verify and anybody reading the log could.
+//
+// `WEB_BASE_URL` is required and must be https in public mode whether or not verification is on:
+// it is the public origin this deployment's links and pages are served from, and an http one sends
+// live tokens (verification, reclaim, device approval) across the network in the clear.
 func checkDeployment(raw string, guards publicGuards, fail func(string, ...any)) string {
 	switch strings.ToLower(raw) {
 	case "", DeploymentPrivate:
@@ -1055,23 +1081,37 @@ func checkDeployment(raw string, guards publicGuards, fail func(string, ...any))
 		fail("%s%s is required: every registration must carry a proof of work "+
 			"(generate one with `openssl rand -hex 32`)", why, EnvAltchaHMACKey)
 	}
-	if !guards.requireEmailVerification {
-		fail("%s%s must be true: every account must prove it controls its address",
-			why, EnvRequireEmailVerification)
-	}
-	if guards.emailTransport != EmailTransportSMTP {
-		fail("%s%s must be %q (with %s and %s): %q only prints verification links to this "+
-			"service's log", why, EnvEmailTransport, EmailTransportSMTP, EnvSMTPURL, EnvEmailFrom,
-			EmailTransportConsole)
-	}
-	if guards.webBaseURL != "" {
-		if !strings.HasPrefix(strings.ToLower(guards.webBaseURL), "https://") {
-			fail("%s%s must be https: it is the origin of every verification link, and the link "+
-				"carries a live token", why, EnvWebBaseURL)
-		} else if host := placeholderHost(guards.webBaseURL); host != "" {
-			fail("%s%s names %q, a placeholder: every verification link would point there",
-				why, EnvWebBaseURL, host)
+
+	switch {
+	case guards.emailTransportSet && guards.emailTransport == EmailTransportSMTP:
+		// A mail server: verification is required. SMTP_URL and EMAIL_FROM were checked with the
+		// transport, so a half-configured smtp one has already been refused by name.
+		if !guards.requireEmailVerification {
+			fail("%s%s must be true: with %s=%q configured, every account must prove it "+
+				"controls its address", why, EnvRequireEmailVerification, EnvEmailTransport, EmailTransportSMTP)
 		}
+	case guards.emailTransportSet:
+		fail("%s%s must be %q (with %s and %s), or unset to run without email verification: %q "+
+			"only prints verification links to this service's log", why, EnvEmailTransport,
+			EmailTransportSMTP, EnvSMTPURL, EnvEmailFrom, guards.emailTransport)
+	case guards.smtpURLSet || guards.emailFromSet:
+		fail("%s%s and %s name a mail server but %s is not %q: set it to use the server, or unset "+
+			"both to run without email verification", why, EnvSMTPURL, EnvEmailFrom,
+			EnvEmailTransport, EmailTransportSMTP)
+	default:
+		// Nothing configured: verification is off. A true flag with no transport was already
+		// refused with the transport rule above, so requireEmailVerification is false here.
+	}
+
+	if guards.webBaseURL == "" {
+		fail("%s%s is required: it is the public https origin of this deployment's pages and links",
+			why, EnvWebBaseURL)
+	} else if !strings.HasPrefix(strings.ToLower(guards.webBaseURL), "https://") {
+		fail("%s%s must be https: it is the origin of every verification and reclaim link, and the "+
+			"link carries a live token", why, EnvWebBaseURL)
+	} else if host := placeholderHost(guards.webBaseURL); host != "" {
+		fail("%s%s names %q, a placeholder: every link this deployment sends would point there",
+			why, EnvWebBaseURL, host)
 	}
 	return DeploymentPublic
 }

@@ -80,6 +80,7 @@ const en = {
   /* Taking an address back from an unconfirmed sign-up (#880). */
   reclaim: {
     title: "Reclaim your email address",
+    unavailable: "This server does not send email, so addresses are not confirmed and there is nothing to reclaim. If someone else registered your address, contact the server's operator.",
     lede: "If someone registered an account with your email address and it was never confirmed, you can take the address back. We will email a link to the address; it works for one hour.",
     email: "Email",
     send: "Email me a link",
@@ -213,6 +214,7 @@ const zhCN: typeof en = {
   },
   reclaim: {
     title: "收回你的邮箱地址",
+    unavailable: "此服务器不发送邮件，邮箱地址不经确认，因此无法收回。如果有人用你的地址注册了账户，请联系服务器的运营者。",
     lede: "如果有人用你的邮箱地址注册了账户且从未确认，你可以收回该地址。我们会向该地址发送一个链接，链接一小时内有效。",
     email: "邮箱",
     send: "发送链接",

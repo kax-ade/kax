@@ -678,6 +678,17 @@ export const RegisterResponse = z.object({
 });
 export type RegisterResponse = z.infer<typeof RegisterResponse>;
 
+/**
+ * `GET /auth/config`: what a sign-in page needs to know about this deployment *before* it
+ * registers anyone. `emailVerificationRequired` is the same fact `RegisterResponse` reports after
+ * the fact; a page reads it here to decide whether to offer the flows that need mail at all --
+ * address reclaim (#880) is one, and is off whenever this is false.
+ */
+export const AuthConfigResponse = z.object({
+  emailVerificationRequired: z.boolean(),
+});
+export type AuthConfigResponse = z.infer<typeof AuthConfigResponse>;
+
 export const LoginRequest = z.object({
   email: z.string().email(),
   password: z.string().min(1),

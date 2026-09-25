@@ -35,10 +35,15 @@ const CHALLENGE = {
 type Call = { path: string; init: RequestInit | undefined };
 
 /** A stubbed origin. `route` decides each response; every call is recorded. */
-function stubFetch(route: (path: string, init: RequestInit | undefined) => Response | Promise<Response>) {
+function stubFetch(
+  route: (path: string, init: RequestInit | undefined) => Response | Promise<Response>,
+  { verifying = true }: { verifying?: boolean } = {},
+) {
   const calls: Call[] = [];
   const impl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
+    // The page's read of the deployment, answered here and not recorded: see auth-config.ts.
+    if (path === "/auth/config") return json({ emailVerificationRequired: verifying });
     calls.push({ path, init });
     return route(path, init);
   });
@@ -235,6 +240,19 @@ describe("refusals, in the reader's language", () => {
     await submit();
     await userEvent.setup().click(await screen.findByRole("link", { name: /Reclaim it/ }));
     expect(navigate).toHaveBeenCalledWith("/reclaim?email=owner%40example.test");
+  });
+
+  it("does not offer reclaim where the deployment sends no mail", async () => {
+    stubFetch(
+      (path) => (path === "/auth/altcha/challenge" ? json(CHALLENGE) : json({ error: "email already registered" }, 409)),
+      { verifying: false },
+    );
+    render(<Register navigate={vi.fn()} />);
+    await fillForm("owner@example.test");
+    await submit();
+    // The refusal is shown, and the reclaim link -- which would ask for mail nobody sends -- is not.
+    await screen.findByRole("alert");
+    expect(screen.queryByRole("link", { name: /Reclaim it/ })).toBeNull();
   });
 
   it("maps all three proof-of-work sentinels to actionable text", async () => {
