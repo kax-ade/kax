@@ -207,6 +207,15 @@ export const settings = {
     tagline: "Multi-agent, multi-machine, multi-human control plane for Claude Code / Codex.",
     version: "Version",
     connection: "Connection",
+    /** DESIGN.md Appendix B, verbatim. Not translated in spirit: the zh copy says the same thing. */
+    trademark:
+      "Claude and Claude Code are trademarks of Anthropic, PBC. Codex is a trademark of OpenAI. CADRE is an independent project and is not affiliated with, endorsed by, or sponsored by Anthropic or OpenAI.",
+    license: "Open source under the MIT licence.",
+    showNotices: "Show third-party notices",
+    hideNotices: "Hide third-party notices",
+    noticesLoading: "Loading…",
+    noticesFailed: "The third-party notices could not be loaded.",
+    noticesAria: "third-party notices",
   },
   keybindings: {
     navBack: "Navigate back",

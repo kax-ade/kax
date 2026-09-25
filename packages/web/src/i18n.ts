@@ -114,6 +114,17 @@ const en = {
     blockedRemedy: "Remove the other members and what they left there, or ask the relay's operator.",
     home: "Back to the start",
   },
+  /* The privacy notice and beta terms (#753). The documents themselves are English-only; see pages/Legal.tsx. */
+  legal: {
+    terms: "Beta terms",
+    privacy: "Privacy notice",
+    consent: "By creating an account you agree to the <terms>beta terms</terms> and confirm you have read the <privacy>privacy notice</privacy>.",
+    footer: "<terms>Beta terms</terms> · <privacy>Privacy notice</privacy>",
+    home: "Back to the start",
+    loading: "Loading...",
+    unavailable: "This page could not be loaded. Reload to try again.",
+    reload: "Reload",
+  },
 };
 
 /** Annotated `typeof en` for the same reason the client's zh barrel is: a missing key is a
@@ -210,6 +221,16 @@ const zhCN: typeof en = {
     blockedItem: "{{name}}：{{reason}}",
     blockedRemedy: "请先移除其他成员及其留下的内容，或联系中继的运营者。",
     home: "返回首页",
+  },
+  legal: {
+    terms: "测试版条款",
+    privacy: "隐私声明",
+    consent: "创建账户即表示你同意<terms>测试版条款</terms>，并确认已阅读<privacy>隐私声明</privacy>（两份文件仅有英文版）。",
+    footer: "<terms>测试版条款</terms> · <privacy>隐私声明</privacy>",
+    home: "返回首页",
+    loading: "正在加载...",
+    unavailable: "无法加载此页面，请刷新重试。",
+    reload: "刷新",
   },
 };
 

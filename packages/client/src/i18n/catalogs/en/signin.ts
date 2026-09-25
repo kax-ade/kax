@@ -52,6 +52,18 @@ export const signin = {
       "{{host}} needs a newer version of CADRE. This is {{version}}; it needs at least {{minimum}}.",
   },
 
+  /**
+   * The hosted relay's beta terms and privacy notice (#753), linked from the sign-in dialog and the
+   * About box. `<terms>` and `<privacy>` are the two links; where they fall is the language's.
+   */
+  legal: {
+    consent:
+      "By creating an account you agree to the <terms>beta terms</terms> and confirm you have read the <privacy>privacy notice</privacy>.",
+    footer: "<terms>Beta terms</terms> · <privacy>Privacy notice</privacy>",
+    hosted: "Hosted relay ({{host}}): <terms>Beta terms</terms> · <privacy>Privacy notice</privacy>",
+    openFailed: "Could not open your browser. The page is at {{url}}",
+  },
+
   credentialsStep: {
     /** The origin this password is about to be sent to. The step that used to name it is gone. */
     relayLine: "Signing in to {{host}}",

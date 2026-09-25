@@ -1,8 +1,8 @@
 # Security policy
 
-<!-- Owner, before the repository goes public (#740): replace the email placeholder below, and
-     turn on private vulnerability reporting (Settings > Code security). Until both are done,
-     neither reporting route below works. -->
+<!-- Owner, before the repository goes public (#740): turn on private vulnerability reporting
+     (Settings > Code security). Until it is on, the reporting route below does not work. By owner
+     decision (#753, 2026-09-25) it is the only route: no security email address is published. -->
 
 CADRE is a control plane for coding agents: the daemon can start agents, run shell commands and
 read files on the machine it runs on, and the relay carries end-to-end encrypted traffic between
@@ -13,15 +13,12 @@ security reports as the highest-priority work in the project.
 
 **Please do not open a public issue, discussion or pull request for a security problem.**
 
-Report it privately, by either route:
-
-1. **GitHub private vulnerability reporting (preferred).** On this repository, open the
-   **Security** tab and choose **Report a vulnerability**
-   ([direct link](https://github.com/AlayaGear/gear-cadre/security/advisories/new)). The report
-   is visible only to the maintainers, and we can discuss it, credit you and publish the fix
-   from the same advisory.
-2. **Email:** `<security contact: owner to fill>`. Use this if the GitHub route is unavailable
-   to you, or if you would rather not use a GitHub account.
+Report it privately through **GitHub private vulnerability reporting**. On this repository, open
+the **Security** tab and choose **Report a vulnerability**
+([direct link](https://github.com/AlayaGear/gear-cadre/security/advisories/new)). The report is
+visible only to the maintainers, and we can discuss it, credit you and publish the fix from the same
+advisory. This is the only reporting route: there is no security email address. You need a GitHub
+account to use it.
 
 A useful report says:
 
@@ -48,8 +45,10 @@ We keep you informed at each step and, if the 90-day target cannot be met, we te
 agree a new date with you rather than letting it lapse silently. We will credit you in the
 advisory unless you ask us not to.
 
-If you do not hear back within the acknowledgement window, please send a short follow-up by the
-other route above: a report that has not been acknowledged has not been received.
+If you do not hear back within the acknowledgement window, please add a short follow-up comment to
+your advisory: a report that has not been acknowledged has not been received. If that goes
+unanswered too, open a public issue that only asks the maintainers to check the security advisory
+queue. Put **no details of the vulnerability** in it.
 
 ## Supported versions
 

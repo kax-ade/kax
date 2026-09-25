@@ -59,6 +59,10 @@ on:
       # imports its ALTCHA solver. Missing from this list, a crypto-only change could break the
       # image on `main` without this workflow ever running on its pull request.
       - 'packages/crypto/**'
+      # The web image renders the privacy notice and beta terms from docs/legal and reads the
+      # official relay from distribution.env (deploy/web.Dockerfile), so both are inputs to it.
+      - 'docs/legal/**'
+      - 'packages/client/distribution.env'
       - 'package.json'
       - 'pnpm-workspace.yaml'
       - 'pnpm-lock.yaml'

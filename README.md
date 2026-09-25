@@ -95,6 +95,17 @@ code owners in [`.github/CODEOWNERS`](./.github/CODEOWNERS). Dependencies are ke
 [`cargo deny`, `govulncheck` and `pnpm audit`](./.github/workflows/audit.yml), with
 [CodeQL](./.github/workflows/codeql.yml) code scanning once the repository is public.
 
+## Privacy and terms (hosted relay)
+
+The hosted relay at `cadre.tc-imba.com` is covered by an alpha
+[privacy notice](./docs/legal/privacy-notice.md) and [beta terms](./docs/legal/beta-terms.md),
+also served at [cadre.tc-imba.com/privacy](https://cadre.tc-imba.com/privacy) and
+[cadre.tc-imba.com/terms](https://cadre.tc-imba.com/terms). Both are pre-release texts that have
+not been reviewed by a lawyer. In short: session content is end-to-end encrypted and unreadable to
+the relay, the app sends no telemetry or crash reports, you can delete your account yourself, and
+you remain responsible for your own Claude Code / Codex accounts and their terms. A relay you run
+yourself is not covered by either.
+
 ## How it fits together
 
 ```
