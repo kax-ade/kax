@@ -1493,8 +1493,45 @@ async fn refuses_a_subfolder_that_resolves_to_an_over_broad_root() {
     let registry = ProjectRegistry::new(vcs, Arc::new(MemStore::default()), counter_ids())
         .with_home(std::path::PathBuf::from("/repo"));
     match registry.add("m1", "/repo/notes").await {
-        Err(ProjectError::Refused(message)) => assert!(message.contains("/repo"), "{message}"),
+        Err(ProjectError::Refused(message)) => {
+            assert!(
+                message.starts_with(
+                    "/repo/notes is inside a repository or workspace rooted at /repo."
+                ),
+                "{message}"
+            );
+            assert!(message.contains("your home directory"), "{message}");
+        }
         other => panic!("expected a refusal, got {other:?}"),
     }
     assert!(registry.list().is_empty());
+}
+
+/// The refusal reaches the connection that asked, as an error reply, and nothing is broadcast.
+#[tokio::test]
+async fn a_refused_project_add_is_answered_to_the_caller_and_not_broadcast() {
+    let root = TempDir::new("cadre-broad-manager");
+    let t = Harness::new(&root, inert_watchers());
+    let errors = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&errors);
+    let reply = Reply {
+        projects: Box::new(|_| {}),
+        worktrees: Box::new(|_, _| {}),
+        error: Box::new(move |message| sink.lock().unwrap().push(message.to_string())),
+    };
+    let fs_root = if cfg!(windows) { "C:\\" } else { "/" };
+    t.manager
+        .handle(
+            ProjectCommand::ProjectAdd {
+                machine_id: "m1".into(),
+                path: fs_root.into(),
+                request_id: Some("r1".into()),
+            },
+            &reply,
+        )
+        .await;
+    let errors = errors.lock().unwrap().clone();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("too broad"), "{errors:?}");
+    assert!(t.events.lock().unwrap().is_empty(), "nothing is broadcast");
 }

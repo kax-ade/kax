@@ -11,6 +11,11 @@
 //! DESIGN.md §10 says so. What the guard buys is that the file-system API's "inside a root"
 //! invariant stays meaningful, for a mistaken click as much as for a confused client.
 //!
+//! Two residuals the guard does not close, both needing write access this user already has: a
+//! registered root can later be replaced by a symlink (the authorizer resolves roots when it uses
+//! them), and a **session's working directory** is a root too and is not checked here — a session
+//! started in the home directory makes home a root (DESIGN.md §10).
+//!
 //! Only *new* registrations are checked. A root already in the registry keeps working, because
 //! refusing to load a user's existing project list on upgrade would be a worse surprise than the
 //! one this closes.
@@ -25,6 +30,10 @@ use std::path::{Path, PathBuf};
 pub fn over_broad_root(root: &Path, home: &Path) -> Option<&'static str> {
     let root = resolve(root);
     if root.parent().is_none() {
+        return Some("the root of a file system");
+    }
+    // A mounted volume's own root is a drive root in all but name.
+    if cfg!(target_os = "macos") && root.parent() == Some(Path::new("/Volumes")) {
         return Some("the root of a file system");
     }
     if !home.as_os_str().is_empty() {
@@ -42,10 +51,34 @@ pub fn over_broad_root(root: &Path, home: &Path) -> Option<&'static str> {
     None
 }
 
-/// Canonical when the path exists, so `/etc` and `/private/etc` (macOS), a trailing separator, or a
-/// `..` segment cannot dress a refused folder up as another; the path as given otherwise.
+/// `.` and `..` collapsed lexically first, then canonical when the result exists — so `/etc` and
+/// `/private/etc` (macOS), a trailing separator, a symlink, or a `..` segment cannot dress a
+/// refused folder up as another.
+///
+/// The lexical step is not redundant with `canonicalize`: that fails on a path that does not exist,
+/// and `/nonexistent/..` would then be compared as spelled while the file-system authorizer, which
+/// resolves grants lexically, would treat it as `/`.
 fn resolve(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    let lexical = lexical(path);
+    std::fs::canonicalize(&lexical).unwrap_or(lexical)
+}
+
+fn lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            // `pop` stops at the root or prefix: `/..` is `/`, as the OS has it.
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(component);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// Top-level system directories. Exact matches only: a project *inside* one (`/opt/src/app`) is
@@ -79,16 +112,22 @@ fn system_directories() -> Vec<PathBuf> {
             "/home",
             "/lib",
             "/lib64",
+            "/media",
+            "/mnt",
+            "/nix",
             "/opt",
+            "/opt/homebrew",
             "/private",
             "/proc",
             "/root",
             "/run",
             "/sbin",
+            "/snap",
             "/srv",
             "/sys",
             "/tmp",
             "/usr",
+            "/usr/local",
             "/var",
             "/Applications",
             "/Library",
@@ -155,6 +194,45 @@ mod tests {
         assert_eq!(over_broad_root(project.path(), Path::new("")), None);
         let root = if cfg!(windows) { "C:\\" } else { "/" };
         assert!(over_broad_root(Path::new(root), Path::new("")).is_some());
+    }
+
+    /// `canonicalize` fails on a path that does not exist, so `..` has to be collapsed lexically
+    /// first — the file-system authorizer would resolve `/nonexistent/..` to `/`.
+    #[test]
+    fn a_dot_dot_through_a_missing_folder_is_still_collapsed() {
+        let base = TempDir::new("cadre-root-guard");
+        let home = base.path().join("me");
+        std::fs::create_dir_all(&home).unwrap();
+        let root = if cfg!(windows) {
+            "C:\\nope-cadre\\.."
+        } else {
+            "/nope-cadre/.."
+        };
+        assert_eq!(
+            over_broad_root(Path::new(root), &home),
+            Some("the root of a file system")
+        );
+        assert_eq!(
+            over_broad_root(&home.join("nope").join(".."), &home),
+            Some("your home directory")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_to_a_refused_folder_is_refused() {
+        let base = TempDir::new("cadre-root-guard");
+        let link = base.path().join("to-root");
+        std::os::unix::fs::symlink("/", &link).unwrap();
+        assert_eq!(
+            over_broad_root(&link, Path::new("/nonexistent-home")),
+            Some("the root of a file system")
+        );
+        // `/tmp` is itself a symlink on macOS (to `/private/tmp`); either way it is refused.
+        assert_eq!(
+            over_broad_root(Path::new("/tmp"), Path::new("/nonexistent-home")),
+            Some("a system directory")
+        );
     }
 
     #[cfg(unix)]

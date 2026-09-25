@@ -96,7 +96,14 @@ impl ProjectRegistry {
         let provider = detection.provider;
         let detect = detection.detect;
         let config = detect.config.clone();
-        self.refuse_over_broad(&detect.root)?;
+        if let Err(ProjectError::Refused(message)) = self.refuse_over_broad(&detect.root) {
+            // Say *why* a folder the user did not name is being judged: it is inside a repository
+            // or workspace rooted there (a dotfiles checkout at home, a Perforce client root).
+            return Err(ProjectError::Refused(format!(
+                "{path} is inside a repository or workspace rooted at {}. {message}",
+                detect.root.display()
+            )));
+        }
 
         // `detect.defaultRef ?? (capabilities.branches ? await provider.defaultRef(...) : undefined)`
         // — a provider that has no branches is never asked for one, which is what keeps `none`
