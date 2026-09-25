@@ -1650,7 +1650,7 @@ export function SessionPanel({
           {iHoldIt ? (
             <button
               type="button"
-              className={buttonVariants({ variant: "outline", size: "xs" })}
+              className={cn(buttonVariants({ variant: "outline", size: "xs" }), "h-auto min-h-7 max-w-full whitespace-normal py-1 text-left")}
               onClick={() => controller.releaseTurn(sessionId)}
             >
               {t("session.sessionPanel.release")}
@@ -1684,7 +1684,7 @@ export function SessionPanel({
             */
             <button
               type="button"
-              className={buttonVariants({ variant: "outline", size: "xs" })}
+              className={cn(buttonVariants({ variant: "outline", size: "xs" }), "h-auto min-h-7 max-w-full whitespace-normal py-1 text-left")}
               onClick={() => setTakingLease(true)}
             >
               {t("session.sessionPanel.takeKeyboardFrom", { name: holder.name })}
