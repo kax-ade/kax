@@ -150,7 +150,7 @@ export function AppUpdateNotice({
         <p className="flex-1">{t("connection.appUpdate.checkFailed", { reason: status.reason })}</p>
         <button
           type="button"
-          className="rounded px-2 py-0.5 text-[11px] hover:bg-accent"
+          className="rounded px-2 py-0.5 text-2xs hover:bg-accent"
           onClick={() => setDismissed(FAILED_DISMISSED)}
         >
           {t("connection.appUpdate.checkFailedDismiss")}
@@ -189,7 +189,7 @@ export function AppUpdateNotice({
       <div className="mt-2 flex gap-2">
         <button
           type="button"
-          className="rounded bg-accent px-2 py-0.5 text-[11px] hover:bg-accent/70"
+          className="rounded bg-accent px-2 py-0.5 text-2xs hover:bg-accent/70"
           aria-busy={installing}
           disabled={installing}
           onClick={onInstall}
@@ -201,7 +201,7 @@ export function AppUpdateNotice({
         {auto ? null : (
           <button
             type="button"
-            className="rounded px-2 py-0.5 text-[11px] hover:bg-accent"
+            className="rounded px-2 py-0.5 text-2xs hover:bg-accent"
             disabled={installing}
             onClick={() => {
               setAuto(true);
@@ -213,7 +213,7 @@ export function AppUpdateNotice({
         )}
         <button
           type="button"
-          className="rounded px-2 py-0.5 text-[11px] hover:bg-accent"
+          className="rounded px-2 py-0.5 text-2xs hover:bg-accent"
           onClick={() => setDismissed(status.version)}
         >
           {t("connection.appUpdate.dismiss")}

@@ -134,7 +134,7 @@ export function MachinesSection() {
             {machine.capabilities.length > 0 ? (
               <div className="flex flex-wrap gap-1 px-6 pb-1">
                 {machine.capabilities.map((capability) => (
-                  <span key={capability} className="rounded bg-accent px-1 text-[10px] text-muted-foreground">
+                  <span key={capability} className="rounded bg-accent px-1 text-2xs text-muted-foreground">
                     {capability}
                   </span>
                 ))}

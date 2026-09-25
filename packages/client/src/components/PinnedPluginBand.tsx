@@ -7,6 +7,7 @@ import { PluginIcon } from "./pluginIcon.js";
 import { pluginHeaderActions, type PluginHeaderAction } from "./pluginHeaderActions.js";
 import { openPlugin } from "./openPlugin.js";
 import { pluginPinKey } from "../store/pins.js";
+import { EYEBROW } from "./ui/typography.js";
 
 /**
  * The stored identity of a pinned plugin row: the contribution, not just the plugin.
@@ -56,7 +57,7 @@ export function PinnedPluginBand({ machineId }: { machineId?: string }) {
 
   return (
     <section aria-label={t("session.chatList.pinnedPluginsAria")} className="mb-1">
-      <p aria-hidden className="flex items-center gap-1 px-2 pt-1 text-[10px] uppercase tracking-wider text-muted-foreground">
+      <p aria-hidden className={`${EYEBROW} flex items-center gap-1 px-2 pt-1`}>
         <Pin className="h-2.5 w-2.5" />
         {t("session.chatList.pinnedPluginsHeading")}
       </p>

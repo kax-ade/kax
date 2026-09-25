@@ -157,7 +157,7 @@ export function Avatar({
         backgroundColor: bg,
         color: fg,
         // Scaled rather than stepped through Tailwind's sizes, because the callers are 14/20/36 and
-        // a fixed `text-[8px]` that reads at 14 is a speck at 36.
+        // a fixed 8px size that reads at 14 is a speck at 36.
         fontSize: Math.max(8, Math.round(size * 0.42)),
       }}
     >

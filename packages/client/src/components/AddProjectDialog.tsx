@@ -133,7 +133,7 @@ export function NewOrgProjectDialog({ workspace, onClose }: { workspace: OrgWork
             value={name}
             onChange={(event) => setName(event.target.value)}
           />
-          {error ? <p aria-label={t("project.addProjectDialog.errorAria")} className="text-[10px] text-destructive">{error}</p> : null}
+          {error ? <p aria-label={t("project.addProjectDialog.errorAria")} className="text-xs text-destructive">{error}</p> : null}
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={onClose}>{t("project.addProjectDialog.cancel")}</Button>
             <Button disabled={busy || !name.trim()} onClick={() => void submit()}>{t("project.addProjectDialog.createCta")}</Button>
@@ -332,18 +332,18 @@ export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
               </Button>
             </div>
             {gone ? (
-              <p aria-label={t("project.addProjectDialog.errorAria")} className="text-[10px] text-destructive">
+              <p aria-label={t("project.addProjectDialog.errorAria")} className="text-xs text-destructive">
                 {t("project.addProjectDialog.machineGone", { machine: selected!.name })}
               </p>
             ) : null}
             {!selected ? (
-              <p aria-label={t("project.addProjectDialog.errorAria")} className="text-[10px] text-destructive">
+              <p aria-label={t("project.addProjectDialog.errorAria")} className="text-xs text-destructive">
                 {t("project.addProjectDialog.noMachine")}
               </p>
             ) : null}
-            {error ? <p aria-label={t("project.addProjectDialog.errorAria")} className="text-[10px] text-destructive">{error}</p> : null}
+            {error ? <p aria-label={t("project.addProjectDialog.errorAria")} className="text-xs text-destructive">{error}</p> : null}
             {notice ? (
-              <p role="status" aria-label={t("project.addProjectDialog.noticeAria")} className="text-[10px] text-muted-foreground">
+              <p role="status" aria-label={t("project.addProjectDialog.noticeAria")} className="text-2xs text-muted-foreground">
                 {notice}
               </p>
             ) : null}

@@ -6,6 +6,7 @@ import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { joinHistory } from "./transcript/joinHistory.js";
 import { mcpStatusOf, sortForDisplay, summarize, type McpServerRow } from "./transcript/mcp.js";
+import { SECTION_LABEL } from "./ui/typography.js";
 
 const NO_EVENTS: SessionEventMsg[] = [];
 
@@ -108,7 +109,7 @@ export function McpPanel() {
       aria-label={t("session.mcp.paneTitle")}
       className="flex h-full flex-col overflow-y-auto bg-background py-3 text-sm text-foreground"
     >
-      <h2 className="px-3 pb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+      <h2 className={`${SECTION_LABEL} px-3 pb-2`}>
         {t("session.mcp.paneTitle")}
       </h2>
       {body}
@@ -303,12 +304,12 @@ function RefreshGlyph() {
 function dotClass(status: string): string {
   switch (status) {
     case "connected":
-      return "bg-emerald-500";
+      return "bg-ok";
     case "failed":
     case "needs-auth":
       return "bg-destructive";
     case "pending":
-      return "bg-amber-500";
+      return "bg-warn";
     case "disabled":
       return "bg-muted-foreground/40";
     default:

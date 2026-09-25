@@ -141,7 +141,7 @@ export function InlineMentionMenu({
               */}
               <span
                 className={cn(
-                  "shrink-0 text-[10px]",
+                  "shrink-0 text-2xs",
                   person.self || person.online ? "text-ok" : "text-muted-foreground",
                 )}
               >

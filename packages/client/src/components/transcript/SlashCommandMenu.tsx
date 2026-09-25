@@ -48,6 +48,7 @@ import {
   type ModelChoice,
   type SlashRow,
 } from "./slashQuery.js";
+import { EYEBROW } from "../ui/typography.js";
 
 const NO_MODELS: readonly ModelChoice[] = [];
 
@@ -214,7 +215,7 @@ export function SlashCommandMenu({
                 {index === vendorFrom ? (
                   <span
                     aria-hidden
-                    className="mb-1 mt-1 block border-t border-border pt-1 text-[10px] uppercase tracking-wide text-muted-foreground"
+                    className={`${EYEBROW} mb-1 mt-1 block border-t border-border pt-1`}
                   >
                     {t("session.commands.vendorSection", { vendor: vendorName })}
                   </span>

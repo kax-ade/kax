@@ -10,6 +10,7 @@ import { contributionAvailability, machineSupportedLevels, openPlugin, type Plug
 import { openPluginStore } from "./workspacePages/route.js";
 import { normalize } from "../fs/sandbox.js";
 import { FOCUS_RING } from "./ui/focus.js";
+import { EYEBROW } from "./ui/typography.js";
 import { cn } from "../lib/utils.js";
 
 /** Every checkout of the active project on a machine the roster knows: where a project plugin may open. */
@@ -66,7 +67,7 @@ export function PluginSidebar() {
   }
   return <section aria-label={t("workspace.pluginSidebar.heading")} className="flex max-h-[30%] shrink-0 flex-col px-2 pb-2">
     <button type="button" aria-label={t("workspace.pluginSidebar.toggle")} aria-expanded={expanded} aria-controls={contentId} onClick={() => setExpanded(!expanded)}
-      className={cn("flex items-center gap-1 px-1 py-2 text-[10px] uppercase tracking-wider text-muted-foreground", FOCUS_RING)}>
+      className={cn(EYEBROW, "flex items-center gap-1 px-1 py-2", FOCUS_RING)}>
       {expanded ? <ChevronDown className="h-3 w-3" aria-hidden /> : <ChevronRight className="h-3 w-3" aria-hidden />}
       {t("workspace.pluginSidebar.heading")}
     </button>

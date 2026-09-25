@@ -19,6 +19,7 @@ import { FOCUS_RING } from "./ui/focus.js";
 import type { HostGroup } from "./session-list.js";
 import { MACHINE_SESSION_PAGE_SIZES, type MachineSessionWindow } from "../store/machineSessionView.js";
 import { useMachineRoster } from "./use-sidebar-tree.js";
+import { EYEBROW } from "./ui/typography.js";
 
 /**
  * **The window's scope selector, naming the machine the sidebar is showing.**
@@ -170,7 +171,7 @@ export function MachineSwitcherView({
                   no evidence at all, the very claim the chat list's old headings were careful to
                   walk back with a `title`. A word can carry the third state; a colour could not.
                 */}
-                <span data-slot="liveness" className="shrink-0 text-[10px] uppercase tracking-wide text-muted-foreground">
+                <span data-slot="liveness" className={`${EYEBROW} shrink-0`}>
                   {!host.known
                     ? t("session.chatList.machineLivenessUnknown")
                     : host.online
@@ -187,7 +188,7 @@ export function MachineSwitcherView({
                   Segmented rows rather than nested submenus: there are two or three choices each,
                   and a submenu would hide a two-way switch behind a hover.
                 */}
-                <DropdownMenuLabel id={`${scopeId}-groupby`} className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                <DropdownMenuLabel id={`${scopeId}-groupby`} className={EYEBROW}>
                   {t("project.machineSwitcher.groupBy")}
                 </DropdownMenuLabel>
                 <Segmented
@@ -199,10 +200,10 @@ export function MachineSwitcherView({
                   ]}
                   onChange={(next) => view.setGroupBy(next as "project" | "folder")}
                 />
-                <p className="px-2 pb-1 text-[10px] text-muted-foreground">
+                <p className="px-2 pb-1 text-2xs text-muted-foreground">
                   {t("project.machineSwitcher.groupByHint")}
                 </p>
-                <DropdownMenuLabel id={`${scopeId}-sortby`} className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                <DropdownMenuLabel id={`${scopeId}-sortby`} className={EYEBROW}>
                   {t("project.machineSwitcher.sortBy")}
                 </DropdownMenuLabel>
                 <Segmented
@@ -214,7 +215,7 @@ export function MachineSwitcherView({
                   ]}
                   onChange={(next) => view.setSort(next as "activity" | "created")}
                 />
-                <DropdownMenuLabel id={`${scopeId}-show`} className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                <DropdownMenuLabel id={`${scopeId}-show`} className={EYEBROW}>
                   {t("project.machineSwitcher.show")}
                 </DropdownMenuLabel>
                 <Segmented
@@ -227,7 +228,7 @@ export function MachineSwitcherView({
                   ]}
                   onChange={(next) => view.setWindow(next as MachineSessionWindow)}
                 />
-                <DropdownMenuLabel id={`${scopeId}-batch`} className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                <DropdownMenuLabel id={`${scopeId}-batch`} className={EYEBROW}>
                   {t("project.machineSwitcher.batch")}
                 </DropdownMenuLabel>
                 <Segmented
@@ -266,7 +267,7 @@ export function MachineSwitcherView({
                     <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden />
                     <span className="text-sm">{t("project.projectSwitcher.addProject")}</span>
                     {addTarget.kind === "pending" ? (
-                      <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">{t("project.projectSwitcher.loadingWorkspaces")}</span>
+                      <span className="ml-auto shrink-0 text-2xs text-muted-foreground">{t("project.projectSwitcher.loadingWorkspaces")}</span>
                     ) : null}
                   </DropdownMenuItem>
                 )}

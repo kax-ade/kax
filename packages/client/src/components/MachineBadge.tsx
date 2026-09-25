@@ -7,12 +7,12 @@ export function MachineBadge({ machineId }: { machineId: string }) {
   const onlineState = machine ? (machine.online ? "online" : "offline") : "local";
 
   return (
-    <span className="inline-flex items-center gap-1 text-[10px] text-muted-foreground">
+    <span className="inline-flex items-center gap-1 text-2xs text-muted-foreground">
       <span
         aria-label={onlineState}
         className={cn(
           "h-1.5 w-1.5 rounded-full",
-          onlineState === "online" && "bg-emerald-500",
+          onlineState === "online" && "bg-ok",
           onlineState === "offline" && "bg-muted-foreground/40",
           onlineState === "local" && "bg-foreground/40",
         )}

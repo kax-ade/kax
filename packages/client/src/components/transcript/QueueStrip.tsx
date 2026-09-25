@@ -118,7 +118,7 @@ export function QueueStrip({
           </li>
         ))}
       </ul>
-      <p className="mt-1 text-[11px] text-muted-foreground">{t("session.queue.explain")}</p>
+      <p className="mt-1 text-2xs text-muted-foreground">{t("session.queue.explain")}</p>
     </section>
   );
 }

@@ -255,7 +255,7 @@ export function PermissionsSection({
                       {user.displayName}
                     </span>
                   </UserCard>
-                  <span className="block truncate text-[10px] text-muted-foreground">
+                  <span className="block truncate text-2xs text-muted-foreground">
                     {user.workspaceRole === null
                       ? t("machine.permissions.notAMember")
                       : t(WORKSPACE_ROLE_LABELS[user.workspaceRole])}

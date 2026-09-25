@@ -39,6 +39,7 @@ import { GeneralSection } from "../workspace/GeneralSection.js";
 import { InviteSection } from "../workspace/InviteSection.js";
 import { MachinesSection } from "../workspace/MachinesSection.js";
 import type { WorkspaceSettingsAnchor } from "./route.js";
+import { SECTION_LABEL } from "../ui/typography.js";
 
 /*
  * Keys, not the words. The page's title comes from the catalog, so headings left as English
@@ -99,7 +100,7 @@ export function WorkspaceSettingsPage({
         </div>
         {sections.map((id) => (
           <section key={id} data-workspace-section={id} className="grid gap-2">
-            <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <h2 className={SECTION_LABEL}>
               {t(LABELS[id])}
             </h2>
             {id === "general" ? (

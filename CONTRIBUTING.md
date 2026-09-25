@@ -263,6 +263,13 @@ passes alone and fails beside its neighbours. Keep spec files small, too: CI sha
 in `packages/client/src/scenarios/registry.tsx`, and the full guide is
 [docs/gui-dev-framework.md](./docs/gui-dev-framework.md).
 
+### Styling the GUI
+
+Colours, type sizes and label recipes come from the design tokens described in
+[docs/design-system.md](./docs/design-system.md). `packages/client/src/design-tokens.test.ts`
+fails on a new arbitrary pixel font size (`text-[10px]`), on a raw Tailwind palette colour
+(`bg-emerald-500`), and on a hex colour inside a utility class.
+
 ## Components
 
 One vocabulary across the board field, the labels, and the commit scope. The scope names the
