@@ -47,7 +47,7 @@ export function KeyTrustNotice(): ReactElement | null {
     >
       <p className="font-medium text-foreground">{t("connection.keyTrust.title")}</p>
       <p className="mt-1 text-muted-foreground">{t("connection.keyTrust.body")}</p>
-      <ul className="mt-1 list-disc space-y-0.5 pl-4 font-mono text-[11px] break-words text-muted-foreground">
+      <ul className="mt-1 list-disc space-y-0.5 pl-4 font-mono text-2xs break-words text-muted-foreground">
         {alerts.slice(0, SHOWN).map((line) => (
           <li key={line}>{line}</li>
         ))}
