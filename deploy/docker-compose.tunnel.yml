@@ -39,10 +39,27 @@ services:
     # necessary here, because TLS terminates at the public proxy and caddy can neither
     # validate the public name nor reach an ACME challenge behind it.
     ports: !override ["${CADRE_TUNNEL_BIND:?set CADRE_TUNNEL_BIND to this machine overlay address}:8799:80"]
+    # Trust the public reverse proxy, and nothing else, as a source of X-Forwarded-For (#879).
+    # Without it caddy replaces that proxy's header with the proxy's own address, and the two
+    # hops the services trust below then resolve every client in the deployment to the proxy:
+    # one rate-limit bucket for everybody. See caddy/tunnel/global.caddy.
+    #
+    # Required, like CADRE_TUNNEL_BIND and for the same reason: it is the fronting host's overlay
+    # address, which no committed value can know. Set it in .env, e.g.
+    # `CADRE_TUNNEL_PROXY_IP=192.0.2.20`.
+    environment:
+      CADRE_TUNNEL_PROXY_IP: ${CADRE_TUNNEL_PROXY_IP:?set CADRE_TUNNEL_PROXY_IP to the overlay address of the reverse proxy in front of this machine}
+    # Appended to the base file's mounts, which is what compose does with a sequence.
+    volumes:
+      - ./caddy/tunnel/global.caddy:/etc/caddy/global.d/tunnel.caddy:ro
 
   # TRUST_PROXY is a **hop count**, not a boolean (internal/ratelimit/ratelimit.go: `Trust
   # is how many proxy hops in front of this process are believed`). Two hops here: the
   # public reverse proxy, then caddy.
+  #
+  # Two is only right because caddy trusts the public proxy (above): each hop has to have
+  # *kept* the header it was given. A caddy that replaced it would leave the second hop
+  # reading the proxy's own address for every request.
   #
   # It has to be set in this file rather than in .env. The base compose reads
   # `${TRUST_PROXY:-1}`, but the dev override hardcodes `TRUST_PROXY: "false"` in each
