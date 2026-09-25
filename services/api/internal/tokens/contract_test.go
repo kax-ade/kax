@@ -15,18 +15,23 @@ import (
 The cross-language token contract (go-services-migration architecture §4.1).
 
 This file is the point of spec 2b. Everything else in the package could compile, run, and
-serve a plausible-looking JWKS while minting tokens the relay rejects - the seam between a
-Go issuer and a TypeScript verifier is not exercised by either language's own tests. So the
-two sides meet in a committed artifact:
+serve a plausible-looking JWKS while minting tokens a verifier rejects. So the issuer and the
+verifier meet in a committed artifact:
 
-	Go writes  services/api/testdata/relay-contract.json
-	           - the JWKS, plus a labelled corpus of signed tokens
-	TS reads   packages/relay/src/api-token-contract.test.ts
-	           - builds RelayAuth over that JWKS and asserts every label
+	this file writes  services/api/testdata/relay-contract.json
+	                  - the JWKS, plus a labelled corpus of signed tokens
+	internal/auth     contract_test.go asserts every verdict against the Go verifier, and
+	                  contract_claims_test.go holds every token against expectations written
+	                  and derived independently of this package (#159)
 
-and each side has a test that fails if it drifts from the file. Same shape as
-packages/protocol/schema/vectors/, and for the same reason: a contract that only one
-language executes is a comment.
+and each side has a test that fails if it drifts from the file.
+
+**Historical note, because the rest of this comment still reads in its terms.** The verifier
+this was written for was the TypeScript relay (`jose`, in `packages/relay`), a second
+implementation in a second language. That relay was deleted (#112). What it contributed -- a
+party the signer could not regenerate into agreement -- is now contract_claims_test.go's job; see
+its header. The "relay-side" measurements recorded below were made against that relay and are
+kept as the record of how each case was classified.
 
 # No private key is committed
 
