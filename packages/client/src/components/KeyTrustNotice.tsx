@@ -32,7 +32,8 @@ export function KeyTrustNotice(): ReactElement | null {
   const t = useT();
   const daemon = useLocalDaemonControls();
   const [dismissed, setDismissed] = useState<string | null>(null);
-  const [showAll, setShowAll] = useState(false);
+  // Expanded for one set of refusals only: a new set starts collapsed again.
+  const [expandedFor, setExpandedFor] = useState<string | null>(null);
 
   const alerts = daemon.available
     ? (daemon.status?.info?.bindings ?? []).flatMap((binding) => binding.trustAlerts ?? [])
@@ -49,13 +50,13 @@ export function KeyTrustNotice(): ReactElement | null {
       <p className="font-medium text-foreground">{t("connection.keyTrust.title")}</p>
       <p className="mt-1 text-muted-foreground">{t("connection.keyTrust.body")}</p>
       <ul className="mt-1 list-disc space-y-0.5 pl-4 font-mono text-xs break-words text-muted-foreground">
-        {(showAll ? alerts : alerts.slice(0, SHOWN)).map((line) => (
+        {(expandedFor === key ? alerts : alerts.slice(0, SHOWN)).map((line) => (
           <li key={line}>{line}</li>
         ))}
       </ul>
-      {alerts.length > SHOWN && !showAll ? (
+      {alerts.length > SHOWN && expandedFor !== key ? (
         // A way to read the rest, not only a count of it.
-        <Button type="button" size="xs" variant="ghost" className="mt-1 px-1 text-muted-foreground" onClick={() => setShowAll(true)}>
+        <Button type="button" size="xs" variant="ghost" className="mt-1 px-1 text-muted-foreground" onClick={() => setExpandedFor(key)}>
           {t("connection.keyTrust.more", { count: alerts.length - SHOWN })}
         </Button>
       ) : null}

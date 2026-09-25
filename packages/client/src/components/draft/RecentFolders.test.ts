@@ -150,3 +150,15 @@ describe("recent chip labels", () => {
     expect(chips.map((chip) => chip.label)).toEqual(["work/cadre", "scratch/cadre", "api"]);
   });
 });
+
+it("resolves a collision however deep the shared prefix goes", () => {
+  const a = "C:/a/b/c/d/e/f/g/h/i/repo";
+  const b = "D:/a/b/c/d/e/f/g/h/i/repo";
+  const chips = recentChips({
+    groups: [{ machineId: "m-1", name: "Studio", online: true, folders: [{ path: a }, { path: b }] }],
+    recent: [{ machineId: "m-1", cwd: a }, { machineId: "m-1", cwd: b }],
+    machineId: "m-1",
+    selected: undefined,
+  });
+  expect(new Set(chips.map((chip) => chip.label)).size).toBe(2);
+});

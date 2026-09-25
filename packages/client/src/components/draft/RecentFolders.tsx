@@ -163,7 +163,9 @@ function disambiguate(chips: RecentChip[]): RecentChip[] {
   const segments = chips.map((chip) => chip.path.split(/[\\/]+/).filter((part) => part !== ""));
   const depth = chips.map(() => 1);
   const label = (index: number) => segments[index]!.slice(-depth[index]!).join("/");
-  for (let round = 0; round < 8; round += 1) {
+  // Terminates: every round either lengthens a colliding label or changes nothing, and no label
+  // can grow past its own path.
+  for (;;) {
     const seen = new Map<string, number[]>();
     chips.forEach((_, index) => {
       const key = label(index);

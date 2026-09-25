@@ -1827,8 +1827,6 @@ function AuthGroup({
                     ? t("machine.providers.auth.discovering")
                     : t("machine.providers.auth.discover")}
                 </Button>
-                {/* Said, not only hovered: a disabled Button takes neither pointer nor focus. */}
-                {profile.baseUrl === undefined ? <p id={`discover-why-${profile.id}`} className="basis-full text-xs text-muted-foreground">{t("machine.providers.auth.discoverNeedsUrl")}</p> : null}
                 <Button
                   variant="ghost"
                   size="sm"
@@ -1844,6 +1842,8 @@ function AuthGroup({
                 >
                   {t("machine.providers.auth.remove")}
                 </Button>
+                {/* Said, not only hovered: a disabled Button takes neither pointer nor focus. */}
+                {profile.baseUrl === undefined ? <p id={`discover-why-${profile.id}`} className="basis-full text-xs text-muted-foreground">{t("machine.providers.auth.discoverNeedsUrl")}</p> : null}
                 {/*
                   **What the endpoint said, on the row that was asked.** `basis-full` so it wraps
                   onto its own line rather than squeezing the name and the URL beside it; `role`
