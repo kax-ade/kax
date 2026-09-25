@@ -56,8 +56,10 @@ func TestRevokingADeviceEndsItsTokensAndLeavesTheOthers(t *testing.T) {
 	if code := h.post(t, "/auth/refresh", "", map[string]any{"refreshToken": logged.RefreshToken}).Code; code != http.StatusUnauthorized {
 		t.Errorf("the account's unbound refresh token still rotates after a device revocation (%d), want 401", code)
 	}
-	if code := h.verifyWith(t, stolenPublic, stolenSign); code != http.StatusUnauthorized {
-		t.Errorf("the revoked device key still signs in (%d), want 401", code)
+	// Refused, and said so: 403 `device revoked` rather than the anonymous 401, so the device can
+	// tell its user why (#203 §F). Still no token -- that is what `verifyWith`'s non-200 means.
+	if code := h.verifyWith(t, stolenPublic, stolenSign); code != http.StatusForbidden {
+		t.Errorf("the revoked device key answered %d, want 403 device revoked", code)
 	}
 
 	// The other device is untouched: its token, its refresh token and its key all still work.

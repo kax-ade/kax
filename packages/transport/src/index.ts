@@ -11,7 +11,8 @@ export { TransportClient, type BinaryCapableSocket, type ClientSocket, type Sock
 export { canReceiveBinaryFrames } from "./session-transport.js";
 export type { SessionTransport, TransportCloseInfo, TransportInfo } from "./session-transport.js";
 export {
-  RelayTransportClient, relayAuthenticate, relayKeyProof,
+  RelayTransportClient, relayAuthenticate, relayKeyProof, relayVerifyFailure, RelayCredentialRefusedError,
+  type RelayCredentialRefusal,
   type KeyAccessFailure, type RelayIdentity, type RelayTransportClientOptions,
 } from "./relay-client.js";
 export {

@@ -1726,3 +1726,13 @@ var errRouteSuspended = errors.New("account suspended")
 func writeAccountSuspended(w http.ResponseWriter) {
 	writeJSON(w, http.StatusForbidden, map[string]string{"error": errRouteSuspended.Error()})
 }
+
+// errRouteDeviceRevoked refuses a token to a revoked device's own key (#203 §F).
+var errRouteDeviceRevoked = errors.New("device revoked")
+
+// writeDeviceRevoked is the answer to a revoked device proving it holds its key: 403, so a client
+// stops retrying and can say "this device was signed out" rather than "sign-in failed". See the
+// `verify` case that writes it for why only the key holder can ever be told this.
+func writeDeviceRevoked(w http.ResponseWriter) {
+	writeJSON(w, http.StatusForbidden, map[string]string{"error": errRouteDeviceRevoked.Error()})
+}
