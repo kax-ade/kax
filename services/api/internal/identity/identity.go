@@ -37,7 +37,9 @@ package identity
 
 import (
 	"context"
+	"crypto/ed25519"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"time"
@@ -210,6 +212,78 @@ func (r *Repository) MachineIDByPublicKey(ctx context.Context, publicKey string)
 		return "", fmt.Errorf("identity: reading a machine by public key: %w", err)
 	}
 	return id, nil
+}
+
+// KeyOverlap is one public key held by both a device and a machine (#871).
+type KeyOverlap struct {
+	DeviceID      string
+	DeviceUserID  string
+	DeviceRevoked bool
+	MachineID     string
+	// Aliased is true when the two rows spell the key differently. `/auth/verify` refuses a
+	// non-canonical spelling, so such a pair is not refused for both: the canonical row keeps
+	// authenticating, and the other is inert until deleted.
+	Aliased bool
+}
+
+// PrincipalKeyOverlaps lists every key held by both a device and a machine. Migration 00017 stops
+// new ones; this is how an operator learns of any written before it, which `/auth/verify` refuses
+// rather than resolving and which only a person can decide between.
+//
+// Keys are compared **decoded**, not as strings: `encoding/base64` accepts several spellings of one
+// Ed25519 key (CR/LF, non-zero trailing bits), each of which verifies as it, and a string join would
+// miss a device and a machine that hold the same key under two of them. A value that does not
+// decode to a key is compared as written. Both tables are read whole, which is fine at startup for
+// the sizes this service runs at.
+func (r *Repository) PrincipalKeyOverlaps(ctx context.Context) ([]KeyOverlap, error) {
+	type machineKey struct{ id, stored string }
+	machines := map[string][]machineKey{}
+	machineRows, err := r.reader.QueryContext(ctx, `SELECT "id", "publicKey" FROM public."Machine" ORDER BY "id"`)
+	if err != nil {
+		return nil, fmt.Errorf("identity: listing machine keys: %w", err)
+	}
+	defer func() { _ = machineRows.Close() }()
+	for machineRows.Next() {
+		var id, key string
+		if err := machineRows.Scan(&id, &key); err != nil {
+			return nil, fmt.Errorf("identity: listing machine keys: %w", err)
+		}
+		machines[principalKeyIdentity(key)] = append(machines[principalKeyIdentity(key)], machineKey{id, key})
+	}
+	if err := machineRows.Err(); err != nil {
+		return nil, fmt.Errorf("identity: listing machine keys: %w", err)
+	}
+	_ = machineRows.Close()
+
+	deviceRows, err := r.reader.QueryContext(ctx,
+		`SELECT "id", "userId", "revokedAt" IS NOT NULL, "publicKey" FROM public."Device" ORDER BY "id"`)
+	if err != nil {
+		return nil, fmt.Errorf("identity: listing device keys: %w", err)
+	}
+	defer func() { _ = deviceRows.Close() }()
+	var overlaps []KeyOverlap
+	for deviceRows.Next() {
+		var o KeyOverlap
+		var key string
+		if err := deviceRows.Scan(&o.DeviceID, &o.DeviceUserID, &o.DeviceRevoked, &key); err != nil {
+			return nil, fmt.Errorf("identity: listing device keys: %w", err)
+		}
+		for _, machine := range machines[principalKeyIdentity(key)] {
+			o.MachineID, o.Aliased = machine.id, machine.stored != key
+			overlaps = append(overlaps, o)
+		}
+	}
+	return overlaps, deviceRows.Err()
+}
+
+// principalKeyIdentity is what two stored keys must share to be the same key: the canonical
+// encoding of the decoded Ed25519 key, or the string itself when it does not decode to one.
+func principalKeyIdentity(stored string) string {
+	raw, err := base64.StdEncoding.DecodeString(stored)
+	if err != nil || len(raw) != ed25519.PublicKeySize {
+		return "raw:" + stored
+	}
+	return "key:" + base64.StdEncoding.EncodeToString(raw)
 }
 
 const deviceColumns = `"id", "userId", "publicKey", "kind", "name", "createdAt", "lastSeenAt", "revokedAt", "cert", "certSig"`

@@ -94,6 +94,9 @@ const (
 	EnvRefreshTokenTTL = "CADRE_API_REFRESH_TOKEN_TTL"
 	// EnvRequireEmailVerification mirrors the relay's REQUIRE_EMAIL_VERIFICATION. See the field.
 	EnvRequireEmailVerification = "CADRE_API_REQUIRE_EMAIL_VERIFICATION"
+	// EnvRequireKeyProof turns on #871's mandatory proof of possession for device keys. See the
+	// field.
+	EnvRequireKeyProof = "CADRE_API_REQUIRE_KEY_PROOF"
 
 	// EnvAltchaHMACKey is the secret the proof-of-work challenges on POST /auth/register are
 	// signed with. Unprefixed, like WEB_BASE_URL and DATABASE_URL, because it names a
@@ -245,6 +248,10 @@ type Config struct {
 	// new account starts unverified, a verification link is mailed through EmailTransport, and
 	// login is refused until the link is followed.
 	RequireEmailVerification bool
+	// RequireKeyProof refuses a device key bound without proof that the caller holds it (#871).
+	// Off by default because clients released before #871 send no proof; see
+	// server.AccountRoutes.RequireKeyProof.
+	RequireKeyProof bool
 	// Deployment is DeploymentPrivate or DeploymentPublic. Public changes no behaviour of its
 	// own; it only makes Load refuse a configuration that leaves open registration unguarded.
 	Deployment string
@@ -494,6 +501,20 @@ func Load(env Env) (*Config, error) {
 		}
 	}
 
+	requireKeyProof := false
+	if raw := read(EnvRequireKeyProof); raw != "" {
+		switch strings.ToLower(raw) {
+		case "true":
+			requireKeyProof = true
+		case "false":
+			requireKeyProof = false
+		default:
+			fail(`%s=%q must be "true" or "false". True refuses to register a device key without `+
+				`proof that the caller holds it, which clients released before #871 do not send`,
+				EnvRequireKeyProof, raw)
+		}
+	}
+
 	// --- proof of work ---------------------------------------------------------------------
 	//
 	// Optional, and length-checked when present. An unset key is a deployment that has not
@@ -735,6 +756,7 @@ func Load(env Env) (*Config, error) {
 
 		RefreshTokenTTL:          refreshTokenTTL,
 		RequireEmailVerification: requireEmailVerification,
+		RequireKeyProof:          requireKeyProof,
 		Deployment:               deployment,
 		MaxMachinesPerAccount:    maxMachinesPerAccount,
 		AltchaHMACKey:            altcha.DeriveKey([]byte(altchaHMACKeyRaw), issuer),

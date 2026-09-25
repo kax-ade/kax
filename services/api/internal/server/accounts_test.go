@@ -143,6 +143,8 @@ type harnessOptions struct {
 	// what every other test in this file runs as -- so a test that forgets to set this is
 	// asserting the ungated route, not silently passing a gated one.
 	altchaKey string
+	// requireKeyProof turns on #871's mandatory device-key proof.
+	requireKeyProof bool
 }
 
 // recordingMailer is the mail transport the verifying harness sends through.
@@ -276,6 +278,7 @@ func newAccountHarness(t *testing.T, name string, options harnessOptions) *accou
 		Events:                   events,
 		RefreshTokenTTL:          30 * 24 * time.Hour,
 		RequireEmailVerification: options.requireEmailVerification,
+		RequireKeyProof:          options.requireKeyProof,
 		Email:                    mailer,
 		WebBaseURL:               testWebBaseURL,
 		AltchaHMACKey:            []byte(options.altchaKey),

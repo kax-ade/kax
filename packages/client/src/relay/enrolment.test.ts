@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { generateSigningKeyPair } from "@cadre/crypto";
-import { approveDevice, enrolDevice, ROOT_ALREADY_HELD, type EnrolmentDeps } from "./enrolment.js";
+import { generateSigningKeyPair, verifyDetached } from "@cadre/crypto";
+import { approveDevice, defaultDeps, enrolDevice, ROOT_ALREADY_HELD, type EnrolmentDeps } from "./enrolment.js";
 import type { JoinedServer } from "../store/context.js";
 
 /**
@@ -72,7 +72,9 @@ describe("enrolDevice", () => {
     const d = deps();
     const result = await enrolDevice(BASE, d);
 
-    expect(d.registerDevice).toHaveBeenCalledWith("https://relay.example.com", "tok", "dev-pub", expect.anything());
+    expect(d.registerDevice).toHaveBeenCalledWith(
+      "https://relay.example.com", "tok", expect.objectContaining({ publicKey: "dev-pub" }), expect.anything(),
+    );
     // "before anything else", asserted rather than implied: called-at-all passes just as well
     // when the recovery calls run first, and the order is the point -- recovery status for a
     // device the relay has not been told about yet reports the wrong thing.
@@ -563,5 +565,33 @@ describe("approveDevice", () => {
       /not this account's/,
     );
     expect(d.postRecoveryWrap).not.toHaveBeenCalled();
+  });
+});
+
+// #871: the real registration proves it holds the key it registers -- a challenge issued for that
+// key, signed with its secret half -- so a relay can refuse to bind a key the caller does not hold.
+describe("defaultDeps().registerDevice", () => {
+  it("sends a proof of possession for the key it registers", async () => {
+    const keys = generateSigningKeyPair();
+    const nonce = Buffer.from("a-fresh-server-nonce").toString("base64");
+    const calls: { url: string; body: Record<string, unknown> }[] = [];
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      calls.push({ url, body });
+      if (url.endsWith("/auth/challenge")) {
+        return new Response(JSON.stringify({ challengeId: "ch-1", nonce }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ deviceId: "d1", publicKey: keys.publicKey }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    await defaultDeps(fetchImpl).registerDevice("https://relay.example.com", "tok", keys, fetchImpl);
+
+    expect(calls[0]).toEqual({ url: "https://relay.example.com/auth/challenge", body: { publicKey: keys.publicKey } });
+    const registration = calls[1];
+    expect(registration.url).toBe("https://relay.example.com/auth/devices");
+    expect(registration.body.publicKey).toBe(keys.publicKey);
+    const proof = registration.body.proof as { challengeId: string; signature: string };
+    expect(proof.challengeId).toBe("ch-1");
+    expect(verifyDetached(nonce, proof.signature, keys.publicKey)).toBe(true);
   });
 });

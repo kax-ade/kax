@@ -115,6 +115,23 @@ export interface RelayTransportClientOptions {
   pinnedMachinePublicKey?: string;
 }
 
+/**
+ * Prove possession of a keypair to the relay (#871): a challenge issued for the key, signed with its
+ * secret half. Sent as `proof` when a device key is bound to an account, so no account can register
+ * a key it does not hold. The relay consumes the challenge, so a proof is single-use.
+ */
+export async function relayKeyProof(
+  relayUrl: string, publicKey: string, secretKey: string, fetchImpl: typeof fetch = fetch,
+): Promise<{ challengeId: string; signature: string }> {
+  const challengeRes = await fetchImpl(`${relayUrl}/auth/challenge`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ publicKey }),
+  });
+  if (!challengeRes.ok) throw new Error(`relay challenge failed: ${challengeRes.status}`);
+  const { challengeId, nonce } = (await challengeRes.json()) as { challengeId: string; nonce: string };
+  return { challengeId, signature: signDetached(nonce, secretKey) };
+}
+
 /** Authenticate a user keypair against the 0a relay REST surface. Exported for the GUI registry client. */
 export async function relayAuthenticate(
   relayUrl: string, publicKey: string, secretKey: string, fetchImpl: typeof fetch = fetch,

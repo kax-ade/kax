@@ -2040,6 +2040,8 @@ pub struct DeviceAuthStartRequest {
     pub device_kind: DeviceKind,
     #[serde(rename = "devicePublicKey", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub device_public_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub proof: Option<KeyProof>,
 }
 
 /// `#/$defs/DeviceAuthStartResponse`
@@ -2126,6 +2128,8 @@ pub enum DeviceKind {
 pub struct DeviceRegisterRequest {
     pub kind: DeviceKind,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub proof: Option<KeyProof>,
     #[serde(rename = "publicKey")]
     pub public_key: String,
 }
@@ -3153,6 +3157,16 @@ pub struct KeyGrantEvent {
 impl KeyGrantEvent {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "key.grant";
+}
+
+/// `#/$defs/KeyProof`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct KeyProof {
+    #[serde(rename = "challengeId")]
+    pub challenge_id: String,
+    pub signature: String,
 }
 
 /// `#/$defs/LoginRequest`

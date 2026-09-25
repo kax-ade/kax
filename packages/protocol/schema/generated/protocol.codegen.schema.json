@@ -1960,6 +1960,9 @@
         "devicePublicKey": {
           "type": "string",
           "minLength": 1
+        },
+        "proof": {
+          "$ref": "#/$defs/KeyProof"
         }
       },
       "required": [
@@ -2115,6 +2118,9 @@
         "name": {
           "type": "string",
           "minLength": 1
+        },
+        "proof": {
+          "$ref": "#/$defs/KeyProof"
         }
       },
       "required": [
@@ -3220,6 +3226,24 @@
       "required": [
         "type",
         "grant"
+      ],
+      "additionalProperties": false
+    },
+    "KeyProof": {
+      "type": "object",
+      "properties": {
+        "challengeId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "signature": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "challengeId",
+        "signature"
       ],
       "additionalProperties": false
     },
