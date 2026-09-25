@@ -709,7 +709,7 @@ func (h *accountWriteHandlers) login(w http.ResponseWriter, r *http.Request) {
 		// No `deviceId`: the relay's login does not bind one either -- it has no device to bind
 		// to, since a password login carries no key. Device binding arrives through
 		// `/auth/device/poll`, which is served below and does bind one.
-		token, err := h.mint(ctx, session, user.ID)
+		token, err := h.mint(ctx, session, user.ID, "")
 		if err != nil {
 			return err
 		}
@@ -785,6 +785,20 @@ func (h *accountWriteHandlers) refresh(w http.ResponseWriter, r *http.Request) {
 			return errRouteUnauthorized
 		}
 
+		if existing.DeviceID.Valid {
+			// #869, defence in depth: revoking a device revokes its refresh tokens, but a token
+			// bound to a device that is revoked or gone must not rotate even if a row escaped
+			// that -- one written before the fix, or by a path that forgot. Not logged as a reuse:
+			// the token was never spent.
+			live, err := session.DeviceLive(ctx, existing.DeviceID.String)
+			if err != nil {
+				return err
+			}
+			if !live {
+				return errRouteUnauthorized
+			}
+		}
+
 		revoked, err := session.RevokeRefreshTokenOnce(ctx, presentedHash, now)
 		if err != nil {
 			return err
@@ -813,7 +827,7 @@ func (h *accountWriteHandlers) refresh(w http.ResponseWriter, r *http.Request) {
 		}); err != nil {
 			return err
 		}
-		token, err := h.mint(ctx, session, existing.UserID)
+		token, err := h.mint(ctx, session, existing.UserID, existing.DeviceID.String)
 		if err != nil {
 			return err
 		}
@@ -1190,7 +1204,7 @@ func (h *accountWriteHandlers) devicePoll(w http.ResponseWriter, r *http.Request
 		}); err != nil {
 			return err
 		}
-		token, err := h.mint(ctx, session, userID)
+		token, err := h.mint(ctx, session, userID, deviceID)
 		if err != nil {
 			return err
 		}
@@ -1339,7 +1353,12 @@ func (h *accountWriteHandlers) registerDevice(w http.ResponseWriter, r *http.Req
 
 // revokeDevice reproduces `DELETE /auth/devices/:id` (app.ts:638).
 //
-//	auth (401) -> the device is the caller's (401) -> stamp revokedAt -> {ok:true}
+//	auth (401) -> the device is the caller's (401) -> stamp revokedAt -> revoke its credentials
+//	-> {ok:true}
+//
+// Revoking its credentials (#869) is accounts.Session.RevokeDeviceCredentials: its refresh tokens
+// and the account's unbound ones stop rotating, and a device-epoch bump kills its access tokens
+// and, through the relay's revocation watcher, its live sockets.
 //
 // **401, not 404 or 403**, for a device that does not exist or belongs to somebody else. That is
 // the relay's answer -- it lists the caller's devices and looks for the id -- and it is
@@ -1363,7 +1382,13 @@ func (h *accountWriteHandlers) revokeDevice(w http.ResponseWriter, r *http.Reque
 		} else if err != nil {
 			return err
 		}
-		return session.RevokeDevice(ctx, deviceID, time.Now())
+		now := time.Now()
+		if err := session.RevokeDevice(ctx, deviceID, now); err != nil {
+			return err
+		}
+		// #869: without this the revocation only relabels the row -- the device keeps rotating
+		// its refresh token and keeps its access token and socket.
+		return session.RevokeDeviceCredentials(ctx, h.routes.Lifecycle, principal.ID, deviceID, now)
 	}, func() { writeOK(w) })
 }
 
@@ -1430,7 +1455,11 @@ func decodeDeviceCertRequest(raw []byte) (deviceCertRequest, error) {
 // One helper rather than two call sites, so `/auth/login` and `/auth/refresh` cannot drift on
 // whether they stamp `aze` at all -- an unstamped token is one the relay drops the moment
 // anything is revoked for that user.
-func (h *accountWriteHandlers) mint(ctx context.Context, session *accounts.Session, userID string) (string, error) {
+//
+// `deviceID` binds the token to the device it was minted for (#869), stamping `did` and the
+// device's epoch as `dze`; empty for a password login, which has no device. The device epoch is
+// read before the suspension for the same race reason as the user's.
+func (h *accountWriteHandlers) mint(ctx context.Context, session *accounts.Session, userID, deviceID string) (string, error) {
 	// The epoch first, then the suspension -- the order is the race fix, not style (#747). These
 	// are two READ COMMITTED statements and a suspension commits the row and the epoch bump
 	// together, so: a suspension committed before the second read is refused by it, and one
@@ -1447,6 +1476,15 @@ func (h *accountWriteHandlers) mint(ctx context.Context, session *accounts.Sessi
 	if err != nil {
 		return "", err
 	}
+	var deviceEpoch *int64
+	if deviceID != "" {
+		value, err := session.CurrentEpoch(ctx, h.routes.Lifecycle,
+			lifecycle.Subject{Kind: lifecycle.KindDevice, ID: deviceID})
+		if err != nil {
+			return "", err
+		}
+		deviceEpoch = &value
+	}
 	suspended, err := session.Suspended(ctx, h.routes.Lifecycle, userID)
 	if err != nil {
 		return "", err
@@ -1456,6 +1494,7 @@ func (h *accountWriteHandlers) mint(ctx context.Context, session *accounts.Sessi
 	}
 	return h.routes.Issuer.IssueAccessToken(tokens.Principal{
 		Kind: tokens.KindUser, ID: userID, Aze: &epoch,
+		DeviceID: deviceID, DeviceAze: deviceEpoch,
 	})
 }
 

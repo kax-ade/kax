@@ -53,6 +53,11 @@ func (f *LifecycleFloor) FloorFor(ctx context.Context, kind tokens.Kind, id stri
 	return f.store.CurrentEpoch(ctx, f.reader, subject)
 }
 
+// DeviceFloor is a device's current epoch (#869). See EpochFloor.DeviceFloor.
+func (f *LifecycleFloor) DeviceFloor(ctx context.Context, deviceID string) (int64, error) {
+	return f.store.CurrentEpoch(ctx, f.reader, lifecycle.Subject{Kind: lifecycle.KindDevice, ID: deviceID})
+}
+
 // Suspended reports whether a principal may not be issued a token (#747): a suspended user, or a
 // machine whose owner is suspended. On the reader pool, for the mint path that has no write
 // transaction (`POST /auth/verify`).

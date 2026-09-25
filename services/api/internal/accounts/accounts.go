@@ -303,6 +303,54 @@ func (s *Session) RevokeDevice(ctx context.Context, deviceID string, at time.Tim
 	return nil
 }
 
+// RevokeDeviceCredentials is the half of a device revocation that makes it mean something (#869).
+//
+// In the revoking transaction, after OwnDevice (the authorization) and RevokeDevice:
+//
+//   - **Every live refresh token bound to the device** is revoked, so it cannot be rotated into a
+//     successor. The device flow binds its tokens, so this is the device's own sign-in.
+//   - **Every live unbound refresh token of the account** is revoked too. A password login binds
+//     no device, so the refresh token a stolen laptop holds from its sign-in is one of these, and
+//     revoking the device would otherwise leave it rotating forever. No client redeems a refresh
+//     token today -- the desktop and the CLI re-authenticate with their device key -- so this costs
+//     the account's other sign-ins nothing but a token they never use.
+//   - **The device's authorization epoch is bumped**, so every access token minted for it (they
+//     carry `did` and `dze`) is refused at the next request, and the relay's revocation watcher
+//     drops its live sockets.
+func (s *Session) RevokeDeviceCredentials(ctx context.Context, store *lifecycle.Store, userID, deviceID string, at time.Time) error {
+	if _, err := s.tx.ExecContext(ctx,
+		`UPDATE public."RefreshToken" SET "revokedAt" = $3
+		  WHERE "revokedAt" IS NULL
+		    AND ("deviceId" = $2 OR ("userId" = $1 AND "deviceId" IS NULL))`,
+		userID, deviceID, at.UTC()); err != nil {
+		return fmt.Errorf("accounts: revoking a device's refresh tokens: %w", err)
+	}
+	if _, err := store.BumpEpoch(ctx, s.tx,
+		lifecycle.Subject{Kind: lifecycle.KindDevice, ID: deviceID},
+		lifecycle.ReasonDeviceRevoked, lifecycle.Detail{ActorUserID: userID}); err != nil {
+		return fmt.Errorf("accounts: revoking a device's tokens: %w", err)
+	}
+	return nil
+}
+
+// DeviceLive reports whether a device exists and is not revoked, taking a **share lock** on its
+// row (#869). For a refresh token bound to a device: the lock orders this read against a
+// concurrent revocation, which locks the row FOR UPDATE, so either the revocation committed first
+// and this sees it, or it waits for this transaction and its epoch bump then lands above the token
+// being minted.
+func (s *Session) DeviceLive(ctx context.Context, deviceID string) (bool, error) {
+	var revokedAt sql.NullTime
+	err := s.tx.QueryRowContext(ctx,
+		`SELECT "revokedAt" FROM public."Device" WHERE "id" = $1 FOR SHARE`, deviceID).Scan(&revokedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("accounts: reading a device: %w", err)
+	}
+	return !revokedAt.Valid, nil
+}
+
 // SetDeviceCert stores the account root's signature over a device key.
 //
 // Callers must have taken OwnDevice first -- that is the authorization, and this performs none, in

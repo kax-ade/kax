@@ -80,6 +80,10 @@ func (m mapFloor) FloorFor(_ context.Context, kind tokens.Kind, id string) (int6
 	return m[string(kind)+":"+id], nil
 }
 
+func (m mapFloor) DeviceFloor(_ context.Context, id string) (int64, error) {
+	return m["device:"+id], nil
+}
+
 func loadFixture(t *testing.T) contractFixture {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Clean(fixtureRelPath))

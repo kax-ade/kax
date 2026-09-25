@@ -313,9 +313,61 @@ func TestAMachineUplinkIsRevokedInItsOwnRoom(t *testing.T) {
 	lookalike.expectNothing(250 * time.Millisecond)
 }
 
-// A bump for a principal this relay does not seat -- a device -- must reach no room at all.
-// `device:<id>` is nobody's room, and the id spaces overlap, so the failure this guards against
-// is a device bump dropping the *user* of the same id.
+// deviceToken mints what `cadre-api` mints for a signed-in device (#869): a user token naming the
+// device and carrying its epoch.
+func (h *revocationHarness) deviceToken(t *testing.T, userID, deviceID string, dze int64) string {
+	t.Helper()
+	token, err := h.issuer.IssueAccessToken(tokens.Principal{
+		Kind: tokens.KindUser, ID: userID, DeviceID: deviceID, DeviceAze: &dze,
+	})
+	if err != nil {
+		t.Fatalf("cannot issue a device token: %v", err)
+	}
+	return token
+}
+
+// #869: revoking a device drops that device's live socket and refuses its token, and touches
+// neither the same account's other device nor a connection that names no device.
+func TestARevokedDeviceLosesItsSocketAndOnlyItsSocket(t *testing.T) {
+	h := newRevocationHarness(t, "relay_revoke_device_socket")
+	h.primeAtHead(t)
+
+	stolenToken := h.deviceToken(t, testOwner, "dev-stolen", 0)
+	stolen := h.dial(t)
+	if kind, _ := stolen.hello(stolenToken, "h-stolen"); kind != "user" {
+		t.Fatalf("the device token was refused before any revocation")
+	}
+	kept := h.dial(t)
+	kept.hello(h.deviceToken(t, testOwner, "dev-kept", 0), "h-kept")
+	unbound := h.dial(t)
+	unbound.hello(h.token(t, tokens.KindUser, testOwner), "h-unbound")
+
+	if epoch := h.bump(t, lifecycle.KindDevice, "dev-stolen", lifecycle.ReasonDeviceRevoked); epoch != 1 {
+		t.Fatalf("the device bump reached %d, want 1", epoch)
+	}
+	if dropped := h.pollUntilDropped(t, 1); dropped != 1 {
+		t.Fatalf("the sweep dropped %d connections, want only the revoked device's", dropped)
+	}
+	payload := revokedPayload(t, stolen.next(5*time.Second))
+	if payload.PrincipalKind != "device" || payload.PrincipalID != "dev-stolen" {
+		t.Errorf("revoked payload is %+v", payload)
+	}
+	if code := stolen.closeCode(5 * time.Second); code != websocket.StatusCode(CloseRevoked) {
+		t.Errorf("the revoked device closed with %d, want %d", code, CloseRevoked)
+	}
+	kept.expectNothing(250 * time.Millisecond)
+	unbound.expectNothing(250 * time.Millisecond)
+
+	// ...and the same token does not open a new one.
+	refused := h.dial(t)
+	refused.sendJSON("hello", "h-again", map[string]string{"token": stolenToken})
+	if code := refused.closeCode(5 * time.Second); code != websocket.StatusCode(CloseUnauthorized) {
+		t.Errorf("a revoked device's token was closed with %d, want %d", code, CloseUnauthorized)
+	}
+}
+
+// A device bump reaches only connections that name that device. The id spaces overlap, so the
+// failure this guards against is a device bump dropping the *user* of the same id.
 func TestABumpForAKindTheRelayDoesNotSeatDropsNothing(t *testing.T) {
 	h := newRevocationHarness(t, "relay_revoke_device")
 	h.primeAtHead(t)
@@ -589,8 +641,14 @@ func TestTheHandshakeRoomAndTheSweepRoomAgree(t *testing.T) {
 		}
 	}
 
+	// #869: a device-bound connection joins deviceRoom, and a device bump sweeps the same room --
+	// one that no user or machine id can collide with.
+	if swept, ok := roomForSubject(lifecycle.Subject{Kind: lifecycle.KindDevice, ID: "d-1"}); !ok || swept != deviceRoom("d-1") {
+		t.Errorf("a device subject is swept in %q (ok=%v); its connections join %q", swept, ok, deviceRoom("d-1"))
+	}
+
 	for _, kind := range []lifecycle.Kind{
-		lifecycle.KindDevice, lifecycle.KindWorkspace, lifecycle.KindWorkspaceProject,
+		lifecycle.KindWorkspace, lifecycle.KindWorkspaceProject,
 	} {
 		if room, ok := roomForSubject(lifecycle.Subject{Kind: kind, ID: "x"}); ok {
 			t.Errorf("a %s subject is swept in %q; the relay seats no such principal, and the id "+
