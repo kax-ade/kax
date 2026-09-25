@@ -198,13 +198,14 @@ func TestEmailRegisteredSeesACommittedAccount(t *testing.T) {
 		if free {
 			t.Error("EmailRegistered reported an unused address as taken")
 		}
-		// Case-sensitive, matching `User_email_key` and the relay's own lookup.
+		// Case-insensitive since #880: `TAKEN@example.com` is the same address, so registering it
+		// again is the same 409.
 		upper, err := session.EmailRegistered(ctx, "TAKEN@example.com")
 		if err != nil {
 			return err
 		}
-		if upper {
-			t.Error("EmailRegistered matched a different case; the relay's index does not")
+		if !upper {
+			t.Error("EmailRegistered missed the address in another case, so a look-alike account could be registered")
 		}
 		return nil
 	}); err != nil {

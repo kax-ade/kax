@@ -209,6 +209,7 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 		return err
 	}
 	reportPrincipalKeyOverlaps(startupCtx, structured, identity.NewRepository(database.Reader))
+	reportEmailCaseCollisions(startupCtx, structured, identity.NewRepository(database.Reader))
 
 	// The three write paths, over the read-write pool.
 	//
@@ -494,6 +495,12 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 	// request path. A no-op when no carrier is configured.
 	go orgCarrier.Run(ctx)
 
+	// #880: expire sign-ups whose confirmation lapsed unused, so an address nobody confirmed is
+	// free again. Only where verification is required -- elsewhere an unverified row can sign in.
+	if cfg.RequireEmailVerification {
+		go sweepExpiredUnverified(ctx, structured, accountWrites)
+	}
+
 	// The internal listener: `/metrics` and `/ready`, on an address no proxy routes. Off unless
 	// CADRE_METRICS_ADDR names one. `/ready` there is the public route's handler, so both answer
 	// from one cached report. See observe.Serve for why a port rather than a token.
@@ -556,5 +563,44 @@ func reportPrincipalKeyOverlaps(ctx context.Context, logger *slog.Logger, repo *
 			"the machine, which mints it a new key",
 			"deviceId", o.DeviceID, "deviceUserId", o.DeviceUserID, "deviceRevoked", o.DeviceRevoked,
 			"machineId", o.MachineID)
+	}
+}
+
+// reportEmailCaseCollisions logs every group of accounts sharing an address up to case (#880).
+// Migration 00019 leaves them as they were, because which account owns the address is a person's
+// decision; this is how the operator learns there is one to make. Ids only: the addresses are
+// personal data.
+func reportEmailCaseCollisions(ctx context.Context, logger *slog.Logger, repo *identity.Repository) {
+	groups, err := repo.EmailCaseCollisions(ctx)
+	if err != nil {
+		logger.Warn("cadre-api: could not check for accounts sharing an email address up to case", "error", err)
+		return
+	}
+	for _, ids := range groups {
+		logger.Error("cadre-api: these accounts share one email address up to case (#880). Each still "+
+			"signs in with its exact spelling, and nobody can register the address again; decide which "+
+			"is the owner and delete or re-address the others, then recreate User_email_lower_key "+
+			"without its exclusion", "accountIds", ids)
+	}
+}
+
+// sweepExpiredUnverified runs accounts.SweepExpiredUnverified every UnverifiedSweepInterval until
+// ctx ends. A failed pass is logged and retried at the next tick: nothing depends on its timing.
+func sweepExpiredUnverified(ctx context.Context, logger *slog.Logger, writer *accounts.Writer) {
+	ticker := time.NewTicker(accounts.UnverifiedSweepInterval)
+	defer ticker.Stop()
+	for {
+		deleted, err := accounts.SweepExpiredUnverified(ctx, writer, time.Now())
+		if err != nil && ctx.Err() == nil {
+			logger.Warn("cadre-api: sweeping expired unverified sign-ups failed", "error", err)
+		}
+		if deleted > 0 {
+			logger.Info("cadre-api: expired unverified sign-ups removed", "count", deleted)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
 }

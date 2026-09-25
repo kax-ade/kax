@@ -87,19 +87,17 @@ func TestNullableColumnsScanAsNullNotAsEmptyStrings(t *testing.T) {
 	}
 }
 
-func TestUserByEmailIsCaseSensitiveLikeTheRelay(t *testing.T) {
+// #880: one address whatever its case -- the relay's case-sensitive lookup was a look-alike vector,
+// and the relay is gone. (Case pairs from before migration 00019 are covered in internal/db.)
+func TestUserByEmailIgnoresCase(t *testing.T) {
 	repo, _, dsn, ctx := newRepository(t, "user_by_email")
 	dbtest.SeedUser(t, dsn, "user-2", "Grace Hopper", "grace@example.com")
 
-	if _, err := repo.UserByEmail(ctx, "grace@example.com"); err != nil {
-		t.Fatalf("UserByEmail on the exact address: %v", err)
-	}
-	// The relay's unique index is plain, so its own lookup is case-sensitive. Matching a
-	// different set of rows than the relay is the divergence §10.1's equivalence step exists
-	// to catch.
-	_, err := repo.UserByEmail(ctx, "GRACE@EXAMPLE.COM")
-	if !errors.Is(err, ErrNotFound) {
-		t.Errorf("a differently-cased address returned %v, want ErrNotFound to match the relay", err)
+	for _, address := range []string{"grace@example.com", "GRACE@EXAMPLE.COM"} {
+		user, err := repo.UserByEmail(ctx, address)
+		if err != nil || user.ID != "user-2" {
+			t.Errorf("UserByEmail(%q) = %q, %v; want user-2", address, user.ID, err)
+		}
 	}
 }
 
@@ -245,6 +243,8 @@ func TestRepositoryExposesNoWriteMethods(t *testing.T) {
 		"MachineIDByPublicKey": true,
 		// #871's startup report: keys held by both a device and a machine.
 		"PrincipalKeyOverlaps": true,
+		// #880's startup report: accounts sharing an address up to case.
+		"EmailCaseCollisions": true,
 	}
 
 	forbiddenPrefixes := []string{

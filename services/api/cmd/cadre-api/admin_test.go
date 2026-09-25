@@ -135,7 +135,6 @@ func TestTheAdminCommandRefusesWhatItCannotDo(t *testing.T) {
 		"no account":       {"suspend"},
 		"two accounts":     {"suspend", "a@example.com", "b@example.com"},
 		"unknown account":  {"suspend", "nobody@example.com"},
-		"a case variant":   {"suspend", "SPAM@example.com"}, // exact match, as login is
 		"a zero limit":     {"signups", "-limit", "0"},
 		"a negative since": {"signups", "-since", "-1h"},
 		"a flag after":     {"delete", "spam@example.com", "-yes"},

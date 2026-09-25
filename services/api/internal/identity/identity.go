@@ -42,6 +42,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -163,15 +164,18 @@ func (r *Repository) UserByID(ctx context.Context, id string) (User, error) {
 	return user, nil
 }
 
-// UserByEmail reads one user by email address.
-//
-// Case-sensitive, matching the relay: `User_email_key` is a plain unique index on the column,
-// so the relay's own lookups are case-sensitive too. Lower-casing here would make `cadre-api`
-// find an account the relay would not, which is exactly the divergence §10.1's equivalence
-// check is meant to catch -- so it is not done.
+// UserByEmail reads one user by email address, compared case-insensitively (#880) with an exact
+// spelling preferred. Of two accounts that differ only in case (possible only from before migration
+// 00019), a spelling that matches neither exactly finds neither, rather than an arbitrary one.
 func (r *Repository) UserByEmail(ctx context.Context, email string) (User, error) {
+	// One statement, so the ambiguity check and the answer read the same snapshot: two queries
+	// could see a case twin disappear between them and answer the other one.
 	user, err := scanUser(r.reader.QueryRowContext(ctx,
-		`SELECT `+userColumns+` FROM public."User" WHERE "email" = $1`, email))
+		`WITH candidates AS (
+		   SELECT *, "email" = $1 AS exact, count(*) OVER () AS matches
+		     FROM public."User" WHERE lower("email") = lower($1))
+		 SELECT `+userColumns+` FROM candidates
+		  WHERE matches = 1 OR exact ORDER BY exact DESC LIMIT 1`, email))
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, fmt.Errorf("%w: no user with that email", ErrNotFound)
 	}
@@ -284,6 +288,29 @@ func principalKeyIdentity(stored string) string {
 		return "raw:" + stored
 	}
 	return "key:" + base64.StdEncoding.EncodeToString(raw)
+}
+
+// EmailCaseCollisions lists the accounts that share an address up to case (#880): each inner
+// slice is one address's account ids. Migration 00019 lower-cases every other address and leaves
+// these as they are -- merging accounts is not a migration's decision -- so this is how an operator
+// learns there is one to make. Ids only: the addresses are personal data.
+func (r *Repository) EmailCaseCollisions(ctx context.Context) ([][]string, error) {
+	rows, err := r.reader.QueryContext(ctx,
+		`SELECT array_to_string(array_agg("id" ORDER BY "createdAt"), ',') FROM public."User"
+		  WHERE "email" IS NOT NULL GROUP BY lower("email") HAVING count(*) > 1 ORDER BY 1`)
+	if err != nil {
+		return nil, fmt.Errorf("identity: listing email case collisions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var groups [][]string
+	for rows.Next() {
+		var joined string
+		if err := rows.Scan(&joined); err != nil {
+			return nil, fmt.Errorf("identity: listing email case collisions: %w", err)
+		}
+		groups = append(groups, strings.Split(joined, ","))
+	}
+	return groups, rows.Err()
 }
 
 const deviceColumns = `"id", "userId", "publicKey", "kind", "name", "createdAt", "lastSeenAt", "revokedAt", "cert", "certSig"`
