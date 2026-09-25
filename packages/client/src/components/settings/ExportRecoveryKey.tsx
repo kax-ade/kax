@@ -121,7 +121,7 @@ export function ExportRecoveryKey({
             Save it in a password manager rather than leaving it in a downloads folder.
           </span>
         </p>
-        {problem ? <p className="text-sm text-destructive">{problem}</p> : null}
+        {problem ? <p role="alert" className="text-xs text-destructive">{problem}</p> : null}
         <div className="flex flex-wrap justify-end gap-2">
           <Button
             variant="outline"
@@ -151,7 +151,7 @@ export function ExportRecoveryKey({
         Export recovery key
       </Button>
       {status ? <p className="text-xs text-muted-foreground">{status}</p> : null}
-      {problem ? <p className="text-sm text-destructive">{problem}</p> : null}
+      {problem ? <p role="alert" className="text-xs text-destructive">{problem}</p> : null}
     </div>
   );
 }

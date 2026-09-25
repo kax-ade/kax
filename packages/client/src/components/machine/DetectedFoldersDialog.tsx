@@ -169,7 +169,7 @@ export function DetectedFoldersDialog({
                           {/* `name`, which is also what the Name sort and the filter read, so the
                               three cannot disagree about what a row is called. */}
                           <span className="block truncate font-medium">{folder.name}</span>
-                          <span className="block break-all text-2xs text-muted-foreground">{folder.path}</span>
+                          <span className="block break-all text-xs text-muted-foreground">{folder.path}</span>
                         </span>
                         <span className="shrink-0 text-right text-2xs tabular-nums text-muted-foreground">
                           <span className="block">{t("machine.folders.sessionCount", { count: folder.sessionCount })}</span>

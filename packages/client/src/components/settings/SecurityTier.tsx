@@ -252,7 +252,7 @@ export function SecurityTier({
         </div>
       )}
 
-      {problem !== "" && <p className="text-xs text-destructive">{problem}</p>}
+      {problem !== "" && <p role="alert" className="text-xs text-destructive">{problem}</p>}
     </div>
   );
 }
