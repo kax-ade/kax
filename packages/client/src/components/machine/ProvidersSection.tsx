@@ -2430,7 +2430,8 @@ function ModelsGroup({
           disabled={refreshing || busy}
           onClick={onRefresh}
           title={t("machine.providers.models.refreshWhy", { vendor: label })}
-          className="shrink-0 text-muted-foreground"
+          // Hoverable while disabled: the title is what says why Refresh cannot run.
+          className="shrink-0 text-muted-foreground disabled:pointer-events-auto disabled:cursor-not-allowed"
         >
           {t(refreshing ? "machine.providers.models.refreshing" : "machine.providers.models.refresh")}
         </Button>

@@ -366,7 +366,7 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                     size="xs"
                     variant="ghost"
                     aria-label={`remove ${member.displayName}`}
-                    className="shrink-0 text-muted-foreground hover:text-destructive"
+                    className="shrink-0 text-muted-foreground hover:text-destructive disabled:pointer-events-auto disabled:cursor-not-allowed"
                     disabled={locked || !canManage}
                     // The role refusal outranks the outage - see the role picker above.
                     title={

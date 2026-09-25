@@ -283,7 +283,7 @@ export function SessionGroup({
             type="button"
             onClick={() => setPluginError(undefined)}
             aria-label={t("misc.dialog.close")}
-            className={`shrink-0 rounded-sm text-muted-foreground hover:text-foreground ${HIT_TARGET_24} ${FOCUS_RING}`}
+            className={`-my-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground ${FOCUS_RING}`}
           >
             <X className="h-3 w-3" aria-hidden />
           </button>
