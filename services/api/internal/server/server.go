@@ -103,7 +103,7 @@ type RateLimit struct {
 
 // CredentialPaths are the routes behind the tighter bucket.
 //
-// # Why these four
+// # Why these
 //
 // Each one turns an anonymous request into either expensive work or a guess at a secret:
 //
@@ -137,6 +137,11 @@ var CredentialPaths = []string{
 	// is the same work, and the same guess at a secret, that `/auth/login` is. The limiter does not
 	// look at the method, so the DELETE is covered.
 	AccountDeletionPath,
+	// The address-reclaim pair (#880). The request mails a link, so an unbounded one fills a
+	// mailbox; the confirm runs argon2 once its token checks out. The request also has its own
+	// per-address cap (accounts.ReclaimPerAddressMax), since this bucket is per client.
+	"/auth/reclaim",
+	"/auth/reclaim/confirm",
 }
 
 // ExemptPaths are the paths no bucket applies to, and there is exactly one.

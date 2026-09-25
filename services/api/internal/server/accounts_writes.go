@@ -219,6 +219,9 @@ func registerAccountWrites(mux *http.ServeMux, routes *AccountRoutes) {
 	mux.HandleFunc("POST /auth/logout", handlers.logout)
 	mux.HandleFunc("POST /auth/device/poll", handlers.devicePoll)
 	mux.HandleFunc("POST /auth/device/start", handlers.deviceStart)
+	// #880: taking an address back from an unconfirmed sign-up. See reclaim.go.
+	mux.HandleFunc("POST /auth/reclaim", handlers.requestReclaim)
+	mux.HandleFunc("POST /auth/reclaim/confirm", handlers.confirmReclaim)
 	guarded("POST /auth/device/approve", handlers.deviceApprove)
 	// Guarded like approve: deciding a device request is an account action, so it needs the
 	// account. An unauthenticated deny would let anyone who learned a user code refuse a login
@@ -247,6 +250,10 @@ var (
 		// header here: one that is present is ignored rather than rejected, which is the opposite
 		// of `POST /enroll/machine`'s rule and is deliberate -- there is no credential to spend.
 		"POST /auth/device/start",
+		// The address-reclaim pair (#880): the owner of an address has no account to sign in with,
+		// which is the whole situation they are in. The confirm route's credential is its token.
+		"POST /auth/reclaim",
+		"POST /auth/reclaim/confirm",
 	}
 	authenticatedWritePatterns = []string{
 		"POST /auth/devices",
