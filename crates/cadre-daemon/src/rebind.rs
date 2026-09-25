@@ -40,7 +40,7 @@ use cadre_protocol::binding::{
 };
 use cadre_protocol::generated::{
     BindingChangedData, BindingSpec, EventKind, McpServerConfig, PermissionMode,
-    PermissionWithdrawalCause, RebindActor, RebindTarget, RebindTier, SessionLifecycleChange,
+    PermissionWithdrawalCause, RebindActor, RebindTarget, RebindTier, Role, SessionLifecycleChange,
     SessionMode, SessionState, SessionSummary, Vendor,
 };
 use serde_json::Value;
@@ -170,6 +170,29 @@ impl SessionManager {
         interrupt: bool,
         ctx: &ReplyContext,
     ) {
+        /*
+          **`endpoint` and `mcpServers` are the machine owner's alone over the relay** (issue #867),
+          for the reason `ops::spawn_role_refusal` gives: an MCP server's `command` runs a program
+          before any tool call is asked about, and an endpoint decides where the host's credentials
+          go. Without this a collaborator could not set them on a spawn but could on the very next
+          command, and a rebind of a discovered conversation is also how one is awakened into a
+          chosen binding. Checked before the ticket, so a refusal queues behind nothing.
+        */
+        let relay_role = self.relay_machine_role(ctx);
+        if (to.endpoint.is_some() || to.mcp_servers.is_some())
+            && relay_role.is_some()
+            && relay_role != Some(Some(Role::Owner))
+        {
+            self.inner.with_state(|state| {
+                state.reply_error(
+                    ctx,
+                    session_id,
+                    "only this machine's owner may change a session's endpoint or MCP servers",
+                    None,
+                );
+            });
+            return;
+        }
         let mut ticket = RebindTicket::take(&self.inner, session_id);
         // `lock_owned` rather than `lock`: an `OwnedMutexGuard` borrows nothing, so the guard can be
         // dropped before the ticket without the borrow checker forcing the two lifetimes together.
@@ -243,6 +266,8 @@ impl SessionManager {
         ctx: &ReplyContext,
     ) {
         let registry = Arc::clone(&self.inner.deps.registry);
+        // Read before the state lock below, which `relay_machine_role` would otherwise re-enter.
+        let relay_role = self.relay_machine_role(ctx);
         let plan = self.inner.with_state(|state| {
             // A rebind queued behind another one can arrive after shutdown began; starting an agent
             // then would outlive the daemon's own teardown.
@@ -281,6 +306,13 @@ impl SessionManager {
                 // optimistic: it draws whatever the daemon last reported, so a choice the daemon
                 // acknowledged only by silence is a choice the reader watches fail.
                 SessionState::Dead if model_only(&to) => {
+                    // Recording a choice is still a write, so it takes the observer gate the live
+                    // path below applies: an observer may watch a resting conversation, not decide
+                    // which model the next person to wake it gets.
+                    let who = identity_of(ctx, None);
+                    if state.refuse_observer(ctx, session_id, &who.user_id, None) {
+                        return Plan::Done;
+                    }
                     if let Some(summary) = state.summaries.get_mut(session_id) {
                         summary.model = to.model.clone();
                     }
@@ -407,6 +439,18 @@ impl SessionManager {
             // be a rule about command lines applied where there is no command line. Refused before
             // the running agent is stopped, so the refusal costs the conversation nothing.
             if tier == RebindTier::T1 {
+                /*
+                  **A T1 starts a replacement process, so it takes the spawn rule's machine-role
+                  half** (issue #867), as an awakening does: a per-session grant can raise a machine
+                  observer on one conversation, which lets them type into the agent that is running,
+                  not start another. Refused here, before the running agent is stopped.
+                */
+                if let Some(message) =
+                    crate::ops::spawn_role_refusal(relay_role, &crate::ops::bare_spawn_args())
+                {
+                    state.reply_error(ctx, session_id, &message, None);
+                    return Plan::Done;
+                }
                 let vendor = to.vendor.unwrap_or(from.vendor);
                 if let Some(flag) = reserved_cli_flag(vendor, &live.args) {
                     let message = reserved_cli_flag_refusal(flag, vendor);
