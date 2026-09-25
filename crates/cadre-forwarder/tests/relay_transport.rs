@@ -956,6 +956,230 @@ async fn a_later_fetch_cannot_roll_a_rotated_key_back() {
     );
 }
 
+/// A pin store in memory, shared with the test.
+#[derive(Default)]
+struct MemoryPins(Mutex<std::collections::HashMap<String, String>>);
+
+impl MemoryPins {
+    fn set_for_test(&self, machine_id: &str, key: &str) {
+        self.0
+            .lock()
+            .expect("pins")
+            .insert(machine_id.to_owned(), key.to_owned());
+    }
+}
+
+impl cadre_forwarder::MachineKeyPinStore for MemoryPins {
+    fn get(&self, machine_id: &str) -> Option<String> {
+        self.0.lock().expect("pins").get(machine_id).cloned()
+    }
+    fn trust(&self, machine_id: &str, public_key: &str) -> Option<String> {
+        Some(
+            self.0
+                .lock()
+                .expect("pins")
+                .entry(machine_id.to_owned())
+                .or_insert_with(|| public_key.to_owned())
+                .clone(),
+        )
+    }
+}
+
+/// Issue #876: trust on first use. The first grant that opens pins its sender.
+#[tokio::test]
+async fn the_first_key_whose_grant_opens_is_pinned() {
+    let pins = Arc::new(MemoryPins::default());
+    let store = Arc::clone(&pins);
+    let harness = connected(move |options| {
+        options.machine_key_pins = Some(store as Arc<dyn cadre_forwarder::MachineKeyPinStore>);
+    })
+    .await;
+    assert_eq!(
+        pins.0.lock().expect("pins").get(MACHINE_ID),
+        Some(&harness.machine.public_key)
+    );
+}
+
+/// **Exploit case** (issue #876). With a pin in place, a grant that opens but comes from another key
+/// -- a relay substituting its own keypair -- is refused and warned about once, and one that does not
+/// open for this identity at all is dropped without an alarm.
+#[tokio::test]
+async fn a_grant_from_a_key_other_than_the_pinned_one_is_refused_and_warned_about_once() {
+    let pins = Arc::new(MemoryPins::default());
+    let store = Arc::clone(&pins);
+    let harness = built(move |options| {
+        options.machine_key_pins = Some(store as Arc<dyn cadre_forwarder::MachineKeyPinStore>);
+    })
+    .await;
+    pins.set_for_test(MACHINE_ID, &harness.machine.public_key);
+    harness.client.connect().await.expect("the client connects");
+
+    let impostor = generate_signing_key_pair();
+    let planted = generate_symmetric_key();
+    for session in ["s-1", "s-2"] {
+        let grant = harness.grant_from(&impostor, FrameScope::Session, &planted, Some(session));
+        harness.relay.push(
+            "key.grant",
+            serde_json::json!({ "type": "key.grant", "grant": grant }),
+        );
+    }
+    // A row sealed *to the machine* by this user -- a fork's own deposit -- does not open here.
+    let stranger = generate_signing_key_pair();
+    let foreign = {
+        let sealed = box_seal(
+            &generate_symmetric_key(),
+            &convert_public_key(&stranger.public_key).expect("converts"),
+            &convert_secret_key(&harness.user.secret_key).expect("converts"),
+        )
+        .expect("seal");
+        KeyGrant {
+            boxed_key: sealed.ciphertext,
+            grantee_user_id: "u-1".to_owned(),
+            grantee_device_id: Some("d-other".to_owned()),
+            key_id: None,
+            machine_id: MACHINE_ID.to_owned(),
+            nonce: sealed.nonce,
+            scope: FrameScope::Session,
+            sender_public_key: harness.user.public_key.clone(),
+            session_id: Some("s-forked".to_owned()),
+        }
+    };
+    harness.relay.push(
+        "key.grant",
+        serde_json::json!({ "type": "key.grant", "grant": foreign }),
+    );
+    until("the warning", || {
+        harness.logged().contains("WARNING: machine m-1")
+    })
+    .await;
+    settle().await;
+    let logged = harness.logged();
+    assert_eq!(
+        logged.matches("WARNING: machine m-1").count(),
+        1,
+        "one warning per offered key: {logged}"
+    );
+    assert!(
+        !logged.contains(&harness.user.public_key),
+        "a row that does not open is not a key change: {logged}"
+    );
+
+    // The planted key opens nothing; the genuine one is still in use.
+    harness.deliver(
+        FrameScope::Session,
+        Some("s-1"),
+        &planted,
+        &a_session_event("s-1", "status"),
+    );
+    harness.deliver(
+        FrameScope::Session,
+        Some("s-1"),
+        &harness.session_key,
+        &a_session_event("s-1", "assistant_text"),
+    );
+    until("the genuine frame", || {
+        harness.events.lock().expect("events mutex").len() == 1
+    })
+    .await;
+    settle().await;
+    assert_eq!(harness.events.lock().expect("events mutex").len(), 1);
+}
+
+/// Independent review of #876: `key.grant` reaches every one of a user's machine transports, so
+/// another machine's grant must be neither pinned nor installed here. Red before the check: the
+/// foreign sender wins this machine's pin.
+#[tokio::test]
+async fn another_machines_grant_is_neither_pinned_nor_installed() {
+    let pins = Arc::new(MemoryPins::default());
+    let store = Arc::clone(&pins);
+    let harness = built(move |options| {
+        options.machine_key_pins = Some(store as Arc<dyn cadre_forwarder::MachineKeyPinStore>);
+    })
+    .await;
+    let other = generate_signing_key_pair();
+    let mut foreign = harness.grant_from(
+        &other,
+        FrameScope::Session,
+        &generate_symmetric_key(),
+        Some("s-1"),
+    );
+    foreign.machine_id = "m-other".to_owned();
+    let rows = harness.rest.grants.lock().expect("grants mutex").clone();
+    harness.rest.grants.lock().expect("grants mutex").clear();
+    harness.rest.grant(&foreign);
+    for row in rows {
+        harness.rest.grant_row(row);
+    }
+    harness.client.connect().await.expect("the client connects");
+    assert_eq!(
+        pins.0.lock().expect("pins").get(MACHINE_ID),
+        Some(&harness.machine.public_key)
+    );
+}
+
+/// Independent review of #876: when another process pinned a different key first, the key this
+/// client was offered lost, and nothing it sealed is installed.
+#[tokio::test]
+async fn a_key_that_lost_the_race_for_the_pin_is_not_installed() {
+    let pins = Arc::new(MemoryPins::default());
+    let store = Arc::new(RacedPins {
+        inner: Arc::clone(&pins),
+        winner: generate_signing_key_pair().public_key,
+    });
+    let harness = built(move |options| {
+        options.machine_key_pins = Some(store as Arc<dyn cadre_forwarder::MachineKeyPinStore>);
+    })
+    .await;
+    harness.client.connect().await.expect("the client connects");
+    until("the warning", || {
+        harness.logged().contains("WARNING: machine m-1")
+    })
+    .await;
+    let sent_before = harness.frames().len();
+    harness
+        .client
+        .send(&session_input("s-1", "after losing the pin"));
+    settle().await;
+    assert_eq!(
+        harness.frames().len(),
+        sent_before,
+        "a key that lost the pin was installed"
+    );
+}
+
+/// A store whose `get` says "no pin" and whose `trust` finds somebody else got there first.
+struct RacedPins {
+    inner: Arc<MemoryPins>,
+    winner: String,
+}
+
+impl cadre_forwarder::MachineKeyPinStore for RacedPins {
+    fn get(&self, _machine_id: &str) -> Option<String> {
+        None
+    }
+    fn trust(&self, machine_id: &str, _public_key: &str) -> Option<String> {
+        self.inner.trust(machine_id, &self.winner)
+    }
+}
+
+/// The file store keeps the first pin per relay and never replaces it.
+#[test]
+fn the_file_pin_store_keeps_the_first_key_per_relay() {
+    let dir = std::env::temp_dir().join(format!("cadre-pins-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("known_machines.json");
+    let _ = std::fs::remove_file(&path);
+    use cadre_forwarder::MachineKeyPinStore as _;
+    let a = cadre_forwarder::FileMachineKeyPins::new(&path, "https://relay.a");
+    assert_eq!(a.trust("m-1", "key-first").as_deref(), Some("key-first"));
+    assert_eq!(a.trust("m-1", "key-second").as_deref(), Some("key-first"));
+    let again = cadre_forwarder::FileMachineKeyPins::new(&path, "https://relay.a");
+    assert_eq!(again.get("m-1").as_deref(), Some("key-first"));
+    let other = cadre_forwarder::FileMachineKeyPins::new(&path, "https://relay.b");
+    assert_eq!(other.get("m-1"), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// "accepts live key.grant events".
 #[tokio::test]
 async fn a_pushed_key_grant_makes_its_session_readable() {
@@ -2255,4 +2479,59 @@ async fn the_transport_reports_itself_as_relay_and_carries_relay_only() {
     let info = harness.client.transport_info();
     assert_eq!(info.mode, TransportMode::Relay);
     assert!(info.relay_only);
+}
+
+/// Independent review of #876: the file store's first-use write must pick one winner even when
+/// several processes race it. Independent store instances over one file stand in for processes --
+/// each has its own memory, so only the file and its lock are shared. Red without the lock: callers
+/// answer their own keys while the file keeps one of them.
+#[test]
+fn racing_writers_agree_on_one_pinned_key() {
+    use cadre_forwarder::MachineKeyPinStore as _;
+    let dir = std::env::temp_dir().join(format!("cadre-pins-race-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("known_machines.json");
+    let _ = std::fs::remove_file(&path);
+    let barrier = Arc::new(std::sync::Barrier::new(8));
+    let answers: Vec<String> = (0..8)
+        .map(|i| {
+            let path = path.clone();
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                let store = cadre_forwarder::FileMachineKeyPins::new(&path, "https://relay.a");
+                barrier.wait();
+                store
+                    .trust("m-1", &format!("key-{i}"))
+                    .expect("decided within the budget")
+            })
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|handle| handle.join().expect("writer"))
+        .collect();
+    let on_disk = cadre_forwarder::FileMachineKeyPins::new(&path, "https://relay.a")
+        .get("m-1")
+        .expect("a pin was written");
+    assert!(
+        answers.iter().all(|answer| *answer == on_disk),
+        "writers disagree about the pin: {answers:?} vs {on_disk}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Guard case: with no usable state directory the pins live in memory for the session, and the first
+/// key still wins -- a second, different key for the same machine is answered with the first.
+#[test]
+fn without_a_state_directory_the_first_pin_still_wins_in_memory() {
+    use cadre_forwarder::MachineKeyPinStore as _;
+    let missing = std::env::temp_dir()
+        .join(format!("cadre-no-such-dir-{}", std::process::id()))
+        .join("nested")
+        .join("known_machines.json");
+    let pins = cadre_forwarder::FileMachineKeyPins::new(&missing, "https://relay.a");
+    assert_eq!(pins.trust("m-1", "key-first").as_deref(), Some("key-first"));
+    assert_eq!(
+        pins.trust("m-1", "key-second").as_deref(),
+        Some("key-first")
+    );
 }

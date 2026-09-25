@@ -202,4 +202,11 @@ export const connection = {
     localStillWorks: "本机仍可直接访问。",
     localUnreachable: "本机的守护进程也无法访问。",
   },
+  machineKeyChanged: {
+    what: "{{machine}} 使用了与之前不同的密钥",
+    detail:
+      "{{machine}} 的一个密钥由 {{offered}} 签发，但本应用最初信任的是 {{pinned}}。" +
+      "机器的密钥不会改变，因此中继可能在替换为它自己的密钥。由新密钥签发的内容均未被接受。" +
+      "如果 {{machine}} 是重新设置的，它会作为一台新机器出现。",
+  },
 };

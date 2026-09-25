@@ -126,6 +126,7 @@ pub async fn run_attach(args: &AttachArgs) -> u8 {
 
     let client = RelayTransportClient::new(RelayTransportClientOptions {
         relay_only: args.relay_only,
+        machine_key_pins: Some(super::machine_key_pins(&relay_url)),
         ..RelayTransportClientOptions::new(
             relay_url,
             &machine_id,
