@@ -2,6 +2,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { EXPIRY_MARGIN_MS } from "../altcha.js";
 import { Register } from "./Register.js";
 
 /**
@@ -163,15 +164,28 @@ describe("the proof of work", () => {
 
 describe("keeping the proof fresh", () => {
   it("fetches a new challenge before the ready one expires, without the user doing anything", async () => {
-    // A proof with 31s left: the 30s margin puts its refresh one second out. Somebody who leaves the
-    // page open past a proof's expiry must not meet `altcha expired` on their first submit.
-    const salt = `5eed5eed5eed5eed5eed5eed?expires=${Math.floor(Date.now() / 1000) + 31}&`;
+    // Somebody who leaves the page open past a proof's expiry must not meet `altcha expired` on their
+    // first submit, so the page refreshes the proof EXPIRY_MARGIN_MS before its salt expires.
+    //
+    // The clock is frozen half a second short of that point. It used to be real, with the salt
+    // expiring 31s out -- which, `expires` being whole seconds, left anywhere from 0 to 1s before
+    // the margin. A solve slower than that on a loaded runner came back `stale`, which the page
+    // rightly does not auto-refresh (a skewed clock would loop), and the case failed with one
+    // challenge fetched. Frozen, the refresh is due 500ms after the proof is ready however long the
+    // solve took; the timer itself is still real.
+    const expires = Math.floor(Date.now() / 1000) + 3600;
+    vi.spyOn(Date, "now").mockReturnValue(expires * 1000 - EXPIRY_MARGIN_MS - 500);
+    const salt = `5eed5eed5eed5eed5eed5eed?expires=${expires}&`;
     const shortLived = { ...CHALLENGE, salt, challenge: createHash("sha256").update(`${salt}${PLANTED}`).digest("hex") };
+    // The replacement is good for another hour on the frozen clock, so the refresh it arms is an hour
+    // out and cannot run the count past two while this case watches it.
+    const laterSalt = `5eed5eed5eed5eed5eed5eed?expires=${expires + 3600}&`;
+    const replacement = { ...CHALLENGE, salt: laterSalt, challenge: createHash("sha256").update(`${laterSalt}${PLANTED}`).digest("hex") };
     let challenges = 0;
     stubFetch((path) => {
       if (path === "/auth/altcha/challenge") {
         challenges += 1;
-        return json(challenges === 1 ? shortLived : CHALLENGE);
+        return json(challenges === 1 ? shortLived : replacement);
       }
       return json({});
     });
