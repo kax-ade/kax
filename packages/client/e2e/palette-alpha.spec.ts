@@ -488,8 +488,8 @@ for (const mode of MODES) {
     const nav = page.getByRole("navigation", { name: "settings sections" });
     await expect(nav).toBeVisible();
 
-    // `bg-accent` at rest for the open section - a *selection*, not a hover, expressed with the same
-    // token. With the token collapsed the nav had no current-section marking at all beyond its
+    // `bg-background` at rest for the open section - the window surface stepped out of the accent
+    // rail (`ui/nav.ts`), a *selection* rather than a hover. With the token collapsed the nav had no current-section marking at all beyond its
     // slightly bolder label.
     const current = nav.locator("button[aria-current=page]");
     await expect(current).toHaveCount(1);
@@ -504,7 +504,8 @@ for (const mode of MODES) {
     // (design 2026-09-06 §3) and which must wash on hover exactly as a top-level row does.
     const other = nav.getByRole("button", { name: "Engine" });
     expect((await paintOf(other)).alpha, "an unselected section paints nothing at rest").toBe(0);
-    await hoverToAccent(page, other);
+    // The shared rail recipe (`ui/nav.ts`): hover steps towards the window surface, as selection does.
+    await hoverUntil(page, other, "color-mix(in srgb, var(--background) 60%, transparent)");
     const wash = await washOverSurface(other);
     expect(wash.contrast, `hovered section blended to ${wash.blended} on ${wash.surface}`).toBeGreaterThanOrEqual(
       MIN_ACCENT_CONTRAST,

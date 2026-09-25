@@ -244,12 +244,12 @@ test("the rail carries no section toggles", async ({ page }) => {
 // leaves a first-run user with no way to guess where projects come from; a second button would
 // undo the correction that moved the action into the menu. The pointer moved to the chat list when
 // the Projects pane that used to carry it was retired.
-test("an empty sidebar points at the project menu rather than offering a second control", async ({ page }) => {
+test("an empty sidebar points at the machine menu rather than offering a second control", async ({ page }) => {
   await gotoScenario(page, "connected-empty");
 
   const chats = page.getByRole("region", { name: "chats" });
   await expect(chats).toContainText("No projects yet");
-  await expect(chats).toContainText("project menu");
+  await expect(chats).toContainText("machine menu");
   await expect(chats.getByRole("button", { name: /add project/i })).toHaveCount(0);
 
   // The entry point it names is really there. It is the machine switcher's menu now - a project is
