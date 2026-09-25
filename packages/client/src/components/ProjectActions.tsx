@@ -78,7 +78,7 @@ export function ProjectActions({ entry }: { entry: ProjectEntry }) {
               openMachineSettings({ machineId, machineName: vars.machine, section: "permissions" })
             }
           >
-            <span className="text-sm">{t("project.projectActions.permissionsLabel", vars)}</span>
+            <span className="min-w-0 flex-1 text-sm [overflow-wrap:anywhere]">{t("project.projectActions.permissionsLabel", vars)}</span>
           </DropdownMenuItem>
         );
       })}
