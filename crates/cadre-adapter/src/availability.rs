@@ -54,6 +54,9 @@ impl AdapterAvailability {
 pub struct AvailabilityProbe {
     resolve: Box<dyn Fn() -> Result<String, String> + Send + Sync>,
     still_there: Box<dyn Fn(&str) -> bool + Send + Sync>,
+    /// Where the memo's generation comes from: [`crate::path_search::configured_generation`],
+    /// except in a test that has to be immune to a *concurrent* test changing it.
+    generation: Box<dyn Fn() -> u64 + Send + Sync>,
     /// The remembered path, and the [`crate::path_search::configured_generation`] it was resolved
     /// under. A different generation means the owner changed how this vendor is found, and a path
     /// that is still on disk is no longer the answer — so the memo is dropped even though the
@@ -83,6 +86,7 @@ impl AvailabilityProbe {
         Self {
             resolve: Box::new(resolve),
             still_there: Box::new(crate::path_search::is_executable_file),
+            generation: Box::new(crate::path_search::configured_generation),
             resolved: Mutex::new(None),
         }
     }
@@ -94,6 +98,20 @@ impl AvailabilityProbe {
         still_there: impl Fn(&str) -> bool + Send + Sync + 'static,
     ) -> Self {
         self.still_there = Box::new(still_there);
+        self
+    }
+
+    /// Substitute the generation source.
+    ///
+    /// The real one is **process-wide**, and cargo runs a crate's tests on parallel threads in one
+    /// process. A test that changes a configured method — as
+    /// `a_changed_method_drops_a_path_that_is_still_on_disk` must, to prove the real wiring — moves
+    /// it for every probe at once, so a test asserting that the memo *holds* would lose it whenever
+    /// that bump landed between its two checks. Such a test pins the generation with this instead.
+    #[cfg(test)]
+    #[must_use]
+    fn with_generation(mut self, generation: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
+        self.generation = Box::new(generation);
         self
     }
 
@@ -124,7 +142,7 @@ impl AvailabilityProbe {
             .resolved
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let generation = crate::path_search::configured_generation();
+        let generation = (self.generation)();
         if let Some((seen, path)) = memo.as_ref() {
             if *seen == generation && (self.still_there)(path) {
                 return Ok(path.clone());
@@ -155,7 +173,10 @@ mod tests {
             seen.fetch_add(1, Ordering::SeqCst);
             Ok("/usr/bin/claude".to_string())
         })
-        .with_still_there(move |_| there.load(Ordering::SeqCst));
+        .with_still_there(move |_| there.load(Ordering::SeqCst))
+        // Frozen: what is under test is the re-check, and the process-wide generation is moved by
+        // other tests running beside this one. See `with_generation`.
+        .with_generation(|| 0);
 
         assert_eq!(probe.check(), AdapterAvailability::Available);
         assert_eq!(probe.check(), AdapterAvailability::Available);
@@ -190,7 +211,10 @@ mod tests {
         assert_eq!(probe.check(), AdapterAvailability::Available);
         assert_eq!(probe.check(), AdapterAvailability::Available);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        // A key no resolver reads, so this cannot disturb a concurrent test's resolution.
+        // A key no resolver reads, so this cannot disturb a concurrent test's *resolution*. It does
+        // move the process-wide generation, which is why the memo-holding test pins its own with
+        // `with_generation`. This is the one test that reads the real counter, to prove the wiring,
+        // and the only lib test that writes it: a second writer would make the `== 1` above racy.
         crate::path_search::set_configured_executable(
             "CADRE_AVAILABILITY_TEST_PATH",
             Some(crate::path_search::ConfiguredExecutable::Search),
