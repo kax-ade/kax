@@ -207,7 +207,9 @@ export function AgentQuestionCard({ state, onAnswer, readOnlyReason }: AgentQues
         element directly below it instead — the composer — which is the other surface in this column
         that holds controls rather than prose, and which is legible in both themes by construction.
       */
-      className="m-2 flex flex-col gap-3 rounded-md border bg-card px-3 py-3 text-sm"
+      // Bounded to half the window, with the questions scrolling inside it: the card sits outside the
+      // transcript's own scroll area, so a long request used to push Send and Skip off the screen.
+      className="m-2 flex max-h-[50dvh] flex-col gap-3 rounded-md border bg-card px-3 py-3 text-sm"
     >
       <div className="flex items-center gap-2">
         <HelpCircle className="h-4 w-4 shrink-0" aria-hidden />
@@ -216,7 +218,7 @@ export function AgentQuestionCard({ state, onAnswer, readOnlyReason }: AgentQues
         </span>
       </div>
 
-      <div className="flex flex-col gap-3" id={bodyId}>
+      <div className="-mx-1 flex min-h-0 flex-col gap-3 overflow-y-auto px-1 scrollbar-monaco" id={bodyId}>
         {questions.map((question) => (
           <fieldset key={question.id} className="flex flex-col gap-1.5">
             <legend className="mb-1 flex items-baseline gap-2">
@@ -304,7 +306,7 @@ export function AgentQuestionCard({ state, onAnswer, readOnlyReason }: AgentQues
         ) : null}
       </div>
 
-      <div className="flex items-center justify-end gap-2">
+      <div className="flex shrink-0 items-center justify-end gap-2">
         {resolution ? (
           <span className="text-muted-foreground">
             {resolution.outcome === "skipped" ? (

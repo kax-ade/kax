@@ -324,7 +324,7 @@ export function DraftControls({
                 disabled={!verdict.selectable}
                 description={
                   verdict.reason === undefined ? undefined : (
-                    <span className="text-2xs text-muted-foreground">
+                    <span className="text-xs text-muted-foreground">
                       {verdict.reason === "testing"
                         ? t("spawn.draft.vendorTesting")
                         : verdict.detail ?? t("spawn.draft.vendorUnusable")}
@@ -415,7 +415,7 @@ export function DraftControls({
                     <ModelIdLine vendor={draft.vendor} option={model} endpoint={endpoint} />
                   )}
                   {model.description === undefined ? null : (
-                    <span className="line-clamp-2 text-2xs text-muted-foreground" title={model.description}>
+                    <span className="line-clamp-2 text-xs text-muted-foreground" title={model.description}>
                       {model.description}
                     </span>
                   )}

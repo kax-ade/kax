@@ -453,7 +453,7 @@ export class PluginFrameController {
         if (this.disposed || this.iframe !== iframe || !this.host || this.reloadNotice) return;
         const notice = document.createElement("div");
         notice.setAttribute("role", "alert");
-        notice.style.cssText = "position:absolute;inset:0;padding:24px;background:var(--vscode-editor-background);color:var(--vscode-editor-foreground);font:14px/1.5 system-ui;z-index:1";
+        notice.style.cssText = "position:absolute;inset:0;padding:24px;background:var(--vscode-editor-background);color:var(--vscode-editor-foreground);font:14px/1.5 var(--font-body, system-ui);z-index:1";
         notice.textContent = "The editor is waiting to recover changes from its previous frame. Keep this tab open to finish recovery. If it does not recover, close and reopen it to use the last saved draft.";
         this.host.style.position = "relative";
         this.host.appendChild(notice);
