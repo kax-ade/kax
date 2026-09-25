@@ -56,8 +56,10 @@ const (
 	//     new sign-ins from older builds; signed-in clients are moved by the update feed, not by
 	//     this. A relay serves it only after being rebuilt and redeployed -- see
 	//     docs/releasing.md, "Relay compatibility".
+	//   - 0.2.17 (2026-09-25): the first build whose daemon enforces the machine share role on
+	//     commands arriving over the relay and scopes shared file roots (#867, #877).
 	APIVersion       = "0.1.0"
-	MinClientVersion = "0.2.16"
+	MinClientVersion = "0.2.17"
 )
 
 // VersionReport is the response body. The field names are the client's contract; see
