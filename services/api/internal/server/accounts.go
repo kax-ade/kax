@@ -129,6 +129,17 @@ type AccountRoutes struct {
 	// withdraws `GET /auth/altcha/challenge` and makes register ask for no proof; altcha.go
 	// argues that default and what it costs.
 	AltchaHMACKey []byte
+	// RequireKeyProof refuses to bind a device key to an account -- `POST /auth/devices` and
+	// `POST /auth/device/start` -- without proof that the caller holds it (#871). A proof that is
+	// sent is checked either way; this decides only whether one may be *omitted*.
+	//
+	// A switch, and off by default, because clients released before #871 send no proof: turning
+	// it on refuses their sign-in. Machine/device key disjointness (migration 00017) is what closes
+	// #871's lock-out, and does not depend on this; the proof additionally stops an account
+	// claiming a key it does not hold that is in neither table, such as one freed by a deletion.
+	// Turn it on once the clients that send a proof are what users run.
+	RequireKeyProof bool
+
 	// Logger receives the account surface's security events -- today, one warn line per
 	// refused refresh-token reuse (issue #95). Nil discards them, which is what a test that
 	// does not care gets.
@@ -308,10 +319,10 @@ type verifyResponse struct {
 //
 //	parse (400) -> consume the challenge (401) -> a live device's user, else a machine, else 401
 //
-// The order of the two lookups is the relay's and matters: a public key is looked up as a
-// *device* first, and only then as a machine. Nothing enforces that the two spaces are
-// disjoint, so reversing them would change which principal a key that exists in both
-// authenticates as.
+// A public key is looked up as a *device* first, and only then as a machine. The two spaces are
+// disjoint for every row written since migration 00017 (#871); a key that is in both from before
+// it -- a device, live or revoked, and a machine -- authenticates as neither, rather than as
+// whichever lookup ran first.
 //
 // `AuthVerifyRequest` is `z.object({ challengeId: z.string(), signature: z.string() })` --
 // note `.string()` without `.min(1)`, unlike every other schema here, so an empty string is a
@@ -324,7 +335,12 @@ func (h *accountHandlers) verify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	publicKey, ok := h.routes.Challenges.Consume(body.ChallengeID, body.Signature)
-	if !ok {
+	// #871: a non-canonical spelling of a key authenticates as nothing. Every lookup below compares
+	// strings, so a row stored under an alias (possible before the binding routes refused them) would
+	// otherwise be a second principal for one key; refusing the alias leaves the canonical row, if
+	// any, as the only thing that key can be. No client this service has shipped spells a key any
+	// other way.
+	if !ok || aliasedPublicKey(publicKey) {
 		writeUnauthorized(w)
 		return
 	}
@@ -333,13 +349,28 @@ func (h *accountHandlers) verify(w http.ResponseWriter, r *http.Request) {
 	// `Device_publicKey_key` is unique, so "find the row, then check revocation" is the same
 	// query as the relay's `findFirst({ publicKey, revokedAt: null })`.
 	device, err := h.routes.Identity.DeviceByPublicKey(r.Context(), publicKey)
-	switch {
-	case err == nil && !device.Revoked():
-		h.mintDeviceAndWrite(w, r, publicKey, device)
-		return
-	case err != nil && !errors.Is(err, identity.ErrNotFound):
+	if err != nil && !errors.Is(err, identity.ErrNotFound) {
 		writeInternalError(w)
 		return
+	}
+	if err == nil {
+		// #871: fail closed on a key that is both a device's -- live *or revoked* -- and a
+		// machine's. Migration 00017 stops new overlaps; one written before it cannot be resolved
+		// here without choosing a principal, and choosing the device is exactly how a machine's
+		// key was taken over. A revoked device is no evidence either way: before 00017 a device row
+		// did not show that anybody held the key, so which row is legitimate is an operator's
+		// call, and the startup report is how they learn there is one to make.
+		if _, machineErr := h.routes.Identity.MachineIDByPublicKey(r.Context(), publicKey); machineErr == nil {
+			writeUnauthorized(w)
+			return
+		} else if !errors.Is(machineErr, identity.ErrNotFound) {
+			writeInternalError(w)
+			return
+		}
+		if !device.Revoked() {
+			h.mintDeviceAndWrite(w, r, publicKey, device)
+			return
+		}
 	}
 
 	machineID, err := h.routes.Identity.MachineIDByPublicKey(r.Context(), publicKey)

@@ -691,10 +691,23 @@ export type RefreshResponse = z.infer<typeof RefreshResponse>;
 export const LogoutRequest = z.object({ refreshToken: z.string().min(1) });
 export type LogoutRequest = z.infer<typeof LogoutRequest>;
 
+/**
+ * Proof that the caller holds the secret half of a key it is binding to an account (#871): a
+ * challenge from `POST /auth/challenge`, issued for that key, and the key's signature over its
+ * nonce. The relay consumes the challenge, so a proof is single-use.
+ */
+export const KeyProof = z.object({
+  challengeId: z.string().min(1),
+  signature: z.string().min(1),
+});
+export type KeyProof = z.infer<typeof KeyProof>;
+
 export const DeviceRegisterRequest = z.object({
   publicKey: z.string().min(1),
   kind: DeviceKind,
   name: z.string().min(1),
+  /** Proof of possession of `publicKey`. Optional for older clients unless the relay requires it. */
+  proof: KeyProof.optional(),
 });
 export type DeviceRegisterRequest = z.infer<typeof DeviceRegisterRequest>;
 
@@ -1092,6 +1105,8 @@ export type EnrollMachineWithKeyResponse = z.infer<typeof EnrollMachineWithKeyRe
 export const DeviceAuthStartRequest = z.object({
   deviceKind: DeviceKind,
   devicePublicKey: z.string().min(1).optional(),
+  /** Proof of possession of `devicePublicKey` (#871); meaningless without it. */
+  proof: KeyProof.optional(),
 });
 export type DeviceAuthStartRequest = z.infer<typeof DeviceAuthStartRequest>;
 

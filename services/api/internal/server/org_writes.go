@@ -1791,7 +1791,8 @@ func (h *orgWriteHandlers) enrollMachine(w http.ResponseWriter, r *http.Request)
 	var membershipUserID, membershipWorkspace string
 	h.write(w, r, func(ctx context.Context, session *org.Session) error {
 		membershipUserID, membershipWorkspace = "", ""
-		if parseErr != nil || !body.valid() {
+		// #871: one key, one spelling -- see aliasedPublicKey.
+		if parseErr != nil || !body.valid() || aliasedPublicKey(body.PublicKey) {
 			return errOrgBadRequest
 		}
 		key, err := session.FindAuthKeyByHash(ctx, hashAuthKey(body.AuthKey))

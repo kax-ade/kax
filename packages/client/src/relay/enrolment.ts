@@ -25,7 +25,7 @@
 
 import type { RecoveryStatusResponse } from "@cadre/protocol";
 import { openRootWithPassword, sealRootWithPassword, signingKeyMatchesPublicKey, type RecoveryCodeWrap } from "@cadre/crypto";
-import { relayAuthenticate } from "@cadre/transport/client";
+import { relayAuthenticate, relayKeyProof } from "@cadre/transport/client";
 import { issueDeviceCert } from "../crypto/device-cert.js";
 import {
   buildProvisioning as realBuildProvisioning,
@@ -101,7 +101,13 @@ export interface EnrolmentDeps {
     server: JoinedServer,
     fetchImpl: typeof fetch,
   ) => Promise<JoinedServer | null>;
-  registerDevice: (relayUrl: string, token: string, publicKey: string, fetchImpl: typeof fetch) => Promise<DeviceInfoResponse>;
+  /**
+   * Registers the device key, with proof that this device holds it (#871): the relay refuses a key
+   * bound without one when it requires proof, and every relay checks a proof that is sent.
+   */
+  registerDevice: (
+    relayUrl: string, token: string, keys: { publicKey: string; secretKey: string }, fetchImpl: typeof fetch,
+  ) => Promise<DeviceInfoResponse>;
   fetchDevices: (relayUrl: string, token: string, fetchImpl: typeof fetch) => Promise<DeviceInfoResponse[]>;
   getRecoveryStatus: typeof realGetRecoveryStatus;
   buildProvisioning: typeof realBuildProvisioning;
@@ -148,11 +154,12 @@ async function readError(response: Response, fallback: string): Promise<string> 
 
 export function defaultDeps(fetchImpl: typeof fetch = fetch): EnrolmentDeps {
   return {
-    registerDevice: async (relayUrl, token, publicKey) => {
+    registerDevice: async (relayUrl, token, keys) => {
+      const proof = await relayKeyProof(relayUrl, keys.publicKey, keys.secretKey, fetchImpl);
       const res = await fetchImpl(`${relayUrl}/auth/devices`, {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-        body: JSON.stringify({ publicKey, kind: "desktop", name: "desktop" }),
+        body: JSON.stringify({ publicKey: keys.publicKey, kind: "desktop", name: "desktop", proof }),
       });
       // Translated inside the call, never at module scope: this is the sentence the sign-in dialog
       // shows when the relay sends no `error` field of its own.
@@ -373,7 +380,7 @@ export async function enrolDevice(
   deps: EnrolmentDeps = defaultDeps(),
   fetchImpl: typeof fetch = fetch,
 ): Promise<Enrolment> {
-  const device = await deps.registerDevice(input.relayUrl, input.token, input.keys.publicKey, fetchImpl);
+  const device = await deps.registerDevice(input.relayUrl, input.token, input.keys, fetchImpl);
   if (!device.deviceId) throw new Error("device registration did not return a device id");
 
   const server: JoinedServer = {

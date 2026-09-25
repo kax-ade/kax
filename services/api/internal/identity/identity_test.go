@@ -243,6 +243,8 @@ func TestRepositoryExposesNoWriteMethods(t *testing.T) {
 		// Reads `public."Machine"`, which is not in the identity group at all -- see the method
 		// for why the second half of `POST /auth/verify`'s principal lookup lives here.
 		"MachineIDByPublicKey": true,
+		// #871's startup report: keys held by both a device and a machine.
+		"PrincipalKeyOverlaps": true,
 	}
 
 	forbiddenPrefixes := []string{

@@ -208,6 +208,7 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 	if err != nil {
 		return err
 	}
+	reportPrincipalKeyOverlaps(startupCtx, structured, identity.NewRepository(database.Reader))
 
 	// The three write paths, over the read-write pool.
 	//
@@ -374,6 +375,7 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 			Events:                   orgEvents,
 			RefreshTokenTTL:          cfg.RefreshTokenTTL,
 			RequireEmailVerification: cfg.RequireEmailVerification,
+			RequireKeyProof:          cfg.RequireKeyProof,
 			Email:                    mailer,
 			WebBaseURL:               cfg.WebBaseURL,
 			// Already bound to cfg.Issuer by internal/config, and typed as bytes there so
@@ -526,5 +528,33 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 			return err
 		}
 		return nil
+	}
+}
+
+// reportPrincipalKeyOverlaps logs every public key held by both a device and a machine (#871).
+// Non-fatal: `/auth/verify` already refuses such a key, so the service is safe to run; what it
+// cannot do is decide which row is legitimate, and this line is how an operator finds out there is
+// a decision to make.
+func reportPrincipalKeyOverlaps(ctx context.Context, logger *slog.Logger, repo *identity.Repository) {
+	overlaps, err := repo.PrincipalKeyOverlaps(ctx)
+	if err != nil {
+		logger.Warn("cadre-api: could not check for keys held by both a device and a machine", "error", err)
+		return
+	}
+	for _, o := range overlaps {
+		if o.Aliased {
+			logger.Error("cadre-api: a device and a machine hold one public key under two spellings (#871). "+
+				"/auth/verify refuses the non-canonical one, so only the canonically spelled row "+
+				"authenticates; delete the other row",
+				"deviceId", o.DeviceID, "deviceUserId", o.DeviceUserID, "deviceRevoked", o.DeviceRevoked,
+				"machineId", o.MachineID)
+			continue
+		}
+		logger.Error("cadre-api: a public key is held by both a device and a machine, so /auth/verify "+
+			"refuses it for both until one of the two rows is deleted (#871): revoking the device "+
+			"is not enough. Delete the device row if it is not the machine's, or delete and re-enrol "+
+			"the machine, which mints it a new key",
+			"deviceId", o.DeviceID, "deviceUserId", o.DeviceUserID, "deviceRevoked", o.DeviceRevoked,
+			"machineId", o.MachineID)
 	}
 }
