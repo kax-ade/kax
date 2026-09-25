@@ -309,6 +309,8 @@ export const session = {
     loadMoreAria_one: "show 1 more chat in {{name}}",
     loadMoreAria_other: "show {{count}} more chats in {{name}}",
     projectCardAria: "details for {{name}}",
+    /** Local workspace only: file another folder under this project (#914). */
+    addFolderToProject: "Add folder…",
     editProject: "Edit project",
     /**
      * The mark on a heading whose checkout cannot be driven.

@@ -9,6 +9,13 @@ export const project = {
     cancel: "取消",
     confirm: "移动到这里",
   },
+  addFolder: {
+    title: "向 {{project}} 添加文件夹",
+    lead: "{{machine}} 上运行过会话、或属于其他项目的文件夹。一个文件夹同时只能属于一个项目，添加到这里会把它移过来。",
+    browse: "浏览…",
+    added: "已将 {{path}} 添加到 {{project}}。",
+    failed: "无法添加 {{path}}：{{message}}",
+  },
   addProjectDialog: {
     newProjectTitle: "新建项目",
     nameLabel: "名称",

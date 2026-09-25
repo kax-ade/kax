@@ -86,6 +86,14 @@ export function registrableFolder(path: string): boolean {
 }
 
 /**
+ * The folder a session is *in*, for grouping: the repository the daemon resolved its cwd to
+ * (`SessionSummary.repoRoot` -- the main checkout, even from a linked worktree), else the cwd itself.
+ */
+export function sessionFolder(session: Pick<SessionSummary, "cwd" | "repoRoot">): string {
+  return session.repoRoot ?? session.cwd;
+}
+
+/**
  * Which project a session sits in, when it does not say.
  *
  * Mirrored sessions — the ones picked up from a human's own `claude` or `codex` run — carry no
@@ -185,7 +193,14 @@ function byProject(
       });
     }
     const declared = session.projectId === undefined ? undefined : named.get(session.projectId);
-    const existing = declared ?? named.get(projectIdForCwd(session.cwd, projects, worktrees) ?? "");
+    const existing = declared
+      ?? named.get(projectIdForCwd(session.cwd, projects, worktrees) ?? "")
+      /*
+        Then the repository the daemon says the cwd belongs to (#914). A linked worktree outside the
+        repository directory is not *inside* any project's path, and the worktree listing that would
+        otherwise place it is only there once somebody asked for it; `repoRoot` is git's own answer.
+      */
+      ?? (session.repoRoot === undefined ? undefined : named.get(projectIdForCwd(session.repoRoot, projects, worktrees) ?? ""));
     if (existing) {
       // Pushed on first use so the order follows the sessions, and a project with nothing running
       // does not take up a heading here — the sidebar is where the full project list lives.
@@ -194,10 +209,17 @@ function byProject(
       continue;
     }
 
-    const directory = normalizePath(session.cwd);
+    /*
+      **The repository, not the directory**, when the daemon could name one (#914). Keyed on the raw
+      cwd, every linked worktree -- `<repo>/.claude/worktrees/x`, or a `git worktree add` anywhere
+      else -- and every subdirectory somebody ran a session in became a folder of its own, splitting
+      one repository into as many "projects" as it had checkouts.
+    */
+    const folder = sessionFolder(session);
+    const directory = normalizePath(folder);
     let group = byDirectory.get(directory);
     if (!group) {
-      group = { key: `cwd:${directory}`, projectId: null, name: folderName(session.cwd) || NO_PROJECT, sessions: [] };
+      group = { key: `cwd:${directory}`, projectId: null, name: folderName(folder) || NO_PROJECT, sessions: [] };
       byDirectory.set(directory, group);
       unregistered.push(group);
     }

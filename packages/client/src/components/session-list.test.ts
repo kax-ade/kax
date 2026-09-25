@@ -1688,3 +1688,79 @@ describe("categorizeHosts", () => {
     expect(names(hosts)).toEqual(["Zed", "Air"]);
   });
 });
+
+describe("local projects with several folders (#914)", () => {
+  const machines = [machine("m-1", "Studio")];
+  const filed = (id: string, name: string, path: string, parent?: string): ProjectInfo =>
+    ({ ...project(id, name, path), ...(parent === undefined ? {} : { parentProjectId: parent }) });
+
+  it("lists a folder filed under a project as a folder of that project, not as a project", () => {
+    const model = buildChatListModel({
+      machines,
+      projects: [filed("p-cadre", "cadre", "C:/work/cadre"), filed("p-api", "api", "D:/scratch/api", "p-cadre")],
+      sessions: [session("a", { cwd: "C:/work/cadre" }), session("b", { cwd: "D:/scratch/api" })],
+      transcripts: new Map(),
+      contextKind: "local",
+    });
+
+    // The emptied project is gone: `api` held only its own folder, and that folder moved.
+    expect(model.entries.map((entry) => entry.key)).toEqual(["p-cadre"]);
+    const cadre = model.entries[0]!;
+    expect(cadre.checkouts.map((held) => held.project.path)).toEqual(["C:/work/cadre", "D:/scratch/api"]);
+    expect(cadre.sessionCount).toBe(2);
+    expect(model.buckets.map((bucket) => bucket.entryKey)).toEqual(["p-cadre"]);
+  });
+
+  it("keeps a project that still has a folder of its own", () => {
+    const model = buildChatListModel({
+      machines,
+      projects: [
+        filed("p-cadre", "cadre", "C:/work/cadre"),
+        filed("p-docs", "docs", "C:/work/docs"),
+        filed("p-api", "api", "D:/scratch/api", "p-cadre"),
+      ],
+      sessions: [],
+      transcripts: new Map(),
+      contextKind: "local",
+    });
+    expect(model.entries.map((entry) => entry.key)).toEqual(["p-cadre", "p-docs"]);
+  });
+
+  it("files nothing in a shared workspace, whose grouping is the org tree", () => {
+    const model = buildChatListModel({
+      machines,
+      projects: [filed("p-cadre", "cadre", "C:/work/cadre"), filed("p-api", "api", "D:/scratch/api", "p-cadre")],
+      sessions: [],
+      transcripts: new Map(),
+      contextKind: "relay",
+    });
+    expect(model.entries.map((entry) => entry.key)).toEqual(["p-cadre", "p-api"]);
+  });
+
+  it("lists a folder whose parent this client has not been told about as its own project", () => {
+    const model = buildChatListModel({
+      machines,
+      projects: [filed("p-api", "api", "D:/scratch/api", "p-gone")],
+      sessions: [],
+      transcripts: new Map(),
+      contextKind: "local",
+    });
+    expect(model.entries.map((entry) => entry.key)).toEqual(["p-api"]);
+  });
+
+  it("offers a worktree session's repository as the detected folder, not the worktree", () => {
+    const model = buildChatListModel({
+      machines,
+      projects: [],
+      sessions: [
+        session("a", { cwd: "E:/wt/api-feature", repoRoot: "D:/scratch/api" }),
+        session("b", { cwd: "D:/scratch/api/.claude/worktrees/fix", repoRoot: "D:/scratch/api" }),
+      ],
+      transcripts: new Map(),
+      contextKind: "local",
+    });
+    expect(model.entries.map((entry) => [entry.name, entry.path, entry.sessionCount]))
+      .toEqual([["api", "D:/scratch/api", 2]]);
+    expect(model.discovered.map((folder) => [folder.path, folder.sessionCount])).toEqual([["D:/scratch/api", 2]]);
+  });
+});

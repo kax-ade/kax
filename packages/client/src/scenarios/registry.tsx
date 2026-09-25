@@ -54,6 +54,8 @@ import { ProvidersSection } from "../components/machine/ProvidersSection.js";
 import { DetectedFoldersDialog } from "../components/machine/DetectedFoldersDialog.js";
 import { MoveFolderConfirm } from "../components/MoveFolderConfirm.js";
 import { ProjectSettingsModal } from "../components/project/ProjectSettingsModal.js";
+import { AddFolderToProjectDialog } from "../components/project/AddFolderToProjectDialog.js";
+import { useChatListModel } from "../components/use-chat-list.js";
 import { MachinesSection } from "../components/workspace/MachinesSection.js";
 import { MembersPage } from "../components/workspacePages/MembersPage.js";
 import { WorkspaceSettingsPage } from "../components/workspacePages/WorkspaceSettingsPage.js";
@@ -3421,6 +3423,36 @@ const SIDEBAR_WORKTREES: WorktreeInfo[] = [
   { worktreeId: "wt-main", projectId: "project-cadre", ref: "main", path: "C:/work/cadre", isPrimary: true, status: { state: "clean", changedFiles: 0 }, lastActivityAt: "2026-06-15T09:00:00.000Z" },
   { worktreeId: "wt-sidebar", projectId: "project-cadre", ref: "feat/sidebar", path: "C:/work/cadre-sidebar", isPrimary: false, status: { state: "dirty", changedFiles: 4 }, lastActivityAt: "2026-06-15T09:20:00.000Z" },
 ];
+
+/**
+ * #914 fixtures. An unregistered repository with sessions in its main checkout, in an in-repo
+ * `.claude/worktrees/…` worktree and in a worktree elsewhere on disk -- each carrying the `repoRoot`
+ * the daemon resolves from git's own `.git` / `commondir` records -- and a second registered folder
+ * to file under `cadre`.
+ */
+function seedLocalWorktrees(store: StoreApi<SessionState>): void {
+  const inGear = (id: string, cwd: string, name: string, minutes: number): SessionSummary =>
+    claudeSession(id, cwd, { machineId: "machine-studio", repoRoot: "D:/work/gear", name, startedAt: minutesAgo(minutes), lastSeq: 2 });
+  seedSession(store, inGear("chat-gear-main", "D:/work/gear", "Tidy the asset pipeline", 4));
+  seedSession(store, inGear("chat-gear-inside", "D:/work/gear/.claude/worktrees/cover-upload", "Accept full-size cover uploads", 12));
+  seedSession(store, inGear("chat-gear-outside", "E:/wt/gear-godot-picker", "Show the Godot directory beside the picker", 30));
+}
+
+const NOTES_PROJECT: ProjectInfo = {
+  ...SIDEBAR_PROJECT,
+  projectId: "project-notes",
+  name: "notes",
+  path: "C:/work/notes",
+  vcs: { kind: "none", refKind: "none", capabilities: { isolation: "none", branches: false, aheadBehind: false, merge: false, fileStatus: false, stage: false, needsConnection: false } },
+};
+
+/** The add-folder dialog for one entry, resolved off the live chat-list model like the menu does. */
+function AddFolderDialogFor({ entryKey }: { entryKey: string }) {
+  const entry = useChatListModel().entries.find((candidate) => candidate.key === entryKey);
+  return entry
+    ? <AddFolderToProjectDialog entry={entry} machineId="machine-studio" machineName="Studio Workstation" onClose={() => {}} />
+    : null;
+}
 
 /**
  * One registered project with a spread of session shapes - named, titled from its first user
@@ -13307,6 +13339,48 @@ export const SCENARIOS: Scenario[] = [
       }));
       store.getState().setMachineSessionView("machine-studio", { sort: "activity", window: "7d", groupBy: "folder", pageSize: 10 });
       return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    /** #914: one repository, three checkouts, one heading -- not a folder per worktree. */
+    id: "sidebar-local-worktrees",
+    title: "Sidebar - worktree sessions under their repository",
+    description:
+      "Sessions in a repository's main checkout, an in-repo worktree and a worktree elsewhere on disk, "
+      + "grouped under the one repository they belong to.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      seedLocalWorktrees(store);
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    /** #914: a local project with two folders, after `api` was added to `cadre`. */
+    id: "sidebar-local-project-folders",
+    title: "Sidebar - a local project with two folders",
+    description: "D:/scratch/api filed under cadre: its sessions join cadre's, and its own project is gone.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      store.getState().applyEvent({
+        type: "project.list.result",
+        projects: [SIDEBAR_PROJECT, { ...SIDEBAR_PROJECT, projectId: "project-api", name: "api", path: "D:/scratch/api", parentProjectId: "project-cadre" }],
+      });
+      return renderComponent(store, controller, <AutoOpenPopover label="details for cadre">{sidebarFrame()}</AutoOpenPopover>);
+    },
+  },
+  {
+    /** #914: the local workspace's "Add folder…" on a project, open. */
+    id: "project-add-folder",
+    title: "Add a folder to a local project",
+    description: "Detected folders and other projects' folders on this machine, each one Add away from cadre.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT, NOTES_PROJECT] });
+      seedLocalWorktrees(store);
+      return renderComponent(store, controller, <>{sidebarFrame()}<AddFolderDialogFor entryKey="project-cadre" /></>);
     },
   },
   {

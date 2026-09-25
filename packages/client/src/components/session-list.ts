@@ -15,6 +15,7 @@ import {
   groupSessionsByMachine,
   normalizePath,
   registrableFolder,
+  sessionFolder,
   type ProjectGroup,
 } from "./machine-overview.js";
 import { machineSessionWindowSpan, type MachineSessionView } from "../store/machineSessionView.js";
@@ -826,7 +827,8 @@ function orgMatchForGroup(index: OrgIndex, group: ProjectGroup, machineId: strin
     const byId = index.byDaemonProject.get(`${machineId}:${group.projectId}`);
     if (byId !== undefined) return byId;
     if (path) return orgMatchForPath(index, path);
-    const cwd = group.sessions[0]?.cwd;
+    const first = group.sessions[0];
+    const cwd = first === undefined ? undefined : sessionFolder(first);
     return cwd ? orgMatchForPath(index, cwd, true) : undefined;
   }
   if (group.key === NO_DIRECTORY_KEY) return undefined;
@@ -882,16 +884,57 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
    * would never have more than one host to group.
    */
   const byPath = new Map<string, ProjectEntry>();
+  /**
+   * Folders filed under another project, by their own id -> the entry of the project they are in.
+   *
+   * **The local workspace's multi-folder projects** (#914). There a project is a root folder plus
+   * every folder the daemon has filed under it (`ProjectInfo.parentProjectId`), so a filed folder is
+   * a checkout of its project's entry rather than an entry of its own -- which is also what makes
+   * "the emptied project is deleted" true: a folder that was its project's only one takes that
+   * project with it when it moves. Kept apart from `registered` so the entry is listed once.
+   *
+   * Local only: a shared workspace's grouping is its org tree, and a daemon's filing is not a
+   * statement about any workspace but this one.
+   */
+  const filed = new Map<string, ProjectEntry>();
+  const localFiling = contextKind === "local" && index === undefined;
+  const parentOf = (project: ProjectInfo): ProjectInfo | undefined => {
+    if (!localFiling || project.parentProjectId === undefined) return undefined;
+    // A parent on another machine, or one this client has not been told about, files nothing: the
+    // folder stands as its own project rather than disappearing into a project nobody can see.
+    const parent = daemonProjects.get(`${project.machineId}:${project.parentProjectId}`);
+    return parent === undefined || parent.projectId === project.projectId ? undefined : parent;
+  };
+  const listProject = (project: ProjectInfo, entry: ProjectEntry): void => {
+    attachCheckout(entry, { project });
+    const path = normalizePath(project.path);
+    if (path && !byPath.has(path)) byPath.set(path, entry);
+  };
   for (const project of projects) {
     // The org tree already speaks for this checkout; adding the daemon's own copy is exactly the
     // one-entry-per-machine duplication the tree exists to collapse.
     if (index && orgMatchForPath(index, project.path) !== undefined) continue;
     if (index && index.byDaemonProject.has(`${project.machineId}:${project.projectId}`)) continue;
+    if (parentOf(project) !== undefined) continue;
     const entry = entryFor(project.projectId, project.name, project.path, "registered");
-    attachCheckout(entry, { project });
     registered.set(project.projectId, entry);
-    const path = normalizePath(project.path);
-    if (path && !byPath.has(path)) byPath.set(path, entry);
+    listProject(project, entry);
+  }
+  // Second, so every project's entry exists before a folder is filed into it, in any order.
+  for (const project of projects) {
+    const parent = parentOf(project);
+    if (parent === undefined) continue;
+    const entry = registered.get(parent.projectId);
+    if (entry === undefined) {
+      // Filed under a folder that is itself filed (the daemon keeps one level; an older state file
+      // might not): list it on its own rather than drop it.
+      const own = entryFor(project.projectId, project.name, project.path, "registered");
+      registered.set(project.projectId, own);
+      listProject(project, own);
+      continue;
+    }
+    filed.set(project.projectId, entry);
+    listProject(project, entry);
   }
   const inferred = new Map<string, ProjectEntry>();
   /** Keyed `machineId:cwd:<path>` - per machine, unlike `inferred`. See {@link DiscoveredFolder}. */
@@ -971,7 +1014,7 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
         if (orgMatch === null) continue;
         entry = orgMatch;
       } else if (project.projectId !== null) {
-        entry = registered.get(project.projectId);
+        entry = registered.get(project.projectId) ?? filed.get(project.projectId);
         if (!entry) {
           // A session naming a project the list does not carry: keep it visible under its own name
           // rather than dropping it into "Not in project".
@@ -986,7 +1029,10 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
       } else {
         entry = inferred.get(project.key);
         if (!entry) {
-          entry = entryFor(project.key, project.name, project.sessions[0]?.cwd, "inferred");
+          // The repository the sessions are in, which the key was built from -- not the first
+          // session's cwd, which may be a worktree or a subdirectory of it (#914).
+          const first = project.sessions[0];
+          entry = entryFor(project.key, project.name, first === undefined ? undefined : sessionFolder(first), "inferred");
           inferred.set(project.key, entry);
         }
         /*
@@ -995,7 +1041,8 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
           a machine nothing can reach, and `project.add` needs somewhere to send the command, so a
           folder discovered on one could never be acted on.
         */
-        const cwd = project.sessions[0]?.cwd;
+        const first = project.sessions[0];
+        const cwd = first === undefined ? undefined : sessionFolder(first);
         // `registrableFolder` drops the paths that can never be a project however many sessions ran
         // there -- see its own note on why the filter stops at filesystem roots.
         if (cwd && group.known && registrableFolder(cwd)) {

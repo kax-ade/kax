@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { SessionSummary } from "@cadre/protocol";
-import { ChevronDown, Folder, FolderGit2, MessageSquare, MoreHorizontal, Pin, PinOff, Plus, Settings } from "lucide-react";
+import { ChevronDown, Folder, FolderGit2, FolderPlus, MessageSquare, MoreHorizontal, Pin, PinOff, Plus, Settings } from "lucide-react";
 import { useSessionState, useStoreApi } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
@@ -13,6 +13,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
 import { ProjectActions, ProjectHealthAction } from "./ProjectActions.js";
 import { ProjectSettingsModal } from "./project/ProjectSettingsModal.js";
+import { AddFolderToProjectDialog } from "./project/AddFolderToProjectDialog.js";
 import { useOpenNewChat } from "./newChat.js";
 import { projectPinKey } from "../store/pins.js";
 import type { SidebarGroup } from "./sidebar-tree.js";
@@ -149,6 +150,16 @@ export function SessionGroup({
     } catch { setPluginError(t("workspace.pluginSidebar.openFailed")); }
   }
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /*
+    "Add folder…" -- the local workspace only (#914). A shared workspace files folders under its org
+    projects from machine settings; here a project is a daemon folder and those filed under it, and
+    this is where one is added. Offered on a project somebody could add to: a registered one, or an
+    inferred folder (which the add registers first). Never on "Not in project".
+  */
+  const localContext = useSessionState((s) => s.active.contextId === "local");
+  const canAddFolder = localContext && machine !== undefined && machine.known
+    && (group.entry?.kind === "registered" || group.entry?.kind === "inferred");
+  const [addFolderOpen, setAddFolderOpen] = useState(false);
   const Icon = group.kind === "folder" ? Folder : FolderGit2;
 
   return (
@@ -239,6 +250,12 @@ export function SessionGroup({
             {/* `Share…`, the health action and anything else a project affords. It reads the same
                 entry the heading was built from, so it cannot offer an action for another project. */}
             {group.entry ? <ProjectActions entry={group.entry} /> : null}
+            {canAddFolder ? (
+              <DropdownMenuItem onSelect={() => setAddFolderOpen(true)}>
+                <FolderPlus className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                <span className="text-sm">{t("session.chatList.addFolderToProject")}</span>
+              </DropdownMenuItem>
+            ) : null}
             {group.entry ? (
               <>
                 <DropdownMenuSeparator />
@@ -282,6 +299,14 @@ export function SessionGroup({
           selected — state owned in there is destroyed in the same tick it is set. */}
       {settingsOpen && group.entry ? (
         <ProjectSettingsModal open entry={group.entry} onClose={() => setSettingsOpen(false)} />
+      ) : null}
+      {addFolderOpen && canAddFolder && group.entry && machine ? (
+        <AddFolderToProjectDialog
+          entry={group.entry}
+          machineId={machine.machineId}
+          machineName={machine.name}
+          onClose={() => setAddFolderOpen(false)}
+        />
       ) : null}
     </div>
   );
