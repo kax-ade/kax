@@ -5,6 +5,7 @@ import { onPluginAgentTarget, pluginAgentTarget } from "../plugins/agentTarget.j
 import { pluginAgentSessions } from "../plugins/hostInstall.js";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Button } from "./ui/button.js";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
 
 export function PluginAgentTargetDialog() {
   const t = useT();
@@ -21,12 +22,18 @@ export function PluginAgentTargetDialog() {
     <DialogContent><DialogHeader><DialogTitle>{t("workspace.pluginSidebar.chooseChat")}</DialogTitle>
       <DialogDescription>{request?.identity.workspacePath}</DialogDescription></DialogHeader>
       <p className="max-h-24 overflow-y-auto whitespace-pre-wrap text-xs text-muted-foreground">{request?.text}</p>
-      {sessions.length ? <select aria-label={t("workspace.pluginSidebar.chooseChat")} value={selected} onChange={(event) => setSelected(event.target.value)}
-        className="w-full rounded-md border bg-background p-2 text-sm">
-        <option value="">{t("workspace.pluginSidebar.chooseChat")}</option>
-        {sessions.map((session) => <option key={session.sessionId} value={session.sessionId}>{session.state === "dead"
-          ? t("workspace.pluginSidebar.resumeChat", { chat: session.name || session.sessionId }) : session.name || session.sessionId}</option>)}
-      </select> : <p role="status" className="text-sm text-muted-foreground">{t("workspace.pluginSidebar.noChats")}</p>}
+      {/* The app's own `Select`, as every other picker is: a native `<select>` here drew the platform's
+          popup and an outlined field that no sibling dialog has. An empty `value` shows the placeholder,
+          which is what the native element's blank first option used to be. */}
+      {sessions.length ? <Select value={selected === "" ? undefined : selected} onValueChange={setSelected}>
+        <SelectTrigger aria-label={t("workspace.pluginSidebar.chooseChat")} className="w-full">
+          <SelectValue placeholder={t("workspace.pluginSidebar.chooseChat")} />
+        </SelectTrigger>
+        <SelectContent>
+          {sessions.map((session) => <SelectItem key={session.sessionId} value={session.sessionId}>{session.state === "dead"
+            ? t("workspace.pluginSidebar.resumeChat", { chat: session.name || session.sessionId }) : session.name || session.sessionId}</SelectItem>)}
+        </SelectContent>
+      </Select> : <p role="status" className="text-sm text-muted-foreground">{t("workspace.pluginSidebar.noChats")}</p>}
       <DialogFooter><Button variant="ghost" onClick={() => request?.finish()}>{t("workspace.pluginSidebar.cancel")}</Button>
         <Button disabled={!sessions.some((s) => s.sessionId === selected)} onClick={() => request?.finish(selected)}>{t("workspace.pluginSidebar.send")}</Button>
       </DialogFooter>

@@ -12,6 +12,7 @@
 
 import { useState, type ReactElement } from "react";
 import { t } from "../i18n/index.js";
+import { Textarea } from "./ui/textarea.js";
 
 type CopyState = "idle" | "copied" | "failed";
 
@@ -67,9 +68,9 @@ export function CopyDiagnostics({
   return (
     <div className="flex w-full max-w-2xl flex-col gap-2 text-left">
       <p className="text-xs text-muted-foreground">{t("misc.diagnostics.preface")}</p>
-      <textarea
+      <Textarea
         aria-label={t("misc.diagnostics.previewAria")}
-        className="h-64 w-full resize-y rounded-md border border-border bg-muted/30 p-2 font-mono text-2xs text-foreground"
+        className="h-64 resize-y font-mono text-2xs"
         value={text}
         spellCheck={false}
         onChange={(event) => { setText(event.currentTarget.value); setCopy("idle"); }}

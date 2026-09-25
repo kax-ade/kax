@@ -102,7 +102,7 @@ export function DetectedFoldersDialog({
             <Input
               autoFocus
               data-testid="detected-filter"
-              className="h-8 min-w-[12rem] flex-1 text-xs"
+              className="h-8 min-w-[12rem] flex-1 text-xs md:text-xs"
               spellCheck={false}
               autoComplete="off"
               aria-label={t("machine.folders.filterAria")}

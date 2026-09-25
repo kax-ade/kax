@@ -3,6 +3,7 @@ import { deleteAccount, type BlockingWorkspace, type DeleteAccountOutcome } from
 import { useController, useSessionState } from "../../react/context.js";
 import type { JoinedServer } from "../../store/context.js";
 import { Button } from "../ui/button.js";
+import { Input } from "../ui/input.js";
 
 /**
  * Delete this membership's account on its relay (#747).
@@ -144,9 +145,8 @@ export function DeleteAccount({ server, token, fetchImpl, deleteImpl = deleteAcc
           </p>
           <label className="grid gap-1 text-xs">
             <span>Your account password</span>
-            <input
+            <Input
               type="password"
-              className="rounded-md border border-input bg-background px-2 py-1"
               value={password}
               autoComplete="current-password"
               autoFocus
