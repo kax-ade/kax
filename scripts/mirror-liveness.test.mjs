@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { classify, entrypointOf, parseRegistryEntry, summarize, DAEMON_IDLE_MS } from "./mirror-liveness.mjs";
+import { classify, entrypointOf, hasExited, parseRegistryEntry, summarize, DAEMON_IDLE_MS } from "./mirror-liveness.mjs";
 
 const NOW = 1_800_000_000_000;
 const transcript = (over = {}) => ({ id: "s-1", mtimeMs: NOW - 5_000, entrypoint: "claude-desktop", ...over });
@@ -83,8 +83,8 @@ test("summarizes per entrypoint, keeping subagents apart, with ended judged over
     { id: "c", entrypoint: "sdk-cli", subagent: true, open: false, active: true, staleDead: true, showsEnded: false, modelMismatch: false },
   ];
   assert.deepEqual(summarize(rows), [
-    { group: "sdk-cli", conversations: 2, inUseSamples: 3, staleDeadPct: 33.3, openSamples: 2, showsEndedPct: 50, daemonSamples: 0, modelMismatchPct: null },
-    { group: "sdk-cli (subagent)", conversations: 1, inUseSamples: 1, staleDeadPct: 100, openSamples: 0, showsEndedPct: null, daemonSamples: 1, modelMismatchPct: 0 },
+    { group: "sdk-cli", conversations: 2, inUseSamples: 3, staleDeadPct: 33.3, openSamples: 2, showsEndedPct: 50, daemonSamples: 0, modelMismatchPct: null, unobservedSamples: 0 },
+    { group: "sdk-cli (subagent)", conversations: 1, inUseSamples: 1, staleDeadPct: 100, openSamples: 0, showsEndedPct: null, daemonSamples: 1, modelMismatchPct: 0, unobservedSamples: 0 },
   ]);
 });
 
@@ -118,4 +118,49 @@ test("a grey dot over a conversation only known to be active is not counted as s
   assert.equal(r.open, false);
   assert.equal(r.showsEnded, false);
   assert.equal(r.staleDead, true);
+});
+
+/*
+ * Review finding: a registry entry that disappears is not proof the conversation exited. If the
+ * transcript keeps growing after it vanished, something unregistered is writing it - the failure
+ * this harness exists to catch - and it must stay in the denominator.
+ */
+test("a registry entry that vanished while the transcript keeps growing is not an exit", () => {
+  assert.equal(hasExited({ lastLiveMs: NOW - 20_000, registered: false, mtimeMs: NOW - 30_000 }), true);
+  assert.equal(hasExited({ lastLiveMs: NOW - 20_000, registered: false, mtimeMs: NOW - 5_000 }), false);
+  assert.equal(hasExited({ lastLiveMs: NOW - 20_000, registered: true, mtimeMs: NOW - 30_000 }), false);
+  assert.equal(hasExited({ lastLiveMs: undefined, registered: false, mtimeMs: NOW - 30_000 }), false);
+  const writing = classify({
+    transcript: transcript(),
+    live: new Set(),
+    exited: hasExited({ lastLiveMs: NOW - 20_000, registered: false, mtimeMs: NOW - 5_000 }),
+    now: NOW,
+  });
+  assert.equal(writing.staleDead, true);
+  assert.equal(summarize([writing])[0].inUseSamples, 1);
+});
+
+/*
+ * Review finding: a session the asked daemon did not list was not shown as anything, so the model's
+ * prediction must not stand in for it in the percentages.
+ */
+test("a session the daemon did not list is unobserved and in no denominator", () => {
+  const r = classify({
+    transcript: transcript({ mtimeMs: NOW - DAEMON_IDLE_MS - 1 }),
+    live: new Set(),
+    daemonAsked: true,
+    known: true,
+    now: NOW,
+  });
+  assert.equal(r.unobserved, true);
+  assert.equal(r.staleDead, false);
+  assert.equal(r.showsEnded, false);
+  const [g] = summarize([r]);
+  assert.deepEqual([g.inUseSamples, g.openSamples, g.unobservedSamples, g.staleDeadPct], [0, 0, 1, null]);
+  // Without a daemon at all, the model is all there is, and it is what the harness reports.
+  assert.equal(classify({ transcript: transcript({ mtimeMs: NOW - DAEMON_IDLE_MS - 1 }), live: new Set(), known: true, now: NOW }).showsEnded, true);
+});
+
+test("a fractional startedAt is read as absent, as the daemon's as_i64 reads it", () => {
+  assert.equal(parseRegistryEntry('{"pid":42,"sessionId":"s-1","startedAt":7.5}').startedAt, undefined);
 });

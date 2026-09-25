@@ -63,7 +63,9 @@ export function parseRegistryEntry(raw) {
     pid: row.pid,
     sessionId: row.sessionId,
     entrypoint: typeof row.entrypoint === "string" ? row.entrypoint : undefined,
-    startedAt: Number.isFinite(row.startedAt) ? row.startedAt : undefined,
+    // An integer or nothing, as the daemon's `as_i64` reads it: a fractional `startedAt` is treated
+    // as absent there (so the entry is kept), and must be here too.
+    startedAt: Number.isInteger(row.startedAt) ? row.startedAt : undefined,
   };
 }
 
@@ -73,20 +75,34 @@ export function entrypointOf(head) {
 }
 
 /**
+ * Whether a conversation the sampler saw registered earlier has exited: its registry entry is gone
+ * **and** its transcript has not grown since the sampler last saw it registered. Absence alone is
+ * not evidence of exit - a client that stops registering, or an unregistered one resuming the same
+ * id, keeps writing - and counting that as exited would drop exactly the failure being measured.
+ */
+export function hasExited({ lastLiveMs, registered, mtimeMs }) {
+  return lastLiveMs !== undefined && !registered && mtimeMs <= lastLiveMs;
+}
+
+/**
  * One transcript at one instant.
  *
  * `live` is the set of session ids with a registry entry whose pid is alive (and started after
  * boot, as the daemon requires). `daemon` is that session's row from `session.list`, when a daemon
- * was asked. `known` is the ground truth `drive` has for the conversations it started.
+ * was asked. `daemonAsked` says a daemon was asked at all: then a missing row is recorded as
+ * `unobserved` and judged on nothing, rather than on the model's prediction - a session the roster
+ * did not list was not shown as running or ended. `known` is the ground truth `drive` has for the
+ * conversations it started.
  */
-export function classify({ transcript, live, daemon, known, exited = false, now, idleMs = DAEMON_IDLE_MS, activeMs = 60_000 }) {
+export function classify({ transcript, live, daemon, daemonAsked = daemon !== undefined, known, exited = false, now, idleMs = DAEMON_IDLE_MS, activeMs = 60_000 }) {
   const idle = now - transcript.mtimeMs;
   const registered = live.has(transcript.id);
   const open = known !== undefined ? known : registered;
   const active = idle <= activeMs;
   const predicted = { state: registered ? "occupied" : "dead", status: idle > idleMs ? "ended" : "running" };
   const observed = daemon ? { state: daemon.state, status: daemon.status } : undefined;
-  const shown = observed ?? predicted;
+  const unobserved = daemonAsked && !observed;
+  const shown = unobserved ? undefined : observed ?? predicted;
   // Known truth outranks the growth heuristic: a process that just exited leaves a transcript that
   // grew a moment ago, and counting that as "in use" would call a correct `dead` stale.
   const driven = known !== undefined;
@@ -106,10 +122,12 @@ export function classify({ transcript, live, daemon, known, exited = false, now,
     registered,
     predicted,
     observed,
+    /** A daemon was asked and did not list this session. Excluded from the percentages. */
+    unobserved,
     /** In use, and the roster says nothing is running it. */
-    staleDead: inUse && shown.state === "dead",
+    staleDead: inUse && shown?.state === "dead",
     /** Known open, and the sidebar dot is grey. `active` alone cannot be ended, so `open` decides. */
-    showsEnded: open && shown.status === "ended",
+    showsEnded: open && shown?.status === "ended",
     /** The daemon disagreed with the model this script states. Undefined without a daemon. */
     modelMismatch: observed ? observed.state !== predicted.state || observed.status !== predicted.status : undefined,
   };
@@ -121,8 +139,14 @@ export function summarize(records) {
   for (const r of records) {
     if (!(r.driven ? r.open : !r.exited && (r.open || r.active))) continue;
     const key = `${r.driven ? "driven " : ""}${r.entrypoint}${r.subagent ? " (subagent)" : ""}`;
-    const g = groups.get(key) ?? { group: key, conversations: new Set(), inUse: 0, open: 0, staleDead: 0, showsEnded: 0, withDaemon: 0, modelMismatch: 0 };
+    const g = groups.get(key) ?? { group: key, conversations: new Set(), inUse: 0, open: 0, staleDead: 0, showsEnded: 0, withDaemon: 0, modelMismatch: 0, unobserved: 0 };
     g.conversations.add(r.id);
+    groups.set(key, g);
+    // Not listed by the daemon that was asked: nothing was shown, so it is in no denominator.
+    if (r.unobserved) {
+      g.unobserved += 1;
+      continue;
+    }
     g.inUse += 1;
     if (r.open) g.open += 1;
     if (r.staleDead) g.staleDead += 1;
@@ -144,6 +168,7 @@ export function summarize(records) {
       showsEndedPct: pct(g.showsEnded, g.open),
       daemonSamples: g.withDaemon,
       modelMismatchPct: pct(g.modelMismatch, g.withDaemon),
+      unobservedSamples: g.unobserved,
     }))
     .sort((a, b) => a.group.localeCompare(b.group));
 }
@@ -208,11 +233,14 @@ function readTranscripts(claudeHome, now, horizonMs, cache) {
     }
     if (now - st.mtimeMs > horizonMs) return;
     const id = basename(path, ".jsonl");
+    // Only a found entrypoint is cached: a transcript read while empty or mid-write is read again
+    // as it grows, or an unregistered session would stay `unknown` for its whole life.
     if (!cache.has(path)) {
       try {
-        cache.set(path, entrypointOf(head(path)));
+        const found = entrypointOf(head(path));
+        if (found !== undefined) cache.set(path, found);
       } catch {
-        cache.set(path, undefined);
+        /* unreadable this time; retried at the next sample */
       }
     }
     out.push({ id, path, mtimeMs: st.mtimeMs, entrypoint: cache.get(path), subagent });
@@ -274,10 +302,10 @@ async function readDaemon(stateDir) {
   });
 }
 
-async function sampleOnce({ claudeHome, stateDir, horizonMs, cache, known, booted, everLive }) {
+async function sampleOnce({ claudeHome, stateDir, horizonMs, cache, known, booted, lastLive }) {
   const now = Date.now();
   const live = readLive(claudeHome, booted);
-  for (const id of live.keys()) everLive.add(id);
+  for (const id of live.keys()) lastLive.set(id, now);
   const transcripts = readTranscripts(claudeHome, now, horizonMs, cache);
   let daemon;
   if (stateDir) {
@@ -288,7 +316,18 @@ async function sampleOnce({ claudeHome, stateDir, horizonMs, cache, known, boote
     }
   }
   return transcripts
-    .map((t) => ({ t: now, ...classify({ transcript: t, live, daemon: daemon?.get(t.id), known: known?.(t.id), exited: everLive.has(t.id) && !live.has(t.id), now }) }))
+    .map((t) => ({
+      t: now,
+      ...classify({
+        transcript: t,
+        live,
+        daemon: daemon?.get(t.id),
+        daemonAsked: Boolean(stateDir), // unreachable is unobserved too, not a prediction
+        known: known?.(t.id),
+        exited: hasExited({ lastLiveMs: lastLive.get(t.id), registered: live.has(t.id), mtimeMs: t.mtimeMs }),
+        now,
+      }),
+    }))
     .filter((r) => r.open || r.active);
 }
 
@@ -296,12 +335,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function runSampler(opts, known) {
   const cache = new Map();
-  const everLive = new Set();
+  const lastLive = new Map(); // session id -> when this sampler last saw it registered
   const booted = opts.booted;
   const until = Date.now() + opts.duration * 1000;
   let n = 0;
   while (Date.now() < until) {
-    const rows = await sampleOnce({ claudeHome: opts.claudeHome, stateDir: opts.stateDir, horizonMs: opts.horizon * 1000, cache, known, booted, everLive });
+    const rows = await sampleOnce({ claudeHome: opts.claudeHome, stateDir: opts.stateDir, horizonMs: opts.horizon * 1000, cache, known, booted, lastLive });
     for (const r of rows) appendFileSync(opts.out, `${JSON.stringify(r)}\n`);
     n += 1;
     await sleep(opts.interval * 1000);

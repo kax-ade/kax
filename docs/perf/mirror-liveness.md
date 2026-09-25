@@ -19,15 +19,15 @@ sit idle between prompts the way an open app tab does.
 ## Headline
 
 Four driven SDK-mode sessions over 20 minutes gave 469 samples in which the conversation's process
-was known to be alive. Sampling was every 10 s against a real `cadre up`. Raw data is in
+was known to be alive. In 468 of them the daemon listed the session; the other one is below. Sampling was every 10 s against a real `cadre up`. Raw data is in
 [`mirror-liveness-2026-09-25.json`](./mirror-liveness-2026-09-25.json).
 
 | | measured |
 |---|---|
 | Registers in the liveness registry | **Yes, every time.** Each SDK-mode process wrote `~/.claude/sessions/<pid>.json` with `"entrypoint":"sdk-cli"` and a `sessionId` equal to its transcript's id, already present at the first sample. So did `--resume` of an earlier session, keeping the same id and appending to the same transcript |
-| Reads **`dead`** while open | **0.2%** (1 of 469). The one sample came before the daemon's first liveness rescan after the process started, a lag bounded by the 15 s rescan (`DEFAULT_RESCAN`) |
-| Shows **ended** (grey dot) while open | **20.5%** (96 of 469), 19–22% per session. Every one of them was a stretch where the conversation had not been written for more than 5 minutes; the first was at 316 s of quiet |
-| Daemon vs the stated model | agreed on **97.2%** (of 468 samples the daemon answered for). All 13 disagreements were timing: the daemon flips on its 15 s rescan, so it trails the model by one or two samples at each transition. In the 469th sample the daemon had not yet listed the session at all: its transcript was 0 s old. That sample counts the model's prediction as what was shown |
+| Reads **`dead`** while open | **0.2%** (1 of 468). The one sample came 9 s after the process started, before the daemon's first liveness rescan (`DEFAULT_RESCAN`, 15 s) had seen its registry entry |
+| Shows **ended** (grey dot) while open | **20.5%** (96 of 468), 19–22% per session. Every one of them was a stretch where the conversation had not been written for more than 5 minutes; the first was at 316 s of quiet |
+| Daemon vs the stated model | agreed on **97.2%** (455 of 468). All 13 disagreements sat at a transition: 12 at the five-minute flip, at 301–312 s of quiet, where the daemon flipped a sample or two after the model, and 1 at start-up (the `dead` sample above). The model is an approximation of the daemon's timing, not a replica: the model counts quiet from the file's mtime, but the daemon counts from when it *noticed* the growth (`last_activity_ms`), and it checks on its rescan tick. So the daemon's lag is detection delay plus one tick, not a hard 15 s bound. In the 469th sample the daemon had not yet listed the session at all: its transcript was 0 s old. That sample is excluded from both percentages, since nothing was shown for it |
 
 **The "ended" finding is not specific to Claude Desktop, and not a registration problem.** A
 mirror's `status` is growth: `ended` once its transcript has not grown for five minutes
@@ -48,7 +48,8 @@ shown ended ≈ Σ max(0, gᵢ − 300 s) / T
 ```
 
 The run's schedule had quiet gaps of 390 s and 480 s in 1,200 s, which predicts
-(90 + 180 − ~16 s of rescan lag) / 1,200 ≈ 21%, against 20.5% measured.
+(90 + 180 − ~16 s of detection and rescan lag) / 1,200 ≈ 21%, against 20.5% measured. The lag term
+is what this run showed, not a derived bound.
 
 ## What the two fields mean, and why both are measured
 
@@ -105,8 +106,14 @@ information.
   the signal that *can* catch an unregistered client, though only while that client is busy.
 
 A conversation the sampler saw registered earlier and no longer does is treated as exited, not as
-in use. Otherwise a process that just finished leaves a fresh transcript that would count as
-"in use but reads dead" for a minute.
+in use, **as long as its transcript has not grown since**. Otherwise a process that just finished
+leaves a fresh transcript that would count as "in use but reads dead" for a minute. Growth after the
+entry vanished means something unregistered is writing, which is the case being measured, so it
+counts.
+
+When a daemon was asked (`--state-dir`) and did not list a session, or could not be reached, the
+sample is recorded as `unobserved` and left out of every percentage, rather than letting the
+model's prediction stand in for what the roster showed.
 
 **What CADRE said and what the rules predict:**
 
@@ -147,9 +154,11 @@ Other conversations open on the machine were sampled passively in the same runs:
   `<session>/subagents/` but runs inside its parent's process, which registers only the parent's
   id. So a mirrored subagent is never `occupied`, even while it is writing. This is correct by the
   daemon's rule — no signal reads `dead` — but it is what a person sees.
-- **Resume does not fork the id** in CLI 2.1.280. `--resume <id>` in streaming mode keeps the
-  session id, registers it, and appends to the original transcript, so a conversation Claude
-  Desktop reopens should keep its mirror's liveness.
+- **Resume did not fork the id** in CLI 2.1.280, in a check done by hand during this work.
+  `--resume <id>` in streaming mode kept the session id, registered it, and appended to the original
+  transcript. That check is **not** in the published data: the harness never resumes, and the JSON
+  holds no record of it. Treat it as an observation to repeat, not a measurement. If it holds, a
+  conversation Claude Desktop reopens keeps its mirror's liveness.
 
 ## What is still missing
 
@@ -159,10 +168,15 @@ Other conversations open on the machine were sampled passively in the same runs:
      leaving it idle for more than five minutes;
   2. the three checks in #571 Part 1.
 
-  The `claude-desktop` row of the summary answers the question directly:
-  - a non-zero `staleDeadPct` there means the app's CLI does not register;
-  - the fix then belongs in `crates/cadre-daemon-support/src/liveness/claude.rs`, from the app's
-    own index as #571 describes.
+  The `claude-desktop` row of the summary points at the answer, but does not settle it alone:
+  - a `staleDeadPct` near zero means the app's sessions are seen as running when in use;
+  - a large one is a *symptom*, not a diagnosis. Start-up lag gives a small non-zero figure even
+    for a client that registers (0.2% above), and a process that exited without the sampler ever
+    seeing it registered can look "in use" for a minute. Confirm with the records themselves: the
+    `registered` field on the stale samples, and `~/.claude/sessions/*.json` while the app is open
+    (check 2 in #571). Only if the app's CLI never registers does the fix belong in
+    `crates/cadre-daemon-support/src/liveness/claude.rs`, from the app's own index as #571
+    describes.
 
   The passive sampler's blind spot applies: an unregistered session that is idle is invisible to
   it. So watch the roster by eye during an idle stretch as well.
