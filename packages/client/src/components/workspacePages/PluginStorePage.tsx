@@ -49,7 +49,7 @@ import {
   DialogTitle,
 } from "../ui/dialog.js";
 import { closeWorkspacePage, getWorkspaceRoute, openMachineSettings } from "./route.js";
-import { PAGE_TITLE } from "../ui/typography.js";
+import { PAGE_TITLE, SECTION_LABEL } from "../ui/typography.js";
 
 type PluginState = MachinePluginStateMsg;
 const appOnly = (plugin: PluginState) => plugin.manifest.contributions.every((item) => item.kind === "theme" || contributionScope(plugin.manifest, item.id)?.min === "app");
@@ -244,7 +244,7 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
             id={id}
             type="password"
             autoComplete="off"
-            className="h-8 text-xs"
+            className="h-8 text-xs md:text-xs"
             value={secretDrafts[field.key] ?? ""}
             placeholder={isSet ? "••••••••" : field.placeholder}
             disabled={disabled}
@@ -324,7 +324,7 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
 function SectionHeading({ id, title, aside }: { id: string; title: string; aside?: string }) {
   return (
     <div className="flex items-baseline justify-between gap-3">
-      <h3 id={id} className="min-w-0 break-words text-base font-semibold">{title}</h3>
+      <h3 id={id} className={`min-w-0 break-words ${SECTION_LABEL}`}>{title}</h3>
       {aside ? <span className="shrink-0 text-xs text-muted-foreground">{aside}</span> : null}
     </div>
   );
@@ -870,7 +870,7 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
                 value={machineId === undefined ? NOTHING_ITEM : itemForValue(machineId)}
                 onValueChange={(next) => setChosenMachineId(valueForItem(next))}
               >
-                <SelectTrigger aria-label={t("workspace.pluginStore.machinePickerAria")} size="sm" className="w-56 bg-background">
+                <SelectTrigger aria-label={t("workspace.pluginStore.machinePickerAria")} size="sm" className="w-56">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>

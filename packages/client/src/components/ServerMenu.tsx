@@ -173,7 +173,7 @@ export function ServerMenu() {
                             qualifier - which is the other way round from #194, where the row named
                             an account and the host qualified it. */}
                         <span className="block truncate">{host}</span>
-                        <span className="block truncate text-xs text-muted-foreground">{t("connection.serverMenu.rowWho", { who })}</span>
+                        <span className="block break-words text-xs text-muted-foreground">{t("connection.serverMenu.rowWho", { who })}</span>
                       </span>
                     </DropdownMenuRadioItem>
                   );

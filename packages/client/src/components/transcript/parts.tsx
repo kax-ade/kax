@@ -30,7 +30,7 @@ import {
 import { type LogLevel } from "./levels.js";
 import { dataPartName } from "./rounds.js";
 import { PLAN_MARK, planProgress } from "./board.js";
-import { FOCUS_RING } from "../ui/focus.js";
+import { FOCUS_RING, FOCUS_RING_ROW } from "../ui/focus.js";
 
 /**
  * Renderers for every part the converter emits (spec §8.1).
@@ -270,7 +270,8 @@ function Disclosure({
         */
         {...(trailing ? { "aria-labelledby": labelId } : {})}
         className={cn(
-          "cursor-pointer break-words",
+          "cursor-pointer break-words rounded-sm",
+          FOCUS_RING_ROW,
           // **Two declarations because two engines**, not because either is a guess. A `<summary>` is
           // `display: list-item`, so `list-style: none` is what suppresses its marker in Firefox and
           // in current Chromium; older WebKit draws the triangle through a `::-webkit-details-marker`
@@ -632,7 +633,8 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text }) => {
           onClick={() => setExpanded((open) => !open)}
           className={cn(
             MEASURE,
-            "truncate px-1 text-xs font-medium text-muted-foreground underline underline-offset-2 hover:text-foreground",
+            "truncate rounded-sm px-1 text-xs font-medium text-muted-foreground underline underline-offset-2 hover:text-foreground",
+            FOCUS_RING,
           )}
         >
           {/* Counted in code points, not UTF-16 units: an emoji is one character to the person
@@ -1289,7 +1291,7 @@ const ThinkingPart: DataMessagePartComponent<CadreThinkingData> = ({ data }) => 
         type="button"
         aria-expanded={open}
         aria-controls={bodyId}
-        className="flex w-full items-center gap-1.5 text-left hover:opacity-80"
+        className={`flex w-full items-center gap-1.5 rounded-sm text-left hover:opacity-80 ${FOCUS_RING_ROW}`}
         onClick={() => setOpen((was) => !was)}
       >
         <span aria-hidden>{"✻"}</span>

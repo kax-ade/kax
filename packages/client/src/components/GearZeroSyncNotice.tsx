@@ -29,7 +29,7 @@ function SyncNoticeView({ notice }: { notice: SyncNotice }) {
   const store = useStoreApi();
   const [error, setError] = useState("");
   useEffect(() => setError(""), [notice?.key]);
-  return <div role="status" data-testid={notice.expiresAt ? "gear-zero-sync-toast" : "gear-zero-sync-notice"} className={`flex flex-wrap items-center gap-3 border-border bg-card px-4 py-3 text-sm ${notice.expiresAt ? "fixed bottom-4 right-4 z-[1000] w-[28rem] max-w-[calc(100vw-2rem)] rounded-lg border shadow-lg" : "border-b"}`}>
+  return <div role="status" data-testid={notice.expiresAt ? "gear-zero-sync-toast" : "gear-zero-sync-notice"} className={`flex flex-wrap items-center gap-3 border-border bg-card px-4 py-3 text-sm ${notice.expiresAt ? "surface-pop fixed bottom-4 right-4 z-[1000] w-[28rem] max-w-[calc(100vw-2rem)] rounded-lg shadow-lg" : "border-b"}`}>
     <span className="min-w-0 flex-1 break-words">Gear Zero {notice.identity.pluginId === "gear-zero-help" ? "Assistant" : "Sync"} · {t("{0}：{1}", notice.title, t(notice.message, ...(notice.messageValues ?? [])))}</span>
     <Button type="button" size="xs" variant="outline" onClick={() => {
       focusSyncEnvironment(notice.identity, notice.server);

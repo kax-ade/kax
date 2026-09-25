@@ -453,7 +453,7 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
             <SearchResults hits={sorted} machineName={machineName} onOpen={open} />
           </div>
         ) : running ? (
-          <p className="p-2 text-xs text-muted-foreground">{t("search.panel.searching")}</p>
+          <p role="status" className="p-2 text-xs text-muted-foreground">{t("search.panel.searching")}</p>
         ) : (
           <SearchEmpty
             {...(searched === undefined ? {} : { searched })}

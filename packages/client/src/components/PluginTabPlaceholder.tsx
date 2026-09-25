@@ -58,7 +58,8 @@ export function PluginTabPlaceholder({ state, target, title, onClose }: PluginTa
   return (
     <div role={state.kind === "waiting" ? "status" : "alert"} data-cadre-plugin-placeholder={state.kind} data-cadre-plugin-reason={state.reason}
       className="flex h-full w-full flex-col items-center gap-3 overflow-y-auto p-6 text-center text-sm text-muted-foreground [&>*:first-child]:mt-auto [&>*:last-child]:mb-auto">
-      <p className="max-w-md">{message}</p>
+      {/* A failure reads as one; waiting and an ordinary ended session stay neutral. */}
+      <p className={`max-w-md ${state.kind === "gone" && state.reason === "no-bundle" ? "text-destructive" : ""}`}>{message}</p>
       {reopenFailed && <p role={state.kind === "waiting" ? "alert" : undefined} className="text-destructive">{t("workspace.pluginSidebar.openFailed")}</p>}
       <div className="flex flex-wrap justify-center gap-2">
         {(state.kind === "gone" && (state.reason === "disabled" || state.reason === "not-installed")) && (

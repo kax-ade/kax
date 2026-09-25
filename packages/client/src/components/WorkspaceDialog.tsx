@@ -73,7 +73,7 @@ export function WorkspaceDialog({ onClose }: { onClose: () => void }) {
           so the old `aria-label="workspaces"` here named nothing and merely disagreed with the
           heading a screen reader actually announced. */}
       <DialogContent className="max-h-[90vh] gap-0 overflow-hidden p-0 sm:max-w-md">
-        <DialogHeader className="border-b border-border px-5 py-4">
+        <DialogHeader className="border-b border-divider px-5 py-4">
           <DialogTitle>{t("project.workspaceDialog.title")}</DialogTitle>
           {target ? (
             // Which server this lands on, said once, where the action is: the corner names it too,

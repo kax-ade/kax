@@ -260,6 +260,7 @@ export function DraftControls({
                     reason, and it is temporary.
                   */
                   disabled={!group.online}
+                  className="font-mono text-xs"
                 >
                   {option.path}
                 </SelectItem>

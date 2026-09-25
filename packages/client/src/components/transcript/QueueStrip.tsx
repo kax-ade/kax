@@ -15,6 +15,8 @@ import { useMemo } from "react";
 import type { QueueEntry } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
 import { FOCUS_RING } from "../ui/focus.js";
+import { Button } from "../ui/button.js";
+import { X } from "lucide-react";
 
 /** Longer than a sentence and shorter than a paragraph. Queued text is a person's, so it needs a ceiling. */
 const PREVIEW_LIMIT = 140;
@@ -83,20 +85,12 @@ export function QueueStrip({
         </p>
         {writable && mine ? (
           <div className="flex shrink-0 gap-2">
-            <button
-              type="button"
-              className="rounded px-1.5 py-0.5 text-xs font-medium text-foreground hover:bg-muted"
-              onClick={onFlush}
-            >
+            <Button type="button" size="xs" variant="outline" onClick={onFlush}>
               {busy ? t("session.queue.sendNow") : t("session.queue.sendNowIdle")}
-            </button>
-            <button
-              type="button"
-              className="rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted"
-              onClick={onClear}
-            >
+            </Button>
+            <Button type="button" size="xs" variant="ghost" className="text-muted-foreground" onClick={onClear}>
               {t("session.queue.clear")}
-            </button>
+            </Button>
           </div>
         ) : null}
       </div>
@@ -108,7 +102,7 @@ export function QueueStrip({
         className={`mt-1 flex max-h-40 flex-col gap-0.5 overflow-y-auto rounded-sm scrollbar-monaco ${FOCUS_RING}`}
       >
         {entries.map((entry) => (
-          <li key={entry.id} className="flex items-baseline gap-2 text-xs">
+          <li key={entry.id} className="flex min-h-6 items-center gap-2 text-xs">
             <span className="shrink-0 font-medium text-muted-foreground">{entry.name}</span>
             {/* Untrusted: somebody typed it. Rendered as text, collapsed and clipped. */}
             <span className="min-w-0 flex-1 truncate text-foreground">{clip(entry.text, PREVIEW_LIMIT)}</span>
@@ -116,10 +110,10 @@ export function QueueStrip({
               <button
                 type="button"
                 aria-label={t("session.queue.removeAria")}
-                className="shrink-0 rounded px-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
                 onClick={() => onRemove(entry.id)}
               >
-                ×
+                <X className="h-3 w-3" aria-hidden />
               </button>
             ) : null}
           </li>

@@ -473,7 +473,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
     */
     <div className="h-full overflow-y-auto bg-background">
       <div className="flex min-h-full flex-col items-center justify-center gap-5 px-6 py-10">
-        <h1 className="text-center text-2xl font-medium tracking-tight">{t("spawn.draft.greeting")}</h1>
+        <h1 className="text-center font-display text-2xl font-semibold tracking-tight">{t("spawn.draft.greeting")}</h1>
 
         {/*
           One bordered block holding the field, the chips and the controls, and the ring is on the

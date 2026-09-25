@@ -48,6 +48,7 @@ import { selectBoundLocalMachineId, selectLocalMachineId, selectViewerUserId } f
 import { useRelayOffline } from "./relayOffline.js";
 import { sessionTitle } from "./session-list.js";
 import type { SessionViewKind } from "../workbench/sessionEditorInput.js";
+import { buttonVariants } from "./ui/button.js";
 
 const NO_EVENTS: SessionEventMsg[] = [];
 /** Shared, for the same reason {@link NO_EVENTS} is: a fresh `[]` per render defeats every memo below it. */
@@ -1380,7 +1381,7 @@ export function SessionPanel({
                 the accessible name still matches what is on screen.
               */
               aria-describedby={noteId}
-              className="shrink-0 rounded bg-muted px-2 py-0.5 font-medium text-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              className={cn(buttonVariants({ variant: "outline", size: "xs" }), "shrink-0")}
               disabled={takeoverSent}
               onClick={() => { setSentCommand("takeover"); controller.takeover(sessionId); }}
             >
@@ -1590,7 +1591,7 @@ export function SessionPanel({
             {t("session.sessionPanel.granularityNote")}
           </span>
           {onOpenView ? (
-            <button type="button" className="underline hover:text-foreground" onClick={() => openView("terminal")}>
+            <button type="button" className={`rounded-sm underline hover:text-foreground ${FOCUS_RING}`} onClick={() => openView("terminal")}>
               {t("session.sessionPanel.openTerminal")}
             </button>
           ) : null}
@@ -1904,7 +1905,7 @@ export function SessionPanel({
             {t("session.subagents.readOnly", { vendor: vendorName })}{" "}
             <button
               type="button"
-              className="underline hover:text-foreground"
+              className={`rounded-sm underline hover:text-foreground ${FOCUS_RING}`}
               onClick={() => controller.openSession(parentSessionId)}
             >
               {t("session.subagents.openParent", { title: parentTitle ?? parentSessionId })}

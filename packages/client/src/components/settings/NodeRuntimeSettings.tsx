@@ -345,7 +345,7 @@ export function NodeRuntimeSettings({
                     placeholder={t("settings.connection.nodePathPlaceholder")}
                     value={path}
                     disabled={locked}
-                    className="h-7 min-w-0 flex-1 text-xs"
+                    className="h-8 min-w-0 flex-1 font-mono text-xs md:text-xs"
                     onChange={(event) => setPath(event.target.value)}
                   />
                   {/*
@@ -407,7 +407,7 @@ export function NodeRuntimeSettings({
       </div>
 
       {error === undefined ? null : (
-        <p aria-label={t("settings.connection.nodeErrorAria")} className="text-xs text-destructive">
+        <p role="alert" aria-label={t("settings.connection.nodeErrorAria")} className="text-xs text-destructive">
           {error}
         </p>
       )}

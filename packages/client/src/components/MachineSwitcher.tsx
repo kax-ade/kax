@@ -268,7 +268,7 @@ export function MachineSwitcherView({
                     <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden />
                     <span className="text-sm">{t("project.projectSwitcher.addProject")}</span>
                     {addTarget.kind === "pending" ? (
-                      <span className="ml-auto shrink-0 text-2xs text-muted-foreground">{t("project.projectSwitcher.loadingWorkspaces")}</span>
+                      <span className="ml-auto shrink-0 text-xs text-muted-foreground">{t("project.projectSwitcher.loadingWorkspaces")}</span>
                     ) : null}
                   </DropdownMenuItem>
                 )}
