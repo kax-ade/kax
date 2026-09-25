@@ -66,13 +66,13 @@ use cadre_archive::archiver::{
 use cadre_archive::fork::{ForkArchiveClient, ForkDeps};
 use cadre_archive::{ContentsQuery, SessionArchiver};
 use cadre_protocol::generated::{
-    ArchiveContentsResponse, ArchiveVendorSchema, SessionForkEvent, SessionRotateKeyEvent,
+    ArchiveContentsResponse, ArchiveVendorSchema, Role, SessionForkEvent, SessionRotateKeyEvent,
     SessionState, SessionStatus, SessionSummary, Vendor,
 };
 use serde_json::Value;
 
 use crate::manager::SessionManager;
-use crate::ops::{bare_spawn_args, StartParams};
+use crate::ops::{bare_spawn_args, refused_cwd, StartParams};
 use crate::state::vendor_name;
 
 /// Everything the archive path needs from its environment — `SessionManagerArchiveDeps`.
@@ -568,6 +568,20 @@ impl SessionManager {
     /// the CLI is asked to `--resume` a transcript that only exists because this method wrote it.
     pub async fn handle_session_fork(&self, event: &SessionForkEvent, ctx: &ForkContext) {
         let new_session_id = event.new_session_id.clone();
+        // The new id becomes the name of the transcript file the restore writes (issue #875), so an
+        // id with a separator or `..` in it is a path out of the vendor's session directory. The
+        // relay refuses those too; this is the line that does not depend on it. Refused before the
+        // reservation, which would otherwise hold a nonsense id.
+        if !is_plain_session_id(&new_session_id) {
+            self.inner.with_state(|state| {
+                state.emit_error(
+                    &new_session_id,
+                    "a fork's new session id must be letters, digits, `-` and `_`",
+                    None,
+                );
+            });
+            return;
+        }
         // **A reservation, not just a check** — a divergence from the TypeScript, which tests
         // `sessions`/`summaries` and then awaits the restore. Nothing is registered under this id
         // until `start_managed` finishes, so two `session.fork` events naming the same new id would
@@ -592,6 +606,36 @@ impl SessionManager {
             inner: Arc::clone(&self.inner),
             session_id: new_session_id.clone(),
         };
+        /*
+          **Who asked, and may they start an agent here** (issue #875). A fork ends in a CLI running
+          as this machine's user, in a directory the caller chose -- the same thing a spawn does --
+          so it gets the spawn's gate: the relay-authenticated requester needs `owner` or
+          `collaborator` on this machine, by the roles the forwarder mirrors from the relay's
+          lattice. An observer may watch and nothing else; no role is a refusal.
+
+          The relay authorizes the route at machine scope too. This is the second line, and it is
+          the one that holds against a relay that does not: a fork that does not say who asked --
+          an older relay's -- is refused rather than run on nobody's authority.
+        */
+        let requester = match event.requested_by.as_deref().filter(|id| !id.is_empty()) {
+            Some(requester) => requester.to_owned(),
+            None => {
+                self.inner.with_state(|state| {
+                    state.emit_error(
+                        &new_session_id,
+                        "a fork must say who asked for it, and this one does not, so it is \
+                         refused. Update the relay.",
+                        None,
+                    );
+                });
+                return;
+            }
+        };
+        if let Some(message) = self.fork_role_refusal(&requester) {
+            self.inner
+                .with_state(|state| state.emit_error(&new_session_id, message, None));
+            return;
+        }
         let Some(env) = self.inner.deps.archive.clone() else {
             self.inner.with_state(|state| {
                 state.emit_error(
@@ -608,6 +652,22 @@ impl SessionManager {
             });
             return;
         };
+        // The spawn's state-directory refusal, which this path used to skip (issue #875): a session's
+        // cwd becomes an `fs.*` root, so a fork into CADRE's own state directory would hand its
+        // contents -- the signing keys among them -- to the session. See `ops::spawn`.
+        if let Some(refused) = refused_cwd(
+            &self.inner.deps.refuse_cwd_under,
+            &self.inner.deps.refuse_cwd_except,
+            &cwd,
+        ) {
+            let message = format!(
+                "a session cannot run in {refused}: it is CADRE's own state directory. Pick a \
+                 project folder, or a worktree under it."
+            );
+            self.inner
+                .with_state(|state| state.emit_error(&new_session_id, &message, None));
+            return;
+        }
         let vendor = vendor_of_archive(event.vendor);
         let Some(adapter) = self.inner.deps.registry.resolve(vendor, None) else {
             let message = format!("no {} adapter available", vendor_name(vendor));
@@ -637,6 +697,19 @@ impl SessionManager {
                 .with_state(|state| state.emit_error(&new_session_id, &message, None));
             return;
         }
+        // Asked again after the restore, which awaited a download: a revocation or a downgrade that
+        // landed meanwhile must stop the launch, and the owner grant below would otherwise outrank
+        // it for the resumed session.
+        if let Some(message) = self.fork_role_refusal(&requester) {
+            self.inner
+                .with_state(|state| state.emit_error(&new_session_id, message, None));
+            return;
+        }
+        // The requester owns the resumed session, exactly as a spawner owns what they spawn
+        // (`ops::spawn`). Without it they would hold only the `collaborator` default an unknown user
+        // gets on a session, and nobody at all could grant roles on it.
+        self.inner
+            .with_state(|state| state.set_role(&new_session_id, &requester, Role::Owner));
         // Daemon-owned arguments only, which is why neither reserved-flag gate is re-checked here:
         // nothing a caller sent reaches this command line. `forkSession` is right for a fork and
         // wrong for every other resume — this is the one path that branches a transcript on purpose.
@@ -674,12 +747,40 @@ impl SessionManager {
                 conversation_id: None,
                 project_id: None,
                 worktree_id: None,
-                owner_user_id: None,
+                // The requester, so the resumed session has an owner rather than falling to the
+                // `collaborator` default an unknown user gets (issue #875).
+                owner_user_id: Some(requester),
                 parent_session_id: Some(event.parent_session_id.clone()),
             },
         )
         .await;
     }
+}
+
+impl SessionManager {
+    /// Why `requester` may not fork onto this machine, or `None` when they may (issue #875): the
+    /// spawn's rule, `owner` or `collaborator` by the roles the forwarder mirrors from the relay.
+    fn fork_role_refusal(&self, requester: &str) -> Option<&'static str> {
+        match self.machine_role_for(requester) {
+            Some(Role::Owner | Role::Collaborator) => None,
+            Some(Role::Observer) => Some(
+                "observer role is read-only: forking onto this machine needs the collaborator or \
+                 owner role",
+            ),
+            None => Some("this machine is not shared with you, so you cannot fork onto it"),
+        }
+    }
+}
+
+/// Whether a caller-chosen session id is safe to become a file name: letters, digits, `-` and `_`,
+/// starting with a letter or digit, at most 128 bytes. The relay's `isPlainSessionID`.
+fn is_plain_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .enumerate()
+            .all(|(i, c)| c.is_ascii_alphanumeric() || (i > 0 && (c == b'-' || c == b'_')))
 }
 
 /// Holds a new session id against a second concurrent fork, released on **drop**.

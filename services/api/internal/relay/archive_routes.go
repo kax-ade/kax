@@ -154,6 +154,9 @@ type sessionForkEvent struct {
 	Vendor           string  `json:"vendor"`
 	CWD              *string `json:"cwd,omitempty"`
 	WorkspaceID      string  `json:"workspaceId"`
+	// RequestedBy is the authenticated caller (issue #875). A fork starts an agent on the target,
+	// so the daemon applies its own spawn-role gate to this user and refuses an event without one.
+	RequestedBy string `json:"requestedBy"`
 }
 
 type sessionRotateKeyEvent struct {
@@ -504,7 +507,14 @@ func (a *ArchiveRoutes) forkArchive(w http.ResponseWriter, r *http.Request, prin
 		return
 	}
 
-	sourceRole, ok := a.resolveRole(w, ctx, principal.ID, RoleScope{WorkspaceID: archive.WorkspaceID, SessionID: sessionID})
+	// The source machine is in scope, as it is for `/contents` (issue #875): a user the source
+	// machine denies must not read its history back out through a fork onto another machine. The
+	// machine layer is terminal, so its `denied` floor applies whatever the workspace says.
+	sourceScope := RoleScope{WorkspaceID: archive.WorkspaceID, SessionID: sessionID}
+	if archive.MachineID != nil {
+		sourceScope.MachineID = *archive.MachineID
+	}
+	sourceRole, ok := a.resolveRole(w, ctx, principal.ID, sourceScope)
 	if !ok {
 		return
 	}
@@ -512,35 +522,26 @@ func (a *ArchiveRoutes) forkArchive(w http.ResponseWriter, r *http.Request, prin
 		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
 		return
 	}
-	targetRole, ok := a.resolveRole(w, ctx, principal.ID, RoleScope{WorkspaceID: target.WorkspaceID})
+	/*
+	   `CanWrite` on the **target machine** (issue #875).
+
+	   A fork is a request to start an agent on a named host -- it ends in `session.fork` on that
+	   machine's uplink, a few lines below -- so it is the machine's authorization that applies, not
+	   the workspace's. This route used to resolve a *workspace* scope, which ignored the machine's
+	   role grid and its explicit `denied` overrides: a workspace admin whom the machine's owner had
+	   denied could still make it resume a conversation in a directory of their choosing. A machine
+	   scope gates itself -- ownership first, then the sharing switch, then the `denied` floor, then
+	   share and grid -- so the hand-written sharing check this replaced is part of it now.
+
+	   Write, not read: an observer may watch a machine's sessions and must not start one. The daemon
+	   repeats the gate against its own copy of the roles (see `requestedBy`), so a relay that got
+	   this wrong would still not be the only line.
+	*/
+	targetRole, ok := a.resolveRole(w, ctx, principal.ID, RoleScope{MachineID: target.ID})
 	if !ok {
 		return
 	}
-	/*
-	   `CanWrite` on the target's **workspace**, and then the sharing switch by hand.
-
-	   The second half is here for the reason `putKeyGrant`'s is: this route resolves a *workspace*
-	   scope, so `EffectiveRole` never sees the target machine's id and the gate in the lattice does
-	   not reach it. A fork is a request to spawn a session on a named host -- it ends in
-	   `session.fork` on that machine's uplink, a few lines below -- so without this a workspace
-	   member could make a machine whose owner had switched sharing off resume a conversation on it.
-	   That is the loudest thing the switch is supposed to prevent.
-
-	   Both refusals are the same 403 and are written together, which is worth doing and is **not**
-	   concealment: a caller who knows they hold workspace write can infer from the 403 that the
-	   target is unshared. That inference is inherent in enforcing the switch at all -- refusing a
-	   request is observable -- and this plane does not have the machine plane's byte-identical-401
-	   property to lose. What sharing one branch buys is narrower and still real: the two cannot
-	   drift into different statuses or bodies as one of them is edited.
-	   (The overclaim was caught by an independent review.)
-
-	   Note what is *not* fixed here: the scope itself. Resolving `RoleScope{MachineID: target.ID}`
-	   would gate itself and would also honour the per-machine role grid, which this route currently
-	   ignores -- a workspace member the machine's owner set to `read` can still fork onto it. That is
-	   the same #164 family and predates sharing, so it is recorded rather than changed under a commit
-	   about a different rule.
-	*/
-	if !CanWrite(targetRole) || (!target.Shared && principal.ID != target.OwnerUserID) {
+	if !CanWrite(targetRole) {
 		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
 		return
 	}
@@ -573,7 +574,7 @@ func (a *ArchiveRoutes) forkArchive(w http.ResponseWriter, r *http.Request, prin
 		a.deps.Emitter.emitToUplink(target.ID, "session.fork", sessionForkEvent{
 			Type: "session.fork", ArchiveSessionID: sessionID, NewSessionID: newSessionID,
 			ParentSessionID: sessionID, Vendor: string(archive.Vendor), CWD: cwd,
-			WorkspaceID: archive.WorkspaceID,
+			WorkspaceID: archive.WorkspaceID, RequestedBy: principal.ID,
 		})
 	}
 	writeArchiveJSON(w, http.StatusOK, struct {

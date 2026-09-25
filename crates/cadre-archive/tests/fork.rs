@@ -470,6 +470,7 @@ fn fork_event(vendor: ArchiveVendorSchema, cwd: Option<&str>) -> SessionForkEven
         workspace_id: "w-1".to_owned(),
         vendor,
         cwd: cwd.map(ToOwned::to_owned),
+        requested_by: Some("u-owner".to_owned()),
     }
 }
 
