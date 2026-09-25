@@ -182,7 +182,7 @@ mod tests {
     /// webview could be made to reach another way.
     #[test]
     fn the_export_names_the_file_and_accepts_the_dialogs_overwrite() {
-        let args = export_args("https://relay.test", "u-dee", "/home/dee/cadre-recovery-key.txt").unwrap();
+        let args = export_args("https://relay.test", "u-dee", "/home/you/cadre-recovery-key.txt").unwrap();
         assert_eq!(
             args,
             vec![
@@ -193,7 +193,7 @@ mod tests {
                 "--user",
                 "u-dee",
                 "--out",
-                "/home/dee/cadre-recovery-key.txt",
+                "/home/you/cadre-recovery-key.txt",
                 "--force",
             ],
         );
