@@ -362,9 +362,18 @@ impl MachineKeyPinStore for FileMachineKeyPins {
             .open(self.path.with_extension("json.lock"))
         {
             Ok(file) => file,
-            // No usable filesystem at all, so no other process can be recording a pin here either:
-            // this session's memory is the only store there is.
-            Err(_) => return Some(self.remember(machine_id, public_key)),
+            // No usable state directory: the pin file lives in the same one, so nothing can be
+            // recorded there by anybody, and refusing every grant for it would leave the CLI unable
+            // to read any machine at all. This session's memory is the only store there is, first
+            // write wins within it, and the downgrade is said.
+            Err(err) => {
+                eprintln!(
+                    "[cadre:relay] cannot open {}.lock ({err}); machine key pins hold for this \
+                     session only",
+                    self.path.display()
+                );
+                return Some(self.remember_first(machine_id, public_key));
+            }
         };
         let deadline = std::time::Instant::now() + PIN_LOCK_BUDGET;
         loop {
@@ -395,7 +404,11 @@ impl MachineKeyPinStore for FileMachineKeyPins {
             }
         };
         let _ = lock.unlock();
-        Some(self.remember(machine_id, &trusted))
+        self.memory
+            .lock()
+            .expect("pin memory mutex poisoned")
+            .insert(machine_id.to_owned(), trusted.clone());
+        Some(trusted)
     }
 }
 
@@ -403,12 +416,14 @@ impl MachineKeyPinStore for FileMachineKeyPins {
 const PIN_LOCK_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl FileMachineKeyPins {
-    fn remember(&self, machine_id: &str, public_key: &str) -> String {
+    /// Insert-if-absent in memory, answering whichever key is held after it.
+    fn remember_first(&self, machine_id: &str, public_key: &str) -> String {
         self.memory
             .lock()
             .expect("pin memory mutex poisoned")
-            .insert(machine_id.to_owned(), public_key.to_owned());
-        public_key.to_owned()
+            .entry(machine_id.to_owned())
+            .or_insert_with(|| public_key.to_owned())
+            .clone()
     }
 
     /// Written to a file of its own and renamed over, so a crash mid-write cannot leave half a file

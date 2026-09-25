@@ -2518,3 +2518,20 @@ fn racing_writers_agree_on_one_pinned_key() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Guard case: with no usable state directory the pins live in memory for the session, and the first
+/// key still wins -- a second, different key for the same machine is answered with the first.
+#[test]
+fn without_a_state_directory_the_first_pin_still_wins_in_memory() {
+    use cadre_forwarder::MachineKeyPinStore as _;
+    let missing = std::env::temp_dir()
+        .join(format!("cadre-no-such-dir-{}", std::process::id()))
+        .join("nested")
+        .join("known_machines.json");
+    let pins = cadre_forwarder::FileMachineKeyPins::new(&missing, "https://relay.a");
+    assert_eq!(pins.trust("m-1", "key-first").as_deref(), Some("key-first"));
+    assert_eq!(
+        pins.trust("m-1", "key-second").as_deref(),
+        Some("key-first")
+    );
+}
