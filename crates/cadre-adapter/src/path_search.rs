@@ -477,8 +477,12 @@ type ConfiguredTable = std::sync::RwLock<std::collections::BTreeMap<String, Conf
 /// Process-wide because the resolvers are reached from a dozen call sites that each build their
 /// own [`PathSearchDeps::host`], and the owner's choice has to reach every one of them — a spawn
 /// that ignored it while the settings page honoured it would be worse than having no setting.
-/// Set by the daemon from its `config.json` at boot and after every write; never by a test of the
-/// resolvers themselves, which build their deps by hand.
+/// Set by the daemon from its `config.json` at boot and after every write. Not by a test of the
+/// resolvers themselves, which build their deps by hand: in this crate's tests exactly one writes
+/// it, `availability::tests::a_changed_method_drops_a_path_that_is_still_on_disk`, on a key no
+/// resolver reads. Writing it also moves [`configured_generation`] for every probe in the process,
+/// so a test that needs a stable generation pins its own (`AvailabilityProbe::with_generation`)
+/// rather than adding a second writer here.
 fn configured_table() -> &'static ConfiguredTable {
     static TABLE: std::sync::OnceLock<ConfiguredTable> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| std::sync::RwLock::new(std::collections::BTreeMap::new()))
