@@ -1,5 +1,6 @@
 import { FormEvent, useState } from "react";
 import { loginEmail, setToken } from "../api.js";
+import { useEmailVerification } from "../auth-config.js";
 import { describeFailure } from "../api-errors.js";
 import { useT } from "../i18n.js";
 import { nextPath } from "../next.js";
@@ -12,6 +13,8 @@ export function Login({ navigate }: { navigate: (path: string) => void }): JSX.E
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Reclaim needs mail; a deployment that sends none does not offer it.
+  const verifying = useEmailVerification();
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -40,7 +43,9 @@ export function Login({ navigate }: { navigate: (path: string) => void }): JSX.E
 
   return (
     <main className="shell">
-      <section className="panel">
+      {/* `data-email-verification` says when /auth/config has been applied, so a test can assert an
+          absence after the decision rather than before it. */}
+      <section className="panel" data-email-verification={verifying === null ? "pending" : verifying ? "on" : "off"}>
         <h1>{t("login.title")}</h1>
         <p>{t("login.lede")}</p>
         <form onSubmit={submit}>
@@ -59,11 +64,13 @@ export function Login({ navigate }: { navigate: (path: string) => void }): JSX.E
           <button className="secondary" type="button" onClick={() => navigate(`/register?next=${encodeURIComponent(nextPath())}`)}>{t("login.createAccount")}</button>
         </div>
         {/* #880: somebody else registered this address and never confirmed it. */}
-        <p>
-          <a href="/reclaim" onClick={(event) => { event.preventDefault(); navigate(reclaimPath(email)); }}>
-            {t("login.reclaim")}
-          </a>
-        </p>
+        {verifying ? (
+          <p>
+            <a href="/reclaim" onClick={(event) => { event.preventDefault(); navigate(reclaimPath(email)); }}>
+              {t("login.reclaim")}
+            </a>
+          </p>
+        ) : null}
         {/* The hosted relay's terms and notice, as the desktop sign-in shows them; nothing elsewhere. */}
         <LegalLinks navigate={navigate} variant="footer" />
       </section>

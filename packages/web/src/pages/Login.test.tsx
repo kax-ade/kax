@@ -14,11 +14,13 @@ import { Login } from "./Login.js";
 
 type Call = { path: string; init: RequestInit | undefined };
 
-function stubFetch(route: (path: string) => Response | Promise<Response>) {
+function stubFetch(route: (path: string) => Response | Promise<Response>, { verifying = true }: { verifying?: boolean } = {}) {
   const calls: Call[] = [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      // The page's read of the deployment, answered here and not recorded: see auth-config.ts.
+      if (String(input) === "/auth/config") return json({ emailVerificationRequired: verifying });
       calls.push({ path: String(input), init });
       return route(String(input));
     }),
@@ -55,6 +57,14 @@ describe("reclaiming an address (#880)", () => {
     await user.type(screen.getByLabelText("Email"), "owner@example.test");
     await user.click(screen.getByRole("link", { name: "Someone else registered your email address?" }));
     expect(navigate).toHaveBeenCalledWith("/reclaim?email=owner%40example.test");
+  });
+
+  it("does not offer reclaim where the deployment sends no mail", async () => {
+    stubFetch(() => json(SESSION), { verifying: false });
+    render(<Login navigate={vi.fn()} />);
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith("/auth/config", expect.anything()));
+    await userEvent.setup().type(screen.getByLabelText("Email"), "owner@example.test");
+    expect(screen.queryByRole("link", { name: "Someone else registered your email address?" })).toBeNull();
   });
 });
 

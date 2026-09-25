@@ -23,6 +23,16 @@ export type StackOptions = {
   altcha: boolean;
   /** `CADRE_API_REQUIRE_EMAIL_VERIFICATION=true`, with console mail so the link can be read back. */
   verification: boolean;
+  /**
+   * `CADRE_API_DEPLOYMENT=public` with no mail configured at all: the hosted alpha before it has an
+   * SMTP server (owner decision, 2026-09-26), which boots with verification off. Needs `altcha`,
+   * which public mode requires, and excludes `verification`.
+   *
+   * Public mode also requires an https, non-placeholder `WEB_BASE_URL`. The browser still talks to
+   * the loopback origin; the configured one only appears in mailed links (none, here) and in the
+   * device flow's `verificationUrl`, which no case here follows.
+   */
+  publicNoMail?: boolean;
 };
 
 export type Stack = {
@@ -135,6 +145,11 @@ async function startApi(
     CADRE_API_RATE_LIMIT_MAX: "5000",
   });
   if (options.altcha) env.ALTCHA_HMAC_KEY = randomBytes(32).toString("hex");
+  if (options.publicNoMail) {
+    if (!options.altcha || options.verification) throw new Error("publicNoMail needs altcha and excludes verification");
+    env.CADRE_API_DEPLOYMENT = "public";
+    env.WEB_BASE_URL = "https://relay.cadre-e2e.zz";
+  }
   if (options.verification) {
     env.CADRE_API_REQUIRE_EMAIL_VERIFICATION = "true";
     // Console, which prints the mail -- verification link and all -- to stderr. internal/config

@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { ApiError, loginEmail, registerEmail, setToken } from "../api.js";
 import { describeFailure, isAltchaRefusal } from "../api-errors.js";
+import { useEmailVerification } from "../auth-config.js";
 import { EXPIRY_MARGIN_MS, solveForRegistration, type AltchaState } from "../altcha.js";
 import { useT } from "../i18n.js";
 import { nextPath } from "../next.js";
@@ -38,6 +39,8 @@ export function Register({ navigate }: { navigate: (path: string) => void }): JS
   const [error, setError] = useState<string | null>(null);
   /** The last refusal was a taken address, which is where reclaiming it is the answer (#880). */
   const [taken, setTaken] = useState(false);
+  // Reclaiming a taken address needs mail; a deployment that sends none does not offer it.
+  const verifying = useEmailVerification();
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<Done | null>(null);
   const doneRef = useRef<HTMLParagraphElement>(null);
@@ -305,7 +308,7 @@ export function Register({ navigate }: { navigate: (path: string) => void }): JS
           ) : null}
           {/* `role="alert"`: a refusal after a deliberate submit, once per attempt, not a keystroke. */}
           {error ? <div className="error" role="alert">{error}</div> : null}
-          {taken ? (
+          {taken && verifying ? (
             <p>
               <a href="/reclaim" onClick={(event) => { event.preventDefault(); navigate(reclaimPath(email)); }}>
                 {t("register.reclaim")}

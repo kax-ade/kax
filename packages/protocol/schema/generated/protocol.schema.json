@@ -631,6 +631,18 @@
       ],
       "additionalProperties": true
     },
+    "AuthConfigResponse": {
+      "type": "object",
+      "properties": {
+        "emailVerificationRequired": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "emailVerificationRequired"
+      ],
+      "additionalProperties": true
+    },
     "AuthKeyCreateRequest": {
       "type": "object",
       "properties": {

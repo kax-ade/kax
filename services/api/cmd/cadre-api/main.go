@@ -161,6 +161,17 @@ func describeOrgBus(cfg *config.Config) string {
 	return fmt.Sprintf("redis prefix=%q", prefix)
 }
 
+// unverifiedPublicWarning is the startup WARN for a public deployment that config.Load let start
+// with email verification off because no mail server is configured, and "" for every other shape.
+func unverifiedPublicWarning(cfg *config.Config) string {
+	if cfg.Deployment != config.DeploymentPublic || cfg.RequireEmailVerification {
+		return ""
+	}
+	return "cadre-api: public mode without email verification: no SMTP configured. Anyone can " +
+		"register any address without proving they own it, and address reclaim is off; set " +
+		"EMAIL_TRANSPORT=smtp with SMTP_URL, EMAIL_FROM and CADRE_API_REQUIRE_EMAIL_VERIFICATION=true to turn it on"
+}
+
 // describeArchive says whether a workspace may turn archiving on at all, because the alternative to
 // saying it here is an operator discovering it from a 409 on one route.
 func describeArchive(cfg *config.Config) string {
@@ -467,6 +478,8 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 	registerRoute := "served"
 	if cfg.RequireEmailVerification {
 		registerRoute = fmt.Sprintf("served, unverified + %s mail", cfg.EmailTransport)
+	} else if cfg.Deployment == config.DeploymentPublic {
+		registerRoute = "served, no email verification"
 	}
 
 	logger.Printf("listening on %s (iss=%q aud=%q/%q kid=%q ttl=%s refresh-ttl=%s schema=%q "+
@@ -484,6 +497,12 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 		// this seam is that its absence is a privilege leak rather than a missing convenience.
 		// The prefix is public -- it is on every message -- and the DSN is not, so it is not here.
 		describeOrgBus(cfg), describeArchive(cfg))
+
+	// A public deployment with no mail server runs with verification off (owner decision,
+	// 2026-09-26). Said on every boot, at WARN, so it cannot pass for the guarded shape.
+	if warning := unverifiedPublicWarning(cfg); warning != "" {
+		structured.Warn(warning)
+	}
 
 	// Signal handling is set up *before* Serve, so a SIGTERM arriving during startup is
 	// still honoured rather than killing the process by default disposition.
