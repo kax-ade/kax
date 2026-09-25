@@ -4,6 +4,7 @@ import { switchToNormal, switchToSecure, type TierSwitchOutcome } from "../../re
 import type { JoinedServer } from "../../store/context.js";
 import { ShowRecoveryCode } from "../signin/RecoveryStep.js";
 import { Button } from "../ui/button.js";
+import { Input } from "../ui/input.js";
 
 /**
  * Which passphrase can reach this account's root, and the two buttons that change it.
@@ -205,9 +206,8 @@ export function SecurityTier({
         <div className="grid gap-2 rounded-md border border-border p-2">
           <label className="grid gap-1 text-xs">
             <span>Confirm your account password</span>
-            <input
+            <Input
               type="password"
-              className="rounded-md border border-input bg-background px-2 py-1"
               value={password}
               autoComplete="current-password"
               onChange={(event) => setPassword(event.target.value)}

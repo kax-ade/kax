@@ -4,6 +4,8 @@ import { isTypingTarget } from "../hooks/useKeybindings.js";
 import { useT } from "../i18n/index.js";
 import { PROMPT_SCOPE_ATTR } from "./PermissionPrompt.js";
 import type { AgentQuestionState, AgentQuestionView } from "./agentQuestions.js";
+import { Input } from "./ui/input.js";
+import { Textarea } from "./ui/textarea.js";
 
 /**
  * How long **Skip** stays inert after a question appears.
@@ -264,9 +266,10 @@ export function AgentQuestionCard({ state, onAnswer, readOnlyReason }: AgentQues
             {question.allowOther && renderable(question) ? (
               <label className="mt-1 flex flex-col gap-1">
                 <span className="text-xs text-muted-foreground">{t("session.question.other")}</span>
-                <input
+                <Input
                   type="text"
-                  className="rounded-md border bg-background px-2 py-1"
+                  // Prose, unlike the ids and paths `Input` turns spell check off for.
+                  spellCheck
                   value={draft.other.get(question.id) ?? ""}
                   disabled={!answerable || dispatched}
                   onChange={(e) => {
@@ -286,8 +289,8 @@ export function AgentQuestionCard({ state, onAnswer, readOnlyReason }: AgentQues
         {allowNotes ? (
           <label className="flex flex-col gap-1">
             <span className="text-xs text-muted-foreground">{t("session.question.notes")}</span>
-            <textarea
-              className="min-h-[3rem] rounded-md border bg-background px-2 py-1"
+            <Textarea
+              className="min-h-[3rem]"
               value={draft.notes}
               disabled={!answerable || dispatched}
               onChange={(e) => {

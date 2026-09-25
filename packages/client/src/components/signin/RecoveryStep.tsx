@@ -8,7 +8,7 @@ import { useT } from "../../i18n/index.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
-import { FOCUS_RING } from "../ui/focus.js";
+import { Textarea } from "../ui/textarea.js";
 
 /**
  * The recovery half of enrolment, moved out of `LoginPanel` unchanged.
@@ -205,10 +205,10 @@ export function RecoverWithCode({
           {mode === "key" ? (
             <div className="grid gap-2">
               <Label htmlFor="signin-recovery-key">{t("signin.recoveryStep.keyLabel")}</Label>
-              <textarea
+              <Textarea
                 id="signin-recovery-key"
                 aria-label={t("signin.recoveryStep.keyAria")}
-                className={`min-h-24 resize-y rounded-md bg-accent px-3 py-2 font-mono text-xs ${FOCUS_RING}`}
+                className="min-h-24 resize-y font-mono text-xs"
                 /* A key, not prose: no spell check, no autocorrect, and nothing for a password
                    manager to offer to save -- it came *out* of one. */
                 spellCheck={false}

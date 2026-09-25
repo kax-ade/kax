@@ -276,7 +276,7 @@ export function SignInDialog({
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto" aria-label={t("signin.dialog.aria")}>
+      <DialogContent aria-label={t("signin.dialog.aria")}>
         <DialogHeader>
           <DialogTitle>{t(TITLE_KEYS[step.kind])}</DialogTitle>
         </DialogHeader>
