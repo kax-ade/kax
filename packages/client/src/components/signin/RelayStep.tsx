@@ -90,6 +90,8 @@ export function RelayStep({
             ? t("signin.relayStep.differentAddress")
             : t("signin.relayStep.submitCta")}
       </Button>
+        {/* The busy label, announced: the focused button goes disabled, so its new words are not read. */}
+        <span className="sr-only" role="status" aria-live="polite">{checking ? t("signin.relayStep.checking") : ""}</span>
     </form>
   );
 }
