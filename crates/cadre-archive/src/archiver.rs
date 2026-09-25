@@ -194,23 +194,23 @@ pub struct TrustedRecoveryKeys {
 }
 
 impl TrustedRecoveryKeys {
-    /// Whether `named` — the key the relay's manifest names for `recipient` — is the trusted one.
-    /// Compared as decoded bytes, so two encodings of one key agree and a malformed one never does.
+    /// Whether `named` — the key the relay's manifest names for `recipient` — is the trusted one:
+    /// the same text, or the same decoded bytes (so two encodings of one key agree). Admission is
+    /// only about *which* key; whether it can be sealed to is still `post_key_wrap`'s question.
     fn admits(&self, recipient: ArchiveKeyWrapRecipientSchema, named: &str) -> bool {
         let pinned = match recipient {
             ArchiveKeyWrapRecipientSchema::Owner => self.owner.as_deref(),
             ArchiveKeyWrapRecipientSchema::Org => self.org.as_deref(),
         };
-        let Some(pinned) = pinned else {
+        let Some(pinned) = pinned.map(str::trim).filter(|pinned| !pinned.is_empty()) else {
             return false;
         };
-        match (
-            cadre_crypto::b64_decode(pinned.trim()),
-            cadre_crypto::b64_decode(named.trim()),
-        ) {
-            (Ok(pinned), Ok(named)) => !pinned.is_empty() && pinned == named,
-            _ => false,
-        }
+        let named = named.trim();
+        pinned == named
+            || matches!(
+                (cadre_crypto::b64_decode(pinned), cadre_crypto::b64_decode(named)),
+                (Ok(pinned), Ok(named)) if !pinned.is_empty() && pinned == named
+            )
     }
 }
 

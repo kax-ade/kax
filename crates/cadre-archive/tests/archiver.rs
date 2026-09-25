@@ -26,7 +26,7 @@
 //! | `post_key_wrap` reporting `Ok(true)` for an unconvertible key | `refuses_an_epoch_whose_only_recovery_key_cannot_be_sealed_to` |
 //! | the unconvertible-key skip made a hard `Err` | `archives_when_one_of_two_recovery_keys_is_unusable` |
 //! | the `posted == 0` check moved *above* the org branch | `archives_when_only_the_org_recovery_key_is_usable` |
-//! | `trusts` answering `true` for any relay-named key (#881) | `does_not_seal_the_session_key_to_a_relay_substituted_owner_key`, `skips_an_untrusted_org_key_and_still_wraps_to_the_pinned_owner`, `trusts_no_recovery_key_by_default` |
+//! | `trusts` answering `true` for any relay-named key (#881) | `does_not_seal_the_session_key_to_a_relay_substituted_owner_key`, `does_not_seal_to_a_substituted_owner_key_when_resuming`, `skips_an_untrusted_org_key_and_still_wraps_to_the_pinned_owner`, `with_only_the_owner_pinned_no_org_key_is_sealed_to`, `trusts_no_recovery_key_by_default` |
 //!
 //! Two of these did **not** fail on the first attempt and the tests were strengthened until they
 //! did, which is the whole reason for running the exercise:
@@ -104,6 +104,15 @@ fn trusted() -> cadre_archive::TrustedRecoveryKeys {
         owner: Some(OWNER.public_key.clone()),
         org: Some(ORG.public_key.clone()),
     }
+}
+
+/// `deps` with its trust replaced: for a test whose relay names a key the default pins do not.
+fn trusting(mut deps: ArchiverDeps, owner: Option<&str>, org: Option<&str>) -> ArchiverDeps {
+    deps.trusted_recovery_keys = cadre_archive::TrustedRecoveryKeys {
+        owner: owner.map(str::to_owned),
+        org: org.map(str::to_owned),
+    };
+    deps
 }
 
 /// The owner recovery keypair the relay names in these tests.
@@ -222,6 +231,61 @@ async fn skips_an_untrusted_org_key_and_still_wraps_to_the_pinned_owner() {
     archiver.stop();
 }
 
+/// The configuration a daemon actually has today: the owner root pinned, no org key trusted. A
+/// valid org key the relay names is then not sealed to, whatever it is.
+#[tokio::test]
+async fn with_only_the_owner_pinned_no_org_key_is_sealed_to() {
+    let client = MockClient::new();
+    let mut info = archive_info(Some(owner_key().public_key));
+    info.org_recovery_public_key = Some(org_key().public_key);
+    client.script(|s| {
+        s.find_archive.always_ok(None);
+        s.create_archive.always_ok(info);
+        s.post_key_wrap.always_ok(());
+    });
+    let archiver = SessionArchiver::new(
+        init("S", "M", generate_symmetric_key()),
+        trusting(
+            deps(client.clone(), ZeroTranscript::new(0)),
+            Some(&OWNER.public_key),
+            None,
+        ),
+    );
+
+    archiver.start().await.expect("start");
+    assert_eq!(client.count("postKeyWrap"), 1);
+    let Call::PostKeyWrap(_, wrap) = &client.calls_named("postKeyWrap")[0] else {
+        unreachable!()
+    };
+    assert_eq!(wrap["recipient"], "owner");
+    archiver.stop();
+}
+
+/// The resume path claims a new epoch and wraps for it from the manifest `find_archive` returns;
+/// a substituted owner key there is refused exactly as on creation.
+#[tokio::test]
+async fn does_not_seal_to_a_substituted_owner_key_when_resuming() {
+    let client = MockClient::new();
+    let mut info = archive_info(Some(generate_signing_key_pair().public_key));
+    info.current_key_id = 2.0;
+    info.chunk_count = 3.0;
+    info.total_bytes = 4096.0;
+    client.script(|s| {
+        s.find_archive.always_ok(Some(info));
+        s.rotate_key_epoch
+            .always_ok(ArchiveRotateKeyResponse { new_key_id: 3.0 });
+        s.post_key_wrap.always_ok(());
+    });
+    let archiver = SessionArchiver::new(
+        init("S", "M", generate_symmetric_key()),
+        deps(client.clone(), ZeroTranscript::new(4096)),
+    );
+
+    assert!(archiver.start().await.is_err());
+    assert_eq!(client.count("postKeyWrap"), 0);
+    archiver.stop();
+}
+
 /// With nothing pinned — the default — no relay-named key is trusted, so nothing is sealed.
 #[tokio::test]
 async fn trusts_no_recovery_key_by_default() {
@@ -307,7 +371,11 @@ async fn refuses_an_epoch_whose_only_recovery_key_cannot_be_sealed_to() {
     });
     let archiver = SessionArchiver::new(
         init("S", "M", generate_symmetric_key()),
-        deps(client.clone(), ZeroTranscript::new(4096)),
+        trusting(
+            deps(client.clone(), ZeroTranscript::new(4096)),
+            Some("not-a-public-key"),
+            None,
+        ),
     );
 
     let started = archiver.start().await;
@@ -337,7 +405,11 @@ async fn archives_when_one_of_two_recovery_keys_is_unusable() {
     });
     let archiver = SessionArchiver::new(
         init("S", "M", generate_symmetric_key()),
-        deps(client.clone(), ZeroTranscript::new(0)),
+        trusting(
+            deps(client.clone(), ZeroTranscript::new(0)),
+            Some(&OWNER.public_key),
+            Some("not-a-public-key"),
+        ),
     );
 
     archiver.start().await.expect("start");
@@ -373,7 +445,11 @@ async fn archives_when_only_the_org_recovery_key_is_usable() {
     });
     let archiver = SessionArchiver::new(
         init("S", "M", generate_symmetric_key()),
-        deps(client.clone(), ZeroTranscript::new(0)),
+        trusting(
+            deps(client.clone(), ZeroTranscript::new(0)),
+            Some("not-a-public-key"),
+            Some(&ORG.public_key),
+        ),
     );
 
     archiver
