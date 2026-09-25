@@ -155,12 +155,40 @@ export class RelayTransportClient implements SessionTransport {
   private token = "";
   private machineKey?: string;
   private readonly sessionKeys = new Map<string, string>();
+  /**
+   * The key each scope held before its latest grant replaced it, kept to open inbound frames only
+   * (issue #870). A revocation makes the machine rotate every scope key and re-seal it to the
+   * grantees that remain; a reply that was already queued on a data channel under the old key can
+   * then arrive after the new grant, and replacing the key outright would drop it. Nothing is ever
+   * sealed under a previous key.
+   */
+  private previousMachineKey?: string;
+  private readonly previousSessionKeys = new Map<string, string>();
+  /**
+   * Scopes whose frame opened under neither the current nor the previous key and have already
+   * had their one re-fetch. Cleared when a *different* key arrives for the scope, so a stream this
+   * client cannot open costs one REST fetch per key change rather than one per frame.
+   */
+  private readonly unopenableRefetched = new Set<string>();
+  /**
+   * Orders pushed grants against REST fetches (issue #870). A fetch already in flight when a rotated
+   * grant was pushed can return the rows as they stood before it, and applying them would put the
+   * old key back -- the one a revoked user holds -- with the new one demoted to the fallback, where
+   * it keeps inbound frames opening and so hides the rollback. Each scope records the tick of its
+   * last push, and a fetch that began before it skips that scope.
+   *
+   * A fetch overtaken by *another fetch* needs no ordering, which client-side request order could
+   * not give anyway: a fetched key equal to the one the scope's current key replaced is a rollback
+   * and is ignored (see acceptGrant). Keys are random, so a genuinely newer grant never carries it.
+   */
+  private grantClock = 0;
+  private readonly appliedAt = new Map<string, number>();
   private readonly handlers = new Set<(event: DaemonEventMsg) => void>();
   private readonly binaryHandlers = new Set<(frame: BinaryFrameMessage) => void>();
   private readonly closeHandlers = new Set<(info: TransportCloseInfo) => void>();
   private closeAnnounced = false;
   private readonly joinedSessions = new Set<string>();
-  private refetching = false;
+  private refetching?: Promise<boolean>;
   /**
    * The refusal already said out loud, so it is said once rather than once per dropped frame.
    *
@@ -315,7 +343,9 @@ export class RelayTransportClient implements SessionTransport {
     socket.on("frame", (raw: unknown) => this.onFrame(raw));
     socket.on("key.grant", (raw: unknown) => {
       const parsed = KeyGrant.safeParse((raw as { grant?: unknown })?.grant);
-      if (parsed.success) this.acceptGrant(parsed.data);
+      if (parsed.success && this.acceptGrant(parsed.data)) {
+        this.appliedAt.set(scopeOf(parsed.data), ++this.grantClock);
+      }
     });
 
     await this.fetchGrants();
@@ -683,8 +713,24 @@ export class RelayTransportClient implements SessionTransport {
       void this.refetchOnce();
       return; // dropped - the daemon's grant may still be in flight
     }
-    const plain = secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, key);
-    if (plain === null) return;
+    const sealed = { nonce: frame.nonce, ciphertext: frame.ciphertext };
+    const previous = frame.scope === "machine" ? this.previousMachineKey : this.previousSessionKeys.get(frame.sessionId ?? "");
+    const plain = secretboxOpen(sealed, key) ?? (previous === undefined ? null : secretboxOpen(sealed, previous));
+    if (plain === null) {
+      // A key that does not open the frame is most likely a key the machine has rotated since the
+      // grant this client holds (issue #870: every revocation rotates). Re-fetched once per scope
+      // per key change; this frame is lost, the next one is not.
+      const scope = `${frame.scope}:${frame.sessionId ?? ""}`;
+      if (!this.unopenableRefetched.has(scope)) {
+        this.unopenableRefetched.add(scope);
+        // A fetch that failed recovered nothing, so the scope may ask again on its next frame; one
+        // that succeeded keeps the mark until a *different* key arrives (see acceptGrant).
+        void this.refetchOnce().then((ok) => {
+          if (!ok) this.unopenableRefetched.delete(scope);
+        });
+      }
+      return;
+    }
     const event = decodeDaemonFrame(plain);
     if (!event) return;
     if (event.type === "binary.frame") {
@@ -712,7 +758,12 @@ export class RelayTransportClient implements SessionTransport {
     for (const handler of this.handlers) handler(event);
   }
 
-  private acceptGrant(grant: KeyGrant): void {
+  /**
+   * Returns whether a key was installed from this grant. `fetched` marks a row from a REST fetch,
+   * which may be stale: one carrying exactly the key its scope's current key replaced is a rollback
+   * and is ignored (issue #870).
+   */
+  private acceptGrant(grant: KeyGrant, fetched = false): boolean {
     const pinned = this.options.pinnedMachinePublicKey;
     if (pinned !== undefined && grant.senderPublicKey !== pinned) {
       // Loud, not silent. Every other drop in this file is an ordinary race — a grant still in
@@ -725,18 +776,33 @@ export class RelayTransportClient implements SessionTransport {
         `${grant.sessionId ? ` session=${grant.sessionId}` : ""}: it is sealed by a key this client has ` +
         `not pinned. Either the pinned machine key is stale (re-pair) or the relay substituted its own.`,
       );
-      return;
+      return false;
     }
     const senderCurve = convertPublicKey(grant.senderPublicKey);
-    if (!senderCurve) return;
+    if (!senderCurve) return false;
     const key = boxOpen(
       { ciphertext: grant.boxedKey, nonce: grant.nonce },
       senderCurve, convertSecretKey(this.options.identity.secretKey),
     );
-    if (!key) return;
-    if (grant.scope === "machine") this.machineKey = key;
-    else if (grant.sessionId) this.sessionKeys.set(grant.sessionId, key);
-    else return;
+    if (!key) return false;
+    if (fetched) {
+      const previous = grant.scope === "machine" ? this.previousMachineKey : this.previousSessionKeys.get(grant.sessionId ?? "");
+      if (previous !== undefined && key === previous) return false;
+    }
+    if (grant.scope === "machine") {
+      if (this.machineKey !== undefined && this.machineKey !== key) {
+        this.previousMachineKey = this.machineKey;
+        this.unopenableRefetched.delete("machine:");
+      }
+      this.machineKey = key;
+    } else if (grant.sessionId) {
+      const held = this.sessionKeys.get(grant.sessionId);
+      if (held !== undefined && held !== key) {
+        this.previousSessionKeys.set(grant.sessionId, held);
+        this.unopenableRefetched.delete(`session:${grant.sessionId}`);
+      }
+      this.sessionKeys.set(grant.sessionId, key);
+    } else return false;
     // Held a key: whatever was said about not having one is no longer true. Announced from here
     // rather than from the fetch so that a grant pushed over the socket counts too - it is the
     // other way a refusal ends, and the commonest one, since sharing a machine deposits a grant
@@ -749,12 +815,13 @@ export class RelayTransportClient implements SessionTransport {
      * goes on being dropped, and the notice saying so is still true. Announcing on any grant took
      * it down anyway.
      */
-    if (!this.machineKey) return;
+    if (!this.machineKey) return true;
     this.keyAccessRefusal = undefined;
     this.keyAccessDenied = false;
-    if (this.keyAccessAnnounced) return;
+    if (this.keyAccessAnnounced) return true;
     this.keyAccessAnnounced = true;
     this.options.onKeyAccessRestored?.(this.options.machineId);
+    return true;
   }
 
   /**
@@ -789,12 +856,14 @@ export class RelayTransportClient implements SessionTransport {
     this.options.onKeyAccessFailure?.(failure);
   }
 
-  private async fetchGrants(): Promise<void> {
+  /** Resolves `true` when the relay answered with a readable list, whatever it contained. */
+  private async fetchGrants(): Promise<boolean> {
     const fetchImpl = this.options.fetchImpl ?? fetch;
     const machineId = this.options.machineId;
     // Claimed on entry, so every later `reportKeyAccessFailure` from this call can be recognised as
     // this call's. See {@link keyFetchGeneration}.
     const generation = ++this.keyFetchGeneration;
+    const started = ++this.grantClock;
     /*
      * A throw still escapes, as it always has: `connect` awaits this call, so a relay that cannot
      * be reached at all keeps failing the connection outright rather than leaving a live-looking
@@ -822,7 +891,7 @@ export class RelayTransportClient implements SessionTransport {
         reason: `the relay refused the key grants (${res.status})`,
         permanent: res.status === 401 || res.status === 403,
       }, generation);
-      return;
+      return false;
     }
     let grants: unknown[];
     try {
@@ -834,7 +903,7 @@ export class RelayTransportClient implements SessionTransport {
       this.reportKeyAccessFailure({
         machineId, status: res.status, reason: `the key grants could not be read: ${reason}`, permanent: false,
       });
-      return;
+      return false;
     }
     if (!Array.isArray(grants)) {
       // Iterating a non-array threw *below* the parse guard, and every caller but `connect` voids
@@ -842,11 +911,14 @@ export class RelayTransportClient implements SessionTransport {
       this.reportKeyAccessFailure({
         machineId, status: res.status, reason: "the key grants were not a list", permanent: false,
       });
-      return;
+      return false;
     }
     for (const raw of grants) {
       const parsed = KeyGrant.safeParse(raw);
-      if (parsed.success) this.acceptGrant(parsed.data);
+      if (!parsed.success) continue;
+      // A push for this scope landed after this fetch began: the push is newer. See appliedAt.
+      if ((this.appliedAt.get(scopeOf(parsed.data)) ?? 0) > started) continue;
+      this.acceptGrant(parsed.data, true);
     }
     /*
      * A 200 is not the same thing as a key.
@@ -867,20 +939,32 @@ export class RelayTransportClient implements SessionTransport {
         permanent: false,
       });
     }
+    return true;
   }
 
-  private async refetchOnce(): Promise<void> {
-    if (this.refetching) return;
-    this.refetching = true;
+  private async refetchOnce(): Promise<boolean> {
+    // An overlapping miss shares the fetch already in flight, and its answer.
+    if (this.refetching) return this.refetching;
+    this.refetching = this.refetchNow();
+    return this.refetching;
+  }
+
+  private async refetchNow(): Promise<boolean> {
     try {
-      await this.fetchGrants();
+      return await this.fetchGrants();
     } catch {
       // Swallowed *here only*: every caller of this one `void`s it, so a rethrow becomes an
       // unhandled rejection rather than anything a user or a caller can act on. It has already been
       // reported by `fetchGrants`, and the next miss tries again.
+      return false;
     } finally {
       // allow another refetch after this one settles (one-shot per miss burst)
-      this.refetching = false;
+      this.refetching = undefined;
     }
   }
+}
+
+/** A grant's scope as the push/fetch ordering keys it: the scope, and the session for a session key. */
+function scopeOf(grant: KeyGrant): string {
+  return `${grant.scope}:${grant.sessionId ?? ""}`;
 }

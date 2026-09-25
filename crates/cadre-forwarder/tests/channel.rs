@@ -1388,3 +1388,106 @@ async fn a_send_that_races_the_channel_closing_falls_back_to_the_relay_floor() {
         "and the backend never took it — only the pre-race frame is there"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Issue #870: revocation reaches the data channel
+// ---------------------------------------------------------------------------------------------
+
+/// **Exploit case.** The relay's room re-check stops a revoked user's relay-routed frames, but an
+/// open WebRTC channel does not pass through the relay at all. Before the fix `share.revoked` left
+/// the channel up, so the revoked user kept a direct path to the daemon for its whole lifetime.
+#[tokio::test]
+async fn a_revocation_closes_the_revoked_users_channel() {
+    let h = harness("m-revoke-channel", vec![], |_| {}).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
+    let revoked = StubChannel::new(true, 65_535);
+    let kept = StubChannel::new(true, 65_535);
+    h.forwarder
+        .attach_channel("u-revoked", Arc::clone(&revoked) as Arc<dyn PeerChannel>);
+    h.forwarder
+        .attach_channel("u-kept", Arc::clone(&kept) as Arc<dyn PeerChannel>);
+
+    h.relay.push(
+        "share.revoked",
+        serde_json::json!({ "machineId": "m-revoke-channel", "userId": "u-revoked" }),
+    );
+    wait_until("the revoked user's channel to close", || {
+        revoked.closed.load(Ordering::SeqCst)
+    })
+    .await;
+    assert!(
+        !kept.closed.load(Ordering::SeqCst),
+        "a revocation closed somebody else's channel"
+    );
+}
+
+/// **Exploit case.** An offer from a user this daemon has revoked builds no peer, so a signal that
+/// was in flight when the revocation landed cannot open a fresh channel. A second user's offer
+/// behind it is the barrier that proves the first was processed rather than merely slow.
+#[tokio::test]
+async fn an_offer_from_a_revoked_user_builds_no_peer() {
+    let factory = Arc::new(FakeFactory::default());
+    let peers = Arc::clone(&factory);
+    let h = harness("m-revoke-offer", vec![], |options| {
+        options.peer_factory = Some(factory as Arc<dyn PeerFactory>);
+    })
+    .await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
+    let offer = |user: &str, peer_id: &str| SignalMessage {
+        r#type: SignalMessage::TYPE.to_owned(),
+        machine_id: "m-revoke-offer".to_owned(),
+        peer_id: peer_id.to_owned(),
+        relay_only: None,
+        sender_user_id: Some(user.to_owned()),
+        target_user_id: None,
+        body: SignalBody::SignalOffer(SignalOffer {
+            kind: SignalOffer::KIND.to_owned(),
+            sdp: "v=0 offer".to_owned(),
+        }),
+    };
+
+    h.relay.push(
+        "share.revoked",
+        serde_json::json!({ "machineId": "m-revoke-offer", "userId": "u-revoked" }),
+    );
+    h.relay.push(
+        "signal",
+        serde_json::to_value(offer("u-revoked", "p-revoked")).expect("serializes"),
+    );
+    h.relay.push(
+        "signal",
+        serde_json::to_value(offer("u-other", "p-other")).expect("serializes"),
+    );
+    wait_until("the other user's peer", || {
+        !peers.made.lock().expect("made mutex").is_empty()
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(
+        peers.made.lock().expect("made mutex").len(),
+        1,
+        "the revoked user's offer built a peer"
+    );
+
+    // A re-grant lifts the refusal: the same user may offer again.
+    let pair = cadre_crypto::generate_signing_key_pair();
+    h.relay.push(
+        "share",
+        serde_json::json!({
+            "machineId": "m-revoke-offer", "userId": "u-revoked", "role": "collaborator",
+            "publicKey": pair.public_key, "displayName": "Back",
+        }),
+    );
+    h.relay.push(
+        "signal",
+        serde_json::to_value(offer("u-revoked", "p-again")).expect("serializes"),
+    );
+    wait_until("the re-granted user's peer", || {
+        peers.made.lock().expect("made mutex").len() == 2
+    })
+    .await;
+}
