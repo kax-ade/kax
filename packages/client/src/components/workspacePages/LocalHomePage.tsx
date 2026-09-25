@@ -65,6 +65,7 @@ import {
 } from "../home/setupSteps.js";
 import { openMachineSettings, type MachineSettingsSection } from "./route.js";
 import { EXPERIMENTAL_VENDORS } from "../machine/sections.js";
+import { EYEBROW } from "../ui/typography.js";
 
 /** Product names, untranslated — the table `ProvidersSection` and `SessionPanel` both keep. */
 const VENDOR_LABELS: Record<Vendor, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
@@ -809,7 +810,7 @@ export function LocalHomePage({
         */}
         {machineId === undefined || !ready ? null : (
           <nav aria-label={t("workspace.home.linksAria")} className="flex flex-col gap-1 border-t border-divider pt-3">
-            <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
+            <p className={EYEBROW}>
               {t("workspace.home.linksHeading")}
             </p>
             <div className="flex flex-wrap gap-x-3 gap-y-1">

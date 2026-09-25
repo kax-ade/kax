@@ -100,7 +100,7 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
               workspaceId: workspace.workspaceId,
             })}
           >
-            <span className="text-[11px] font-semibold">{initials(workspace.name)}</span>
+            <span className="text-2xs font-semibold">{initials(workspace.name)}</span>
           </RailButton>
         ))}
       </div>

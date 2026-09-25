@@ -82,7 +82,7 @@ export function DaemonUpdateNotice({
           <div className="mt-2 flex gap-2">
             <button
               type="button"
-              className="rounded bg-warn px-2 py-0.5 text-[11px] text-background hover:bg-warn/80"
+              className="rounded bg-warn px-2 py-0.5 text-2xs text-background hover:bg-warn/80"
               aria-busy={daemon.busy === "restart"}
               disabled={daemon.busy !== null}
               onClick={restart}
@@ -93,7 +93,7 @@ export function DaemonUpdateNotice({
             </button>
             <button
               type="button"
-              className="rounded px-2 py-0.5 text-[11px] hover:bg-accent"
+              className="rounded px-2 py-0.5 text-2xs hover:bg-accent"
               onClick={() => setConfirming(false)}
             >
               {t("connection.daemonUpdate.cancel")}
@@ -104,7 +104,7 @@ export function DaemonUpdateNotice({
         <div className="mt-2 flex gap-2">
           <button
             type="button"
-            className="rounded bg-accent px-2 py-0.5 text-[11px] hover:bg-accent/70"
+            className="rounded bg-accent px-2 py-0.5 text-2xs hover:bg-accent/70"
             aria-busy={daemon.busy === "restart"}
             disabled={daemon.busy !== null}
             // Unconditional. A reported zero is up to one poll interval old, so it is not evidence
@@ -117,7 +117,7 @@ export function DaemonUpdateNotice({
           </button>
           <button
             type="button"
-            className="rounded px-2 py-0.5 text-[11px] hover:bg-accent"
+            className="rounded px-2 py-0.5 text-2xs hover:bg-accent"
             onClick={() => setDismissedBoot(boot)}
           >
             {t("connection.daemonUpdate.dismiss")}

@@ -75,7 +75,7 @@ export function ModelIdLine({
   */
   if (note === undefined && shown === option.label) return null;
   return (
-    <span className="block truncate text-[10px] text-muted-foreground" data-testid="model-id-line">
+    <span className="block truncate text-2xs text-muted-foreground" data-testid="model-id-line">
       {/* The id itself is never translated and never wrapped in prose: it is the string a reader
           copies into a config file, and a sentence around it makes that harder for no gain. */}
       <span data-testid="model-id">{shown}</span>

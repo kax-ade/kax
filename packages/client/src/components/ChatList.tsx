@@ -24,6 +24,7 @@ import { PinnedPluginBand } from "./PinnedPluginBand.js";
 import { openWorkspacePage } from "./workspacePages/route.js";
 import { useClock } from "../hooks/useClock.js";
 import { badgeLabel, pendingFor } from "./transcript/mentions.js";
+import { EYEBROW } from "./ui/typography.js";
 
 const STATUS: Record<string, string> = {
   running: "bg-ok",
@@ -141,7 +142,7 @@ export function ChatList({
      */
     <section aria-label={t("session.chatList.sectionAria")} className="flex min-h-0 min-w-0 flex-auto flex-col">
       {heading ? (
-        <h2 className="truncate px-3 pb-1 pt-2 text-[10px] uppercase tracking-wider text-muted-foreground">
+        <h2 className={`${EYEBROW} truncate px-3 pb-1 pt-2`}>
           {t("session.chatList.heading")}
         </h2>
       ) : null}
@@ -210,7 +211,7 @@ export function ChatList({
           help. Says nothing once anything is on screen.
         */}
         {shown === 0 && naming ? (
-          <p role="status" className="flex items-center gap-1.5 px-2 py-1.5 text-[11px] text-muted-foreground">
+          <p role="status" className="flex items-center gap-1.5 px-2 py-1.5 text-2xs text-muted-foreground">
             <span aria-hidden className="animate-pulse motion-reduce:animate-none">{"✻"}</span>
             <span className="min-w-0 truncate">{t("session.chatList.naming")}</span>
           </p>
@@ -223,7 +224,7 @@ export function ChatList({
           worse than doing it.
         */}
         {shown === 0 && !naming && heldCount > 0 && view.window !== "all" ? (
-          <p className="flex items-center gap-1.5 px-2 py-1.5 text-[11px] text-muted-foreground">
+          <p className="flex items-center gap-1.5 px-2 py-1.5 text-2xs text-muted-foreground">
             <span className="min-w-0 truncate">
               {t(view.window === "7d" ? "session.chatList.windowEmpty7d" : "session.chatList.windowEmpty1m")}
             </span>
@@ -258,7 +259,7 @@ export function ChatList({
           <button
             type="button"
             className={cn(
-              "mt-1 flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground",
+              "mt-1 flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-2xs text-muted-foreground hover:bg-accent hover:text-foreground",
               FOCUS_RING,
             )}
             onClick={() => openWorkspacePage("archived")}
@@ -292,7 +293,7 @@ function BandHeading({ label }: { label: string }) {
     <p
       aria-hidden
       title={t("session.chatList.pinnedBandTitle")}
-      className="flex items-center gap-1 px-2 pt-1 text-[10px] uppercase tracking-wider text-muted-foreground"
+      className={`${EYEBROW} flex items-center gap-1 px-2 pt-1`}
     >
       <Pin className="h-2.5 w-2.5" />
       {label}
@@ -867,7 +868,7 @@ const SessionRow = memo(function SessionRow({
           <span
             aria-hidden
             title={t("session.chatList.mentionBadgeTitle", { count: mentions })}
-            className="shrink-0 rounded-full bg-primary px-1.5 text-[10px] font-medium leading-4 tabular-nums text-primary-foreground"
+            className="shrink-0 rounded-full bg-primary px-1.5 text-2xs font-medium leading-4 tabular-nums text-primary-foreground"
           >
             {badge}
           </span>
@@ -884,7 +885,7 @@ const SessionRow = memo(function SessionRow({
           using a keyboard: the actions appear on focus, and without this they would be drawn on top
           of a timestamp that never moved.
         */}
-        <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground opacity-100 transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">
+        <span className="shrink-0 text-2xs tabular-nums text-muted-foreground opacity-100 transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">
           {when}
         </span>
       </button>

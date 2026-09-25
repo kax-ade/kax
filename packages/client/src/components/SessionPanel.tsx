@@ -1333,7 +1333,7 @@ export function SessionPanel({
    * sentence explaining why there is nothing to switch to.
    */
   const viewBar = (onOpenView && viewKinds.length > 1) || terminalNote ? (
-    <div className="flex items-center gap-2 px-3 py-0.5 text-[10px]">
+    <div className="flex items-center gap-2 px-3 py-0.5 text-2xs">
       {/*
         A switch with one entry is noise, not orientation: it offers no destination and says nothing
         the tab title does not. It appears when there is somewhere to go.

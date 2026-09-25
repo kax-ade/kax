@@ -15,11 +15,11 @@ const STATUS_LETTER: Record<FileEntryStatus, string> = {
 };
 
 const STATUS_CLASS: Record<FileEntryStatus, string> = {
-  modified: "text-amber-600",
-  added: "text-emerald-600",
+  modified: "text-warn",
+  added: "text-ok",
   untracked: "text-muted-foreground",
   deleted: "text-destructive",
-  renamed: "text-emerald-600",
+  renamed: "text-ok",
   conflicted: "text-destructive",
   clean: "",
 };

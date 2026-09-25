@@ -16,6 +16,7 @@ import { useT, type MessageKey } from "../i18n/index.js";
 import { useSessionState } from "../react/context.js";
 import { LOCAL_CONTEXT_ID } from "../store/store.js";
 import { useLocalMachineId } from "../store/localMachine.js";
+import { EYEBROW } from "./ui/typography.js";
 
 /**
  * Which page of app settings a caller asks for.
@@ -197,7 +198,7 @@ export function SettingsModal({
           */}
           <div
             id="settings-this-machine-group"
-            className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground"
+            className={`${EYEBROW} px-2 py-1`}
           >
             {t("settings.modal.thisMachine")}
           </div>
@@ -215,7 +216,7 @@ export function SettingsModal({
                 <div key={s.id} className="pt-1">
                   <div
                     id="settings-providers-group"
-                    className="pl-5 pr-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground"
+                    className={`${EYEBROW} pl-5 pr-2 py-1`}
                   >
                     {t(s.labelKey)}
                   </div>

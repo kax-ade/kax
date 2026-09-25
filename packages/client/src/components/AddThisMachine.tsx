@@ -59,7 +59,7 @@ export function AddThisMachineCallout({
         <MonitorUp className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
         <div className="min-w-0">
           <p className="text-xs font-medium">{t("session.chatList.addThisMachinePrompt")}</p>
-          <p className="text-[11px] leading-4 text-muted-foreground">
+          <p className="text-2xs leading-4 text-muted-foreground">
             {t("session.chatList.addThisMachineDetail")}
           </p>
         </div>
@@ -95,7 +95,7 @@ export function AddThisMachineCallout({
         </span>
       ) : null}
       {error !== null ? (
-        <p id={errorId} role="alert" className="text-[11px] leading-4 text-destructive">
+        <p id={errorId} role="alert" className="text-xs leading-4 text-destructive">
           {error}
         </p>
       ) : null}

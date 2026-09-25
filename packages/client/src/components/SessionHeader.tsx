@@ -25,7 +25,7 @@ import {
  * you can press from a thing that merely says something.
  */
 const HEADER_ACTION =
-  "rounded bg-accent px-2 py-0.5 text-[10px] text-foreground hover:bg-[color-mix(in_srgb,var(--foreground)_14%,transparent)]";
+  "rounded bg-accent px-2 py-0.5 text-2xs text-foreground hover:bg-[color-mix(in_srgb,var(--foreground)_14%,transparent)]";
 
 /**
  * How long the undo stays on offer after a Done that left this client.
@@ -164,7 +164,7 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
       */}
       <SessionModeBadge session={session} />
       {isVcs && worktree ? (
-        <span className="shrink-0 text-[10px] text-muted-foreground">
+        <span className="shrink-0 text-2xs text-muted-foreground">
           {project.vcs.refKind} {worktree.ref}
         </span>
       ) : null}
@@ -238,7 +238,7 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
         notification framework for one verb would have been the larger change by far.
       */}
       {undoable === undefined ? null : (
-        <span role="status" className="flex shrink-0 items-center gap-1 text-[10px] text-muted-foreground">
+        <span role="status" className="flex shrink-0 items-center gap-1 text-2xs text-muted-foreground">
           {undoable ? t("session.sessionHeader.doneMarked") : t("session.sessionHeader.doneCleared")}
           <button
             type="button"

@@ -807,8 +807,8 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
         {openButtons}
         <Button
           size="sm"
-          variant={installed ? "outline" : "default"}
-          className={cn("h-7 rounded-full px-3 text-xs", installed && "bg-zinc-200 text-zinc-800 shadow-none hover:bg-zinc-300 hover:text-zinc-900 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700 dark:hover:text-zinc-100")}
+          variant={installed ? "secondary" : "default"}
+          className={cn("h-7 rounded-full px-3 text-xs", installed && "shadow-none")}
           disabled={busy || (!installed && (!locallyAvailable || (!appOnly(plugin) && (!writable || offline))))}
           aria-label={actionAria}
           aria-busy={busy}
@@ -817,8 +817,8 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
           {actionLabel}
         </Button>
         {installed && (!isEnabled(plugin) || editor === undefined) ? (
-          <Button size="sm" variant={isEnabled(plugin) ? "outline" : "default"}
-            className={cn("h-7 rounded-full px-3 text-xs", isEnabled(plugin) && "bg-zinc-200 text-zinc-800 shadow-none hover:bg-zinc-300 hover:text-zinc-900 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700 dark:hover:text-zinc-100")}
+          <Button size="sm" variant={isEnabled(plugin) ? "secondary" : "default"}
+            className={cn("h-7 rounded-full px-3 text-xs", isEnabled(plugin) && "shadow-none")}
             disabled={busy || !locallyAvailable || (!appOnly(plugin) && (!writable || offline))}
             aria-busy={busy && (pending === "disable" || pending === "enable")}
             aria-label={t(isEnabled(plugin) ? "workspace.pluginStore.disableAria" : "workspace.pluginStore.enableAria", { plugin: plugin.manifest.name })}
@@ -977,7 +977,7 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
                           <span
                             role="note"
                             aria-label={t("workspace.pluginStore.needsNodeAria", { plugin: plugin.manifest.name })}
-                            className="mt-0.5 block text-[10px] text-destructive"
+                            className="mt-0.5 block text-xs text-destructive"
                           >
                             {t("workspace.pluginStore.needsNode")}
                           </span>
@@ -986,7 +986,7 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
                           <span className="mt-1 line-clamp-2 text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{plugin.manifest.description}</span>
                         ) : null}
                         {availability ? (
-                          <span className="mt-1 inline-flex rounded-full bg-accent px-1.5 py-0.5 text-[10px] text-muted-foreground">{availability}</span>
+                          <span className="mt-1 inline-flex rounded-full bg-accent px-1.5 py-0.5 text-2xs text-muted-foreground">{availability}</span>
                         ) : null}
                       </span>
                     </button>

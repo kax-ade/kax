@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "../ui/input.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 import { arrangeDetected, type DetectedGroup, type DetectedSort } from "./detectedFolders.js";
+import { EYEBROW } from "../ui/typography.js";
 
 const SORTS: readonly { value: DetectedSort; labelKey: MessageKey }[] = [
   { value: "sessions", labelKey: "machine.folders.sortSessions" },
@@ -150,7 +151,7 @@ export function DetectedFoldersDialog({
                   {rows.key === "" ? null : (
                     // `h3`: the dialog's own title is Radix's `h2`, and a heading two levels down
                     // from it would read as a skipped level in the outline.
-                    <h3 className="flex items-baseline gap-2 px-1 pt-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    <h3 className={`${EYEBROW} flex items-baseline gap-2 px-1 pt-1`}>
                       <span className="break-all">{rows.key}</span>
                       <span className="shrink-0 font-normal normal-case tabular-nums">
                         {t("machine.folders.folderCount", { count: rows.folders.length })}
@@ -168,9 +169,9 @@ export function DetectedFoldersDialog({
                           {/* `name`, which is also what the Name sort and the filter read, so the
                               three cannot disagree about what a row is called. */}
                           <span className="block truncate font-medium">{folder.name}</span>
-                          <span className="block break-all text-[10px] text-muted-foreground">{folder.path}</span>
+                          <span className="block break-all text-2xs text-muted-foreground">{folder.path}</span>
                         </span>
-                        <span className="shrink-0 text-right text-[10px] tabular-nums text-muted-foreground">
+                        <span className="shrink-0 text-right text-2xs tabular-nums text-muted-foreground">
                           <span className="block">{t("machine.folders.sessionCount", { count: folder.sessionCount })}</span>
                           {when === "" ? null : <span className="block">{t("machine.folders.lastUsed", { when })}</span>}
                         </span>
@@ -199,7 +200,7 @@ export function DetectedFoldersDialog({
           ) : null}
 
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[10px] tabular-nums text-muted-foreground">
+            <span className="text-2xs tabular-nums text-muted-foreground">
               {t("machine.folders.folderCount", { count: folders.length })}
             </span>
             <Button variant="ghost" onClick={onClose}>{t("machine.folders.done")}</Button>

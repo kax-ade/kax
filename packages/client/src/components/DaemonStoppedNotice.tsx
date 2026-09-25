@@ -73,13 +73,13 @@ export function DaemonStoppedNotice({
       <p className="mt-1 text-muted-foreground">{t("connection.daemonStopped.body")}</p>
       {failure ? (
         // The CLI's own sentence, as text. The kind, the hint and the log are in Settings.
-        <p className="mt-1 break-words font-mono text-[11px] text-muted-foreground">{failure}</p>
+        <p className="mt-1 break-words font-mono text-2xs text-muted-foreground">{failure}</p>
       ) : null}
       <div className="mt-2 flex gap-2">
         {canStart ? (
           <button
             type="button"
-            className="rounded bg-accent px-2 py-0.5 text-[11px] hover:bg-accent/70"
+            className="rounded bg-accent px-2 py-0.5 text-2xs hover:bg-accent/70"
             aria-busy={starting}
             disabled={daemon.busy !== null || state === "starting"}
             onClick={() => daemon.start()}
@@ -89,14 +89,14 @@ export function DaemonStoppedNotice({
         ) : null}
         <button
           type="button"
-          className="rounded px-2 py-0.5 text-[11px] hover:bg-accent"
+          className="rounded px-2 py-0.5 text-2xs hover:bg-accent"
           onClick={onOpenSettings}
         >
           {t("connection.daemonStopped.openSettings")}
         </button>
         <button
           type="button"
-          className="rounded px-2 py-0.5 text-[11px] hover:bg-accent"
+          className="rounded px-2 py-0.5 text-2xs hover:bg-accent"
           onClick={() => setDismissed(true)}
         >
           {t("connection.daemonStopped.dismiss")}

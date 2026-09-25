@@ -261,7 +261,7 @@ export function NodeRuntimeSettings({
     <div className="flex flex-col gap-3 text-sm" data-testid="node-runtime-settings">
       <div className="flex flex-col">
         <span className="text-xs font-medium text-muted-foreground">{t("settings.connection.node")}</span>
-        <span className="text-[10px] text-muted-foreground">{t("settings.connection.nodeHint")}</span>
+        <span className="text-2xs text-muted-foreground">{t("settings.connection.nodeHint")}</span>
       </div>
 
       {/*
@@ -309,20 +309,20 @@ export function NodeRuntimeSettings({
                 />
                 <span className="flex min-w-0 flex-col">
                   <span className="font-medium">{t(SOURCE_TITLE_KEYS[state.source])}</span>
-                  <span className="text-[10px] text-muted-foreground">{t(SOURCE_HINT_KEYS[state.source])}</span>
+                  <span className="text-2xs text-muted-foreground">{t(SOURCE_HINT_KEYS[state.source])}</span>
                   {/* What this row would supply, or the machine's own words for why it supplies
                       nothing. Never both, and never a sentence composed here. */}
                   {state.located !== null ? (
-                    <span className="break-all text-[10px] text-muted-foreground">
+                    <span className="break-all text-2xs text-muted-foreground">
                       {t("settings.connection.nodeSourceFound", {
                         version: state.located.version,
                         path: state.located.path,
                       })}
                     </span>
                   ) : state.reason !== undefined ? (
-                    <span className="break-all text-[10px] text-destructive">{state.reason}</span>
+                    <span className="break-all text-xs text-destructive">{state.reason}</span>
                   ) : state.source === "bundled" ? (
-                    <span className="text-[10px] text-muted-foreground">
+                    <span className="text-2xs text-muted-foreground">
                       {t("settings.connection.nodeBundledAbsent", { version: resolution.managedVersion })}
                     </span>
                   ) : null}
@@ -412,7 +412,7 @@ export function NodeRuntimeSettings({
         </p>
       )}
       {notice !== undefined && error === undefined ? (
-        <p role="status" className="text-[10px] text-muted-foreground">
+        <p role="status" className="text-2xs text-muted-foreground">
           {notice === "saved"
             ? t("settings.connection.nodeSaved")
             : t("settings.connection.nodeDownloaded", { version: resolution.managed?.version ?? resolution.managedVersion })}

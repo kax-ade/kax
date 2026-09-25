@@ -31,7 +31,7 @@ export function CopyField({ label, value }: { label: string; value: string }) {
     <div className="grid gap-1">
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-medium">{label}</span>
-        {status ? <span className="text-[10px] text-muted-foreground">{status}</span> : null}
+        {status ? <span className="text-2xs text-muted-foreground">{status}</span> : null}
       </div>
       <div className="flex items-center gap-2">
         <code

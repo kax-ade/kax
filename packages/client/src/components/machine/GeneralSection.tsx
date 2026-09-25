@@ -464,7 +464,7 @@ function DefaultNameField({ machineId, mayEdit }: { machineId: string; mayEdit: 
           {t("machine.settings.defaultNameSave")}
         </Button>
       </form>
-      <span className="text-[10px] text-muted-foreground">{t("machine.settings.defaultNameHint")}</span>
+      <span className="text-2xs text-muted-foreground">{t("machine.settings.defaultNameHint")}</span>
       {/* Said on the page, not only in the button's `title` -- the same argument the rename makes. */}
       {mayEdit ? null : (
         <p role="status" className="text-xs text-muted-foreground">
@@ -477,7 +477,7 @@ function DefaultNameField({ machineId, mayEdit }: { machineId: string; mayEdit: 
         </p>
       )}
       {saved && error === undefined ? (
-        <p role="status" className="text-[10px] text-muted-foreground">
+        <p role="status" className="text-2xs text-muted-foreground">
           {t("machine.settings.defaultNameSaved")}
         </p>
       ) : null}

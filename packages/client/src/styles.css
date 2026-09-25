@@ -135,6 +135,15 @@
      it. `color-scheme` above stays regardless -- the native radios, the caret and the scrollbars
      outside `.scrollbar-monaco` still read it. */
 
+  /* Native radios, checkboxes and range sliders are painted by the user agent, and without this
+     their checked state is the *operating system's* accent - Windows blue, macOS graphite - not the
+     theme's. Six settings surfaces use them, so the one control on the page that said "selected"
+     was the one colour no palette could reach. `accent-color` is the whole of the reach CSS has
+     into them; it follows `--primary`, which `theme/apply.ts` rewrites per theme. */
+  input[type="radio"], input[type="checkbox"], input[type="range"], progress {
+    accent-color: var(--primary);
+  }
+
   html, body, #root { height: 100%; }
   /* The app shell is a fixed h-screen layout; only inner regions scroll. */
   html, body { overflow: hidden; }
