@@ -68,7 +68,7 @@ import {
   CADRE_VERSION,
   AutoClickText,
 } from "./signin-scenarios.js";
-import { installVirtualRelay } from "./virtual-relay.js";
+import { installVirtualRelay, type VerifyRefusal } from "./virtual-relay.js";
 import { PathPicker } from "../components/PathPicker.js";
 import { RecoveryCeremonyDialog } from "../components/RecoveryCeremonyDialog.js";
 import { matchesPublicKey } from "../crypto/shamir.js";
@@ -6413,6 +6413,18 @@ function virtualServerScenario(mode: "light" | "dark"): ReactElement {
   return renderApp(store, scenarioController);
 }
 
+/**
+ * A joined relay that no longer accepts this device's key (#203 §F). Nothing is posed but the
+ * relay's answer: `AppShell` starts the real machine-list registry for the active server, whose
+ * handshake reaches the virtual relay's `/auth/verify` and is refused with the relay's 403.
+ */
+function refusedAccountScenario(refusal: VerifyRefusal): ReactElement {
+  const { store, controller } = createScenarioContext({ connection: "connected" });
+  installVirtualRelay({ refuseVerify: refusal });
+  activateServer(store, RELAY_USER);
+  return renderApp(store, controller);
+}
+
 /** The roster a freshly joined server hands over: enough to fill the rail and one real project. */
 function virtualWorkspaces(): OrgWorkspaceNode[] {
   return [
@@ -11789,6 +11801,27 @@ export const SCENARIOS: Scenario[] = [
     description: "The same walkable join under the dark theme.",
     render() {
       return virtualServerScenario("dark");
+    },
+  },
+  {
+    id: "account-revoked",
+    title: "An account whose device was revoked elsewhere",
+    description:
+      "#203 §F: the active relay answers this device's key with 403 `device revoked`. The real app "
+      + "and the real machine-list registry run against the virtual relay. Before, this booted into "
+      + "\"Relay network disconnected\" and a \"machine list could not be loaded\" card reading "
+      + "`relay auth failed: 401`, retried every minute. Now it is one notice that names the account "
+      + "and says to sign in again.",
+    render() {
+      return refusedAccountScenario("device revoked");
+    },
+  },
+  {
+    id: "account-suspended",
+    title: "An account the relay's operator suspended",
+    description: "The other terminal refusal (#747): the same path, the operator's remedy instead of a sign-in.",
+    render() {
+      return refusedAccountScenario("account suspended");
     },
   },
   // --- sign-in and workspaces ---------------------------------------------------------------

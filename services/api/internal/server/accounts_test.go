@@ -1254,9 +1254,14 @@ func TestVerifyRefusesAnUnknownKeyAndAReplay(t *testing.T) {
 		name      string
 		publicKey string
 		sign      func(nonce string) string
+		// What the refusal says. A revoked device is told so (#203 §F): only the holder of its
+		// secret key can get this far, so the distinction leaks nothing to anyone else, and it is
+		// what lets the desktop say "this device was signed out" instead of "sign-in failed".
+		wantStatus int
+		wantError  string
 	}{
-		{"a key nobody has enrolled", strangerPublic, strangerSign},
-		{"a revoked device's key", revokedPublic, revokedSign},
+		{"a key nobody has enrolled", strangerPublic, strangerSign, http.StatusUnauthorized, "unauthorized"},
+		{"a revoked device's key", revokedPublic, revokedSign, http.StatusForbidden, "device revoked"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			issued := decode[struct {
@@ -1265,13 +1270,28 @@ func TestVerifyRefusesAnUnknownKeyAndAReplay(t *testing.T) {
 			}](t, h.post(t, "/auth/challenge", "", map[string]any{
 				"publicKey": testCase.publicKey,
 			}), http.StatusOK)
-			recorder := h.post(t, "/auth/verify", "", map[string]any{
+			refused := decode[struct {
+				Error string  `json:"error"`
+				Token *string `json:"token"`
+			}](t, h.post(t, "/auth/verify", "", map[string]any{
 				"challengeId": issued.ChallengeID, "signature": testCase.sign(issued.Nonce),
-			})
-			if recorder.Code != http.StatusUnauthorized {
-				t.Errorf("status %d, want 401: %s", recorder.Code, recorder.Body.String())
+			}), testCase.wantStatus)
+			if refused.Error != testCase.wantError || refused.Token != nil {
+				t.Errorf("answered %+v, want error %q and no token", refused, testCase.wantError)
 			}
 		})
+	}
+
+	// A bad signature over a revoked device's key is still the anonymous 401: being told "revoked"
+	// requires proving possession of the key, or the route would become an enrolment oracle.
+	forged := decode[struct {
+		ChallengeID string `json:"challengeId"`
+		Nonce       string `json:"nonce"`
+	}](t, h.post(t, "/auth/challenge", "", map[string]any{"publicKey": revokedPublic}), http.StatusOK)
+	if recorder := h.post(t, "/auth/verify", "", map[string]any{
+		"challengeId": forged.ChallengeID, "signature": strangerSign(forged.Nonce),
+	}); recorder.Code != http.StatusUnauthorized {
+		t.Errorf("a forged signature over a revoked key answered %d, want 401: %s", recorder.Code, recorder.Body.String())
 	}
 
 	// A replay of a successful verification, which the challenge store refuses by consuming.
@@ -1505,5 +1525,29 @@ func TestChallengeRefusesAPublicKeyThatCannotBeOne(t *testing.T) {
 	if recorder.Code != http.StatusBadRequest {
 		t.Errorf("status %d, want 400: an oversized key must not be retained for the whole TTL",
 			recorder.Code)
+	}
+}
+
+// The mint's re-read (#869) catches a revocation that commits between the device lookup and the
+// epoch read. Driven here by handing the mint the stale, un-revoked copy the first lookup would
+// have held, while the row is already revoked: the answer must be the same `device revoked` 403
+// that `verify` gives (#203 §F), not the anonymous 401, and no token.
+func TestAMintRacingItsOwnRevocationIsToldTheDeviceWasRevoked(t *testing.T) {
+	h := newAccountHarness(t, "acct_verify_revoke_race", harnessOptions{})
+	dbtest.SeedUser(t, h.dsn, "u-1", "One", "one@example.com")
+	public, _ := testKeyPair(t)
+	dbtest.SeedDevice(t, h.dsn, "d-racing", "u-1", public, "desktop", "laptop", true)
+
+	stale := identity.Device{ID: "d-racing", UserID: "u-1", PublicKey: public}
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/auth/verify", nil).WithContext(h.ctx)
+	(&accountHandlers{routes: h.routes}).mintDeviceAndWrite(recorder, request, public, stale)
+
+	refused := decode[struct {
+		Error string  `json:"error"`
+		Token *string `json:"token"`
+	}](t, recorder, http.StatusForbidden)
+	if refused.Error != "device revoked" || refused.Token != nil {
+		t.Errorf("answered %+v, want device revoked and no token", refused)
 	}
 }

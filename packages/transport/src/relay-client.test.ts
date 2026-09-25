@@ -9,7 +9,7 @@ import {
   type BinaryFrameHeaderMsg, type ClientCommandMsg, type DaemonEventMsg, type KeyGrant,
 } from "@cadre/protocol";
 import { fromBinaryEnvelope } from "./binary-frame.js";
-import { RelayTransportClient } from "./relay-client.js";
+import { RelayCredentialRefusedError, RelayTransportClient, relayAuthenticate } from "./relay-client.js";
 import type { RelaySocket } from "./relay-ws-socket.js";
 import { attachFakeRelay, type FakeRelay, type FakeRelayConnection } from "./testing/fake-relay-ws.js";
 import {
@@ -1498,5 +1498,55 @@ describe("RelayTransportClient", () => {
       // ...and the machine notice is still up, because it is still true.
       expect(seen.restored).toBe(0);
     });
+  });
+});
+
+/*
+ * #203 §F. A revoked device used to reach every surface as `relay auth failed: 401`, the relay's
+ * anonymous answer, so the app could only say "sign-in failed". The relay now answers a revoked
+ * device's own key with 403 `device revoked`, and this is the seam that turns it into something a
+ * caller can act on - and stop retrying.
+ */
+describe("relayAuthenticate refusals", () => {
+  const RELAY = "https://relay.example:8443";
+  const keys = generateSigningKeyPair();
+
+  /** `raw` sends the body as written, so a test can hand the parser something that is not JSON. */
+  function relay(verify: { status: number; body: unknown; raw?: boolean }): typeof fetch {
+    return (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/auth/challenge")) {
+        return new Response(JSON.stringify({ challengeId: "c-1", nonce: "bm9uY2U=" }), { status: 200 });
+      }
+      return new Response(verify.raw ? String(verify.body) : JSON.stringify(verify.body), { status: verify.status });
+    }) as typeof fetch;
+  }
+
+  it.each([
+    ["device revoked", "device-revoked", "this device was revoked on relay.example:8443"],
+    ["account suspended", "account-suspended", "this account is suspended on relay.example:8443"],
+  ] as const)("reads a 403 %j as a typed, terminal refusal", async (error, reason, message) => {
+    const failure = await relayAuthenticate(RELAY, keys.publicKey, keys.secretKey, relay({ status: 403, body: { error } }))
+      .then(() => undefined, (err: unknown) => err);
+    expect(failure).toBeInstanceOf(RelayCredentialRefusedError);
+    expect((failure as RelayCredentialRefusedError).reason).toBe(reason);
+    expect((failure as RelayCredentialRefusedError).relayUrl).toBe(RELAY);
+    expect((failure as Error).message).toBe(message);
+  });
+
+  it.each([
+    [401, { error: "unauthorized" }],
+    [403, { error: "forbidden" }],
+    [403, "not json", true],
+    [403, null],
+    // Inherited names on a plain object: a bare lookup would find them and call this a refusal.
+    [403, { error: "constructor" }],
+    [403, { error: "toString" }],
+    [500, {}],
+  ])("keeps the old message for anything else (%i %j)", async (status, body, raw = false) => {
+    const failure = await relayAuthenticate(RELAY, keys.publicKey, keys.secretKey, relay({ status, body, raw }))
+      .then(() => undefined, (err: unknown) => err);
+    expect(failure).not.toBeInstanceOf(RelayCredentialRefusedError);
+    expect((failure as Error).message).toBe(`relay auth failed: ${status}`);
   });
 });

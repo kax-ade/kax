@@ -9,6 +9,7 @@ import {
 import { base64Decode, fromBinaryEnvelope, toBinaryEnvelope } from "./binary-frame.js";
 import { decodeDaemonFrame } from "./frame.js";
 import type { BinaryFrameMessage } from "./host.js";
+import { RelayCredentialRefusedError, type RelayCredentialRefusal } from "./credential-refusal.js";
 import { createRelayWsSocket, type RelaySocket, type RelaySocketFactory } from "./relay-ws-socket.js";
 import type { SessionTransport, TransportCloseInfo, TransportInfo } from "./session-transport.js";
 import {
@@ -132,6 +133,34 @@ export async function relayKeyProof(
   return { challengeId, signature: signDetached(nonce, secretKey) };
 }
 
+export { RelayCredentialRefusedError, type RelayCredentialRefusal };
+
+/** The relay's own `error` strings for the two refusals (`services/api/internal/server`). */
+const REFUSALS: Record<string, RelayCredentialRefusal> = {
+  "device revoked": "device-revoked",
+  "account suspended": "account-suspended",
+};
+
+/**
+ * What a failed `/auth/verify` should throw. A 403 naming a refusal becomes a
+ * {@link RelayCredentialRefusedError}; anything else keeps the message it always had, so a caller
+ * matching on `relay auth failed: <status>` sees no change.
+ *
+ * Shared by {@link relayAuthenticate} and the GUI registry's own copy of the handshake, so the two
+ * cannot come to disagree about which answers are terminal.
+ */
+export async function relayVerifyFailure(res: Response, relayUrl: string): Promise<Error> {
+  if (res.status === 403) {
+    const body: unknown = await res.json().catch(() => undefined);
+    const error = body !== null && typeof body === "object" ? (body as { error?: unknown }).error : undefined;
+    // Own keys only: a lookup on the literal would also find `constructor` or `toString` on the
+    // prototype, and turn any 403 that happened to say so into a terminal refusal.
+    const reason = typeof error === "string" && Object.hasOwn(REFUSALS, error) ? REFUSALS[error] : undefined;
+    if (reason) return new RelayCredentialRefusedError(reason, relayUrl);
+  }
+  return new Error(`relay auth failed: ${res.status}`);
+}
+
 /** Authenticate a user keypair against the 0a relay REST surface. Exported for the GUI registry client. */
 export async function relayAuthenticate(
   relayUrl: string, publicKey: string, secretKey: string, fetchImpl: typeof fetch = fetch,
@@ -146,7 +175,7 @@ export async function relayAuthenticate(
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ challengeId, signature: signDetached(nonce, secretKey) }),
   });
-  if (!verifyRes.ok) throw new Error(`relay auth failed: ${verifyRes.status}`);
+  if (!verifyRes.ok) throw await relayVerifyFailure(verifyRes, relayUrl);
   return ((await verifyRes.json()) as { token: string }).token;
 }
 
@@ -332,7 +361,9 @@ export class RelayTransportClient implements SessionTransport {
 
     await new Promise<void>((resolve, reject) => {
       socket.once("connect", () => resolve());
-      socket.once("connect_error", (err: Error) => reject(new Error(`relay connect failed: ${err.message}`)));
+      // A refusal keeps its type, so a caller can say "revoked" rather than "connect failed".
+      socket.once("connect_error", (err: Error) =>
+        reject(err instanceof RelayCredentialRefusedError ? err : new Error(`relay connect failed: ${err.message}`)));
     });
 
     const joined = await new Promise<{ ok: boolean }>((resolve) =>
