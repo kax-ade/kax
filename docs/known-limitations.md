@@ -97,13 +97,21 @@ browser do not accept one either: the person you invite pastes the link into the
 tab. An invite is also single-use and short-lived (15 minutes by default), so a link posted in a
 shared channel works for the first person only. Tracked in [#138](https://github.com/AlayaGear/gear-cadre/issues/138).
 
-## Mirrored Claude Desktop sessions may show as ended
+## Conversations started outside CADRE show as ended after five quiet minutes
 
-Conversations you start in the **Claude Desktop** app are picked up and shown in CADRE. CADRE
-cannot yet reliably tell when such a conversation is still running, though. One you are still
-using may appear as not running, and after five idle minutes it may show as **ended**. Claude Code
-in a terminal, the Codex CLI and Codex Desktop are not affected. Tracked in
-[#571](https://github.com/AlayaGear/gear-cadre/issues/571).
+CADRE picks up conversations you start elsewhere and shows them in the list:
+- Claude Code in a terminal;
+- the Claude Desktop app;
+- the Codex CLI and Codex Desktop.
+
+If one of them is left open and quiet for **five minutes**, its dot turns grey and it reads as
+**ended**, even though it is still open. It turns green again the next time it writes anything. In
+a measured run, sessions left idle between prompts showed as ended for about a fifth of the time
+they were open ([method and numbers](./perf/mirror-liveness.md)).
+
+**Claude Desktop** has one more open question: whether CADRE can tell that its conversations are
+still running at all. The CLI mode the app uses does register as running, but the app itself has
+not been measured yet. Tracked in [#571](https://github.com/AlayaGear/gear-cadre/issues/571).
 
 ## What still reaches the relay
 
