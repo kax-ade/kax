@@ -40,14 +40,14 @@ describe("SecurityTier", () => {
     expect(screen.getByText(/you will be shown a recovery code once/i)).toBeDefined();
     expect(secureImpl).not.toHaveBeenCalled();
 
-    await userEvent.click(screen.getByRole("button", { name: "Adopt secure tier" }));
+    await userEvent.click(screen.getByRole("button", { name: "Switch to secure" }));
     await waitFor(() => expect(secureImpl).toHaveBeenCalledTimes(1));
   });
 
   it("shows the code only after the write succeeds", async () => {
     setup();
     await userEvent.click(screen.getByRole("button", { name: "Switch to secure" }));
-    await userEvent.click(screen.getByRole("button", { name: "Adopt secure tier" }));
+    await userEvent.click(screen.getByRole("button", { name: "Switch to secure" }));
 
     await waitFor(() => expect(screen.getByText("QRST-7HJK-2WXY-4MNP")).toBeDefined());
   });
@@ -62,7 +62,7 @@ describe("SecurityTier", () => {
     });
 
     await userEvent.click(screen.getByRole("button", { name: "Switch to secure" }));
-    await userEvent.click(screen.getByRole("button", { name: "Adopt secure tier" }));
+    await userEvent.click(screen.getByRole("button", { name: "Switch to secure" }));
 
     await waitFor(() => expect(screen.getByText("relay refused")).toBeDefined());
     expect(screen.queryByText(/^[A-Z2-9]{4}-/)).toBeNull();
@@ -73,10 +73,10 @@ describe("SecurityTier", () => {
     const { normalImpl } = setup({ secure: true });
 
     await userEvent.click(screen.getByRole("button", { name: "Switch to normal" }));
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Adopt normal tier" }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Switch to normal" }).disabled).toBe(true);
 
     await userEvent.type(screen.getByLabelText(/confirm your account password/i), "pw");
-    await userEvent.click(screen.getByRole("button", { name: "Adopt normal tier" }));
+    await userEvent.click(screen.getByRole("button", { name: "Switch to normal" }));
 
     await waitFor(() => expect(normalImpl).toHaveBeenCalledTimes(1));
     // Read off the recorded call rather than the typed tuple: the stub is declared with no

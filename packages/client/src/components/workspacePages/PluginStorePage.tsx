@@ -49,7 +49,7 @@ import {
   DialogTitle,
 } from "../ui/dialog.js";
 import { closeWorkspacePage, getWorkspaceRoute, openMachineSettings } from "./route.js";
-import { PAGE_TITLE, SECTION_LABEL } from "../ui/typography.js";
+import { PAGE_TITLE, SECTION_LABEL, EYEBROW } from "../ui/typography.js";
 
 type PluginState = MachinePluginStateMsg;
 const appOnly = (plugin: PluginState) => plugin.manifest.contributions.every((item) => item.kind === "theme" || contributionScope(plugin.manifest, item.id)?.min === "app");
@@ -290,7 +290,7 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
 
   return (
     <section aria-labelledby="plugin-store-settings">
-      <h3 id="plugin-store-settings" className="flex items-center gap-2 text-sm font-medium">
+      <h3 id="plugin-store-settings" className={`${EYEBROW} flex items-center gap-2`}>
         <Settings2 className="h-4 w-4 text-muted-foreground" aria-hidden />
         {t("workspace.pluginStore.settings")}
       </h3>
@@ -1040,7 +1040,7 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
 
             <div className="grid gap-5 p-5">
               <section aria-labelledby="plugin-store-permissions">
-                <h3 id="plugin-store-permissions" className="flex items-center gap-2 text-sm font-medium">
+                <h3 id="plugin-store-permissions" className={`${EYEBROW} flex items-center gap-2`}>
                   <ShieldCheck className="h-4 w-4 text-muted-foreground" aria-hidden />
                   {t("workspace.pluginStore.permissions")}
                 </h3>
@@ -1062,7 +1062,7 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
               ) : null}
 
               <section aria-labelledby="plugin-store-contributions">
-                <h3 id="plugin-store-contributions" className="text-sm font-medium">{t("workspace.pluginStore.contributions")}</h3>
+                <h3 id="plugin-store-contributions" className={EYEBROW}>{t("workspace.pluginStore.contributions")}</h3>
                 <ul className="mt-2 grid gap-2">
                   {selected.manifest.contributions.map((contribution) => {
                     const theme = contribution.kind === "theme" ? offeredTheme(selected, contribution) : undefined;

@@ -190,7 +190,7 @@ export function SecurityTier({
               disabled={busy}
               // aria-label despite the visible text, so the accessible name does not change to
               // "Switching..." mid-request -- the same reason RegenerateRecoveryCode carries one.
-              aria-label="Adopt secure tier"
+              aria-label="Switch to secure"
               onClick={() => void run(() => secureImpl(input, fetchImpl))}
             >
               {busy ? "Switching..." : "Switch to secure"}
@@ -221,7 +221,7 @@ export function SecurityTier({
             <Button
               size="sm"
               disabled={busy || password === ""}
-              aria-label="Adopt normal tier"
+              aria-label="Switch to normal"
               onClick={() => void run(async () => {
                 const outcome = await normalImpl({ ...input, password }, fetchImpl);
                 setPassword("");

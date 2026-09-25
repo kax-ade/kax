@@ -2460,19 +2460,20 @@ function ModelsGroup({
           </p>
           <ul className="flex flex-col gap-1">
             {rows.offered.map((row) => (
-              <li key={row.id} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
+              <li key={row.id} className="flex items-center gap-2 rounded-md bg-accent px-2 py-1">
                 <span className="min-w-0 flex-1">
                   {/* The id beside the label — the complete one where something *corroborates* it,
                       and otherwise the string a spawn sends. See `shownModelId`: the row's own `id`
                       is a fold key that runs through a table this endpoint contradicts. */}
-                  <span className="flex min-w-0 items-baseline gap-2">
-                    <span className="truncate font-medium">{row.label}</span>
-                    <span className="truncate text-xs text-muted-foreground">
+                  {/* Wraps rather than truncates: the suffix of an id is often what tells two apart. */}
+                  <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                    <span className="min-w-0 break-all font-medium">{row.label}</span>
+                    <span className="break-all font-mono text-xs text-muted-foreground">
                       {shownModelId(vendor, row, endpoint)}
                     </span>
                   </span>
                   {row.description ? (
-                    <span className="block truncate text-xs text-muted-foreground">{row.description}</span>
+                    <span className="block break-words text-xs text-muted-foreground">{row.description}</span>
                   ) : null}
                 </span>
                 {/* One badge per provenance, because a model really can be both. */}
@@ -2577,7 +2578,7 @@ function ModelsGroup({
       ) : (
         <ul className="flex flex-col gap-1">
           {rows.custom.map((row) => (
-            <li key={row.id} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
+            <li key={row.id} className="flex items-center gap-2 rounded-md bg-accent px-2 py-1">
               {/*
                 **Name and id, in the offered list's layout** — which is the whole point of storing
                 a name. A row that carries none is its own label, so the `id` line beside it would

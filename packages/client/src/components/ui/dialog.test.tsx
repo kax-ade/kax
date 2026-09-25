@@ -53,7 +53,9 @@ it("keeps a dialog title clear of the close control, only when there is one", ()
     </Dialog>,
   );
   expect(screen.getByRole("dialog").getAttribute("data-close")).toBe("true");
-  expect(screen.getByTestId("with").className).toContain("[[data-close=true]_&]:px-6");
+  expect(screen.getByTestId("with").className).toContain("[[data-close=true]_&]:pr-6");
+  // Right only: a caller's own left padding (WorkspaceDialog's `px-5`) is not overridden on desktop.
+  expect(screen.getByTestId("with").className).not.toContain("pl-0");
 });
 
 it("does not mark a dialog without a close control", () => {
