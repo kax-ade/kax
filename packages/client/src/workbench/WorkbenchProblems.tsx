@@ -51,7 +51,7 @@ function ProblemCard({ problem }: { problem: WorkbenchProblem }) {
       // The destructive edge becomes a destructive tint *in* the card fill rather than a
       // `bg-destructive/10` layer: this card floats over the editor, so a translucent fill would
       // let code show through an alert. Mixing into `--card` keeps it opaque and still reads red.
-      className="flex w-full shrink-0 max-w-xl flex-col gap-2 rounded-md bg-[color-mix(in_srgb,var(--destructive)_10%,var(--card))] p-3 shadow-lg"
+      className="surface-pop flex w-full shrink-0 max-w-xl flex-col gap-2 rounded-md bg-[color-mix(in_srgb,var(--destructive)_10%,var(--card))] p-3 shadow-lg"
     >
       <p className="text-sm font-medium text-foreground">{problem.what}</p>
       {/* The reason, verbatim - the same rule the root ErrorBoundary follows. */}

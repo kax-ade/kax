@@ -5,7 +5,7 @@ import { ChevronDown, Folder, FolderGit2, FolderPlus, MessageSquare, MoreHorizon
 import { useSessionState, useStoreApi } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
-import { FOCUS_RING } from "./ui/focus.js";
+import { FOCUS_RING, FOCUS_RING_ROW } from "./ui/focus.js";
 import { HIT_TARGET_24 } from "./ui/hit-target.js";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -414,7 +414,7 @@ function ProjectCard({
         <div className="border-t border-border">
           <button
             type="button"
-            className={cn("flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-accent", FOCUS_RING)}
+            className={cn("flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-accent", FOCUS_RING_ROW)}
             onClick={onEdit}
           >
             <Settings className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />

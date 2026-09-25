@@ -305,7 +305,9 @@ function ImagePlaceholder({
   // itself and only the border made the placeholder a box; the wash steps in from a page and from
   // a chat bubble alike.
   const className =
-    "rounded bg-accent px-1 font-mono text-xs text-muted-foreground";
+    // Opaque, not the wash: inside the reader's own `bg-primary` bubble a translucent fill let the
+    // primary through, and muted ink on that was the one unreadable label in the transcript.
+    "rounded bg-muted px-1 font-mono text-xs text-foreground";
   const body = (
     <>
       {`[image: ${label}]`}
