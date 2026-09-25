@@ -1981,7 +1981,7 @@ export function TranscriptComposer({
             wraps the toolbar. A free-standing flex spacer would remain on the first line and leave
             a wrapped second line packed against the left edge.
           */}
-          <div className="ml-auto flex items-center gap-1">
+          <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1">
             {footer}
             <ComposerPrimitive.Send aria-label={tr("session.transcript.sendAria")} className={COMPOSER_SEND}>
               {/*

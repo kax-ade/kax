@@ -150,6 +150,8 @@ export function MachineSwitcherView({
                 key={host.machineId}
                 value={host.machineId}
                 aria-label={t("project.machineSwitcher.selectMachineAria", { name: host.name })}
+                // The liveness word is read with the name, which the label would otherwise hide.
+                aria-describedby={`${scopeId}-live-${host.machineId}`}
                 className={`relative flex cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none transition-colors focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 ${FOCUS_RING_INSET}`}
               >
                 <Check className={cn("h-3.5 w-3.5 shrink-0", host.machineId !== active?.machineId && "opacity-0")} aria-hidden />
@@ -175,7 +177,7 @@ export function MachineSwitcherView({
                   no evidence at all, the very claim the chat list's old headings were careful to
                   walk back with a `title`. A word can carry the third state; a colour could not.
                 */}
-                <span data-slot="liveness" className="shrink-0 text-xs text-muted-foreground">
+                <span data-slot="liveness" id={`${scopeId}-live-${host.machineId}`} className="shrink-0 text-xs text-muted-foreground">
                   {!host.known
                     ? t("session.chatList.machineLivenessUnknown")
                     : host.online

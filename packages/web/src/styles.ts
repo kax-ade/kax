@@ -97,7 +97,7 @@ export const STYLES = `
   form > .hint, form > .error { margin-top: -6px; }
   .hint { color: var(--muted-foreground); }
   .error { color: var(--destructive); }
-  .error p, .error li { color: var(--destructive); }
+  .error p, .error li { color: var(--destructive); overflow-wrap: anywhere; min-width: 0; }
   .success { color: var(--color-ok); }
   /* Empty live regions collapse without leaving the accessibility tree. \`display: none\` would
      drop them from it, and a region that re-enters the tree together with its text is commonly
