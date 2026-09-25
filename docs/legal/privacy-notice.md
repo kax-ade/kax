@@ -114,14 +114,14 @@ server run on hardware operated by the CADRE maintainers.
   and approved device sign-in requests, each with its device and date) are not cleaned up on a
   schedule: they are kept until you delete your account.
 - **Server logs** are rotated by size, not by date. For each request, the relay logs a hashed form
-  of your account id, the path, the result and your app's or browser's user agent: a pseudonymous
-  activity trail. Its log lines are designed not to contain IP addresses, email addresses or
+  of the account, device or machine id that made it, which kind of request it was, the result and
+  the app's or browser's user agent: a pseudonymous activity trail. Its log lines are designed not to contain IP addresses, email addresses or
   tokens. The TURN server's logs, and the web server in front of the relay, can record IP
   addresses.
-- **Backups:** the database is backed up nightly, and the standard setup keeps the 14 most recent
-  backups on the server and the 30 most recent off-site. A backup contains everything in the
-  database when it was taken, including encrypted archives, so data you delete can survive in
-  backups for about a month.
+- **Backups:** the database and the archive store are backed up nightly, and the standard setup
+  keeps the 14 most recent backups on the server and the 30 most recent in off-site object storage.
+  A backup contains everything held when it was taken, so data you delete can survive in backups
+  for about a month.
 
 ## Deleting your account
 

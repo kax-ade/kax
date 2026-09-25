@@ -85,7 +85,7 @@ describe("the privacy notice covers what the alpha promised", () => {
     expect(privacyNotice).toContain("Delete your account");
     expect(privacyNotice).toMatch(/Settings › Account/);
     expect(privacyNotice).toMatch(/backed up nightly/i);
-    expect(privacyNotice).toMatch(/survive in\s+backups for about a month/);
+    expect(privacyNotice).toMatch(/survive in\s+backups\s+for about a month/);
   });
 
   it("carries the aggregate-counts paragraph that docs/alpha/metrics.md proposes", () => {
