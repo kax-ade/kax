@@ -39,22 +39,65 @@
 //     and if affinity ever becomes impossible that trade should be revisited rather than
 //     patched around.
 //
+// # Stateless issuance: nothing an anonymous caller can fill (#873)
+//
+// This store used to keep every issued challenge in one process-wide map, capped at 10,000 and
+// answering 503 when full. That cap was the attack: `/auth/challenge` is unauthenticated, so about
+// a hundred source addresses could keep the map full, and then every device and machine sign-in
+// in the fleet was refused -- machines re-authenticate every access-token TTL, so the fleet went
+// offline. A per-address share of the map only moves the number (IPv6 addresses are cheap), and
+// any shared pool that issuance writes to has the same shape.
+//
+// So issuance writes nothing. A challenge id is the challenge itself -- its expiry, its nonce and
+// the public key it was issued for -- under an HMAC with a key this process draws at start-up.
+// `Create` allocates no state and cannot fail for want of room; `Consume` authenticates the id
+// with the MAC, so a caller can present only what this process issued, unaltered.
+//
+// # Single use still needs memory, and it is bounded by work the caller must do
+//
+// A challenge is one attempt. That needs a record of the ids already presented, kept until each
+// one expires. Unlike the old pending map, an entry is written only by `Consume` -- a
+// `POST /auth/verify` carrying an id this process minted and has not expired -- so the set holds
+// at most one entry per verify request in the last TTL, and verify requests are what the rate
+// limiter already bounds per address.
+//
+// It is capped anyway (DefaultMaxConsumed), and a full set is **not refused** -- the rule
+// internal/ratelimit states for its own map: a bound whose failure mode is "sign-in is off for
+// everyone" hands an attacker the switch this package exists to take away. Nor is it purged at
+// random, which would let a flood evict an id and make its captured response redeemable again.
+// Entries are grouped by the tenth of a second their challenge expires in (groupWidth), and a
+// full set evicts its **oldest** groups and raises a floor to the newest one evicted: a challenge
+// expiring at or below the floor is refused from then on, as if it had expired early. So an
+// evicted id can never be presented again. An honest client's challenge is refused only when the
+// set has filled with challenges issued at or after its own, inside its own sign-in's round trip
+// -- at the default cap, some 175,000 verifications in about a tenth of a second -- and what that
+// costs it is one retry.
+//
+// Expiry is measured on this process's monotonic clock, from an origin taken at start-up, so
+// stepping the wall clock back cannot bring an expired (and forgotten) id back to life.
+//
+// The MAC key is per process, so what the "In memory" section says about replicas still holds: a
+// challenge issued by one process verifies only on that process, and a restart invalidates every
+// outstanding one.
+//
 // # The relay's O(n) sweep is not reproduced
 //
 // `createChallenge` iterates the whole map on **every** call to evict expired entries. That is
-// O(n) per issuance on a route an anonymous caller controls the rate of. This sweeps at most
-// once per TTL (and once when the map is full), which is the same eviction with the quadratic
-// removed: an entry's *observable* lifetime is unchanged, because Consume checks expiry on the
-// entry it found rather than trusting that a sweep has run.
+// O(n) per issuance on a route an anonymous caller controls the rate of. Here expired entries leave
+// a whole group at a time, at most once per group width, and expiry is always decided from the id
+// itself rather than from whether anything was dropped.
 package challenge
 
 import (
 	"crypto/ed25519"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
@@ -62,36 +105,27 @@ import (
 // DefaultTTL matches the relay's `challengeTtlMs` default of 60 s.
 const DefaultTTL = 60 * time.Second
 
-// DefaultMaxPending bounds the map.
+// DefaultMaxConsumed bounds the set of presented ids, and therefore its memory.
 //
-// The relay has no such bound: its map grows until the next `createChallenge` sweeps it, so a
-// caller issuing challenges faster than they expire grows the heap without limit. This refuses
-// instead, and the refusal is what makes the memory cost of an unauthenticated route a number
-// somebody chose. 10,000 pending challenges is ~1 MB and is far above any real handshake rate.
-const DefaultMaxPending = 10_000
-
-// ErrTooManyPending reports that the pending map is full. Retryable: entries expire.
-var ErrTooManyPending = errors.New("challenge: too many challenges are pending")
+// One entry is a 16-byte digest and an expiry, roughly 50 bytes in a Go map, so 200,000 is about
+// 10 MB. Entries arrive one per `POST /auth/verify` and leave at their challenge's expiry, so the
+// set reaching this size means some 200,000 verify attempts inside one TTL -- two thousand
+// addresses at the default global limit of 100 a minute -- which is a flood, not a fleet. See the
+// package doc for what a full set does instead of refusing.
+const DefaultMaxConsumed = 200_000
 
 // MaxPublicKeyLength bounds the key a caller may ask for a challenge over.
 //
-// # Why a length limit exists on a value that is otherwise unvalidated
-//
-// The key is stored verbatim for up to 60 seconds and is **not** validated -- see Create for why
-// checking its shape would make the route an oracle. A count-only bound (DefaultMaxPending) then
-// bounds the number of entries and not their size: with a 1 MiB request body, 10,000 pending
-// challenges is 10 GB of retained heap that an anonymous caller can arrange. Raised in review;
-// the "roughly 1 MB" this package used to claim assumed every key was a normal 44-byte one.
+// The key is **not** validated -- see Create for why checking its shape would make the route an
+// oracle. It travels inside the challenge id, so this bounds the id a caller is handed and has to
+// present back, and it is the one property of the key this package checks.
 //
 // 1 KiB is about twenty times an Ed25519 key's base64 encoding and is not a shape check: nothing
 // in that range is refused that any real client sends, and nothing above it is a public key. It
-// is a divergence from the relay, which accepts any string and fails the verification later --
-// accepted deliberately, because the alternative is an unauthenticated memory amplifier.
+// is a divergence from the relay, which accepts any string and fails the verification later.
 const MaxPublicKeyLength = 1024
 
-// ErrPublicKeyTooLong reports a key above MaxPublicKeyLength. Distinct from ErrTooManyPending
-// because the caller's answer differs: this one is the caller's fault (400) and that one is not
-// (503).
+// ErrPublicKeyTooLong reports a key above MaxPublicKeyLength: the caller's fault, and a 400.
 var ErrPublicKeyTooLong = errors.New("challenge: that public key is too long to be one")
 
 // b64 is the encoding the relay's `@cadre/crypto` uses: standard alphabet, **padded** (`btoa`).
@@ -99,47 +133,84 @@ var ErrPublicKeyTooLong = errors.New("challenge: that public key is too long to 
 // the contract rather than a formatting preference.
 var b64 = base64.StdEncoding
 
-type pending struct {
-	publicKey string
-	nonce     []byte
-	expiresAt time.Time
-}
+// idEncoding spells the two halves of a challenge id: URL-safe and unpadded, so an id survives a
+// query string or a log line unchanged, and Strict, so trailing bits are refused. Strict still
+// skips CR and LF, which Consume refuses before decoding. Neither is load-bearing for single use
+// -- the consumed set keys on the decoded MAC, so every spelling of one id is one attempt -- but an
+// id then has exactly one accepted spelling, which is the simpler thing to reason about.
+var idEncoding = base64.RawURLEncoding.Strict()
 
-// Store holds the challenges this process has issued and not yet consumed.
+// idVersion is the first byte of every payload, so a later change of layout is refused as a
+// wrong version rather than misparsed.
+const idVersion byte = 1
+
+// nonceSize is the relay's 32 bytes of `crypto/rand`.
+const nonceSize = 32
+
+// groupWidth is how finely the consumed set groups entries by expiry: the unit it evicts in, and
+// so the window inside which a flood can shorten an honest challenge's life. A tenth of a second
+// keeps that window below a sign-in's round trip while leaving at most TTL/groupWidth (600) groups.
+const groupWidth = 100 * time.Millisecond
+
+// payloadHeader is the version byte, the expiry (nanoseconds after the store's origin), and the
+// nonce; the public key is the rest of the payload.
+const payloadHeader = 1 + 8 + nonceSize
+
+// Store issues and consumes challenges. Safe for concurrent use.
 //
-// Safe for concurrent use. The mutex covers the map and the sweep bookkeeping; every operation
-// is O(1) except the sweep, which is amortised to at most one pass per TTL.
+// It holds no issued challenge: see the package doc. The mutex covers only the consumed set.
 type Store struct {
 	ttl         time.Duration
-	maxPending  int
+	maxConsumed int
 	now         func() time.Time
-	mu          sync.Mutex
-	pending     map[string]pending
-	lastSweptAt time.Time
+	key         []byte
+	// origin is the instant expiries are measured from. Taken with a monotonic reading, so
+	// `now().Sub(origin)` does not move when the wall clock is stepped.
+	origin time.Time
+
+	mu sync.Mutex
+	// consumed maps each presented id's digest to the expiry group it is filed under, and groups
+	// holds each group's digests, so a whole group can leave at once.
+	consumed map[[16]byte]int64
+	groups   map[int64][][16]byte
+	// floor is the newest expiry group evicted to make room; a challenge expiring in it or
+	// earlier is refused. -1 until the first eviction.
+	floor int64
+	// droppedAt is when expired groups were last dropped, so that runs once per group width.
+	droppedAt time.Duration
 }
 
 // Config is the store's policy. Zero values take the defaults.
 type Config struct {
-	TTL        time.Duration
-	MaxPending int
+	TTL         time.Duration
+	MaxConsumed int
 	// Now is a seam for tests. Nil reads the wall clock.
 	Now func() time.Time
 }
 
+// New builds a store with a fresh MAC key. It panics if the system's entropy source fails, which
+// is the one failure no caller could answer: a predictable MAC key is a forgeable challenge.
 func New(config Config) *Store {
 	ttl := config.TTL
 	if ttl <= 0 {
 		ttl = DefaultTTL
 	}
-	maxPending := config.MaxPending
-	if maxPending <= 0 {
-		maxPending = DefaultMaxPending
+	maxConsumed := config.MaxConsumed
+	if maxConsumed <= 0 {
+		maxConsumed = DefaultMaxConsumed
 	}
 	now := config.Now
 	if now == nil {
 		now = time.Now
 	}
-	return &Store{ttl: ttl, maxPending: maxPending, now: now, pending: map[string]pending{}}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		panic(fmt.Sprintf("challenge: cannot read a MAC key: %v", err))
+	}
+	return &Store{
+		ttl: ttl, maxConsumed: maxConsumed, now: now, key: key, origin: now(),
+		consumed: map[[16]byte]int64{}, groups: map[int64][][16]byte{}, floor: -1,
+	}
 }
 
 // Issued is what `POST /auth/challenge` answers: an opaque id and a nonce to sign.
@@ -148,7 +219,7 @@ type Issued struct {
 	Nonce       string `json:"nonce"`
 }
 
-// Create issues a challenge for a public key.
+// Create issues a challenge for a public key. It writes nothing: the id carries the challenge.
 //
 // The public key is **not validated** here, matching the relay: `createChallenge` stores
 // whatever string it was given and the verification fails later. Validating it would turn this
@@ -158,60 +229,62 @@ type Issued struct {
 // rather than a degraded nonce: a predictable challenge is a signature an attacker can prepare
 // in advance.
 func (s *Store) Create(publicKey string) (Issued, error) {
-	// The one property of the key this checks, and it is a size and not a shape. See
-	// MaxPublicKeyLength.
 	if len(publicKey) > MaxPublicKeyLength {
 		return Issued{}, ErrPublicKeyTooLong
 	}
-	nonce := make([]byte, 32)
+	payload := make([]byte, payloadHeader, payloadHeader+len(publicKey))
+	payload[0] = idVersion
+	binary.BigEndian.PutUint64(payload[1:9], uint64(s.elapsed(s.now())+s.ttl))
+	nonce := payload[9:payloadHeader]
 	if _, err := rand.Read(nonce); err != nil {
 		return Issued{}, fmt.Errorf("challenge: cannot read a nonce: %w", err)
 	}
-	id, err := newChallengeID()
-	if err != nil {
-		return Issued{}, err
-	}
-
-	now := s.now()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	// Amortised, not per-call: see the package doc. The second condition is what keeps the cap
-	// from refusing while the map is full of expired entries.
-	if now.Sub(s.lastSweptAt) >= s.ttl || len(s.pending) >= s.maxPending {
-		s.sweepLocked(now)
-	}
-	if len(s.pending) >= s.maxPending {
-		return Issued{}, ErrTooManyPending
-	}
-
-	s.pending[id] = pending{publicKey: publicKey, nonce: nonce, expiresAt: now.Add(s.ttl)}
+	payload = append(payload, publicKey...)
+	id := idEncoding.EncodeToString(payload) + "." + idEncoding.EncodeToString(s.mac(payload))
 	return Issued{ChallengeID: id, Nonce: b64.EncodeToString(nonce)}, nil
 }
 
 // Consume returns the challenge's public key when the signature over its nonce is valid, and
-// **removes the challenge either way**.
+// **uses the challenge up either way**.
 //
-// Removing on failure as well as on success is the relay's behaviour and is the replay defence:
+// Using it up on failure as well as on success is the relay's behaviour and is the replay defence:
 // a challenge is one attempt. Without it, a captured nonce could be attacked offline and then
 // redeemed.
 //
-// Every failure -- unknown id, expired, undecodable signature, wrong key length, bad signature
-// -- is one answer, because the caller turns all of them into a single 401 and a verifier that
-// distinguished them would say which part of a forgery was wrong.
+// Every failure -- an id this process did not issue, expired, already presented, undecodable
+// signature, wrong key length, bad signature -- is one answer, because the caller turns all of
+// them into a single 401 and a verifier that distinguished them would say which part of a forgery
+// was wrong.
 func (s *Store) Consume(challengeID, signature string) (string, bool) {
-	now := s.now()
-
-	s.mu.Lock()
-	issued, found := s.pending[challengeID]
-	delete(s.pending, challengeID)
-	s.mu.Unlock()
-
-	if !found || !issued.expiresAt.After(now) {
+	if strings.ContainsAny(challengeID, "\r\n") {
+		return "", false
+	}
+	encodedPayload, encodedMAC, found := strings.Cut(challengeID, ".")
+	if !found {
+		return "", false
+	}
+	payload, err := idEncoding.DecodeString(encodedPayload)
+	if err != nil || len(payload) < payloadHeader || payload[0] != idVersion {
+		return "", false
+	}
+	presentedMAC, err := idEncoding.DecodeString(encodedMAC)
+	if err != nil || !hmac.Equal(presentedMAC, s.mac(payload)) {
+		return "", false
+	}
+	// Authentic from here on: every byte below was written by Create.
+	expiresAt := time.Duration(binary.BigEndian.Uint64(payload[1:9]))
+	now := s.elapsed(s.now())
+	if expiresAt <= now {
 		// `expiresAt <= now` is expired, matching the relay's `challenge.expiresAt <= now`.
 		return "", false
 	}
-	publicKey, err := b64.DecodeString(issued.publicKey)
+	if !s.markConsumed(presentedMAC, expiresAt, now) {
+		return "", false
+	}
+
+	nonce := payload[9:payloadHeader]
+	publicKeyText := string(payload[payloadHeader:])
+	publicKey, err := b64.DecodeString(publicKeyText)
 	if err != nil || len(publicKey) != ed25519.PublicKeySize {
 		// The length check is not defensive tidiness: `ed25519.Verify` **panics** on a key of
 		// the wrong size, and the key came from an unauthenticated request body.
@@ -221,41 +294,94 @@ func (s *Store) Consume(challengeID, signature string) (string, bool) {
 	if err != nil || len(rawSignature) != ed25519.SignatureSize {
 		return "", false
 	}
-	if !ed25519.Verify(publicKey, issued.nonce, rawSignature) {
+	if !ed25519.Verify(publicKey, nonce, rawSignature) {
 		return "", false
 	}
-	return issued.publicKey, true
+	return publicKeyText, true
 }
 
-// PendingCount is the current map size, for a test and for a future metric. Not a route.
-func (s *Store) PendingCount() int {
+// ConsumedCount is the size of the consumed set, for a test and for a future metric. Not a route.
+func (s *Store) ConsumedCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.pending)
+	return len(s.consumed)
 }
 
-// sweepLocked drops expired entries. The caller holds the mutex.
-func (s *Store) sweepLocked(now time.Time) {
-	for id, entry := range s.pending {
-		if !entry.expiresAt.After(now) {
-			delete(s.pending, id)
+func (s *Store) mac(payload []byte) []byte {
+	m := hmac.New(sha256.New, s.key)
+	m.Write(payload)
+	return m.Sum(nil)
+}
+
+// elapsed is how far t is past the store's origin, on the monotonic clock when t has a reading.
+func (s *Store) elapsed(t time.Time) time.Duration { return t.Sub(s.origin) }
+
+// markConsumed records an id as presented, and reports false if it already was -- or if its
+// expiry group has been evicted, which is the same thing for an id that might have been.
+//
+// Keyed on the MAC: it is a PRF of a payload that contains a fresh nonce, so it identifies one
+// issuance, and 16 of its bytes are as unique as all 32 for this purpose.
+func (s *Store) markConsumed(mac []byte, expiresAt, now time.Duration) bool {
+	var digest [16]byte
+	copy(digest[:], mac)
+	group := int64(expiresAt / groupWidth)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if now-s.droppedAt >= groupWidth {
+		s.dropExpiredLocked(now)
+	}
+	if group <= s.floor {
+		return false
+	}
+	if _, seen := s.consumed[digest]; seen {
+		return false
+	}
+	if len(s.consumed) >= s.maxConsumed {
+		s.evictOldestLocked()
+		if group <= s.floor {
+			return false
 		}
 	}
-	s.lastSweptAt = now
+	s.consumed[digest] = group
+	s.groups[group] = append(s.groups[group], digest)
+	return true
 }
 
-// newChallengeID mints the opaque id, in the shape `randomUUID()` produces.
-//
-// A UUIDv4 rather than a counter or a cuid, for one property: the id is handed to an
-// unauthenticated caller and then presented back, so it must carry no information and must not
-// be guessable. 122 bits of `crypto/rand` is both.
-func newChallengeID() (string, error) {
-	raw := make([]byte, 16)
-	if _, err := rand.Read(raw); err != nil {
-		return "", fmt.Errorf("challenge: cannot read a challenge id: %w", err)
+// dropExpiredLocked forgets every group whose span has wholly passed: an id in it is refused as
+// expired on its own, so remembering it buys nothing. At most TTL/groupWidth groups exist, and
+// this runs at most once per group width. The caller holds the mutex.
+func (s *Store) dropExpiredLocked(now time.Duration) {
+	for group, digests := range s.groups {
+		if time.Duration(group+1)*groupWidth <= now {
+			s.forgetLocked(group, digests)
+		}
 	}
-	raw[6] = (raw[6] & 0x0f) | 0x40 // version 4
-	raw[8] = (raw[8] & 0x3f) | 0x80 // variant 10
-	text := hex.EncodeToString(raw)
-	return text[0:8] + "-" + text[8:12] + "-" + text[12:16] + "-" + text[16:20] + "-" + text[20:], nil
+	s.droppedAt = now
+}
+
+// evictOldestLocked makes room in a set full of live entries by forgetting its oldest groups until
+// it is at seven eighths of the cap, and raises the floor to the newest group forgotten, so no id
+// in them can be presented again. The caller holds the mutex.
+func (s *Store) evictOldestLocked() {
+	target := s.maxConsumed * 7 / 8
+	for len(s.consumed) > target && len(s.groups) > 0 {
+		oldest := int64(-1)
+		for group := range s.groups {
+			if oldest == -1 || group < oldest {
+				oldest = group
+			}
+		}
+		s.forgetLocked(oldest, s.groups[oldest])
+		if oldest > s.floor {
+			s.floor = oldest
+		}
+	}
+}
+
+func (s *Store) forgetLocked(group int64, digests [][16]byte) {
+	for _, digest := range digests {
+		delete(s.consumed, digest)
+	}
+	delete(s.groups, group)
 }

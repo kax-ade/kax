@@ -257,9 +257,9 @@ func decodeChallengeRequest(raw []byte) (challengeRequest, error) {
 // The public key is stored unvalidated, matching `createChallenge` -- see internal/challenge
 // for why validating it here would make the route an oracle for key well-formedness.
 //
-// The one answer the relay cannot give is 503, and it appears here because this store is
-// bounded where the relay's map is not: a full pending map is a transient condition an
-// unauthenticated flood can produce, and "try again" is the true thing to say about it.
+// There is no "too many pending" answer, and that is the fix for #873 rather than an omission:
+// issuance writes nothing (see internal/challenge), so no flood of challenge requests, from however
+// many addresses, can make this route refuse the next caller.
 func (h *accountHandlers) challenge(w http.ResponseWriter, r *http.Request) {
 	body, parseErr := decodeBody(r, decodeChallengeRequest)
 	if parseErr != nil || body.PublicKey == "" {
@@ -269,14 +269,10 @@ func (h *accountHandlers) challenge(w http.ResponseWriter, r *http.Request) {
 	issued, err := h.routes.Challenges.Create(body.PublicKey)
 	if errors.Is(err, challenge.ErrPublicKeyTooLong) {
 		// A divergence from the relay, which stores any string and fails the verification a
-		// request later. See challenge.MaxPublicKeyLength: without the bound, the pending map's
-		// count-only cap lets an anonymous caller retain gigabytes for a minute. Nothing in the
-		// permitted range is refused that any real client sends.
+		// request later. See challenge.MaxPublicKeyLength: the key travels inside the challenge id,
+		// so the bound is on what a caller is handed and presents back. Nothing in the permitted
+		// range is refused that any real client sends.
 		writeBadRequest(w)
-		return
-	}
-	if errors.Is(err, challenge.ErrTooManyPending) {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "service unavailable"})
 		return
 	}
 	if err != nil {
