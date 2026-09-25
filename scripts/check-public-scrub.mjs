@@ -37,7 +37,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
-/** Private ranges tests use because they are generic. `[network, prefixLength, why]`. */
+/** Private ranges fixtures and docs use because they are generic. `[network, prefixLength, why]`. */
 const GENERIC_PRIVATE = [
   ["10.0.0.0", 28, "the conventional example LAN, used by every WebRTC and proxy fixture"],
   ["192.168.1.0", 28, "a consumer router's default LAN"],
@@ -45,6 +45,25 @@ const GENERIC_PRIVATE = [
   ["10.127.0.0", 16, "the same loopback-lookalike case in the 10/8 block"],
   ["192.168.16.0", 24, "Docker-assigned compose bridge addresses in the rate-limit proxy measurement"],
   ["10.1.1.1", 32, "a default-gateway address, used as an arbitrary one-more key in a rate-limit eviction test"],
+  ["172.17.0.1", 32, "Docker's default `docker0` bridge gateway, the same on every Docker host (deploy/README.md)"],
+];
+
+/**
+ * Addresses that name the *edge of a block* rather than a host on it: the bounds of the
+ * special-purpose ranges coturn's deny list spells as `first-last` (`denied-peer-ip=`, #789).
+ * Listed value by value, not as whole blocks, so that a real host inside one of these ranges still
+ * fails; and scoped to that one file like {@link RECORDED}, because an overlay network such as
+ * 100.64/10 has no broadcast address, so outside a range spelling `100.127.255.255` can be a host.
+ * `[path, address, why]`; each also passes in this file, which has to name it to list it.
+ */
+const SELF = "scripts/check-public-scrub.mjs";
+const RANGE_BOUNDS = [
+  ["deploy/coturn/turnserver.conf", "10.255.255.255", "the last address of 10/8 (RFC 1918)"],
+  ["deploy/coturn/turnserver.conf", "100.127.255.255", "the last address of 100.64/10 (RFC 6598 shared address space)"],
+  ["deploy/coturn/turnserver.conf", "172.31.255.255", "the last address of 172.16/12 (RFC 1918)"],
+  ["deploy/coturn/turnserver.conf", "192.168.255.255", "the last address of 192.168/16 (RFC 1918)"],
+  ["deploy/coturn/turnserver.conf", "192.0.0.0", "the first address of 192.0.0/24 (RFC 6890 IETF protocol assignments)"],
+  ["deploy/coturn/turnserver.conf", "192.0.0.255", "the last address of 192.0.0/24 (RFC 6890 IETF protocol assignments)"],
 ];
 
 /** Public addresses fixtures use as stand-ins. `address -> why`. */
@@ -108,12 +127,14 @@ const EXEMPT_PUBLIC = [
 ];
 
 /** Returns a reason string if the dotted quad is a finding, otherwise null. Exported for tests. */
-export function classifyAddress(text) {
+export function classifyAddress(text, path = "") {
   const octets = text.split(".").map(Number);
   if (octets.some((o) => o > 255)) return null; // not an address (`127.0.0.999` in a parser test)
   const addr = toInt(octets);
-  // A block's own base address names the block (`172.16.0.0/12`), not a host on it.
+  // A block's own base address names the block (`172.16.0.0/12`), not a host on it; so does a
+  // bound of a deny-list range in the one file that spells them.
   if (PRIVATE.some(([network]) => network === text)) return null;
+  if (RANGE_BOUNDS.some(([file, value]) => (file === path || path === SELF) && value === text)) return null;
   if (PRIVATE.some((r) => inRange(addr, r))) {
     return GENERIC_PRIVATE.some((r) => inRange(addr, r)) ? null : "private address outside the generic fixture ranges";
   }
@@ -133,7 +154,7 @@ export function scan(path, content) {
   const findings = [];
   content.split("\n").forEach((line, i) => {
     for (const m of line.matchAll(IPV4)) {
-      const reason = classifyAddress(m[0]);
+      const reason = classifyAddress(m[0], path);
       if (reason) findings.push({ path, line: i + 1, value: m[0], reason });
     }
     for (const m of [...line.matchAll(WIN_HOME), ...line.matchAll(POSIX_HOME)]) {
