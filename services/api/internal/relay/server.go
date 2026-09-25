@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/observe"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
@@ -537,6 +538,16 @@ func (s *Server) serve(ctx context.Context, conn *Conn) {
 		//
 		// The encoded `ready` is handed over because this runs before `ready` is written and the
 		// refusal has to stay byte-identical on the wire: see dropIfRevoked.
+		if s.dropIfRevoked(conn, room, admitted.ready) {
+			return
+		}
+	}
+	// #869: a token minted for a device also seats the connection in the device's room, so
+	// revoking that device drops this socket -- and only the sockets of that device, not the
+	// account's others. The same publish-then-re-check pair as the principal room.
+	if deviceID := admitted.principal.DeviceID; deviceID != "" {
+		room := deviceRoom(deviceID)
+		s.hub.join(conn, room)
 		if s.dropIfRevoked(conn, room, admitted.ready) {
 			return
 		}
@@ -1158,7 +1169,7 @@ func (s *Server) dropIfRevoked(conn *Conn, room string, ready []byte) bool {
 	if !ok {
 		return false
 	}
-	if aze := conn.principal.Aze; aze != nil && *aze >= notice.Epoch {
+	if clearsFloor(conn.principal, lifecycle.Kind(notice.PrincipalKind), notice.Epoch) {
 		return false
 	}
 	// Losing the claim means a sweep is already dropping this connection, so the terminal event

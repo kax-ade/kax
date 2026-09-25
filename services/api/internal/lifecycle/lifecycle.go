@@ -197,6 +197,9 @@ const (
 	ReasonDeleted           Reason = "deleted"
 	ReasonSuspended         Reason = "suspended"
 	ReasonCredentialRotated Reason = "credential.rotated"
+	// ReasonDeviceRevoked is a device revoked by its owner (#869): the device's own epoch is
+	// bumped, so every token minted for it falls below the floor.
+	ReasonDeviceRevoked Reason = "device.revoked"
 	// ReasonDependentsReaped is the reason on the `resource.reaped` event: not a new
 	// authorization decision, just the completion of one already announced.
 	ReasonDependentsReaped Reason = "dependents.reaped"
@@ -205,7 +208,7 @@ const (
 var knownReasons = map[Reason]struct{}{
 	ReasonShareRevoked: {}, ReasonMembershipChanged: {}, ReasonOwnershipTransferred: {},
 	ReasonScopeMoved: {}, ReasonDeleted: {}, ReasonSuspended: {},
-	ReasonCredentialRotated: {}, ReasonDependentsReaped: {},
+	ReasonCredentialRotated: {}, ReasonDependentsReaped: {}, ReasonDeviceRevoked: {},
 }
 
 // MaxIdentifierLength bounds every id and name written to the outbox.

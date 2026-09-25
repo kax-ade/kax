@@ -303,6 +303,115 @@ func (s *Session) RevokeDevice(ctx context.Context, deviceID string, at time.Tim
 	return nil
 }
 
+// LockAccountForRevocation takes the account row **FOR NO KEY UPDATE**, and a device revocation
+// takes it before anything else (#869). Refresh takes the same row FOR SHARE first (LockAccountForRefresh),
+// so the two serialise on one lock taken in one order:
+//
+//   - A refresh in flight when the revocation starts holds the share lock, so the revocation waits
+//     for it to commit -- and then its UPDATE sees the successor token the refresh inserted. Without
+//     this, a READ COMMITTED UPDATE that started before the refresh committed skips that successor
+//     and it survives the revocation, which a thief redeeming in a loop could win on purpose.
+//   - Without a common first lock the two paths took token and device rows in opposite orders and
+//     could deadlock, rolling the revocation back.
+//
+// NO KEY UPDATE rather than UPDATE, because FOR UPDATE also conflicts with the FOR KEY SHARE that
+// every insert referencing the user takes for its foreign key. A device-flow poll holds the device
+// row and then inserts a refresh token, so FOR UPDATE here would deadlock against it; NO KEY UPDATE
+// still conflicts with refresh's FOR SHARE, which is the serialisation this exists for.
+//
+// A missing account is ErrNotFound; the caller's token verified a moment ago, so that is a
+// concurrent deletion.
+func (s *Session) LockAccountForRevocation(ctx context.Context, userID string) error {
+	return s.lockAccount(ctx, userID, "FOR NO KEY UPDATE")
+}
+
+// LockAccountForRefresh is LockAccountForRevocation's shared half. Concurrent refreshes of one
+// account do not block each other; they only wait for a revocation.
+func (s *Session) LockAccountForRefresh(ctx context.Context, userID string) error {
+	return s.lockAccount(ctx, userID, "FOR SHARE")
+}
+
+func (s *Session) lockAccount(ctx context.Context, userID, mode string) error {
+	var one int
+	err := s.tx.QueryRowContext(ctx,
+		`SELECT 1 FROM public."User" WHERE "id" = $1 `+mode, userID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: no such account", ErrNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("accounts: locking an account: %w", err)
+	}
+	return nil
+}
+
+// PeekRefreshToken reads a refresh token **without** a lock, so refresh can refuse a dead token
+// and take the account lock before the token's (see LockAccountForRevocation). Only what cannot
+// change back is decided from it: a token's owner never changes, and a revoked or expired token
+// never becomes live again. Everything else is re-read under RefreshTokenByHash's lock.
+func (s *Session) PeekRefreshToken(ctx context.Context, tokenHash string) (RefreshToken, error) {
+	var token RefreshToken
+	err := s.tx.QueryRowContext(ctx,
+		`SELECT "userId", "deviceId", "expiresAt", "revokedAt"
+		   FROM public."RefreshToken" WHERE "tokenHash" = $1`, tokenHash,
+	).Scan(&token.UserID, &token.DeviceID, &token.ExpiresAt, &token.RevokedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RefreshToken{}, fmt.Errorf("%w: no refresh token with that hash", ErrNotFound)
+	}
+	if err != nil {
+		return RefreshToken{}, fmt.Errorf("accounts: reading a refresh token: %w", err)
+	}
+	return token, nil
+}
+
+// RevokeDeviceCredentials is the half of a device revocation that makes it mean something (#869).
+//
+// In the revoking transaction, after LockAccountForRevocation, OwnDevice (the authorization) and
+// RevokeDevice:
+//
+//   - **Every live refresh token bound to the device** is revoked, so it cannot be rotated into a
+//     successor. The device flow binds its tokens, so this is the device's own sign-in.
+//   - **Every live unbound refresh token of the account** is revoked too. A password login binds
+//     no device, so the refresh token a stolen laptop holds from its sign-in is one of these, and
+//     revoking the device would otherwise leave it rotating forever. No client redeems a refresh
+//     token today -- the desktop and the CLI re-authenticate with their device key -- so this costs
+//     the account's other sign-ins nothing but a token they never use.
+//   - **The device's authorization epoch is bumped**, so every access token minted for it (they
+//     carry `did` and `dze`) is refused at the next request, and the relay's revocation watcher
+//     drops its live sockets.
+func (s *Session) RevokeDeviceCredentials(ctx context.Context, store *lifecycle.Store, userID, deviceID string, at time.Time) error {
+	if _, err := s.tx.ExecContext(ctx,
+		`UPDATE public."RefreshToken" SET "revokedAt" = $3
+		  WHERE "revokedAt" IS NULL
+		    AND ("deviceId" = $2 OR ("userId" = $1 AND "deviceId" IS NULL))`,
+		userID, deviceID, at.UTC()); err != nil {
+		return fmt.Errorf("accounts: revoking a device's refresh tokens: %w", err)
+	}
+	if _, err := store.BumpEpoch(ctx, s.tx,
+		lifecycle.Subject{Kind: lifecycle.KindDevice, ID: deviceID},
+		lifecycle.ReasonDeviceRevoked, lifecycle.Detail{ActorUserID: userID}); err != nil {
+		return fmt.Errorf("accounts: revoking a device's tokens: %w", err)
+	}
+	return nil
+}
+
+// DeviceLive reports whether a device exists and is not revoked, taking a **share lock** on its
+// row (#869). For a refresh token bound to a device: the lock orders this read against a
+// concurrent revocation, which locks the row FOR UPDATE, so either the revocation committed first
+// and this sees it, or it waits for this transaction and its epoch bump then lands above the token
+// being minted.
+func (s *Session) DeviceLive(ctx context.Context, deviceID string) (bool, error) {
+	var revokedAt sql.NullTime
+	err := s.tx.QueryRowContext(ctx,
+		`SELECT "revokedAt" FROM public."Device" WHERE "id" = $1 FOR SHARE`, deviceID).Scan(&revokedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("accounts: reading a device: %w", err)
+	}
+	return !revokedAt.Valid, nil
+}
+
 // SetDeviceCert stores the account root's signature over a device key.
 //
 // Callers must have taken OwnDevice first -- that is the authorization, and this performs none, in

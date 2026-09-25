@@ -335,7 +335,7 @@ func (h *accountHandlers) verify(w http.ResponseWriter, r *http.Request) {
 	device, err := h.routes.Identity.DeviceByPublicKey(r.Context(), publicKey)
 	switch {
 	case err == nil && !device.Revoked():
-		h.mintAndWrite(w, r, tokens.KindUser, device.UserID)
+		h.mintDeviceAndWrite(w, r, publicKey, device)
 		return
 	case err != nil && !errors.Is(err, identity.ErrNotFound):
 		writeInternalError(w)
@@ -369,18 +369,43 @@ func (h *accountHandlers) verify(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// mintAndWrite stamps the epoch and answers with the token, for a principal with no key binding.
+// mintDeviceAndWrite mints a user token bound to the device whose key just signed (#869).
 //
-// User principals only now: every machine mint goes through mintAndWriteBound, and
-// tokens.IssueAccessToken refuses a machine principal with no thumbprint, so a machine reaching
-// this helper is an error at the mint rather than a bearer token that slipped out.
-func (h *accountHandlers) mintAndWrite(w http.ResponseWriter, r *http.Request, kind tokens.Kind, id string) {
-	h.mintAndWriteBound(w, r, kind, id, "")
+// The device's epoch is read **before** its revocation is re-checked, and the re-check is the
+// point: the lookup that resolved the device ran before the epoch read, so a revocation committing
+// between them would otherwise stamp the new epoch onto a token for a device that is now revoked --
+// a token the floor it was meant to be refused by admits. In this order a revocation is either
+// seen by the re-read or lands above the epoch already stamped.
+func (h *accountHandlers) mintDeviceAndWrite(w http.ResponseWriter, r *http.Request, publicKey string, device identity.Device) {
+	deviceEpoch, err := h.routes.Epoch.DeviceFloor(r.Context(), device.ID)
+	if err != nil {
+		writeInternalError(w)
+		return
+	}
+	again, err := h.routes.Identity.DeviceByPublicKey(r.Context(), publicKey)
+	switch {
+	case errors.Is(err, identity.ErrNotFound) || (err == nil && (again.Revoked() || again.ID != device.ID)):
+		writeUnauthorized(w)
+		return
+	case err != nil:
+		writeInternalError(w)
+		return
+	}
+	h.mint(w, r, tokens.KindUser, device.UserID, "", device.ID, &deviceEpoch)
 }
 
 // mintAndWriteBound stamps the epoch, binds the token to a key when there is one, and answers.
 func (h *accountHandlers) mintAndWriteBound(
 	w http.ResponseWriter, r *http.Request, kind tokens.Kind, id, keyThumbprint string,
+) {
+	h.mint(w, r, kind, id, keyThumbprint, "", nil)
+}
+
+// mint is the whole of every `/auth/verify` mint: epoch, suspension, issue, answer. `deviceID`
+// and `deviceEpoch` bind a user token to a device (#869) and are empty/nil otherwise.
+func (h *accountHandlers) mint(
+	w http.ResponseWriter, r *http.Request, kind tokens.Kind, id, keyThumbprint, deviceID string,
+	deviceEpoch *int64,
 ) {
 	epoch, err := h.routes.Epoch.FloorFor(r.Context(), kind, id)
 	if err != nil {
@@ -406,6 +431,7 @@ func (h *accountHandlers) mintAndWriteBound(
 	}
 	token, err := h.routes.Issuer.IssueAccessToken(tokens.Principal{
 		Kind: kind, ID: id, Aze: &epoch, KeyThumbprint: keyThumbprint,
+		DeviceID: deviceID, DeviceAze: deviceEpoch,
 	})
 	if err != nil {
 		writeInternalError(w)
