@@ -238,6 +238,11 @@ func (s *Session) CreateMachine(ctx context.Context, machine NewMachine) (Machin
 		if isUniqueViolation(err, "Machine_publicKey_key") {
 			return Machine{}, ErrPublicKeyInUse
 		}
+		// #871: the key is a device's (migration 00017's trigger). Answered as the same collision:
+		// a key that is somebody's device cannot also be a machine.
+		if isUniqueViolation(err, "principal_public_key_disjoint") {
+			return Machine{}, ErrPublicKeyInUse
+		}
 		return Machine{}, fmt.Errorf("org: enrolling a machine: %w", err)
 	}
 	return created, nil

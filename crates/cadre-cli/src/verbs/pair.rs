@@ -466,6 +466,43 @@ pub struct DeviceLogin {
     pub account_id: String,
 }
 
+/// Proof that this CLI holds the key its device flow binds (#871): a challenge the relay issued for
+/// the key, signed with its secret half. The relay consumes the challenge, so the proof is
+/// single-use; a relay that requires one refuses a device flow that sends none.
+async fn key_proof(
+    http: &dyn HttpTransport,
+    relay_url: &str,
+    public_key: &str,
+    secret_key: &str,
+) -> Result<serde_json::Value, String> {
+    let challenge = post_json(
+        http,
+        &format!("{relay_url}/auth/challenge"),
+        None,
+        &serde_json::json!({ "publicKey": public_key }),
+    )
+    .await?;
+    if !challenge.ok() {
+        return Err(format!(
+            "device login challenge failed ({}): {}",
+            challenge.status,
+            challenge.error_detail()
+        ));
+    }
+    let field = |name: &str| {
+        challenge
+            .body
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let (challenge_id, nonce) = (field("challengeId"), field("nonce"));
+    let signature = cadre_crypto::sign_detached(&nonce, secret_key)
+        .map_err(|err| format!("device login challenge failed: {err}"))?;
+    Ok(serde_json::json!({ "challengeId": challenge_id, "signature": signature }))
+}
+
 /// The relay's device flow — `pair.ts:219-278`.
 ///
 /// # Errors
@@ -477,11 +514,20 @@ pub struct DeviceLogin {
 pub async fn run_device_login(options: &DeviceLoginOptions) -> Result<DeviceLogin, String> {
     let relay_url = strip_one_trailing_slash(&options.relay_url).to_string();
     let key_pair = cadre_crypto::generate_signing_key_pair();
+    let proof = key_proof(
+        options.http.as_ref(),
+        &relay_url,
+        &key_pair.public_key,
+        &key_pair.secret_key,
+    )
+    .await?;
     let start = post_json(
         options.http.as_ref(),
         &format!("{relay_url}/auth/device/start"),
         None,
-        &serde_json::json!({ "deviceKind": "cli", "devicePublicKey": key_pair.public_key }),
+        &serde_json::json!({
+            "deviceKind": "cli", "devicePublicKey": key_pair.public_key, "proof": proof,
+        }),
     )
     .await?;
     if !start.ok() {
@@ -653,6 +699,9 @@ mod tests {
     type Call = (String, serde_json::Value, Option<String>);
 
     /// `pair.test.ts`'s `vi.fn` fetch: a canned answer per URL, and a log of what was asked.
+    /// The nonce the stub's default `/auth/challenge` issues (base64, as the relay's is).
+    const STUB_NONCE: &str = "YS1mcmVzaC1zZXJ2ZXItbm9uY2U=";
+
     struct StubRelay {
         routes: Vec<Route>,
         sequenced: Mutex<Vec<Sequence>>,
@@ -724,6 +773,19 @@ mod tests {
              * above (which is what makes an unexpected request a visible failure rather than a
              * silent 404) would have to be softened for all of them.
              */
+            // The device flow's proof of possession (#871) asks for a challenge first; every
+            // device-login case gets the same one unless it declares its own.
+            if request.url.ends_with("/auth/challenge")
+                && !self.routes.iter().any(|(s, _, _)| s == &"/auth/challenge")
+            {
+                return Ok(HttpResponse {
+                    status: 200,
+                    body: serde_json::to_vec(&serde_json::json!({
+                        "challengeId": "ch-1", "nonce": STUB_NONCE,
+                    }))
+                    .expect("body"),
+                });
+            }
             if request.url.ends_with("/owner")
                 && !self.routes.iter().any(|(s, _, _)| s == &"/owner")
             {
@@ -1254,15 +1316,31 @@ mod tests {
 
         // The start body is what `pair.test.ts` asserts on.
         let calls = stub.calls();
-        assert_eq!(calls[0].0, "http://relay.test/auth/device/start");
-        assert_eq!(calls[0].1["deviceKind"], "cli");
-        assert!(calls[0].1["devicePublicKey"].as_str().expect("key").len() > 20);
-        assert_eq!(calls[1].0, "http://relay.test/auth/device/poll");
-        assert_eq!(calls[1].1["deviceCode"], "dc");
+        // #871: the key is proven before it is bound -- a challenge for it, then its signature
+        // over the nonce in the start body.
+        assert_eq!(calls[0].0, "http://relay.test/auth/challenge");
+        let public_key = calls[0].1["publicKey"].as_str().expect("key").to_string();
+        assert_eq!(calls[1].0, "http://relay.test/auth/device/start");
+        assert_eq!(calls[1].1["deviceKind"], "cli");
+        assert_eq!(calls[1].1["devicePublicKey"], public_key.as_str());
+        assert_eq!(
+            read_back.public_key, public_key,
+            "the key it proved is the key it kept"
+        );
+        assert_eq!(calls[1].1["proof"]["challengeId"], "ch-1");
+        assert!(cadre_crypto::verify_detached(
+            STUB_NONCE,
+            calls[1].1["proof"]["signature"]
+                .as_str()
+                .expect("signature"),
+            &public_key,
+        ));
+        assert_eq!(calls[2].0, "http://relay.test/auth/device/poll");
+        assert_eq!(calls[2].1["deviceCode"], "dc");
         assert_eq!(
             calls.len(),
-            3,
-            "start, a pending poll, then the one that answers"
+            4,
+            "challenge, start, a pending poll, then the one that answers"
         );
     }
 

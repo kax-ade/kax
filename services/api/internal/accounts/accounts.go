@@ -226,9 +226,36 @@ func (s *Session) CreateDevice(ctx context.Context, device NewDevice) (identity.
 		return identity.Device{}, ErrPublicKeyInUse
 	}
 	if err != nil {
+		if isUniqueViolation(err, PrincipalKeyDisjointConstraint) {
+			return identity.Device{}, ErrPublicKeyIsMachine
+		}
 		return identity.Device{}, fmt.Errorf("accounts: creating a device: %w", err)
 	}
 	return created, nil
+}
+
+// PrincipalKeyDisjointConstraint is the name migration 00017's trigger raises its 23505 under when
+// a key would be both a device's and a machine's (#871).
+const PrincipalKeyDisjointConstraint = "principal_public_key_disjoint"
+
+// ErrPublicKeyIsMachine reports that a device key is already enrolled as a machine (#871). Unlike
+// ErrPublicKeyInUse the transaction is aborted -- the trigger raised -- so the caller can only
+// answer; there is no winner to re-read.
+var ErrPublicKeyIsMachine = errors.New("accounts: that public key is enrolled as a machine")
+
+// MachineHoldsKey reports whether a machine is enrolled with this public key (#871), so a device
+// route can refuse the key with a clean 409 before the trigger has to.
+func (s *Session) MachineHoldsKey(ctx context.Context, publicKey string) (bool, error) {
+	var one int
+	err := s.tx.QueryRowContext(ctx,
+		`SELECT 1 FROM public."Machine" WHERE "publicKey" = $1`, publicKey).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("accounts: looking a key up among machines: %w", err)
+	}
+	return true, nil
 }
 
 // ErrPublicKeyInUse reports that `Device_publicKey_key` refused the insert.

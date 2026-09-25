@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -159,7 +160,12 @@ var (
 	// the single-use table knows and has no reason to say.
 	errRouteAltchaExpired = errors.New("altcha expired")
 	errRouteDeviceKeyUsed = errors.New("device key in use")
-	errRouteInvalidToken  = errors.New("invalid or expired token")
+	// The two key-proof refusals (#871), 400 with their own text like the altcha ones: a client
+	// that sent no proof to a relay that requires one, and a proof that does not prove this key
+	// (a wrong, spent or expired challenge, a bad signature, or another key's challenge).
+	errRouteKeyProofRequired = errors.New("key proof required")
+	errRouteKeyProofInvalid  = errors.New("key proof invalid")
+	errRouteInvalidToken     = errors.New("invalid or expired token")
 	// errRouteInvalidRequest is `INVALID_REQUEST`, and it is deliberately **400 rather than 404**:
 	// `POST /auth/device/approve` answers it for an unknown, expired and non-pending user code
 	// alike, so the route does not disclose whether a code exists.
@@ -359,20 +365,23 @@ func decodeDevicePollRequest(raw []byte) (devicePollRequest, error) {
 type deviceStartRequest struct {
 	DeviceKind      string  `json:"deviceKind"`
 	DevicePublicKey *string `json:"devicePublicKey"`
+	Proof           *keyProof
 }
 
 // valid is `DeviceAuthStartRequest`: `deviceKind` is the closed `DeviceKind` enum and
 // `devicePublicKey` is `z.string().min(1).optional()`.
 //
-// The public key is **caller-asserted and never verified** -- it is whatever the device says it is,
-// and the flow's security rests on the user code rather than on the key. Reproduced rather than
-// tightened: verifying it here would refuse a device the relay enrols.
+// The public key is proven when a `proof` accompanies it (#871), and may be sent without one only
+// while the relay does not require it (AccountRoutes.RequireKeyProof). Without a proof it is
+// caller-asserted, as it always was: the flow's authorization rests on the user code.
 func (r deviceStartRequest) valid() bool {
 	switch r.DeviceKind {
 	case "cli", "desktop", "web":
-		return true
+	default:
+		return false
 	}
-	return false
+	// A proof of no key proves nothing, and accepting one would consume a challenge for nothing.
+	return r.Proof == nil || r.DevicePublicKey != nil
 }
 
 func decodeDeviceStartRequest(raw []byte) (deviceStartRequest, error) {
@@ -380,6 +389,7 @@ func decodeDeviceStartRequest(raw []byte) (deviceStartRequest, error) {
 		return deviceStartRequest{
 			DeviceKind:      r.str("deviceKind"),
 			DevicePublicKey: r.optionalStr("devicePublicKey", 1),
+			Proof:           r.optionalKeyProof("proof"),
 		}
 	})
 }
@@ -401,6 +411,7 @@ type deviceRegisterRequest struct {
 	PublicKey string `json:"publicKey"`
 	Kind      string `json:"kind"`
 	Name      string `json:"name"`
+	Proof     *keyProof
 }
 
 // valid is `DeviceRegisterRequest`, including that `kind` is the closed enum
@@ -421,8 +432,65 @@ func decodeDeviceRegisterRequest(raw []byte) (deviceRegisterRequest, error) {
 			PublicKey: r.str("publicKey"),
 			Kind:      r.str("kind"),
 			Name:      r.str("name"),
+			Proof:     r.optionalKeyProof("proof"),
 		}
 	})
+}
+
+// keyProof is `KeyProof` (#871): a challenge issued for the key being bound, and the key's
+// signature over its nonce.
+type keyProof struct {
+	ChallengeID string
+	Signature   string
+}
+
+// optionalKeyProof reads an optional `KeyProof` member: absent is nil, anything present must be an
+// object with two non-empty strings (`null` included, which `.optional()` refuses).
+func (r reader) optionalKeyProof(name string) *keyProof {
+	raw, present := r.members[name]
+	if !present {
+		return nil
+	}
+	nested := r.object(raw)
+	proof := &keyProof{ChallengeID: nested.str("challengeId"), Signature: nested.str("signature")}
+	if proof.ChallengeID == "" || proof.Signature == "" {
+		r.fail()
+	}
+	return proof
+}
+
+// aliasedPublicKey reports a key that decodes to an Ed25519 public key but is not that key's
+// canonical spelling (#871). `encoding/base64` ignores CR/LF and, outside Strict, non-zero trailing
+// bits, so one key has several spellings that all verify as it -- and the key-space guard, like
+// every unique index on these tables, compares strings. A binding route refuses a non-canonical
+// spelling so one key cannot be a device under one spelling and a machine under another. A string
+// that does not decode to a key at all is left alone: it can never verify, so it binds nothing.
+func aliasedPublicKey(publicKey string) bool {
+	raw, err := base64.StdEncoding.DecodeString(publicKey)
+	if err != nil || len(raw) != ed25519.PublicKeySize {
+		return false
+	}
+	return base64.StdEncoding.EncodeToString(raw) != publicKey
+}
+
+// checkKeyProof is #871's proof of possession for a key being bound to an account as a device.
+//
+// A proof that is present is always checked and must prove *this* key: the challenge is consumed
+// (so it is single-use, exactly as a sign-in's is) and must have been issued for `publicKey`. An
+// absent proof is refused only when the relay requires one -- see AccountRoutes.RequireKeyProof
+// for why that is a switch rather than the rule.
+func (h *accountWriteHandlers) checkKeyProof(publicKey string, proof *keyProof) error {
+	if proof == nil {
+		if h.routes.RequireKeyProof {
+			return errRouteKeyProofRequired
+		}
+		return nil
+	}
+	proven, ok := h.routes.Challenges.Consume(proof.ChallengeID, proof.Signature)
+	if !ok || proven != publicKey {
+		return errRouteKeyProofInvalid
+	}
+	return nil
 }
 
 // zodEmail is zod 3's `z.string().email()`, transcribed rather than approximated.
@@ -1046,6 +1114,14 @@ func (h *accountWriteHandlers) deviceStart(w http.ResponseWriter, r *http.Reques
 		publicKey := ""
 		if body.DevicePublicKey != nil {
 			publicKey = *body.DevicePublicKey
+			if aliasedPublicKey(publicKey) {
+				return errRouteBadRequest
+			}
+			// #871: the key is bound to the approver's account at the poll, so it is proven here,
+			// where the device that holds it is the caller.
+			if err := h.checkKeyProof(publicKey, body.Proof); err != nil {
+				return err
+			}
 		}
 		for attempt := 0; attempt < deviceAuthCodeTries; attempt++ {
 			userCode, err := newDeviceAuthUserCode()
@@ -1273,6 +1349,11 @@ func (h *accountWriteHandlers) devicePoll(w http.ResponseWriter, r *http.Request
 // them to argue with somebody who did nothing. There is no true answer in the union, so the
 // honest one is the error the relay already gives.
 //
+// The one exception is a key that is a **machine's** (#871), answered 409 `device key in use`: that
+// is not a collision between two accounts' devices but a device flow trying to take over what a
+// machine's signature authenticates as, and the migration-00017 trigger that refuses it aborts the
+// transaction anyway.
+//
 // **What is not reproduced is the side effect**, and it is a property of the route rather than
 // of this branch: the whole poll is one transaction, so the failure rolls the consumption back
 // and a retry after the conflicting device is revoked works. See devicePoll, which states it for
@@ -1308,6 +1389,10 @@ func (h *accountWriteHandlers) enrolPolledDevice(ctx context.Context, session *a
 		// different rows for the same flow.
 		Name: "device",
 	})
+	if errors.Is(err, accounts.ErrPublicKeyIsMachine) {
+		// #871: the device flow must not be a way to bind a machine's key to an account either.
+		return "", errRouteDeviceKeyUsed
+	}
 	if err != nil {
 		// Includes accounts.ErrPublicKeyInUse, which reaches h.write's default branch and
 		// answers 500. See this function's doc comment for why that is the reproduction rather
@@ -1340,6 +1425,20 @@ func (h *accountWriteHandlers) registerDevice(w http.ResponseWriter, r *http.Req
 		if parseErr != nil || !body.valid() {
 			return errRouteBadRequest
 		}
+		if aliasedPublicKey(body.PublicKey) {
+			return errRouteBadRequest
+		}
+		if err := h.checkKeyProof(body.PublicKey, body.Proof); err != nil {
+			return err
+		}
+		// #871: a machine's key is never a device's. Machine keys are not secret -- every grantee
+		// of a key grant receives one -- so without this any account could register a machine's key
+		// and take over what that machine's signature authenticates as.
+		if isMachine, err := session.MachineHoldsKey(ctx, body.PublicKey); err != nil {
+			return err
+		} else if isMachine {
+			return errRouteDeviceKeyUsed
+		}
 		existing, err := session.LiveDeviceByPublicKey(ctx, body.PublicKey)
 		switch {
 		case err == nil && existing.UserID != principal.ID:
@@ -1354,6 +1453,10 @@ func (h *accountWriteHandlers) registerDevice(w http.ResponseWriter, r *http.Req
 		device, err := session.CreateDevice(ctx, accounts.NewDevice{
 			UserID: principal.ID, PublicKey: body.PublicKey, Kind: body.Kind, Name: body.Name,
 		})
+		if errors.Is(err, accounts.ErrPublicKeyIsMachine) {
+			// A machine enrolled with this key between the check above and the insert.
+			return errRouteDeviceKeyUsed
+		}
 		if errors.Is(err, accounts.ErrPublicKeyInUse) {
 			// Something else took the key between the read above and the insert -- which for a
 			// client retrying a request it was unsure about is usually **its own** concurrent
@@ -1566,7 +1669,8 @@ func (h *accountWriteHandlers) write(w http.ResponseWriter, r *http.Request,
 	case errors.Is(err, errRouteEmailTaken):
 		writeEmailAlreadyRegistered(w)
 	case errors.Is(err, errRouteAltchaRequired), errors.Is(err, errRouteAltchaInvalid),
-		errors.Is(err, errRouteAltchaExpired):
+		errors.Is(err, errRouteAltchaExpired), errors.Is(err, errRouteKeyProofRequired),
+		errors.Is(err, errRouteKeyProofInvalid):
 		// 400 with the sentinel's own text, so the client can branch on it. The three strings
 		// are a contract with packages/client/src/relay/accounts.ts.
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
