@@ -88,11 +88,10 @@ anything listed under that next wave. Numbers in brackets are the issues that ow
       ([feedback.md](./feedback.md#before-the-repository-is-public-wave-0)).
 - [ ] A **private route for security reports** exists: `SECURITY.md` [#740], or until then the
       triage owner's direct contact, named in the invitation.
-- [ ] The **bug template** is updated for outside reporters [#750]. The component dropdown is
-      dropped or made optional, the `git rev-parse` field is replaced with the version line,
-      and the template asks for diagnostics. Until "Copy diagnostics" ships, the template
-      points at the three-command fallback in
-      [onboarding.md](./onboarding.md#sending-diagnostics).
+- [x] The **bug template** is updated for outside reporters [#750]. The component dropdown is
+      dropped, the `git rev-parse` field is gone (the diagnostics bundle carries the build
+      commit), and the template asks for the bundle, with the three-command fallback in
+      [onboarding.md](./onboarding.md#sending-diagnostics) for command-line-only reporters.
 - [ ] The **#752 scope decisions are implemented** in the wave 0 build. The pages in this
       directory describe that build: Delete hidden, turn-lock reachable from Settings, Gemini
       labelled experimental.
