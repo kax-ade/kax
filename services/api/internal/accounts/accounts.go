@@ -146,13 +146,16 @@ func (s *Session) EmailRegistered(ctx context.Context, email string) (bool, erro
 //     even where a daylight-saving change makes 24 local hours 23 elapsed ones;
 //   - no recovery key and no root wrap. Those cascade on delete, so the savepoint in
 //     deleteUnverifiedUser would not catch them; an account that can sign in could hold them, one
-//     that never could should not, and if it somehow does it is kept.
+//     that never could should not, and if it somehow does it is kept;
+//   - named by no table that holds an account id without a foreign key (ownsNothingUnreferenced):
+//     the savepoint cannot catch those either.
 func unverifiedExpired(ttl, now int) string {
 	return fmt.Sprintf(`u."emailVerifiedAt" IS NULL AND u."recoveryPublicKey" IS NULL
 	   AND u."createdAt" <= LOCALTIMESTAMP - make_interval(secs => $%d)
 	   AND NOT EXISTS (SELECT 1 FROM public."EmailVerification" v
 	                    WHERE v."userId" = u."id" AND v."consumedAt" IS NULL AND v."expiresAt" > $%d)
-	   AND NOT EXISTS (SELECT 1 FROM public."UserRootWrap" w WHERE w."userId" = u."id")`, ttl, now)
+	   AND NOT EXISTS (SELECT 1 FROM public."UserRootWrap" w WHERE w."userId" = u."id")
+	   AND `+ownsNothingUnreferenced, ttl, now)
 }
 
 // ReleaseExpiredUnverified deletes the account holding this address if it never confirmed it and
@@ -179,47 +182,39 @@ func unverifiedExpired(ttl, now int) string {
 // too. The two that cascade instead, the recovery key and root wraps, are excluded by
 // unverifiedExpired.
 func (s *Session) ReleaseExpiredUnverified(ctx context.Context, email string, now time.Time) (bool, error) {
+	// Found unlocked, then locked in lockAccountForDeletion's order and re-checked, which is what
+	// keeps this from deadlocking against a reclaim or a confirmation of the same account.
 	rows, err := s.tx.QueryContext(ctx,
-		`SELECT u."id", `+unverifiedExpired(2, 3)+`
-		   FROM public."User" u WHERE lower(u."email") = lower($1) LIMIT 2 FOR UPDATE`,
-		email, EmailVerificationTTL.Seconds(), now.UTC())
+		`SELECT u."id" FROM public."User" u WHERE lower(u."email") = lower($1) LIMIT 2`, email)
 	if err != nil {
 		return false, fmt.Errorf("accounts: reading the holder of an address: %w", err)
 	}
 	var ids []string
-	var expired []bool
 	for rows.Next() {
 		var id string
-		var isExpired bool
-		if err := rows.Scan(&id, &isExpired); err != nil {
+		if err := rows.Scan(&id); err != nil {
 			_ = rows.Close()
 			return false, fmt.Errorf("accounts: reading the holder of an address: %w", err)
 		}
-		ids, expired = append(ids, id), append(expired, isExpired)
+		ids = append(ids, id)
 	}
 	if err := rows.Close(); err != nil {
 		return false, fmt.Errorf("accounts: reading the holder of an address: %w", err)
 	}
-	// Exactly one holder, and it expired unconfirmed. Two holders is a pre-00019 case pair, which
-	// is an operator's to resolve.
-	if len(ids) != 1 || !expired[0] {
+	// Exactly one holder. Two is a pre-00019 case pair, which is an operator's to resolve.
+	if len(ids) != 1 {
 		return false, nil
 	}
-	return s.deleteUnverifiedUser(ctx, ids[0])
+	return s.DeleteExpiredUnverified(ctx, ids[0], now)
 }
 
 // DeleteExpiredUnverified is the sweep's half of ReleaseExpiredUnverified: it deletes one account
 // if -- re-checked under a row lock -- it is still unconfirmed and expired and owns nothing.
 func (s *Session) DeleteExpiredUnverified(ctx context.Context, userID string, now time.Time) (bool, error) {
-	var expired bool
-	err := s.tx.QueryRowContext(ctx,
-		`SELECT `+unverifiedExpired(2, 3)+` FROM public."User" u WHERE u."id" = $1 FOR UPDATE`,
-		userID, EmailVerificationTTL.Seconds(), now.UTC()).Scan(&expired)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && !expired) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("accounts: reading an unverified account: %w", err)
+	expired, found, err := s.lockAccountForDeletion(ctx, userID, unverifiedExpired(2, 3),
+		EmailVerificationTTL.Seconds(), now.UTC())
+	if err != nil || !found || !expired {
+		return false, err
 	}
 	return s.deleteUnverifiedUser(ctx, userID)
 }
@@ -258,10 +253,24 @@ func (s *Session) ExpiredUnverifiedUserIDs(ctx context.Context, after Unverified
 // deleteUnverifiedUser removes an account and its confirmation tokens under a savepoint, and
 // reports false -- with the transaction still usable -- when a RESTRICT foreign key refuses it.
 func (s *Session) deleteUnverifiedUser(ctx context.Context, userID string) (bool, error) {
+	return s.deleteUser(ctx, userID, expiryCredentials)
+}
+
+// deleteUser is deleteUnverifiedUser with `also` -- statements over the account id at $1 -- run
+// first, inside the same savepoint.
+func (s *Session) deleteUser(ctx context.Context, userID string, also []string) (bool, error) {
 	if _, err := s.tx.ExecContext(ctx, `SAVEPOINT release_unverified`); err != nil {
 		return false, fmt.Errorf("accounts: releasing an unverified account: %w", err)
 	}
-	_, err := s.tx.ExecContext(ctx, `DELETE FROM public."EmailVerification" WHERE "userId" = $1`, userID)
+	var err error
+	for _, statement := range also {
+		if _, err = s.tx.ExecContext(ctx, statement, userID); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		_, err = s.tx.ExecContext(ctx, `DELETE FROM public."EmailVerification" WHERE "userId" = $1`, userID)
+	}
 	if err == nil {
 		_, err = s.tx.ExecContext(ctx, `DELETE FROM public."User" WHERE "id" = $1`, userID)
 	}

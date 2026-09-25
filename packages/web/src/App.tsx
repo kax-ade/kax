@@ -4,6 +4,7 @@ import { Account } from "./pages/Account.js";
 import { Device } from "./pages/Device.js";
 import { LegalLinks } from "./pages/LegalLinks.js";
 import { Login } from "./pages/Login.js";
+import { Reclaim } from "./pages/Reclaim.js";
 import { Register } from "./pages/Register.js";
 import { Verify } from "./pages/Verify.js";
 import { STYLES } from "./styles.js";
@@ -100,6 +101,9 @@ export function App(): JSX.Element {
       break;
     case "/verify":
       page = <Verify navigate={navigate} />;
+      break;
+    case "/reclaim":
+      page = <Reclaim navigate={navigate} />;
       break;
     case "/device":
       page = <Device navigate={navigate} />;

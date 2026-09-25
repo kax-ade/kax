@@ -226,6 +226,17 @@ describe("refusals, in the reader's language", () => {
     expect(alert.textContent).not.toContain("email already registered");
   });
 
+  it("offers to reclaim a taken address, carrying what was typed (#880)", async () => {
+    stubFetch((path) => (path === "/auth/altcha/challenge" ? json(CHALLENGE) : json({ error: "email already registered" }, 409)));
+    const navigate = vi.fn();
+    render(<Register navigate={navigate} />);
+    await fillForm("owner@example.test");
+    expect(screen.queryByRole("link", { name: /Reclaim it/ })).toBeNull();
+    await submit();
+    await userEvent.setup().click(await screen.findByRole("link", { name: /Reclaim it/ }));
+    expect(navigate).toHaveBeenCalledWith("/reclaim?email=owner%40example.test");
+  });
+
   it("maps all three proof-of-work sentinels to actionable text", async () => {
     // The contract `accounts_writes.go` documents: the sentinel's own text is the body, so a client
     // can branch on it. All three say what to do rather than naming the mechanism, and none of them

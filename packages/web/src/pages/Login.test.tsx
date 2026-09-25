@@ -46,6 +46,18 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
+describe("reclaiming an address (#880)", () => {
+  it("links to the reclaim page with the address already typed", async () => {
+    stubFetch(() => json(SESSION));
+    const navigate = vi.fn();
+    render(<Login navigate={navigate} />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Email"), "owner@example.test");
+    await user.click(screen.getByRole("link", { name: "Someone else registered your email address?" }));
+    expect(navigate).toHaveBeenCalledWith("/reclaim?email=owner%40example.test");
+  });
+});
+
 describe("logging in", () => {
   it("stores the token and navigates to the welcome page by default", async () => {
     stubFetch(() => json(SESSION));

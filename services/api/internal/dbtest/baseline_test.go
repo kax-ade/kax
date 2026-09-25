@@ -95,6 +95,8 @@ var addedAfterBaseline = map[string]string{
 	// Migration 00005. Makes an altcha proof of work single-use; nothing in the relay's Prisma
 	// schema corresponds to it because the proof of work did not exist there.
 	"AltchaSolution": "migration 00005; single-use record for the register proof of work",
+	// Migration 00020 (#880). The address-reclaim link; the relay had no reclaim flow.
+	"EmailReclaim": "migration 00020; single-use address-reclaim links (#880)",
 	// Migration 00007. The per-machine role grid. Prisma had no equivalent because the
 	// workspace-role -> machine-permission mapping was hardcoded in `toDaemonShareRole`; this
 	// table is that mapping made per-machine and owner-controlled.
