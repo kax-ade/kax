@@ -34,6 +34,16 @@ export const ProjectInfo = z.object({
   vcs: VcsDescriptor,
   defaultRef: z.string().optional(),
   health: VcsHealth.default("ok"),
+  /**
+   * The project this folder is **filed under**, in the local workspace — absent for a folder that is
+   * its own project, which is every folder until someone adds it to another (#914).
+   *
+   * A local project is a root folder plus every folder filed under it; the daemon's registry keeps
+   * the tree one level deep and is the single writer of it, so "one folder, one project" holds here
+   * the way the relay's unique index makes it hold in a shared workspace. Shared workspaces ignore
+   * it: there an org project is the grouping.
+   */
+  parentProjectId: ProjectId.optional(),
 });
 export type ProjectInfo = z.infer<typeof ProjectInfo>;
 

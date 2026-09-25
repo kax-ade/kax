@@ -54,7 +54,8 @@ function stub(): AddFolderController & {
   deleteCheckout: ReturnType<typeof vi.fn>;
 } {
   return {
-    addDaemonProject: vi.fn(async (_m: string, path: string) => ({ projectId: "p-new", path })),
+    addDaemonProject: vi.fn(async (_m: string, path: string, parentProjectId?: string) =>
+      ({ projectId: "p-new", path, ...(parentProjectId === undefined ? {} : { parentProjectId }) })),
     createCheckout: vi.fn(async () => ({ checkoutId: "co-new" })),
     deleteCheckout: vi.fn(async () => {}),
   } as never;
@@ -402,5 +403,99 @@ describe("addFolder against a relay that refuses the checkout", () => {
     expect(c.deleteCheckout).toHaveBeenNthCalledWith(1, "co-op-holder");
     expect(c.deleteCheckout).toHaveBeenNthCalledWith(2, "co-late");
     expect(out).toEqual({ kind: "added", projectId: "p-1", path: "/a", checkoutId: "co-new" });
+  });
+});
+
+describe("addFolder into a local project (#914)", () => {
+  const cadre = project("p-cadre", "/work/cadre");
+  const target = { projectId: "p-cadre", path: "/work/cadre" };
+  const sources = (...projects: ProjectInfo[]): ClaimSources => ({ projects: [cadre, ...projects], org: undefined });
+
+  it("files a free folder under the project", async () => {
+    const c = stub();
+    const out = await addFolder({ machineId: "m-1", path: "/work/docs", localProject: target }, sources(), c, no);
+    expect(c.addDaemonProject).toHaveBeenCalledWith("m-1", "/work/docs", "p-cadre");
+    expect(out).toEqual({ kind: "added", projectId: "p-new", path: "/work/docs" });
+  });
+
+  it("moves a folder that is its own project without asking -- that emptied project is the point", async () => {
+    const c = stub();
+    const confirm = vi.fn(no);
+    const out = await addFolder(
+      { machineId: "m-1", path: "/scratch/api", localProject: target },
+      sources(project("p-api", "/scratch/api")),
+      c,
+      confirm,
+    );
+    expect(confirm).not.toHaveBeenCalled();
+    expect(c.addDaemonProject).toHaveBeenCalledWith("m-1", "/scratch/api", "p-cadre");
+    expect(out.kind).toBe("added");
+  });
+
+  it("asks before taking a folder from a project that still has other folders, and honours no", async () => {
+    // One folder, one project: `docs` is in `notes`' project beside `notes` itself, so taking it is
+    // a move out of a project that survives -- the same question a shared workspace asks.
+    const notes = project("p-notes", "/work/notes");
+    const docs = { ...project("p-docs", "/work/docs"), parentProjectId: "p-notes" };
+    const c = stub();
+    const confirm = vi.fn(no);
+    const out = await addFolder({ machineId: "m-1", path: "/work/docs", localProject: target }, sources(notes, docs), c, confirm);
+    expect(confirm).toHaveBeenCalledWith({ kind: "daemon", project: notes });
+    expect(out).toEqual({ kind: "cancelled" });
+    expect(c.addDaemonProject).not.toHaveBeenCalled();
+
+    const moved = await addFolder({ machineId: "m-1", path: "/work/docs", localProject: target }, sources(notes, docs), c, yes);
+    expect(c.addDaemonProject).toHaveBeenCalledWith("m-1", "/work/docs", "p-cadre");
+    expect(moved.kind).toBe("added");
+  });
+
+  it("is a no-op for a folder already in the project", async () => {
+    const c = stub();
+    const docs = { ...project("p-docs", "/work/docs"), parentProjectId: "p-cadre" };
+    expect(await addFolder({ machineId: "m-1", path: "/work/docs", localProject: target }, sources(docs), c, yes))
+      .toEqual({ kind: "already", projectId: "p-docs" });
+    expect(await addFolder({ machineId: "m-1", path: "/work/cadre", localProject: target }, sources(), c, yes))
+      .toEqual({ kind: "already", projectId: "p-cadre" });
+    expect(c.addDaemonProject).not.toHaveBeenCalled();
+  });
+
+  it("registers an inferred project's own folder first, then files into it", async () => {
+    const c = stub();
+    c.addDaemonProject.mockImplementation(async (_m: string, path: string, parentProjectId?: string) =>
+      ({ projectId: path === "/scratch/api" ? "p-api" : "p-docs", path, ...(parentProjectId === undefined ? {} : { parentProjectId }) }));
+    await addFolder({ machineId: "m-1", path: "/work/docs", localProject: { path: "/scratch/api" } }, sources(), c, yes);
+    expect(c.addDaemonProject.mock.calls).toEqual([
+      ["m-1", "/scratch/api"],
+      ["m-1", "/work/docs", "p-api"],
+    ]);
+  });
+
+  it("asks before a Browse inside a registered folder takes the root of a project that has others", async () => {
+    // `/work/notes/src` is free by its own spelling, but the daemon registers `/work/notes` -- the
+    // root of a two-folder project -- so this add would move it.
+    const notes = project("p-notes", "/work/notes");
+    const docs = { ...project("p-docs", "/work/docs"), parentProjectId: "p-notes" };
+    const c = stub();
+    const confirm = vi.fn(no);
+    const out = await addFolder({ machineId: "m-1", path: "/work/notes/src", localProject: target }, sources(notes, docs), c, confirm);
+    expect(confirm).toHaveBeenCalledWith({ kind: "daemon", project: notes });
+    expect(out).toEqual({ kind: "cancelled" });
+    expect(c.addDaemonProject).not.toHaveBeenCalled();
+  });
+
+  it("refuses to report success when the daemon did not file the folder", async () => {
+    // A daemon older than `parentProjectId` drops it and registers the folder on its own.
+    const c = stub();
+    c.addDaemonProject.mockImplementation(async (_m: string, path: string) => ({ projectId: "p-docs", path }));
+    await expect(addFolder({ machineId: "m-1", path: "/work/docs", localProject: target }, sources(), c, yes))
+      .rejects.toThrow(/too old/);
+  });
+
+  it("ignores the local target when an org project is named", async () => {
+    const c = stub();
+    const op = orgProject("op-1", []);
+    await addFolder({ machineId: "m-1", path: "/work/docs", orgProject: op, localProject: target }, { projects: [], org: tree([op]) }, c, yes);
+    expect(c.addDaemonProject).toHaveBeenCalledWith("m-1", "/work/docs");
+    expect(c.createCheckout).toHaveBeenCalled();
   });
 });

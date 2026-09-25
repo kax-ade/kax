@@ -3150,6 +3150,19 @@ pub(crate) fn identity_of(ctx: &ReplyContext, asserted_user_id: Option<&str>) ->
     }
 }
 
+/// The repository a session's `cwd` belongs to, for [`SessionSummary::repo_root`] (#914).
+///
+/// The **main** checkout's root, so a session in a linked worktree -- inside the repository or
+/// anywhere else on disk -- is grouped with the repository it was cut from rather than as a folder of
+/// its own. Read from git's own `.git` / `commondir` records; see [`cadre_vcs::repo_root`].
+pub(crate) fn repo_root(cwd: &str) -> Option<String> {
+    if cwd.is_empty() {
+        return None;
+    }
+    cadre_vcs::repo_root::main_checkout_root(std::path::Path::new(cwd))
+        .map(|root| root.display().to_string())
+}
+
 /// The summary of a conversation **discovery** found rather than CADRE started.
 ///
 /// It deliberately asserts no state: `state` is derived at the boundary, because whether anything is
@@ -3228,6 +3241,7 @@ pub(crate) fn discovered_summary(
         model: None,
         endpoint: None,
         conversation_id: None,
+        repo_root: repo_root(cwd),
         project_id: None,
         worktree_id: None,
         occupant: None,
@@ -3286,6 +3300,7 @@ pub(crate) fn spawned_summary(
         model,
         endpoint: None,
         conversation_id: None,
+        repo_root: repo_root(cwd),
         project_id: None,
         worktree_id: None,
         occupant: None,
@@ -3429,5 +3444,76 @@ mod asked_shape_tests {
         }))
         .expect("parses");
         assert!(shape.refuse(true, &[], Some("hello")).is_some());
+    }
+}
+
+#[cfg(test)]
+mod repo_root_tests {
+    use super::*;
+
+    /// #914: a session in a linked worktree -- here one *outside* the repository directory, which
+    /// no path heuristic can place -- names the main checkout as its repository, so a client groups
+    /// it with the repository instead of as a folder of its own.
+    #[test]
+    fn a_session_in_a_linked_worktree_names_the_main_checkout() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("cadre");
+        std::fs::create_dir_all(repo.join(".git").join("worktrees").join("side")).unwrap();
+        std::fs::write(
+            repo.join(".git")
+                .join("worktrees")
+                .join("side")
+                .join("commondir"),
+            "../..\n",
+        )
+        .unwrap();
+        let worktree = temp.path().join("cadre-side");
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(
+            worktree.join(".git"),
+            format!(
+                "gitdir: {}\n",
+                repo.join(".git").join("worktrees").join("side").display()
+            ),
+        )
+        .unwrap();
+        let plain = temp.path().join("loose");
+        std::fs::create_dir_all(&plain).unwrap();
+
+        let in_worktree = discovered_summary(
+            "s1",
+            "m1",
+            Vendor::Claude,
+            &worktree.display().to_string(),
+            None,
+            None,
+            "2026-09-25T00:00:00.000Z".into(),
+            SessionStatus::Ended,
+        );
+        let spawned = spawned_summary(
+            "s2",
+            "m1",
+            Vendor::Claude,
+            &worktree.display().to_string(),
+            None,
+            SessionMode::Sdk,
+            None,
+            "2026-09-25T00:00:00.000Z".into(),
+        );
+        assert_eq!(in_worktree.repo_root, Some(repo.display().to_string()));
+        assert_eq!(spawned.repo_root, Some(repo.display().to_string()));
+        let loose = discovered_summary(
+            "s3",
+            "m1",
+            Vendor::Claude,
+            &plain.display().to_string(),
+            None,
+            None,
+            "2026-09-25T00:00:00.000Z".into(),
+            SessionStatus::Ended,
+        );
+        assert!(loose
+            .repo_root
+            .is_none_or(|root| !root.starts_with(&temp.path().display().to_string())));
     }
 }

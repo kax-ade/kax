@@ -102,6 +102,16 @@ folders, and a workspace **project** can have a folder on several machines. When
 under a workspace project, its path on that machine is registered on the relay, so that other
 people in the project can see where it lives (see [§6](#6-what-the-relay-can-see)).
 
+In your **local workspace** every folder starts out as a project of its own. To group folders, open
+a project's **⋯** menu in the chat list and choose **Add folder…**: pick a folder sessions have run
+in, a folder that is in another project, or **Browse…** for any other. A folder is in one project at
+a time, so adding it moves it; a project whose only folder moved away disappears, and a project that
+still has other folders keeps them (CADRE asks before taking a folder out of one).
+
+A session in a **git worktree** — `<repo>/.claude/worktrees/<name>`, or one made with
+`git worktree add` anywhere else on disk — is listed under the repository it was cut from, not as a
+folder of its own. Adding a worktree folder adds its repository.
+
 ## 3. Working with other people
 
 ### Inviting somebody to your workspace

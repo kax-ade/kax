@@ -20,6 +20,7 @@ import { lastActivityAt, relativeTime, sessionTitle } from "./session-list.js";
 import { useMachineSessionView } from "./useMachineSessionView.js";
 import { useSidebarTree } from "./use-sidebar-tree.js";
 import { SessionGroup } from "./SessionGroup.js";
+import { AddFolderHost } from "./project/AddFolderToProjectDialog.js";
 import { PinnedPluginBand } from "./PinnedPluginBand.js";
 import { openWorkspacePage } from "./workspacePages/route.js";
 import { useClock } from "../hooks/useClock.js";
@@ -195,15 +196,20 @@ export function ChatList({
             {t("session.chatList.noProjects")}
           </p>
         ) : null}
-        {groups.map((group) => (
-          <SessionGroup
-            key={group.key}
-            group={group}
-            machine={machine}
-            pageSize={view.pageSize}
-            renderRow={row}
-          />
-        ))}
+        {/* Owns the "Add folder…" dialog above the keyed groups: adding to an inferred project
+            registers it, which re-keys its group, and a dialog held inside the group would close
+            mid-add (#914). */}
+        <AddFolderHost>
+          {groups.map((group) => (
+            <SessionGroup
+              key={group.key}
+              group={group}
+              machine={machine}
+              pageSize={view.pageSize}
+              renderRow={row}
+            />
+          ))}
+        </AddFolderHost>
         {/*
           Being read, not empty. Ahead of the horizon's message below and outranking it, because a
           row held back for naming is hidden by *this* and not by the window -- offering to widen the

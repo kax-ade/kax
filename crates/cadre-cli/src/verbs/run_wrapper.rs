@@ -1054,6 +1054,7 @@ mod tests {
             request_id: request_id.map(str::to_string),
             session_id: session_id.to_string(),
             summary: SessionSummary {
+                repo_root: None,
                 permission_mode: None,
                 conversation_id: None,
                 cwd: cwd.to_string(),

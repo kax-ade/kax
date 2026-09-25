@@ -55,6 +55,7 @@ pub mod path;
 pub mod perforce_provider;
 pub mod provider;
 pub mod registry;
+pub mod repo_root;
 pub mod run;
 
 #[cfg(feature = "conformance")]

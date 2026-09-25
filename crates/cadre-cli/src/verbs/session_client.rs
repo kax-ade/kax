@@ -1299,6 +1299,7 @@ mod tests {
 
     fn summary(session_id: &str) -> cadre_protocol::generated::SessionSummary {
         cadre_protocol::generated::SessionSummary {
+            repo_root: None,
             permission_mode: None,
             conversation_id: None,
             cwd: ".".to_string(),

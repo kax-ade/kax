@@ -617,7 +617,18 @@ export interface Controller {
     query: SearchQuery,
     opts?: SearchRunOptions,
   ): Promise<SearchProgress>;
-  addDaemonProject(machineId: string, path: string): Promise<{ projectId: string; path: string }>;
+  /**
+   * Register `path` on `machineId` and answer with the project that holds it.
+   *
+   * With `parentProjectId`, also file the folder under that project -- the local workspace's "add
+   * folder to project" (#914) -- moving it out of whichever project held it. Without, a folder that is
+   * already filed stays where it is.
+   */
+  addDaemonProject(
+    machineId: string,
+    path: string,
+    parentProjectId?: string,
+  ): Promise<{ projectId: string; path: string; parentProjectId?: string }>;
   /**
    * One machine's whole model advertisement: the vendor-harvested entries and the user-added ids
    * together, exactly as `MachineModel.source` distinguishes them.
@@ -5158,15 +5169,29 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     writeFile(machineId, path, bytes, opts = {}) {
       return fsClient.writeFile(machineId, path, bytes, opts);
     },
-    addDaemonProject(machineId, path) {
+    addDaemonProject(machineId, path, parentProjectId) {
       return new Promise((resolve, reject) => {
         const requestId = nextRequestId();
         const timer = setTimeout(() => { pendingAdd.delete(requestId); reject(new Error(`project.add timeout: ${path}`)); }, fsTimeoutMs);
-        pendingAdd.set(requestId, { resolve: (project) => resolve({ projectId: project.projectId, path: project.path }), reject, timer, machineId });
+        pendingAdd.set(requestId, {
+          resolve: (project) => resolve({
+            projectId: project.projectId,
+            path: project.path,
+            // The daemon's answer about filing, so a caller can tell a daemon that filed the folder
+            // from one too old to know the field and registered it as a project of its own (#914).
+            ...(project.parentProjectId === undefined ? {} : { parentProjectId: project.parentProjectId }),
+          }),
+          reject,
+          timer,
+          machineId,
+        });
         // Checked, exactly as `askModels` checks it. A frame that never left cannot be answered, so
         // waiting out {@link fsTimeoutMs} to say so leaves the caller with ten seconds of nothing --
         // which is indistinguishable from "selecting a folder did nothing at all".
-        if (!engine.send({ type: "project.add", machineId, path, requestId })) {
+        // Spread, never `parentProjectId: undefined`: an explicit `undefined` serialises as `null`,
+        // which the daemon's `.optional()` refuses.
+        const filing = parentProjectId === undefined ? {} : { parentProjectId };
+        if (!engine.send({ type: "project.add", machineId, path, requestId, ...filing })) {
           pendingAdd.delete(requestId);
           clearTimeout(timer);
           reject(new Error(`project.add was not sent: no connection to this machine (${path})`));

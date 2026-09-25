@@ -86,6 +86,14 @@ export function registrableFolder(path: string): boolean {
 }
 
 /**
+ * The folder a session is *in*, for grouping: the repository the daemon resolved its cwd to
+ * (`SessionSummary.repoRoot` -- the main checkout, even from a linked worktree), else the cwd itself.
+ */
+export function sessionFolder(session: Pick<SessionSummary, "cwd" | "repoRoot">): string {
+  return session.repoRoot ?? session.cwd;
+}
+
+/**
  * Which project a session sits in, when it does not say.
  *
  * Mirrored sessions — the ones picked up from a human's own `claude` or `codex` run — carry no
@@ -147,6 +155,7 @@ function byProject(
   sessions: SessionSummary[],
   projects: ProjectInfo[],
   worktrees: ReadonlyMap<string, WorktreeInfo[]>,
+  byRepository: boolean,
 ): ProjectGroup[] {
   if (sessions.length === 0) return [];
 
@@ -185,7 +194,24 @@ function byProject(
       });
     }
     const declared = session.projectId === undefined ? undefined : named.get(session.projectId);
-    const existing = declared ?? named.get(projectIdForCwd(session.cwd, projects, worktrees) ?? "");
+    /*
+      **The repository the daemon says the cwd belongs to comes first** (#914), in the local
+      workspace. A linked worktree outside the repository directory is not *inside* any project's
+      path, the worktree listing that would otherwise place it is only there once somebody asked for
+      it, and one inside some *other* project's directory would be claimed by that project's prefix.
+      `repoRoot` is git's own answer to all three.
+    */
+    const repository = byRepository ? session.repoRoot : undefined;
+    const byCwd = projectIdForCwd(session.cwd, projects, worktrees);
+    /*
+      A cwd match whose project does not hold the repository is a directory the worktree happens to
+      sit in, not the project it belongs to: the repository's own (inferred) folder is the answer.
+    */
+    const cwdHoldsRepository = repository === undefined || byCwd === undefined
+      || projectIdForCwd(repository, projects.filter((project) => project.projectId === byCwd), worktrees) !== undefined;
+    const existing = declared
+      ?? (repository === undefined ? undefined : named.get(projectIdForCwd(repository, projects, worktrees) ?? ""))
+      ?? (cwdHoldsRepository ? named.get(byCwd ?? "") : undefined);
     if (existing) {
       // Pushed on first use so the order follows the sessions, and a project with nothing running
       // does not take up a heading here — the sidebar is where the full project list lives.
@@ -194,10 +220,20 @@ function byProject(
       continue;
     }
 
-    const directory = normalizePath(session.cwd);
+    /*
+      **The repository, not the directory**, when the daemon could name one (#914). Keyed on the raw
+      cwd, every linked worktree -- `<repo>/.claude/worktrees/x`, or a `git worktree add` anywhere
+      else -- and every subdirectory somebody ran a session in became a folder of its own, splitting
+      one repository into as many "projects" as it had checkouts.
+    */
+    // Local only: a shared workspace's checkouts are matched by the directory they name, and a
+    // checkout *of a worktree* would stop matching anything once its sessions were keyed on the
+    // repository instead.
+    const folder = byRepository ? sessionFolder(session) : session.cwd;
+    const directory = normalizePath(folder);
     let group = byDirectory.get(directory);
     if (!group) {
-      group = { key: `cwd:${directory}`, projectId: null, name: folderName(session.cwd) || NO_PROJECT, sessions: [] };
+      group = { key: `cwd:${directory}`, projectId: null, name: folderName(folder) || NO_PROJECT, sessions: [] };
       byDirectory.set(directory, group);
       unregistered.push(group);
     }
@@ -213,6 +249,12 @@ export function groupSessionsByMachine(
   projects: ProjectInfo[] = [],
   /** Passed through to {@link projectIdForCwd}; empty by default, which is the old behaviour. */
   worktrees: ReadonlyMap<string, WorktreeInfo[]> = new Map(),
+  /**
+   * Group sessions by the repository the daemon resolved (`SessionSummary.repoRoot`) rather than
+   * the raw cwd -- the local workspace's rule (#914). Off by default and in a shared workspace, where
+   * an org checkout names the directory it covers and must keep matching it.
+   */
+  byRepository = false,
 ): MachineGroup[] {
   const knownSessions = new Map(machines.map((machine) => [machine.machineId, [] as SessionSummary[]]));
   const unknownSessions = new Map<string, SessionSummary[]>();
@@ -267,7 +309,7 @@ export function groupSessionsByMachine(
 
   const withProjects: MachineGroup[] = orderedGroups.map((group) => ({
     ...group,
-    projects: byProject(group.sessions, forMachine(group.machine.machineId), worktrees),
+    projects: byProject(group.sessions, forMachine(group.machine.machineId), worktrees, byRepository),
   }));
 
   for (const [machineId, machineSessions] of unknownSessions) {
@@ -285,7 +327,7 @@ export function groupSessionsByMachine(
       machine: { machineId, name: machineId, online: false, capabilities: [], lastSeenAt: "" },
       known: false,
       sessions: machineSessions,
-      projects: byProject(machineSessions, forMachine(machineId), worktrees),
+      projects: byProject(machineSessions, forMachine(machineId), worktrees, byRepository),
     });
   }
 
