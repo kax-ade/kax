@@ -485,6 +485,21 @@ pub struct StubRest {
     /// that snapshot only once the test notifies `keys_gate`: a fetch overtaken by a pushed grant.
     pub gate_next_keys: Arc<std::sync::atomic::AtomicBool>,
     pub keys_gate: Arc<tokio::sync::Notify>,
+    /// When set, every token is unique and **expires this long after it was issued**: a bearer
+    /// route shown an expired one answers `401`, as the Go relay does. `None` (the default) issues
+    /// the single never-expiring `jwt-token` every other test expects.
+    pub token_ttl: Arc<Mutex<Option<std::time::Duration>>>,
+    /// Tokens issued under `token_ttl`, and when.
+    pub issued: Arc<Mutex<Vec<(String, std::time::Instant)>>>,
+    /// How many times `/auth/verify` has issued a token.
+    pub verifies: Arc<std::sync::atomic::AtomicUsize>,
+    /// When set, every bearer route answers `401` whatever it is shown -- a refusal no new token
+    /// fixes, like the relay's for an owner with no live devices.
+    pub refuse_bearer: Arc<std::sync::atomic::AtomicBool>,
+    /// How many `401`s the bearer routes have answered.
+    pub unauthorized: Arc<std::sync::atomic::AtomicUsize>,
+    /// Tokens [`StubRest::expire_tokens`] has expired, whatever their age.
+    pub expired: Arc<Mutex<std::collections::HashSet<String>>>,
 }
 
 impl std::fmt::Debug for StubRest {
@@ -512,7 +527,70 @@ impl StubRest {
             key_fetches: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             gate_next_keys: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             keys_gate: Arc::new(tokio::sync::Notify::new()),
+            token_ttl: Arc::new(Mutex::new(None)),
+            issued: Arc::new(Mutex::new(Vec::new())),
+            verifies: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            refuse_bearer: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            unauthorized: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            expired: Arc::new(Mutex::new(std::collections::HashSet::new())),
         })
+    }
+
+    /// Expire every token issued so far, now -- the moment a `token_ttl` would have, but chosen by
+    /// the test instead of by the scheduler. Only meaningful with `token_ttl` set.
+    pub fn expire_tokens(&self) {
+        let issued = self.issued.lock().expect("issued mutex");
+        self.expired
+            .lock()
+            .expect("expired mutex")
+            .extend(issued.iter().map(|(token, _)| token.clone()));
+    }
+
+    pub fn verifies(&self) -> usize {
+        self.verifies.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn unauthorized(&self) -> usize {
+        self.unauthorized.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Requests to `suffix` so far.
+    pub fn calls_to(&self, suffix: &str) -> usize {
+        self.requests
+            .lock()
+            .expect("requests mutex")
+            .iter()
+            .filter(|request| request.url.ends_with(suffix))
+            .count()
+    }
+
+    /// Whether a bearer route should answer `request` at all. Panics with `what` when there is no
+    /// bearer, and, without `token_ttl`, when it is not the one token this stub issues.
+    fn admits(&self, request: &HttpRequest, what: &str) -> bool {
+        let bearer = request
+            .headers
+            .iter()
+            .find(|(name, _)| name == "authorization")
+            .map(|(_, v)| v.as_str());
+        let Some(ttl) = *self.token_ttl.lock().expect("token ttl mutex") else {
+            assert_eq!(
+                bearer,
+                Some("Bearer jwt-token"),
+                "{what} must carry the bearer"
+            );
+            return !self.refuse_bearer.load(std::sync::atomic::Ordering::SeqCst);
+        };
+        let bearer = bearer
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .unwrap_or_else(|| panic!("{what} must carry the bearer"));
+        let live = self
+            .issued
+            .lock()
+            .expect("issued mutex")
+            .iter()
+            .any(|(token, at)| token == bearer && at.elapsed() < ttl)
+            && !self.expired.lock().expect("expired mutex").contains(bearer);
+        live && !self.refuse_bearer.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Publish one grant on `GET /machines/:id/keys`.
@@ -607,18 +685,34 @@ impl HttpTransport for StubRest {
             }));
         }
         if request.url.ends_with("/auth/verify") {
-            return json(serde_json::json!({ "token": "jwt-token" }));
+            let n = self
+                .verifies
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.token_ttl.lock().expect("token ttl mutex").is_none() {
+                return json(serde_json::json!({ "token": "jwt-token" }));
+            }
+            // Opaque, so the forwarder cannot read a lifetime and schedule a refresh: the only
+            // thing that can replace an expired one is the `401` path, which is what this mode
+            // exists to exercise end to end.
+            let token = format!("jwt-token-{n}");
+            self.issued
+                .lock()
+                .expect("issued mutex")
+                .push((token.clone(), std::time::Instant::now()));
+            return json(serde_json::json!({ "token": token }));
         }
+        let unauthorized = || {
+            self.unauthorized
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(HttpResponse {
+                status: 401,
+                body: br#"{"error":"unauthorized"}"#.to_vec(),
+            })
+        };
         if request.url.ends_with("/owner") {
-            assert_eq!(
-                request
-                    .headers
-                    .iter()
-                    .find(|(name, _)| name == "authorization")
-                    .map(|(_, v)| v.as_str()),
-                Some("Bearer jwt-token"),
-                "the owner lookup must carry the bearer"
-            );
+            if !self.admits(&request, "the owner lookup") {
+                return unauthorized();
+            }
             if let Some(answer) = self
                 .owner_answer
                 .lock()
@@ -654,15 +748,9 @@ impl HttpTransport for StubRest {
         if request.url.ends_with("/keys") {
             self.key_fetches
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            assert_eq!(
-                request
-                    .headers
-                    .iter()
-                    .find(|(name, _)| name == "authorization")
-                    .map(|(_, v)| v.as_str()),
-                Some("Bearer jwt-token"),
-                "the grant fetch must carry the bearer"
-            );
+            if !self.admits(&request, "the grant fetch") {
+                return unauthorized();
+            }
             let grants = self.grants.lock().expect("grants mutex").clone();
             if self
                 .gate_next_keys
@@ -673,6 +761,9 @@ impl HttpTransport for StubRest {
             return json(serde_json::Value::Array(grants));
         }
         if request.url.ends_with("/shares") {
+            if !self.admits(&request, "the share list") {
+                return unauthorized();
+            }
             if !self.serves_shares.load(std::sync::atomic::Ordering::SeqCst) {
                 return Ok(HttpResponse {
                     status: 404,

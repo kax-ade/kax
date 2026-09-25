@@ -124,6 +124,18 @@ pub fn format_daemon_status(status: &DaemonStatus) -> Vec<String> {
             {
                 lines.push(format!("  refused    {alert}"));
             }
+            // An uplink that cannot re-read its owner and share list: connected, but a revocation
+            // made meanwhile does not take effect until this clears.
+            for (binding, error) in info
+                .bindings
+                .iter()
+                .filter_map(|b| b.relay_refresh_error.as_ref().map(|error| (b, error)))
+            {
+                lines.push(format!(
+                    "  warning    {} cannot refresh its owner and share list: {error}",
+                    binding.machine_id
+                ));
+            }
             if let Some(skew) = skew {
                 let label = if skew.compatible { "warning" } else { "refusing" };
                 lines.push(format!(
@@ -379,10 +391,31 @@ mod tests {
             relay_url: "https://relay.example".into(),
             workspace_id: None,
             trust_alerts: Some(vec!["relay: refusing to seal to a sharee device key".into()]),
+            relay_refresh_error: None,
         }];
         let text = format_daemon_status(&running(info)).join("\n");
         assert!(
             text.contains("refused    relay: refusing to seal to a sharee device key"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_bindings_relay_refresh_error_is_printed() {
+        let mut info = info();
+        info.bindings = vec![DaemonBindingInfo {
+            binding_id: "b1".into(),
+            machine_id: "m1".into(),
+            relay_url: "https://relay.example".into(),
+            workspace_id: None,
+            trust_alerts: None,
+            relay_refresh_error: Some("relay GET /machines/:id/owner failed: 401".into()),
+        }];
+        let text = format_daemon_status(&running(info)).join("\n");
+        assert!(
+            text.contains(
+                "warning    m1 cannot refresh its owner and share list: relay GET /machines/:id/owner failed: 401"
+            ),
             "{text}"
         );
     }
@@ -396,6 +429,7 @@ mod tests {
             relay_url: "https://relay.example".into(),
             workspace_id: None,
             trust_alerts: None,
+            relay_refresh_error: None,
         }];
         let text = format_daemon_status(&running(info)).join("\n");
         assert!(
