@@ -2595,7 +2595,7 @@ async fn start_machine(
     let keys = Arc::new(SessionKeyStore::new());
     let mut options = RelayForwarderOptions::new(
         relay.http_url(),
-        &format!("binding-live-two-{machine_id}"),
+        format!("binding-live-two-{machine_id}"),
         MachineIdentity {
             machine_id: machine_id.to_owned(),
             public_key: identity.public_key.clone(),

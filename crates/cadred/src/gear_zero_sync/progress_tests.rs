@@ -24,8 +24,7 @@ async fn incomplete_legacy_import_cannot_submit_complete_without_gitignore() {
     let error = router
         .finish_import(dir.path(), &mut state)
         .await
-        .err()
-        .expect("legacy uploads need valid frozen rules before completion");
+        .expect_err("legacy uploads need valid frozen rules before completion");
     assert_eq!(error.code, "GITIGNORE_REQUIRED");
     assert!(cloud
         .calls

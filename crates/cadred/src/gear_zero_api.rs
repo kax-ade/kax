@@ -19,6 +19,7 @@ pub(crate) struct Client {
     pub state_dir: PathBuf,
     pub plugin_id: &'static str,
     pub http: Arc<dyn HttpTransport>,
+    #[allow(clippy::type_complexity)] // read in place; an alias would name a one-use type
     pub account_change_allowed: Arc<dyn Fn(&str) -> Result<()> + Send + Sync>,
 }
 impl Client {

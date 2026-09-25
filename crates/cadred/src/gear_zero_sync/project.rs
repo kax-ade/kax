@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    process::Command,
 };
 
 pub const CONFIG: &str = "gear-zero.build.json";
@@ -338,8 +337,11 @@ pub fn copy_snapshot(root: &Path, destination: &Path, files: &[File]) -> Result<
     Ok(())
 }
 
+// Test-only since 684294f0 moved source sync from a three-way merge to an explicit overwrite
+// (`overwrite_scoped`); `ignore_tests.rs` still exercises the merge path.
+#[cfg(test)]
 fn git(root: &Path, args: &[&str]) -> Result<std::process::Output> {
-    let mut cmd = Command::new("git");
+    let mut cmd = std::process::Command::new("git");
     for (k, _) in std::env::vars().filter(|(k, _)| k.starts_with("GIT_")) {
         cmd.env_remove(k);
     }
@@ -360,6 +362,7 @@ fn git(root: &Path, args: &[&str]) -> Result<std::process::Output> {
         .args(args);
     cmd.output().map_err(io)
 }
+#[cfg(test)]
 fn run(root: &Path, args: &[&str]) -> Result<String> {
     let out = git(root, args)?;
     if !out.status.success() {
@@ -367,6 +370,7 @@ fn run(root: &Path, args: &[&str]) -> Result<String> {
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
+#[cfg(test)]
 fn replace_tree(root: &Path, source: &Path, files: &[File]) -> Result<()> {
     for entry in std::fs::read_dir(root).map_err(io)? {
         let entry = entry.map_err(io)?;
@@ -409,6 +413,7 @@ pub fn merge(
     )
 }
 
+#[cfg(test)]
 pub fn merge_scoped(
     base: &Path,
     local: &Path,

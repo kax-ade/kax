@@ -1,0 +1,8 @@
+# Commits `git blame` should look through: mechanical reformatting that changed no behaviour.
+# GitHub's blame view reads this file automatically; locally, opt in once with
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+# List a commit here only if it is purely mechanical, and only by the SHA that landed on `main`
+# (a squash merge rewrites the SHA the branch had).
+
+# style: apply rustfmt to both Cargo workspaces (#860) -- the one-time pass for #737's lint floor
+b19572743e3f0fab6a339b37643beb53d783bfd5

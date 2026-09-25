@@ -775,20 +775,23 @@ async fn review_regression_a_late_native_attach_cannot_bind_a_dead_connection() 
     );
     harness.router.on_disconnect(NATIVE);
     future.await;
-    let replies = events.lock().unwrap();
-    let [DaemonEvent::PluginResult(reply)] = replies.as_slice() else {
-        panic!("expected one plugin result: {replies:?}");
-    };
-    let result = reply.result.as_ref().unwrap();
-    assert_eq!(
-        result["ok"], false,
-        "a disconnected native attach must be refused: {result}"
-    );
-    assert!(
-        !run.is_native(NATIVE),
-        "the disconnected connection must never own the native surface"
-    );
-    drop(replies);
+    // A block rather than an explicit `drop`: clippy's `await_holding_lock` does not see a
+    // `drop()` of the guard, and the guard must be gone before the `.await` below either way.
+    {
+        let replies = events.lock().unwrap();
+        let [DaemonEvent::PluginResult(reply)] = replies.as_slice() else {
+            panic!("expected one plugin result: {replies:?}");
+        };
+        let result = reply.result.as_ref().unwrap();
+        assert_eq!(
+            result["ok"], false,
+            "a disconnected native attach must be refused: {result}"
+        );
+        assert!(
+            !run.is_native(NATIVE),
+            "the disconnected connection must never own the native surface"
+        );
+    }
     // A refused pending attach has acquired no surface. A new authorized native
     // connection can still host this owner-controlled game instead of being locked out.
     harness

@@ -34,6 +34,7 @@ struct Inner {
     state: PathBuf,
     enabled: AtomicBool,
     generation: AtomicU64,
+    #[allow(clippy::type_complexity)] // read in place; an alias would name a one-use type
     pending: Mutex<HashMap<String, (String, String, Arc<AtomicBool>)>>,
     serial: tokio::sync::Semaphore,
 }

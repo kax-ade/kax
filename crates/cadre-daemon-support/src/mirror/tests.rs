@@ -2180,7 +2180,7 @@ async fn a_refused_path_is_not_relocated_until_its_mtime_moves() {
     let root = TempDir::new("cadre-disc");
     let path = root.write(
         Path::new("refused.jsonl"),
-        "{\"isSidechain\":true,\"cwd\":\"/home/me/proj\"}\n".to_string(),
+        "{\"isSidechain\":true,\"cwd\":\"/home/me/proj\"}\n",
     );
     let locate = Arc::new(RefusingLocator::default());
     let counted = Arc::clone(&locate);
@@ -2258,10 +2258,7 @@ async fn a_full_sweep_forgets_a_refusal_for_a_path_it_no_longer_sees() {
 #[tokio::test]
 async fn a_refused_path_that_grew_without_its_mtime_moving_is_reconsidered() {
     let root = TempDir::new("cadre-disc");
-    let path = root.write(
-        Path::new("growing.jsonl"),
-        "{\"cwd\":\"/home/me/pr".to_string(),
-    );
+    let path = root.write(Path::new("growing.jsonl"), "{\"cwd\":\"/home/me/pr");
     let pinned = 1_700_000_000_000;
     set_mtime(&path, pinned);
     let locate = Arc::new(RefusingLocator::default());

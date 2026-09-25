@@ -307,7 +307,7 @@ impl Located {
         NodeRuntimeLocated {
             path: self.path.to_string_lossy().into_owned(),
             version: self.version.clone(),
-            source: self.source.clone(),
+            source: self.source,
         }
     }
 }
@@ -966,13 +966,15 @@ mod tests {
             (mine.clone(), Ok("23.1.0".to_string())),
             (system.clone(), Ok("22.12.0".to_string())),
         ]);
-        let store = store(&state, prober, FakeDownloader::new(vec![]), &[bin.clone()]);
+        let store = store(
+            &state,
+            prober,
+            FakeDownloader::new(vec![]),
+            std::slice::from_ref(&bin),
+        );
         let resolution = store.resolve();
         assert_eq!(
-            resolution
-                .node
-                .as_ref()
-                .map(|n| (&n.path, n.source.clone())),
+            resolution.node.as_ref().map(|n| (&n.path, n.source)),
             Some((&mine, NodeRuntimeSource::Configured))
         );
         assert_eq!(
@@ -996,7 +998,7 @@ mod tests {
         let resolution = store.resolve();
         // The system Node is what runs...
         assert_eq!(
-            resolution.node.as_ref().map(|n| n.source.clone()),
+            resolution.node.as_ref().map(|n| n.source),
             Some(NodeRuntimeSource::System)
         );
         // ...and the configured one is still reported, with why, so Settings can say so.

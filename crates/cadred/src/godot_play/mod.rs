@@ -270,7 +270,7 @@ impl Router {
                     .authorizer
                     .resolve_context(&call.context, &requester_of(ctx), FsAccess::Write)
                     .await?;
-                if current.role != Role::Owner || PathBuf::from(current.root) != root {
+                if current.role != Role::Owner || current.root != root {
                     return Err(StudioError::denied(
                         "workspace-changed",
                         "The game tab's workspace or owner permission changed.",

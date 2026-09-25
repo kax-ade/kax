@@ -91,9 +91,7 @@ impl OriginPolicy {
     pub fn allows(&self, origin: Option<&str>) -> bool {
         let Some(origin) = origin else { return true };
         let origin = origin.trim().to_ascii_lowercase();
-        if tauri_origins().contains(&origin.as_str())
-            || self.extra.iter().any(|allowed| *allowed == origin)
-        {
+        if tauri_origins().contains(&origin.as_str()) || self.extra.contains(&origin) {
             return true;
         }
         self.allow_loopback_http && is_loopback_http_origin(&origin)
