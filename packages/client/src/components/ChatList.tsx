@@ -11,7 +11,6 @@ import { HIT_TARGET_24_POSITIONED } from "./ui/hit-target.js";
 import { useChatListModel } from "./use-chat-list.js";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu.js";
 import { Popover, PopoverAnchor, PopoverContent } from "./ui/popover.js";
-import { folderName } from "./machine-overview.js";
 import { setDoneReason, useIsSessionObserver } from "./session-done.js";
 import { AddThisMachineCallout } from "./AddThisMachine.js";
 import { openDraftPane } from "../workbench/openDraft.js";
@@ -1079,9 +1078,10 @@ function SessionCard({
       </p>
       <p className="flex min-w-0 items-center gap-2 text-muted-foreground">
         <Folder className="h-3.5 w-3.5 shrink-0" aria-hidden />
-        {/* The folder's own name, with the whole path one hover away -- the rule the project card
-            follows, for the reason the row follows it. */}
-        <span className="min-w-0 truncate" title={session.cwd}>{folderName(session.cwd)}</span>
+        {/* The whole path, in the path face. The card is `pointer-events-none`, so a `title` on it
+            could never be hovered - the basename it showed alone was all a reader ever got, and two
+            checkouts of one repository read the same. */}
+        <span className="min-w-0 break-all font-mono text-xs">{session.cwd}</span>
       </p>
     </div>
   );

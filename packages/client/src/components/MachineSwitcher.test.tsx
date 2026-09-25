@@ -442,3 +442,17 @@ describe("MachineSwitcher add project", () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Switch machine")));
   });
 });
+
+// A sharing button inside the switcher's trigger (and inside its items) put two actions under one
+// click. On a shared machine of the reader's own, the trigger holds no button of its own.
+describe("MachineSwitcher and sharing", () => {
+  it("draws the sharing state inside the trigger without nesting a button", () => {
+    const store = createSessionStore();
+    store.getState().setMachines([{ machineId: "local", name: "This machine", capabilities: [], online: true, lastSeenAt: "" }]);
+    store.setState({ machineSharing: new Map([["local", true]]) } as never);
+    mount(store);
+    const trigger = screen.getByLabelText("Switch machine");
+    expect(trigger.querySelector("button")).toBeNull();
+    expect(trigger.querySelector('[role="img"][aria-label="Shared with your workspace"]')).not.toBeNull();
+  });
+});
