@@ -113,7 +113,11 @@ fn seals_to_an_uncertified_device_on_an_unpinned_machine() {
 
     assert_eq!(admitted_ids(&admission.owner), vec!["d-1"]);
     assert_eq!(admission.lines.len(), 1, "{:?}", admission.lines);
-    assert!(admission.lines[0].contains("no certificate"), "{}", admission.lines[0]);
+    assert!(
+        admission.lines[0].contains("no certificate"),
+        "{}",
+        admission.lines[0]
+    );
     assert!(
         admission.lines[0].contains("sealing to it anyway"),
         "{}",
@@ -178,11 +182,7 @@ fn refuses_a_wrongly_certified_device_even_with_no_certified_peer() {
 
     // Unpinned and with no certified peer, so nothing here is strict: a present-and-wrong
     // certificate is refused on its own terms, which is what this case is for.
-    let admission = admit_owner_devices(
-        None,
-        "m-1",
-        &owner(Some(&root.public_key), vec![foreign]),
-    );
+    let admission = admit_owner_devices(None, "m-1", &owner(Some(&root.public_key), vec![foreign]));
 
     assert!(
         admitted_ids(&admission.owner).is_empty(),
@@ -250,7 +250,11 @@ fn leaves_an_unenumerated_device_list_alone_when_nothing_is_pinned() {
 fn refuses_an_unenumerated_device_list_on_a_pinned_machine() {
     let root = generate_signing_key_pair();
 
-    let admission = admit_owner_devices(Some(&root.public_key), "m-1", &unenumerated(&root.public_key));
+    let admission = admit_owner_devices(
+        Some(&root.public_key),
+        "m-1",
+        &unenumerated(&root.public_key),
+    );
 
     // Both halves, because either alone leaves the fallback reachable: an empty list takes the same
     // legacy path as an absent one, so the key has to be cleared with it.
@@ -411,9 +415,5 @@ fn neutralises_control_characters_in_a_device_id() {
     assert!(!admission.lines[0].contains('\n'), "{}", admission.lines[0]);
     // The id is still recognisable -- the point is to neutralise it, not to discard the one part of
     // the message that says which row to look at.
-    assert!(
-        admission.lines[0].contains("d-1"),
-        "{}",
-        admission.lines[0]
-    );
+    assert!(admission.lines[0].contains("d-1"), "{}", admission.lines[0]);
 }

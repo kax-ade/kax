@@ -16,11 +16,19 @@ use serde_json::Value;
 #[derive(Clone, Debug, PartialEq)]
 pub enum JsonRpcMessage {
     /// `method` + `id`: the server asking *us* something. Today only approvals.
-    Request { id: Value, method: String, params: Value },
+    Request {
+        id: Value,
+        method: String,
+        params: Value,
+    },
     /// `method`, no `id`: the event stream.
     Notification { method: String, params: Value },
     /// `id`, no `method`: an answer to something we sent.
-    Response { id: Value, result: Option<Value>, error: Option<Value> },
+    Response {
+        id: Value,
+        result: Option<Value>,
+        error: Option<Value>,
+    },
 }
 
 impl JsonRpcMessage {

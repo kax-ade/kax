@@ -80,7 +80,9 @@ fn parse_ice_url(url: &str) -> Option<IceUrl> {
     let mut tail = &rest[host_end..];
     // `(?::(\d+))?` — an optional all-digits port.
     if let Some(port) = tail.strip_prefix(':') {
-        let digits_end = port.find(|c: char| !c.is_ascii_digit()).unwrap_or(port.len());
+        let digits_end = port
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(port.len());
         if digits_end == 0 {
             return None; // a colon with no digits after it: the regex would not match
         }
@@ -177,7 +179,9 @@ pub struct WebRtcRsPeer {
 
 impl std::fmt::Debug for WebRtcRsPeer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WebRtcRsPeer").field("role", &self.role).finish_non_exhaustive()
+        f.debug_struct("WebRtcRsPeer")
+            .field("role", &self.role)
+            .finish_non_exhaustive()
     }
 }
 
@@ -222,8 +226,7 @@ impl WebRtcRsPeer {
         // `set_local_description`, or a smaller `CHUNK_PAYLOAD_BYTES` negotiated for this backend.
         let mut settings = webrtc::api::setting_engine::SettingEngine::default();
         settings.set_sctp_max_message_size_can_send(SctpMaxMessageSize::Bounded(
-            u32::try_from(crate::chunking::MAX_DATACHANNEL_MESSAGE_BYTES)
-                .expect("262144 fits u32"),
+            u32::try_from(crate::chunking::MAX_DATACHANNEL_MESSAGE_BYTES).expect("262144 fits u32"),
         ));
         let api = APIBuilder::new().with_setting_engine(settings).build();
         let config = RTCConfiguration {
@@ -340,7 +343,9 @@ impl WebRtcRsPeer {
     /// which is what [`negotiated_message_size`] encodes.
     #[must_use]
     pub fn max_message_size(&self) -> Option<usize> {
-        let size = self.negotiated_max.load(std::sync::atomic::Ordering::SeqCst);
+        let size = self
+            .negotiated_max
+            .load(std::sync::atomic::Ordering::SeqCst);
         if size == 0 {
             None
         } else {
@@ -385,7 +390,11 @@ impl RtcDataPeer for WebRtcRsPeer {
         // `onLocalDescription` by itself, so `node-peer.ts` never calls anything like
         // `create_offer`. Omitting these three lines produces a peer that gathers nothing, signals
         // nothing, and simply never connects.
-        let offer = self.pc.create_offer(None).await.map_err(|e| PeerError::Backend(e.to_string()))?;
+        let offer = self
+            .pc
+            .create_offer(None)
+            .await
+            .map_err(|e| PeerError::Backend(e.to_string()))?;
         self.pc
             .set_local_description(offer.clone())
             .await
@@ -418,7 +427,11 @@ impl RtcDataPeer for WebRtcRsPeer {
         if kind == DescriptionKind::Offer {
             // Same asymmetry as `start`: the answer has to be asked for. libdatachannel answers on
             // its own when a remote offer is applied.
-            let answer = self.pc.create_answer(None).await.map_err(|e| PeerError::Backend(e.to_string()))?;
+            let answer = self
+                .pc
+                .create_answer(None)
+                .await
+                .map_err(|e| PeerError::Backend(e.to_string()))?;
             self.pc
                 .set_local_description(answer.clone())
                 .await
@@ -450,7 +463,13 @@ impl RtcDataPeer for WebRtcRsPeer {
     }
 
     async fn selected_candidate_pair(&self) -> Option<CandidatePair> {
-        let pair = self.pc.sctp().transport().ice_transport().get_selected_candidate_pair().await?;
+        let pair = self
+            .pc
+            .sctp()
+            .transport()
+            .ice_transport()
+            .get_selected_candidate_pair()
+            .await?;
         Some(CandidatePair {
             local: pair.local.to_string(),
             remote: pair.remote.to_string(),
@@ -458,7 +477,12 @@ impl RtcDataPeer for WebRtcRsPeer {
     }
 
     async fn send(&self, data: &str) -> Result<(), PeerError> {
-        let channel = self.channel.lock().await.clone().ok_or(PeerError::NotOpen)?;
+        let channel = self
+            .channel
+            .lock()
+            .await
+            .clone()
+            .ok_or(PeerError::NotOpen)?;
         // **A guard against a measured `webrtc-rs` defect, not defensive habit.**
         //
         // `tests/loopback.rs` measures the boundary on a fresh channel per size. On 0.17.2, with
@@ -538,7 +562,9 @@ struct DeferredPeer {
 
 impl std::fmt::Debug for DeferredPeer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DeferredPeer").field("role", &self.options.role).finish_non_exhaustive()
+        f.debug_struct("DeferredPeer")
+            .field("role", &self.options.role)
+            .finish_non_exhaustive()
     }
 }
 
@@ -580,7 +606,10 @@ impl RtcDataPeer for DeferredPeer {
         candidate: &str,
         sdp_mid: Option<&str>,
     ) -> Result<(), PeerError> {
-        self.get().await?.add_remote_candidate(candidate, sdp_mid).await
+        self.get()
+            .await?
+            .add_remote_candidate(candidate, sdp_mid)
+            .await
     }
     async fn selected_candidate_pair(&self) -> Option<CandidatePair> {
         self.get().await.ok()?.selected_candidate_pair().await

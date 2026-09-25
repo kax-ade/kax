@@ -93,7 +93,9 @@ pub fn add(native_cli: &Path, input: MachineAddInput) -> Result<String, String> 
         None => None,
     };
     let result = exec::run_engine_with_stdin(native_cli, &args, &[], ENROL_TIMEOUT, key)?;
-    Ok(require_success(result, "adding this machine")?.trim().to_string())
+    Ok(require_success(result, "adding this machine")?
+        .trim()
+        .to_string())
 }
 
 #[cfg(test)]
@@ -101,7 +103,10 @@ mod tests {
     use super::*;
 
     fn input(relay: &str) -> MachineAddInput {
-        MachineAddInput { relay_url: relay.to_string(), ..MachineAddInput::default() }
+        MachineAddInput {
+            relay_url: relay.to_string(),
+            ..MachineAddInput::default()
+        }
     }
 
     #[test]

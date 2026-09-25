@@ -53,16 +53,25 @@ pub fn require_loopback_token(value: Option<&str>) -> bool {
 pub const TOKEN_OFF_WARNING: &str = "CADRE_REQUIRE_TOKEN=0: the loopback token is NOT required, so any local user on this machine can connect to this daemon and drive it as its owner. Unset CADRE_REQUIRE_TOKEN to turn it back on.";
 
 pub async fn run_up(args: &UpArgs) -> u8 {
-    let state_dir = args.state_dir.clone().unwrap_or_else(cadred::paths::default_config_dir);
+    let state_dir = args
+        .state_dir
+        .clone()
+        .unwrap_or_else(cadred::paths::default_config_dir);
     if let Err(err) = cadred::paths::ensure_state_dir(&state_dir) {
         // Before the log sink exists, so there is nowhere to write this but the terminal.
-        eprintln!("error: the state directory {} could not be created: {err}", state_dir.display());
+        eprintln!(
+            "error: the state directory {} could not be created: {err}",
+            state_dir.display()
+        );
         return crate::errors::EXIT_OTHER;
     }
     let opened = match FileLogSink::open(&state_dir) {
         Ok(sink) => sink,
         Err(err) => {
-            eprintln!("error: the daemon log under {} could not be opened: {err}", state_dir.display());
+            eprintln!(
+                "error: the daemon log under {} could not be opened: {err}",
+                state_dir.display()
+            );
             return crate::errors::EXIT_OTHER;
         }
     };
@@ -72,9 +81,12 @@ pub async fn run_up(args: &UpArgs) -> u8 {
     let sink: Arc<Mutex<FileLogSink>> = Arc::new(Mutex::new(opened));
     let hook_sink = Arc::clone(&sink);
 
-    let require_token = require_loopback_token(std::env::var("CADRE_REQUIRE_TOKEN").ok().as_deref());
+    let require_token =
+        require_loopback_token(std::env::var("CADRE_REQUIRE_TOKEN").ok().as_deref());
     if !require_token {
-        sink.lock().expect("log sink").write(LogLevel::Warn, "cadred", TOKEN_OFF_WARNING);
+        sink.lock()
+            .expect("log sink")
+            .write(LogLevel::Warn, "cadred", TOKEN_OFF_WARNING);
         eprintln!("warning: {TOKEN_OFF_WARNING}");
     }
     // Every entry is a web origin that may now drive this daemon, so it is recorded where a user
@@ -105,7 +117,10 @@ pub async fn run_up(args: &UpArgs) -> u8 {
         log: Some(cadred::DaemonLogHook(Arc::new(move |line: &str| {
             // A *refused page* is a warning rather than an error: it is the check working, and the
             // person reading this needs to know something on their machine tried.
-            hook_sink.lock().expect("log sink").write(LogLevel::Warn, "cadred", line);
+            hook_sink
+                .lock()
+                .expect("log sink")
+                .write(LogLevel::Warn, "cadred", line);
         }))),
         started_by: resolve_started_by(),
     };
@@ -151,8 +166,14 @@ pub async fn run_up(args: &UpArgs) -> u8 {
     // What the start-time hardening of `~/.cadre` changed (#755) -- here, because this sink is the
     // only route to `daemon.log` a detached daemon has.
     for line in handle.hardening_log() {
-        let level = if line.warning { LogLevel::Warn } else { LogLevel::Info };
-        sink.lock().expect("log sink").write(level, "cadred", &line.message);
+        let level = if line.warning {
+            LogLevel::Warn
+        } else {
+            LogLevel::Info
+        };
+        sink.lock()
+            .expect("log sink")
+            .write(level, "cadred", &line.message);
     }
     // This start succeeded, so an earlier failure's report must not be left for the next reader.
     crate::error_file::clear_daemon_error_file(&state_dir);
@@ -167,7 +188,11 @@ pub async fn run_up(args: &UpArgs) -> u8 {
         Ok(()) = tokio::signal::ctrl_c() => "signal",
         () = terminating() => "signal",
     };
-    sink.lock().expect("log sink").write(LogLevel::Info, "cadred", &format!("shutting down ({reason})"));
+    sink.lock().expect("log sink").write(
+        LogLevel::Info,
+        "cadred",
+        &format!("shutting down ({reason})"),
+    );
     handle.stop().await;
     EXIT_OK
 }
@@ -188,8 +213,10 @@ async fn terminating() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
-        let (Ok(mut term), Ok(mut hup)) = (signal(SignalKind::terminate()), signal(SignalKind::hangup()))
-        else {
+        let (Ok(mut term), Ok(mut hup)) = (
+            signal(SignalKind::terminate()),
+            signal(SignalKind::hangup()),
+        ) else {
             // Installation failed. Pending rather than ready, for the reason the `Ok(())` above
             // gives: a ready arm would read as "the user asked to stop" and exit 0 immediately.
             return std::future::pending().await;
@@ -221,7 +248,9 @@ mod tests {
     /// across parallel test threads.
     fn with_started_by(value: Option<&str>, check: impl FnOnce()) {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let previous = std::env::var("CADRE_STARTED_BY").ok();
         match value {
             Some(value) => std::env::set_var("CADRE_STARTED_BY", value),
@@ -282,11 +311,22 @@ mod tests {
     /// #746: the token is on unless the operator says, exactly, that it is off.
     #[test]
     fn the_loopback_token_is_required_unless_explicitly_switched_off() {
-        for on in [None, Some("1"), Some("true"), Some(""), Some("no"), Some("False"), Some("off")] {
+        for on in [
+            None,
+            Some("1"),
+            Some("true"),
+            Some(""),
+            Some("no"),
+            Some("False"),
+            Some("off"),
+        ] {
             assert!(require_loopback_token(on), "{on:?} switched the token off");
         }
         for off in [Some("0"), Some("false"), Some(" 0 ")] {
-            assert!(!require_loopback_token(off), "{off:?} did not switch the token off");
+            assert!(
+                !require_loopback_token(off),
+                "{off:?} did not switch the token off"
+            );
         }
     }
 }

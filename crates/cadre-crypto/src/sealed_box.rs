@@ -233,7 +233,8 @@ mod tests {
     /// two implementations never name different faults for the same call.
     #[test]
     fn reports_a_wrong_length_recipient_key_rather_than_the_bad_message() {
-        let sender = convert_secret_key(&signing_key_pair_from_seed(&[5u8; 32]).secret_key).unwrap();
+        let sender =
+            convert_secret_key(&signing_key_pair_from_seed(&[5u8; 32]).secret_key).unwrap();
         assert_eq!(
             box_seal("!!!not base64!!!", &b64_encode(&[0u8; 31]), &sender),
             Err(crate::CryptoError::bad_length("curve public key", 32, 31)),

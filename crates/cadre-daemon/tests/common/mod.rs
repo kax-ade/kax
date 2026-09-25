@@ -16,7 +16,7 @@ pub mod archive;
 
 use std::sync::{Arc, Mutex};
 
-use cadre_daemon::testing::{FakeAdapter, FakeAdapterOptions, ManualTimers, seq_ids};
+use cadre_daemon::testing::{seq_ids, FakeAdapter, FakeAdapterOptions, ManualTimers};
 use cadre_daemon::{AdapterRegistry, Deps, ReplyContext, SessionManager};
 use cadre_protocol::generated::{
     ClientCommand, DaemonEvent, EventKind, Presence, SessionEvent, SessionSpawn, Turn, Viewer,
@@ -134,7 +134,11 @@ impl Sink {
         self.session_events(EventKind::Error)
             .into_iter()
             .filter_map(|e| {
-                e.event.data?.get("message").and_then(|m| m.as_str()).map(str::to_string)
+                e.event
+                    .data?
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .map(str::to_string)
             })
             .collect()
     }
@@ -308,18 +312,30 @@ impl Harness {
         }
         // A fresh empty home unless the test seeds one: the default is the developer's own, and a
         // suite that read it would offer whatever happens to be in their `~/.claude/commands`.
-        let default_home = options.vendor_home.is_none().then(|| tempfile::tempdir().expect("temp home"));
-        deps.vendor_home = options
+        let default_home = options
             .vendor_home
-            .clone()
-            .unwrap_or_else(|| default_home.as_ref().expect("minted above").path().to_path_buf());
+            .is_none()
+            .then(|| tempfile::tempdir().expect("temp home"));
+        deps.vendor_home = options.vendor_home.clone().unwrap_or_else(|| {
+            default_home
+                .as_ref()
+                .expect("minted above")
+                .path()
+                .to_path_buf()
+        });
         let manager = SessionManager::new(deps);
         let out = Sink::new();
         let sink = out.clone();
         // Leaked deliberately: the unsubscribe is not what these tests are about, and holding it
         // would mean every test carrying a value it never uses.
         std::mem::forget(manager.on_event(move |event| sink.push(event)));
-        Self { manager, out, adapter, timers, _vendor_home: default_home }
+        Self {
+            manager,
+            out,
+            adapter,
+            timers,
+            _vendor_home: default_home,
+        }
     }
 
     /// Spawn one session as `owner`, then clear the collected events.
@@ -340,7 +356,11 @@ impl Harness {
 
     /// A spawn of a named vendor, for the cases where the *vendor* is what is under test — a mode
     /// only one of them has, a refusal that must name the right product.
-    pub async fn spawn_vendor(&self, vendor: cadre_protocol::generated::Vendor, owner: &ReplyContext) {
+    pub async fn spawn_vendor(
+        &self,
+        vendor: cadre_protocol::generated::Vendor,
+        owner: &ReplyContext,
+    ) {
         let mut command = spawn_command();
         if let ClientCommand::SessionSpawn(spawn) = &mut command {
             spawn.vendor = vendor;

@@ -262,7 +262,9 @@ pub fn models_url(base_url: &str) -> Result<String, DiscoveryFailure> {
     // rather than surfacing a transport error that would have to be redacted and reworded anyway.
     let rest = match base.strip_prefix("https://") {
         Some(rest) => rest,
-        None => base.strip_prefix("http://").ok_or(DiscoveryFailure::NotHttp)?,
+        None => base
+            .strip_prefix("http://")
+            .ok_or(DiscoveryFailure::NotHttp)?,
     };
     if rest.is_empty() {
         return Err(DiscoveryFailure::NotHttp);
@@ -272,8 +274,14 @@ pub fn models_url(base_url: &str) -> Result<String, DiscoveryFailure> {
     if rest.contains(['?', '#']) {
         return Err(DiscoveryFailure::NotAPath);
     }
-    let has_path = rest.split_once('/').is_some_and(|(_, path)| !path.is_empty());
-    Ok(if has_path { format!("{base}/models") } else { format!("{base}/v1/models") })
+    let has_path = rest
+        .split_once('/')
+        .is_some_and(|(_, path)| !path.is_empty());
+    Ok(if has_path {
+        format!("{base}/models")
+    } else {
+        format!("{base}/v1/models")
+    })
 }
 
 /// Ask one endpoint what it serves.
@@ -299,8 +307,12 @@ pub async fn discover(
     if let Some(token) = token.map(str::trim).filter(|token| !token.is_empty()) {
         headers.push(("authorization".to_string(), format!("Bearer {token}")));
     }
-    let request =
-        HttpRequest { method: "GET", url, headers, body: None };
+    let request = HttpRequest {
+        method: "GET",
+        url,
+        headers,
+        body: None,
+    };
     let response = match tokio::time::timeout(DISCOVERY_TIMEOUT, transport.send(request)).await {
         Err(_) => return Err((DiscoveryFailure::TimedOut, redacted)),
         // **The transport's error is discarded, not wrapped.** It interpolates the URL it was given
@@ -328,7 +340,11 @@ pub async fn discover(
     if models.is_empty() {
         return Err((DiscoveryFailure::Empty, redacted));
     }
-    Ok(Discovered { endpoint: redacted, models, reported })
+    Ok(Discovered {
+        endpoint: redacted,
+        models,
+        reported,
+    })
 }
 
 /// The ids in a `/v1/models` body, and how many were named, or `None` for a shape not recognised.
@@ -377,7 +393,11 @@ fn ids_from(value: &serde_json::Value) -> Option<(Vec<DiscoveredModel>, usize)> 
     */
     let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     for entry in entries {
-        let Some(id) = entry.get("id").and_then(serde_json::Value::as_str).map(str::trim) else {
+        let Some(id) = entry
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+        else {
             continue;
         };
         if id.is_empty() || id.len() > MAX_ID_BYTES || id.chars().any(char::is_control) {
@@ -402,7 +422,10 @@ fn ids_from(value: &serde_json::Value) -> Option<(Vec<DiscoveredModel>, usize)> 
                         && !name.chars().any(char::is_control)
                 })
                 .map(str::to_string);
-            ids.push(DiscoveredModel { id: id.to_string(), label });
+            ids.push(DiscoveredModel {
+                id: id.to_string(),
+                label,
+            });
         }
     }
     Some((ids, seen.len()))
@@ -492,40 +515,90 @@ mod tests {
     fn a_bare_host_takes_v1_models_and_a_host_with_a_path_takes_models_under_it() {
         // The two shapes in the wild. `https://api.openai.com/v1` + `/v1/models` would be
         // `/v1/v1/models`, which is the bug this rule exists to avoid.
-        assert_eq!(models_url("http://192.168.1.1:18789").expect("bare"), "http://192.168.1.1:18789/v1/models");
-        assert_eq!(models_url("https://api.anthropic.com").expect("bare"), "https://api.anthropic.com/v1/models");
-        assert_eq!(models_url("https://api.openai.com/v1").expect("path"), "https://api.openai.com/v1/models");
-        assert_eq!(models_url("https://gw.example/api/v3").expect("path"), "https://gw.example/api/v3/models");
+        assert_eq!(
+            models_url("http://192.168.1.1:18789").expect("bare"),
+            "http://192.168.1.1:18789/v1/models"
+        );
+        assert_eq!(
+            models_url("https://api.anthropic.com").expect("bare"),
+            "https://api.anthropic.com/v1/models"
+        );
+        assert_eq!(
+            models_url("https://api.openai.com/v1").expect("path"),
+            "https://api.openai.com/v1/models"
+        );
+        assert_eq!(
+            models_url("https://gw.example/api/v3").expect("path"),
+            "https://gw.example/api/v3/models"
+        );
         // A trailing slash is the same endpoint, and `//models` 404s on several gateways.
-        assert_eq!(models_url("https://api.openai.com/v1/").expect("slash"), "https://api.openai.com/v1/models");
-        assert_eq!(models_url("https://api.anthropic.com/").expect("slash"), "https://api.anthropic.com/v1/models");
+        assert_eq!(
+            models_url("https://api.openai.com/v1/").expect("slash"),
+            "https://api.openai.com/v1/models"
+        );
+        assert_eq!(
+            models_url("https://api.anthropic.com/").expect("slash"),
+            "https://api.anthropic.com/v1/models"
+        );
     }
 
     #[test]
     fn a_base_url_that_is_not_a_plain_http_path_is_refused_rather_than_spliced() {
         assert_eq!(models_url("").unwrap_err(), DiscoveryFailure::NoEndpoint);
         assert_eq!(models_url("   ").unwrap_err(), DiscoveryFailure::NoEndpoint);
-        assert_eq!(models_url("api.anthropic.com").unwrap_err(), DiscoveryFailure::NotHttp);
-        assert_eq!(models_url("file:///etc/passwd").unwrap_err(), DiscoveryFailure::NotHttp);
-        assert_eq!(models_url("ws://gw.example").unwrap_err(), DiscoveryFailure::NotHttp);
-        assert_eq!(models_url("https://").unwrap_err(), DiscoveryFailure::NotHttp);
+        assert_eq!(
+            models_url("api.anthropic.com").unwrap_err(),
+            DiscoveryFailure::NotHttp
+        );
+        assert_eq!(
+            models_url("file:///etc/passwd").unwrap_err(),
+            DiscoveryFailure::NotHttp
+        );
+        assert_eq!(
+            models_url("ws://gw.example").unwrap_err(),
+            DiscoveryFailure::NotHttp
+        );
+        assert_eq!(
+            models_url("https://").unwrap_err(),
+            DiscoveryFailure::NotHttp
+        );
         // A signed-query gateway keeps its credential in the query; there is no correct place to
         // splice a path into that, so it is refused rather than guessed at.
-        assert_eq!(models_url("https://gw.example/v1?key=abc").unwrap_err(), DiscoveryFailure::NotAPath);
-        assert_eq!(models_url("https://gw.example/v1#frag").unwrap_err(), DiscoveryFailure::NotAPath);
+        assert_eq!(
+            models_url("https://gw.example/v1?key=abc").unwrap_err(),
+            DiscoveryFailure::NotAPath
+        );
+        assert_eq!(
+            models_url("https://gw.example/v1#frag").unwrap_err(),
+            DiscoveryFailure::NotAPath
+        );
     }
 
     #[tokio::test]
     async fn the_ids_come_back_in_the_endpoints_own_order_with_the_url_that_was_asked() {
         let fake = Fake::answering(200, REAL_BODY);
-        let found = discover(&fake, "http://192.168.1.1:18789", Some("tok")).await.expect("discovered");
-        assert_eq!(found.ids(), ["claude-fable-5", "claude-opus-5", "gpt-5.6-sol", "gpt-image-2"]);
+        let found = discover(&fake, "http://192.168.1.1:18789", Some("tok"))
+            .await
+            .expect("discovered");
+        assert_eq!(
+            found.ids(),
+            [
+                "claude-fable-5",
+                "claude-opus-5",
+                "gpt-5.6-sol",
+                "gpt-image-2"
+            ]
+        );
         assert_eq!(found.reported, 4);
         assert_eq!(found.endpoint, "http://192.168.1.1:18789/v1/models");
         // **Every family, unfiltered by vendor.** The endpoint is an aggregator fronting both
         // Anthropic- and OpenAI-family models behind one API, so dropping `gpt-*` from a claude
         // profile's answer would hide what the endpoint actually said.
-        assert!(found.ids().iter().any(|id| id.starts_with("gpt-")), "{:?}", found.ids());
+        assert!(
+            found.ids().iter().any(|id| id.starts_with("gpt-")),
+            "{:?}",
+            found.ids()
+        );
     }
 
     /// **A display name is read where the endpoint offers one, under any of its three spellings.**
@@ -545,9 +618,10 @@ mod tests {
             {"id":"kindonly","object":"model","owned_by":"someone"}
         ]}"#;
         let fake = Fake::answering(200, body);
-        let found = discover(&fake, "https://gw.example/v1", None).await.expect("discovered");
-        let labels: Vec<Option<&str>> =
-            found.models.iter().map(|m| m.label.as_deref()).collect();
+        let found = discover(&fake, "https://gw.example/v1", None)
+            .await
+            .expect("discovered");
+        let labels: Vec<Option<&str>> = found.models.iter().map(|m| m.label.as_deref()).collect();
         assert_eq!(
             labels,
             [
@@ -581,22 +655,43 @@ mod tests {
             "x".repeat(MAX_ID_BYTES + 1)
         );
         let fake = Fake::answering(200, &body);
-        let found = discover(&fake, "https://gw.example/v1", None).await.expect("discovered");
-        assert_eq!(found.ids(), ["claude-opus-5", "claude-fable-5-1"], "a model was dropped");
-        assert!(found.models.iter().all(|m| m.label.is_none()), "{:?}", found.models);
+        let found = discover(&fake, "https://gw.example/v1", None)
+            .await
+            .expect("discovered");
+        assert_eq!(
+            found.ids(),
+            ["claude-opus-5", "claude-fable-5-1"],
+            "a model was dropped"
+        );
+        assert!(
+            found.models.iter().all(|m| m.label.is_none()),
+            "{:?}",
+            found.models
+        );
     }
 
     #[tokio::test]
     async fn the_token_crosses_as_an_authorization_bearer_header_and_never_in_the_url() {
         let fake = Fake::answering(200, REAL_BODY);
-        discover(&fake, "https://gw.example/v1", Some("  sk-abc  ")).await.expect("discovered");
+        discover(&fake, "https://gw.example/v1", Some("  sk-abc  "))
+            .await
+            .expect("discovered");
         let request = fake.requests().into_iter().next().expect("one request");
         assert_eq!(request.method, "GET");
         // Trimmed, so a pasted token with a trailing newline still authenticates.
-        assert_eq!(request.headers, [("authorization".to_string(), "Bearer sk-abc".to_string())]);
+        assert_eq!(
+            request.headers,
+            [("authorization".to_string(), "Bearer sk-abc".to_string())]
+        );
         assert_eq!(request.url, "https://gw.example/v1/models");
-        assert!(!request.url.contains("sk-abc"), "a credential must never be in a URL");
-        assert!(request.body.is_none(), "a discovery is a GET and carries no body");
+        assert!(
+            !request.url.contains("sk-abc"),
+            "a credential must never be in a URL"
+        );
+        assert!(
+            request.body.is_none(),
+            "a discovery is a GET and carries no body"
+        );
     }
 
     #[tokio::test]
@@ -604,12 +699,22 @@ mod tests {
         // Some gateways serve their list openly, and a profile that stores only a base URL is a
         // real configuration. An endpoint that wants a credential answers 401, which is reported.
         let fake = Fake::answering(200, REAL_BODY);
-        discover(&fake, "https://gw.example/v1", None).await.expect("discovered");
-        assert!(fake.requests()[0].headers.is_empty(), "no header where there is no token");
+        discover(&fake, "https://gw.example/v1", None)
+            .await
+            .expect("discovered");
+        assert!(
+            fake.requests()[0].headers.is_empty(),
+            "no header where there is no token"
+        );
 
         let fake = Fake::answering(200, REAL_BODY);
-        discover(&fake, "https://gw.example/v1", Some("   ")).await.expect("discovered");
-        assert!(fake.requests()[0].headers.is_empty(), "whitespace is not a token");
+        discover(&fake, "https://gw.example/v1", Some("   "))
+            .await
+            .expect("discovered");
+        assert!(
+            fake.requests()[0].headers.is_empty(),
+            "whitespace is not a token"
+        );
     }
 
     #[tokio::test]
@@ -618,12 +723,16 @@ mod tests {
         // serves nothing, and the commonest real cause is a gateway wanting the other spelling.
         for status in [401u16, 403] {
             let fake = Fake::answering(status, "{\"error\":\"nope\"}");
-            let (failure, endpoint) =
-                discover(&fake, "https://gw.example/v1", Some("tok")).await.unwrap_err();
+            let (failure, endpoint) = discover(&fake, "https://gw.example/v1", Some("tok"))
+                .await
+                .unwrap_err();
             assert_eq!(failure, DiscoveryFailure::Unauthorized { status });
             let message = failure.message(&endpoint);
             assert!(message.contains("Authorization: Bearer"), "{message}");
-            assert!(message.contains("rather than an endpoint with no models"), "{message}");
+            assert!(
+                message.contains("rather than an endpoint with no models"),
+                "{message}"
+            );
         }
     }
 
@@ -632,8 +741,14 @@ mod tests {
         // Re-sending a credential to a host that has just rejected it turns one wrong guess into
         // two exposures. One request, and only one.
         let fake = Fake::answering(401, "");
-        let _ = discover(&fake, "https://gw.example/v1", Some("tok")).await.unwrap_err();
-        assert_eq!(fake.requests().len(), 1, "a refused credential must not be sent again");
+        let _ = discover(&fake, "https://gw.example/v1", Some("tok"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            fake.requests().len(),
+            1,
+            "a refused credential must not be sent again"
+        );
     }
 
     #[tokio::test]
@@ -643,29 +758,50 @@ mod tests {
             (404, "not found", DiscoveryFailure::NotFound),
             (500, "boom", DiscoveryFailure::HttpStatus { status: 500 }),
             // The classic: a reverse proxy answering 200 with an HTML holding page.
-            (200, "<html><body>Gateway</body></html>", DiscoveryFailure::NotJson),
+            (
+                200,
+                "<html><body>Gateway</body></html>",
+                DiscoveryFailure::NotJson,
+            ),
             // Valid JSON, wrong shape — Google's spelling, which this module deliberately does not
             // parse because it lives at another path.
-            (200, r#"{"models":[{"name":"models/gemini-3.7-flash"}]}"#, DiscoveryFailure::Unrecognised),
-            (200, r#"{"data":{"claude-fable-5":{}}}"#, DiscoveryFailure::Unrecognised),
+            (
+                200,
+                r#"{"models":[{"name":"models/gemini-3.7-flash"}]}"#,
+                DiscoveryFailure::Unrecognised,
+            ),
+            (
+                200,
+                r#"{"data":{"claude-fable-5":{}}}"#,
+                DiscoveryFailure::Unrecognised,
+            ),
             // A recognised shape naming nothing usable: the endpoint answered the question.
-            (200, r#"{"data":[{"object":"model"},{"id":""}]}"#, DiscoveryFailure::Empty),
+            (
+                200,
+                r#"{"data":[{"object":"model"},{"id":""}]}"#,
+                DiscoveryFailure::Empty,
+            ),
         ];
         for (status, body, expected) in cases {
             let fake = Fake::answering(status, body);
-            let (failure, endpoint) =
-                discover(&fake, "https://gw.example/v1", Some("tok")).await.unwrap_err();
+            let (failure, endpoint) = discover(&fake, "https://gw.example/v1", Some("tok"))
+                .await
+                .unwrap_err();
             assert_eq!(failure, expected, "status {status} body {body}");
             // Every one of them says which endpoint, so a machine with several profiles is legible.
-            assert!(failure.message(&endpoint).contains("gw.example"), "{expected:?}");
+            assert!(
+                failure.message(&endpoint).contains("gw.example"),
+                "{expected:?}"
+            );
         }
     }
 
     #[tokio::test]
     async fn an_unreachable_endpoint_is_told_from_one_that_answered() {
         let fake = Fake::failing();
-        let (failure, endpoint) =
-            discover(&fake, "https://gw.example/v1", Some("tok")).await.unwrap_err();
+        let (failure, endpoint) = discover(&fake, "https://gw.example/v1", Some("tok"))
+            .await
+            .unwrap_err();
         assert_eq!(failure, DiscoveryFailure::Unreachable);
         assert_eq!(endpoint, "https://gw.example/v1/models");
     }
@@ -673,10 +809,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_endpoint_that_never_answers_times_out_rather_than_hanging_the_page() {
         let fake = Fake::hanging();
-        let (failure, endpoint) =
-            discover(&fake, "https://gw.example/v1", Some("tok")).await.unwrap_err();
+        let (failure, endpoint) = discover(&fake, "https://gw.example/v1", Some("tok"))
+            .await
+            .unwrap_err();
         assert_eq!(failure, DiscoveryFailure::TimedOut);
-        assert!(failure.message(&endpoint).contains("10s"), "the wait is named");
+        assert!(
+            failure.message(&endpoint).contains("10s"),
+            "the wait is named"
+        );
     }
 
     /// **The fence on the module's one real risk.**
@@ -687,29 +827,59 @@ mod tests {
     async fn no_failure_message_can_carry_the_token() {
         const TOKEN: &str = "sk-live-do-not-leak-me";
         let attempts: Vec<(Box<dyn Fn() -> Fake>, &str)> = vec![
-            (Box::new(|| Fake::answering(401, "")), "https://gw.example/v1"),
-            (Box::new(|| Fake::answering(404, "")), "https://gw.example/v1"),
-            (Box::new(|| Fake::answering(500, "the token was sk-live-do-not-leak-me")), "https://gw.example/v1"),
-            (Box::new(|| Fake::answering(200, "<html>sk-live-do-not-leak-me</html>")), "https://gw.example/v1"),
-            (Box::new(|| Fake::answering(200, "{}")), "https://gw.example/v1"),
-            (Box::new(|| Fake::answering(200, r#"{"data":[]}"#)), "https://gw.example/v1"),
+            (
+                Box::new(|| Fake::answering(401, "")),
+                "https://gw.example/v1",
+            ),
+            (
+                Box::new(|| Fake::answering(404, "")),
+                "https://gw.example/v1",
+            ),
+            (
+                Box::new(|| Fake::answering(500, "the token was sk-live-do-not-leak-me")),
+                "https://gw.example/v1",
+            ),
+            (
+                Box::new(|| Fake::answering(200, "<html>sk-live-do-not-leak-me</html>")),
+                "https://gw.example/v1",
+            ),
+            (
+                Box::new(|| Fake::answering(200, "{}")),
+                "https://gw.example/v1",
+            ),
+            (
+                Box::new(|| Fake::answering(200, r#"{"data":[]}"#)),
+                "https://gw.example/v1",
+            ),
             (Box::new(Fake::failing), "https://gw.example/v1"),
             (Box::new(Fake::hanging), "https://gw.example/v1"),
             // And the pre-flight refusals, where the *base URL* is what gets named. A URL carrying
             // userinfo is the case `redact_endpoint` exists for.
             (Box::new(|| Fake::answering(200, REAL_BODY)), "not-a-url"),
-            (Box::new(|| Fake::answering(200, REAL_BODY)), "https://user:sk-live-do-not-leak-me@gw.example/v1?k=1"),
+            (
+                Box::new(|| Fake::answering(200, REAL_BODY)),
+                "https://user:sk-live-do-not-leak-me@gw.example/v1?k=1",
+            ),
             (Box::new(|| Fake::answering(200, REAL_BODY)), ""),
         ];
         for (make, base) in attempts {
             let fake = make();
             let (failure, endpoint) = discover(&fake, base, Some(TOKEN)).await.unwrap_err();
             let message = failure.message(&endpoint);
-            assert!(!message.contains(TOKEN), "{failure:?} leaked the token: {message}");
-            assert!(!endpoint.contains(TOKEN), "{failure:?} leaked the token in the endpoint");
+            assert!(
+                !message.contains(TOKEN),
+                "{failure:?} leaked the token: {message}"
+            );
+            assert!(
+                !endpoint.contains(TOKEN),
+                "{failure:?} leaked the token in the endpoint"
+            );
             // And the body of a third party's error page is not quoted either: it is somebody
             // else's text on a frame that crosses a relay and lands in a DOM.
-            assert!(!message.contains("<html>"), "{failure:?} quoted a response body: {message}");
+            assert!(
+                !message.contains("<html>"),
+                "{failure:?} quoted a response body: {message}"
+            );
         }
     }
 
@@ -717,9 +887,13 @@ mod tests {
     async fn a_success_never_carries_the_token_either() {
         const TOKEN: &str = "sk-live-do-not-leak-me";
         let fake = Fake::answering(200, REAL_BODY);
-        let found = discover(&fake, "https://user:sk-live-do-not-leak-me@gw.example/v1", Some(TOKEN))
-            .await
-            .expect("discovered");
+        let found = discover(
+            &fake,
+            "https://user:sk-live-do-not-leak-me@gw.example/v1",
+            Some(TOKEN),
+        )
+        .await
+        .expect("discovered");
         // `redact_endpoint` strips userinfo, so the endpoint a client is shown carries neither the
         // profile's token nor a credential that happened to be in the URL.
         assert_eq!(found.endpoint, "https://gw.example/v1/models");
@@ -742,7 +916,9 @@ mod tests {
             "x".repeat(MAX_ID_BYTES + 1)
         );
         let fake = Fake::answering(200, &body);
-        let found = discover(&fake, "https://gw.example/v1", Some("tok")).await.expect("discovered");
+        let found = discover(&fake, "https://gw.example/v1", Some("tok"))
+            .await
+            .expect("discovered");
         // Trimmed, deduplicated, and the control-carrying and over-long ids dropped rather than
         // truncated -- an id is a key, so half of one is a different model.
         assert_eq!(found.ids(), ["claude-fable-5", "claude-opus-5"]);
@@ -750,13 +926,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_endpoint_with_more_ids_than_a_profile_can_hold_says_so_instead_of_looking_complete() {
-        let ids: Vec<String> =
-            (0..MAX_DISCOVERED + 7).map(|i| format!(r#"{{"id":"m-{i}"}}"#)).collect();
+    async fn an_endpoint_with_more_ids_than_a_profile_can_hold_says_so_instead_of_looking_complete()
+    {
+        let ids: Vec<String> = (0..MAX_DISCOVERED + 7)
+            .map(|i| format!(r#"{{"id":"m-{i}"}}"#))
+            .collect();
         let fake = Fake::answering(200, &format!(r#"{{"data":[{}]}}"#, ids.join(",")));
-        let found = discover(&fake, "https://gw.example/v1", Some("tok")).await.expect("discovered");
-        assert_eq!(found.models.len(), MAX_DISCOVERED, "capped to what a profile can store");
-        assert_eq!(found.reported, MAX_DISCOVERED + 7, "and the real count is still reported");
+        let found = discover(&fake, "https://gw.example/v1", Some("tok"))
+            .await
+            .expect("discovered");
+        assert_eq!(
+            found.models.len(),
+            MAX_DISCOVERED,
+            "capped to what a profile can store"
+        );
+        assert_eq!(
+            found.reported,
+            MAX_DISCOVERED + 7,
+            "and the real count is still reported"
+        );
     }
 
     /// **A repeat past the cap is still one model** — the defect an independent review found.
@@ -767,14 +955,21 @@ mod tests {
     /// distinct ids than it did.
     #[tokio::test]
     async fn a_repeat_past_the_cap_is_not_counted_as_a_second_model() {
-        let mut entries: Vec<String> =
-            (0..MAX_DISCOVERED + 7).map(|i| format!(r#"{{"id":"m-{i}"}}"#)).collect();
+        let mut entries: Vec<String> = (0..MAX_DISCOVERED + 7)
+            .map(|i| format!(r#"{{"id":"m-{i}"}}"#))
+            .collect();
         // Two ids repeated, both of which arrived *after* the cap was reached.
         entries.push(format!(r#"{{"id":"m-{}"}}"#, MAX_DISCOVERED + 3));
         entries.push(format!(r#"{{"id":"m-{}"}}"#, MAX_DISCOVERED + 6));
         let fake = Fake::answering(200, &format!(r#"{{"data":[{}]}}"#, entries.join(",")));
-        let found = discover(&fake, "https://gw.example/v1", Some("tok")).await.expect("discovered");
+        let found = discover(&fake, "https://gw.example/v1", Some("tok"))
+            .await
+            .expect("discovered");
         assert_eq!(found.models.len(), MAX_DISCOVERED);
-        assert_eq!(found.reported, MAX_DISCOVERED + 7, "the two repeats were counted again");
+        assert_eq!(
+            found.reported,
+            MAX_DISCOVERED + 7,
+            "the two repeats were counted again"
+        );
     }
 }

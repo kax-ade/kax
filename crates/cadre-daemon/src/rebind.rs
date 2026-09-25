@@ -122,8 +122,12 @@ impl SessionManager {
     /// The durable conversation a live session executes, or `None` for one outside the split.
     #[must_use]
     pub fn conversation_id_of(&self, session_id: &str) -> Option<String> {
-        self.inner
-            .with_state(|state| state.conversation_of.get(session_id).map(|c| c.conversation_id.clone()))
+        self.inner.with_state(|state| {
+            state
+                .conversation_of
+                .get(session_id)
+                .map(|c| c.conversation_id.clone())
+        })
     }
 
     /// The live binding of a session (§2). `None` for mirrors and for sessions adopted raw.
@@ -134,7 +138,12 @@ impl SessionManager {
     /// (`endpoint`, `mode`) are redacted where they are written.
     #[must_use]
     pub fn binding_of(&self, session_id: &str) -> Option<BindingSpec> {
-        self.inner.with_state(|state| state.conversation_of.get(session_id).map(|c| c.binding.clone()))
+        self.inner.with_state(|state| {
+            state
+                .conversation_of
+                .get(session_id)
+                .map(|c| c.binding.clone())
+        })
     }
 
     // ------------------------------------------------------------ the gate
@@ -168,7 +177,8 @@ impl SessionManager {
         // Marked *after* the gate is held and cleared when the ticket drops, so the window in which
         // `stop` skips the settle is exactly the window in which settling would deadlock.
         ticket.mark_active();
-        self.do_rebind(session_id, to, accept_tier, interrupt, ctx).await;
+        self.do_rebind(session_id, to, accept_tier, interrupt, ctx)
+            .await;
         drop(guard);
         drop(ticket);
     }
@@ -181,7 +191,9 @@ impl SessionManager {
     /// See [`crate::state::State::rebind_active`] for why skipping is safe rather than merely
     /// convenient.
     pub(crate) async fn settle_rebind(&self, session_id: &str) {
-        let skip = self.inner.with_state(|state| state.rebind_active.contains(session_id));
+        let skip = self
+            .inner
+            .with_state(|state| state.rebind_active.contains(session_id));
         if skip {
             return;
         }
@@ -209,7 +221,9 @@ impl SessionManager {
     }
 
     async fn settle_rebind_unconditionally(&self, session_id: &str) {
-        let present = self.inner.with_state(|state| state.rebind_gates.contains_key(session_id));
+        let present = self
+            .inner
+            .with_state(|state| state.rebind_gates.contains_key(session_id));
         if !present {
             return;
         }
@@ -287,7 +301,9 @@ impl SessionManager {
                 // nothing else — reached `awaken` as `mode: None` and woke the conversation under
                 // the vendor default, with no refusal: the caller was told the operation succeeded
                 // and got the wrong model. `endpoint` and `mcpServers` went the same way.
-                SessionState::Dead if state.origins.get(session_id) == Some(&Origin::Discovered) => {
+                SessionState::Dead
+                    if state.origins.get(session_id) == Some(&Origin::Discovered) =>
+                {
                     // The one field an awakening cannot honour, so it is refused rather than
                     // dropped. A discovered conversation's vendor is decided by the transcript on
                     // disk — resuming a Claude transcript under Codex would resume nothing — and
@@ -313,15 +329,29 @@ impl SessionManager {
                 }
                 _ => {}
             }
-            if state.sessions.get(session_id).is_some_and(|s| s.interrupting) {
-                state.reply_error(ctx, session_id, "interruption in progress; retry after it finishes", None);
+            if state
+                .sessions
+                .get(session_id)
+                .is_some_and(|s| s.interrupting)
+            {
+                state.reply_error(
+                    ctx,
+                    session_id,
+                    "interruption in progress; retry after it finishes",
+                    None,
+                );
                 return Plan::Done;
             }
             let known = state.sessions.contains_key(session_id)
                 && state.summaries.contains_key(session_id)
                 && state.conversation_of.contains_key(session_id);
             if !known {
-                state.reply_error(ctx, session_id, &format!("unknown session {session_id}"), None);
+                state.reply_error(
+                    ctx,
+                    session_id,
+                    &format!("unknown session {session_id}"),
+                    None,
+                );
                 return Plan::Done;
             }
             let who = identity_of(ctx, None);
@@ -333,7 +363,10 @@ impl SessionManager {
             let epoch = session.epoch;
             let can_set_model = agent.can_set_model();
             let vendor_session_id = agent.vendor_session_id();
-            let live = state.conversation_of.get(session_id).expect("checked above");
+            let live = state
+                .conversation_of
+                .get(session_id)
+                .expect("checked above");
             let from = live.binding.clone();
             let Some(tier) = rebind_tier(&from, &to, can_set_model, live.mcp_servers.as_ref())
             else {
@@ -391,8 +424,11 @@ impl SessionManager {
                 // rather than left to the UI: the caller is told the real cost and must ask again
                 // having accepted it.
                 let name = tier_name(tier);
-                let restarts =
-                    if tier == RebindTier::T1 { " (restarts the agent process)" } else { "" };
+                let restarts = if tier == RebindTier::T1 {
+                    " (restarts the agent process)"
+                } else {
+                    ""
+                };
                 let accepted = tier_name(accept_tier);
                 state.reply_error(
                     ctx,
@@ -414,9 +450,7 @@ impl SessionManager {
                     state.reply_error(
                         ctx,
                         session_id,
-                        &format!(
-                            "rebind requires an idle conversation; {holder} holds the turn"
-                        ),
+                        &format!("rebind requires an idle conversation; {holder} holds the turn"),
                         None,
                     );
                     return Plan::Done;
@@ -428,7 +462,10 @@ impl SessionManager {
             }
 
             let next = next_binding(&from, &to);
-            let live = state.conversation_of.get(session_id).expect("checked above");
+            let live = state
+                .conversation_of
+                .get(session_id)
+                .expect("checked above");
             let conversation_id = live.conversation_id.clone();
             if tier == RebindTier::T0 {
                 return Plan::T0(Box::new(T0Plan {
@@ -446,7 +483,8 @@ impl SessionManager {
             // confirmed one exists for a caller-named mode; this covers the case where the mode is
             // carried over unchanged.
             let adapter_id = live.args.get("adapterId").and_then(Value::as_str);
-            let Some(adapter) = registry.resolve_for_mode(next.vendor, next.mode, adapter_id) else {
+            let Some(adapter) = registry.resolve_for_mode(next.vendor, next.mode, adapter_id)
+            else {
                 let vendor = cadre_protocol::binding::vendor_wire_name(next.vendor);
                 let mode = cadre_protocol::binding::mode_wire_name(next.mode);
                 state.reply_error(
@@ -488,8 +526,11 @@ impl SessionManager {
                 env.extend(endpoint_env(next.vendor, endpoint));
             }
             let mut args = live.args.clone();
-            let resume_key =
-                if next.vendor == Vendor::Claude { "resume" } else { "resumeThreadId" };
+            let resume_key = if next.vendor == Vendor::Claude {
+                "resume"
+            } else {
+                "resumeThreadId"
+            };
             args.insert(resume_key.to_string(), Value::String(native_id.clone()));
             let plan = T1Plan {
                 agent,
@@ -505,7 +546,11 @@ impl SessionManager {
                 from,
                 next,
                 conversation_id,
-                summary: state.summaries.get(session_id).expect("checked above").clone(),
+                summary: state
+                    .summaries
+                    .get(session_id)
+                    .expect("checked above")
+                    .clone(),
             };
             state.rebinding.insert(session_id.to_string());
             Plan::T1(Box::new(plan))
@@ -528,7 +573,10 @@ impl SessionManager {
         // would release the lease and let the model change land mid-turn against a turn nobody
         // stopped.
         if plan.interrupted_turn
-            && !self.interrupt_agent(session_id, Arc::clone(&plan.agent), ctx).await {
+            && !self
+                .interrupt_agent(session_id, Arc::clone(&plan.agent), ctx)
+                .await
+        {
             return;
         }
         /*
@@ -543,7 +591,12 @@ impl SessionManager {
             let model = plan.next.model.clone().unwrap_or_default();
             if let Err(err) = plan.agent.set_model(&model).await {
                 self.inner.with_state(|state| {
-                    state.reply_error(ctx, session_id, &format!("model change failed: {err}"), None);
+                    state.reply_error(
+                        ctx,
+                        session_id,
+                        &format!("model change failed: {err}"),
+                        None,
+                    );
                 });
                 return;
             }
@@ -551,7 +604,11 @@ impl SessionManager {
         if plan.next.permission_mode != plan.from.permission_mode {
             // `ask` and `bypass` are CADRE's gate and tell the vendor nothing; `plan` is the
             // vendor's, in both directions. See `vendor_permission_mode_change`.
-            let to = plan.next.permission_mode.clone().unwrap_or(PermissionMode::Ask);
+            let to = plan
+                .next
+                .permission_mode
+                .clone()
+                .unwrap_or(PermissionMode::Ask);
             if let Some(vendor_mode) =
                 vendor_permission_mode_change(plan.from.permission_mode.as_ref(), &to)
             {
@@ -594,7 +651,8 @@ impl SessionManager {
                 }),
             );
         });
-        self.record_binding(&plan.conversation_id, &plan.next, session_id).await;
+        self.record_binding(&plan.conversation_id, &plan.next, session_id)
+            .await;
         self.inner.with_state(|state| {
             state.emit_lifecycle(session_id, SessionLifecycleChange::Created, None);
         });
@@ -661,7 +719,8 @@ impl SessionManager {
 
         // Durability layer 3 (§2.2), at the seam that matters: the vendor swept the transcript, so
         // `--resume` would fail. CADRE puts it back and then resumes unchanged.
-        self.restore_transcript(plan.next.vendor, session_id, &plan.native_id).await;
+        self.restore_transcript(plan.next.vendor, session_id, &plan.native_id)
+            .await;
         let mut args = plan.args.clone();
         self.with_transcript_path(
             &plan.next,
@@ -723,8 +782,11 @@ impl SessionManager {
         // What disk says the vendor offers, for the re-advertisement below: the new agent has not
         // spoken yet, so without this the composer would fall back to CADRE's six until its
         // handshake lands. Read here, outside the lock, because the read walks directories.
-        let fallback =
-            self.inner.disk_commands.get(plan.summary.vendor, &plan.summary.cwd).await;
+        let fallback = self
+            .inner
+            .disk_commands
+            .get(plan.summary.vendor, &plan.summary.cwd)
+            .await;
         // The conversation was torn down while the new process was starting (`stop`, `stop_all`).
         // Two live agents is the corruption I1 exists to prevent, so the newcomer loses — and it is
         // handed back out of the lock to be stopped, rather than dropped: dropping an `Arc<dyn
@@ -806,8 +868,10 @@ impl SessionManager {
             return;
         }
         let now = (self.inner.deps.now)();
-        self.record_live_pty(session_id, &agent, &plan.cwd, &now).await;
-        self.record_binding(&plan.conversation_id, &plan.next, session_id).await;
+        self.record_live_pty(session_id, &agent, &plan.cwd, &now)
+            .await;
+        self.record_binding(&plan.conversation_id, &plan.next, session_id)
+            .await;
         self.inner.with_state(|state| {
             state.emit_lifecycle(session_id, SessionLifecycleChange::Created, None);
         });
@@ -823,10 +887,16 @@ impl SessionManager {
     /// the live agent down: the process is running whatever the metadata says, and stopping a
     /// working conversation because a row would not write is the larger harm.
     async fn record_binding(&self, conversation_id: &str, binding: &BindingSpec, session_id: &str) {
-        let Some(store) = self.inner.deps.conversations.clone() else { return };
+        let Some(store) = self.inner.deps.conversations.clone() else {
+            return;
+        };
         let at = (self.inner.deps.now)();
-        if let Err(err) = store.open_binding(conversation_id, redact_binding(binding), &at).await {
-            self.inner.with_state(|state| state.emit_error(session_id, &err.to_string(), None));
+        if let Err(err) = store
+            .open_binding(conversation_id, redact_binding(binding), &at)
+            .await
+        {
+            self.inner
+                .with_state(|state| state.emit_error(session_id, &err.to_string(), None));
         }
     }
 }
@@ -854,7 +924,10 @@ impl RebindTicket {
     /// waiters looks like a gate with one and is never retired.
     fn take(inner: &Arc<Inner>, session_id: &str) -> Self {
         let gate = inner.with_state(|state| {
-            *state.rebind_waiters.entry(session_id.to_string()).or_insert(0) += 1;
+            *state
+                .rebind_waiters
+                .entry(session_id.to_string())
+                .or_insert(0) += 1;
             Arc::clone(
                 state
                     .rebind_gates
@@ -862,12 +935,18 @@ impl RebindTicket {
                     .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
             )
         });
-        Self { inner: Arc::clone(inner), session_id: session_id.to_string(), gate, active: false }
+        Self {
+            inner: Arc::clone(inner),
+            session_id: session_id.to_string(),
+            gate,
+            active: false,
+        }
     }
 
     fn mark_active(&mut self) {
         self.active = true;
-        self.inner.with_state(|state| state.rebind_active.insert(self.session_id.clone()));
+        self.inner
+            .with_state(|state| state.rebind_active.insert(self.session_id.clone()));
     }
 }
 
@@ -903,7 +982,10 @@ fn next_binding(from: &BindingSpec, to: &RebindTarget) -> BindingSpec {
         vendor: to.vendor.unwrap_or(from.vendor),
         mode,
         model: to.model.clone().or_else(|| from.model.clone()),
-        permission_mode: to.permission_mode.clone().or_else(|| from.permission_mode.clone()),
+        permission_mode: to
+            .permission_mode
+            .clone()
+            .or_else(|| from.permission_mode.clone()),
         endpoint: to.endpoint.clone().or_else(|| from.endpoint.clone()),
         mcp: match &to.mcp_servers {
             None => from.mcp.clone(),
@@ -911,8 +993,16 @@ fn next_binding(from: &BindingSpec, to: &RebindTarget) -> BindingSpec {
         },
         // Carried only into a terminal-backed binding: leaving a size on an `sdk` binding would make
         // the roster describe a screen that does not exist, and would price the next rebind wrongly.
-        cols: if mode == SessionMode::Pty { to.cols.or(from.cols) } else { None },
-        rows: if mode == SessionMode::Pty { to.rows.or(from.rows) } else { None },
+        cols: if mode == SessionMode::Pty {
+            to.cols.or(from.cols)
+        } else {
+            None
+        },
+        rows: if mode == SessionMode::Pty {
+            to.rows.or(from.rows)
+        } else {
+            None
+        },
     }
 }
 
@@ -930,7 +1020,10 @@ fn mode_unavailable(
 ) -> Option<ModeRefusal> {
     let mode = mode?;
     let adapter_id = args.get("adapterId").and_then(Value::as_str);
-    if registry.resolve_for_mode(vendor, mode, adapter_id).is_some() {
+    if registry
+        .resolve_for_mode(vendor, mode, adapter_id)
+        .is_some()
+    {
         return None;
     }
     Some(mode_refusal(vendor, mode, &registry.modes_for(vendor)))
@@ -972,7 +1065,8 @@ fn binding_changed_json(data: &BindingChangedData) -> Value {
 /// `senderUserId`, which the relay overwrites on every client → machine frame — so it is not
 /// something the sender can assert about itself.
 fn rebind_actor(ctx: &ReplyContext) -> Option<RebindActor> {
-    ctx.identity
-        .as_ref()
-        .map(|who| RebindActor { user_id: who.user_id.clone(), name: who.name.clone() })
+    ctx.identity.as_ref().map(|who| RebindActor {
+        user_id: who.user_id.clone(),
+        name: who.name.clone(),
+    })
 }

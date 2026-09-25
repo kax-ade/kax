@@ -1,6 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod studio_export;
 mod argv;
 mod browser;
 mod config;
@@ -14,6 +13,7 @@ mod loopback_token;
 mod paths;
 mod recovery;
 mod reveal;
+mod studio_export;
 mod update;
 
 use std::env;
@@ -97,7 +97,8 @@ fn cli_missing(is_dev: bool) -> String {
 
 fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
     let is_dev = cfg!(debug_assertions);
-    let exe = env::current_exe().map_err(|err| format!("cannot locate the app executable: {err}"))?;
+    let exe =
+        env::current_exe().map_err(|err| format!("cannot locate the app executable: {err}"))?;
     let exe_dir = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
     let resource_dir = app.path().resource_dir().ok();
     let state_dir = paths::state_dir()?;
@@ -108,7 +109,8 @@ fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
             path.is_file()
         });
 
-    let plugin_root = paths::resolve_plugin_bundle(is_dev, resource_dir.as_deref(), &|path| path.is_file());
+    let plugin_root =
+        paths::resolve_plugin_bundle(is_dev, resource_dir.as_deref(), &|path| path.is_file());
 
     Ok(paths::Paths {
         native_cli: native_cli.map(|path| path.to_string_lossy().into_owned()),
@@ -216,7 +218,10 @@ fn cadre_config_write(app: tauri::AppHandle, name: String, body: String) -> Resu
 /// Every document under one prefix, as `[name, contents]` pairs - the themes list, which is the one
 /// config that is a set rather than a single document.
 #[tauri::command]
-fn cadre_config_list(app: tauri::AppHandle, prefix: String) -> Result<Vec<(String, String)>, String> {
+fn cadre_config_list(
+    app: tauri::AppHandle,
+    prefix: String,
+) -> Result<Vec<(String, String)>, String> {
     config::list(Path::new(&resolve_paths(&app)?.state_dir), &prefix)
 }
 
@@ -257,7 +262,12 @@ fn cadre_machine_add(
 ) -> Result<String, String> {
     enroll::add(
         &native_cli(&app)?,
-        enroll::MachineAddInput { relay_url, workspace_id, name, auth_key },
+        enroll::MachineAddInput {
+            relay_url,
+            workspace_id,
+            name,
+            auth_key,
+        },
     )
 }
 
@@ -365,7 +375,9 @@ fn main() {
             open_external_url,
             save_recovery_kit,
             cadre_export_recovery_key,
-            studio_export::studio_export_begin, studio_export::studio_export_chunk, studio_export::studio_export_cancel,
+            studio_export::studio_export_begin,
+            studio_export::studio_export_chunk,
+            studio_export::studio_export_cancel,
             update::cadre_update_check,
             update::cadre_update_install,
             godot_play_bridge::godot_play_attach,
@@ -394,7 +406,10 @@ mod tests {
             assert_eq!(error["kind"], "cli-missing");
             for field in ["message", "hint"] {
                 let text = error[field].as_str().unwrap_or_default();
-                assert!(!text.is_empty(), "`{field}` is empty for is_dev={is_dev}: {raw}");
+                assert!(
+                    !text.is_empty(),
+                    "`{field}` is empty for is_dev={is_dev}: {raw}"
+                );
             }
         }
     }
@@ -404,10 +419,16 @@ mod tests {
     #[test]
     fn the_advice_names_what_the_reader_can_actually_do() {
         let dev = cli_missing(true);
-        assert!(dev.contains("cargo build"), "a checkout is not told how to build it: {dev}");
+        assert!(
+            dev.contains("cargo build"),
+            "a checkout is not told how to build it: {dev}"
+        );
 
         let installed = cli_missing(false);
-        assert!(installed.contains("Reinstall"), "an install is not told to reinstall: {installed}");
+        assert!(
+            installed.contains("Reinstall"),
+            "an install is not told to reinstall: {installed}"
+        );
         assert!(
             !installed.contains("cargo"),
             "an installed app must not advise a cargo command: {installed}",

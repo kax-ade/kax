@@ -64,12 +64,18 @@ const REJECTED_WITH_REASON: [(&str, &str); 1] = [(
 /// a caller can pass on to `Command`, so a future edit cannot accidentally spawn the unvalidated
 /// input while still "calling the validator".
 pub fn validate_engine_args(args: &[String]) -> Result<Vec<String>, String> {
-    let verb = match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+    let verb = match (
+        args.first().map(String::as_str),
+        args.get(1).map(String::as_str),
+    ) {
         (None, _) => return Err("no command given".into()),
         (Some("daemon"), None) => return Err("`daemon` needs a subcommand".into()),
         (Some("daemon"), Some(verb)) if VERBS.contains(&verb) => verb,
         (Some("daemon"), Some(verb)) => {
-            return Err(format!("`daemon {verb}` is not one of {}", VERBS.join(", ")))
+            return Err(format!(
+                "`daemon {verb}` is not one of {}",
+                VERBS.join(", ")
+            ))
         }
         (Some(other), _) => return Err(format!("`{other}` is not allowed; only `daemon` is")),
     };
@@ -91,15 +97,21 @@ pub fn validate_engine_args(args: &[String]) -> Result<Vec<String>, String> {
             continue;
         }
         if !allowed.contains(&arg.as_str()) {
-            return Err(format!("`{arg}` is not an allowed argument to `daemon {verb}`"));
+            return Err(format!(
+                "`{arg}` is not an allowed argument to `daemon {verb}`"
+            ));
         }
         if BOOL_FLAGS.contains(&arg.as_str()) {
             continue;
         }
         if NUMERIC_FLAGS.contains(&arg.as_str()) {
-            let value = rest.next().ok_or_else(|| format!("`{arg}` needs a value"))?;
+            let value = rest
+                .next()
+                .ok_or_else(|| format!("`{arg}` needs a value"))?;
             if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-                return Err(format!("`{arg}` takes a non-negative integer, got `{value}`"));
+                return Err(format!(
+                    "`{arg}` takes a non-negative integer, got `{value}`"
+                ));
             }
             continue;
         }
@@ -138,7 +150,9 @@ mod tests {
         for verb in ["start", "stop", "restart", "status", "logs", "mirror"] {
             accepts(&["daemon", verb, "--json"]);
         }
-        accepts(&["daemon", "start", "--port", "7878", "--wait", "15000", "--json"]);
+        accepts(&[
+            "daemon", "start", "--port", "7878", "--wait", "15000", "--json",
+        ]);
         accepts(&["daemon", "stop", "--timeout", "10000", "--force", "--json"]);
         accepts(&["daemon", "logs", "--lines", "200", "--json"]);
         accepts(&["daemon", "start", "--no-mirror"]);
@@ -158,7 +172,18 @@ mod tests {
 
     #[test]
     fn rejects_any_mirror_state_that_is_not_on_or_off() {
-        for bogus in ["yes", "true", "ON", "Off", "1", "", "-x", "../evil", "C:\\evil.exe", "&&"] {
+        for bogus in [
+            "yes",
+            "true",
+            "ON",
+            "Off",
+            "1",
+            "",
+            "-x",
+            "../evil",
+            "C:\\evil.exe",
+            "&&",
+        ] {
             rejects(&["daemon", "mirror", bogus]);
         }
         // One positional, once: a second word is not a state, and repeating the state is not a
@@ -191,7 +216,9 @@ mod tests {
 
     #[test]
     fn rejects_shell_metacharacters_and_separators() {
-        for hostile in ["--", "&", "|", ";", "&&", "||", "`", "$(id)", ">", "2>&1", "\n"] {
+        for hostile in [
+            "--", "&", "|", ";", "&&", "||", "`", "$(id)", ">", "2>&1", "\n",
+        ] {
             rejects(&[hostile]);
             rejects(&["daemon", hostile]);
             rejects(&["daemon", "status", hostile]);

@@ -108,9 +108,9 @@ pub use client::{
     RelayEvent, RelayEvents, StaticToken, TokenSource,
 };
 pub use envelope::{
-    close_code, decode_envelope, encode_envelope, event, utf16_length, Envelope,
-    MalformedEnvelope, HANDSHAKE_TIMEOUT, MAX_CORRELATION_ID_LENGTH, MAX_FRAME_BYTES,
-    MAX_SOCKET_MESSAGE_BYTES, PATH, SOCKET_IO_ENVELOPE_BYTES,
+    close_code, decode_envelope, encode_envelope, event, utf16_length, Envelope, MalformedEnvelope,
+    HANDSHAKE_TIMEOUT, MAX_CORRELATION_ID_LENGTH, MAX_FRAME_BYTES, MAX_SOCKET_MESSAGE_BYTES, PATH,
+    SOCKET_IO_ENVELOPE_BYTES,
 };
 pub use messages::{
     machine_join, possession_transcript, session_join, session_leave, Ack, Challenge, Hello,

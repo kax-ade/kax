@@ -23,7 +23,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use cadre_protocol::generated::{DaemonEvent, RequestCancel, RequestCancelled, RequestCancelledOutcome};
+use cadre_protocol::generated::{
+    DaemonEvent, RequestCancel, RequestCancelled, RequestCancelledOutcome,
+};
 
 use crate::reply::ReplyContext;
 
@@ -99,9 +101,16 @@ impl RequestRegistry {
         }
         table.insert(
             key.clone(),
-            Entry { flag: flag.clone(), connection_id: connection_id.to_string() },
+            Entry {
+                flag: flag.clone(),
+                connection_id: connection_id.to_string(),
+            },
         );
-        RequestHandle { key, flag, table: self.inflight.clone() }
+        RequestHandle {
+            key,
+            flag,
+            table: self.inflight.clone(),
+        }
     }
 
     /// True while this connection's `requestId` is registered and not yet cancelled.
@@ -180,7 +189,10 @@ mod tests {
     }
     impl Recorder {
         fn new(connection_id: &str) -> Self {
-            Self { connection_id: connection_id.into(), events: StdMutex::new(Vec::new()) }
+            Self {
+                connection_id: connection_id.into(),
+                events: StdMutex::new(Vec::new()),
+            }
         }
         fn outcomes(&self) -> Vec<RequestCancelledOutcome> {
             self.events

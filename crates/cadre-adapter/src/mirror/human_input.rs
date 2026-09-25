@@ -171,8 +171,14 @@ fn claude_rules() -> &'static [Rule] {
     static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
     RULES.get_or_init(|| {
         vec![
-            Rule { kind: InjectionKind::SystemReminder, re: wrapped("system-reminder", false) },
-            Rule { kind: InjectionKind::TaskNotification, re: wrapped("task-notification", false) },
+            Rule {
+                kind: InjectionKind::SystemReminder,
+                re: wrapped("system-reminder", false),
+            },
+            Rule {
+                kind: InjectionKind::TaskNotification,
+                re: wrapped("task-notification", false),
+            },
             Rule {
                 kind: InjectionKind::LocalCommandCaveat,
                 re: wrapped("local-command-caveat", false),
@@ -205,7 +211,10 @@ fn codex_rules() -> &'static [Rule] {
     static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
     RULES.get_or_init(|| {
         vec![
-            Rule { kind: InjectionKind::AgentsInstructions, re: wrapped("agents-instructions", true) },
+            Rule {
+                kind: InjectionKind::AgentsInstructions,
+                re: wrapped("agents-instructions", true),
+            },
             side_conversation_rule(),
         ]
     })
@@ -232,7 +241,9 @@ fn rewrite_command_markup(full: &str) -> String {
     if !full.contains("<command-name>") {
         return full.to_string();
     }
-    let Some(caps) = command_markup().captures(full) else { return full.to_string() };
+    let Some(caps) = command_markup().captures(full) else {
+        return full.to_string();
+    };
     let name = caps.get(1).map_or("", |m| m.as_str()).trim();
     let args = caps.get(2).map_or("", |m| m.as_str()).trim();
     let parts: Vec<&str> = [name, args].into_iter().filter(|p| !p.is_empty()).collect();
@@ -260,7 +271,10 @@ struct Match {
 fn extract(full: &str, rules: &[Rule], with_interrupted: bool) -> HumanInput {
     let matches = collect(full, rules, with_interrupted);
     if matches.is_empty() {
-        return HumanInput { text: full.to_string(), injected: Vec::new() };
+        return HumanInput {
+            text: full.to_string(),
+            injected: Vec::new(),
+        };
     }
 
     let mut kept: Vec<&str> = Vec::with_capacity(matches.len() + 1);
@@ -280,7 +294,10 @@ fn extract(full: &str, rules: &[Rule], with_interrupted: bool) -> HumanInput {
         text: text.trim().to_string(),
         injected: matches
             .iter()
-            .map(|m| InjectedSpan { kind: m.kind, chars: full[m.at..m.at + m.len].chars().count() })
+            .map(|m| InjectedSpan {
+                kind: m.kind,
+                chars: full[m.at..m.at + m.len].chars().count(),
+            })
             .collect(),
     }
 }
@@ -308,7 +325,11 @@ fn collect(full: &str, rules: &[Rule], with_interrupted: bool) -> Vec<Match> {
     let mut found: Vec<Match> = Vec::new();
     for rule in rules {
         for m in rule.re.find_iter(full) {
-            found.push(Match { kind: rule.kind, at: m.start(), len: m.len() });
+            found.push(Match {
+                kind: rule.kind,
+                at: m.start(),
+                len: m.len(),
+            });
         }
     }
     if with_interrupted {
@@ -339,7 +360,11 @@ fn collect(full: &str, rules: &[Rule], with_interrupted: bool) -> Vec<Match> {
         if stop <= at {
             continue;
         }
-        out.push(Match { kind: m.kind, at, len: stop - at });
+        out.push(Match {
+            kind: m.kind,
+            at,
+            len: stop - at,
+        });
         end = stop;
     }
     out
@@ -354,7 +379,9 @@ fn next_boundary(text: &str, mut index: usize) -> usize {
 
 /// The `interrupted` rule, with its lookahead applied in code. See the module header.
 fn interrupted_matches(full: &str) -> Vec<Match> {
-    let Some(caps) = interrupted().captures(full) else { return Vec::new() };
+    let Some(caps) = interrupted().captures(full) else {
+        return Vec::new();
+    };
     let tail = caps.get(1).map_or("", |m| m.as_str());
     // `(?![\w-])`: the character *immediately* after `user` may not continue a word.
     // `[Request interrupted by user-facing timeout]` is a sentence a person could plausibly open
@@ -365,7 +392,11 @@ fn interrupted_matches(full: &str) -> Vec<Match> {
         }
     }
     let whole = caps.get(0).expect("group 0 always exists");
-    vec![Match { kind: InjectionKind::Interrupted, at: whole.start(), len: whole.len() }]
+    vec![Match {
+        kind: InjectionKind::Interrupted,
+        at: whole.start(),
+        len: whole.len(),
+    }]
 }
 
 #[cfg(test)]
@@ -447,7 +478,8 @@ mod tests {
     fn a_reminder_quoted_inside_a_notification_is_one_injection_not_two() {
         // Overlap resolution: the inner span is already covered, so splicing it again would
         // corrupt every offset after it.
-        let full = "<task-notification>see <system-reminder>x</system-reminder></task-notification>";
+        let full =
+            "<task-notification>see <system-reminder>x</system-reminder></task-notification>";
         let out = extract_claude_human_input(full);
         assert_eq!(out.injected.len(), 1);
         assert_eq!(out.injected[0].kind, InjectionKind::TaskNotification);
@@ -461,7 +493,10 @@ mod tests {
                     <command-args>claude-fable-5</command-args>";
         let out = extract_claude_human_input(full);
         assert_eq!(out.text, "/model claude-fable-5");
-        assert!(out.injected.is_empty(), "a command is speech, not an injection");
+        assert!(
+            out.injected.is_empty(),
+            "a command is speech, not an injection"
+        );
     }
 
     #[test]
@@ -493,7 +528,10 @@ mod tests {
         let full = "<human-side-conversation>\ncontext\nAlice -> @Bob: hi\n</human-side-conversation>\nok, deploy";
         let claude = extract_claude_human_input(full);
         assert_eq!(claude.text, "ok, deploy");
-        assert_eq!(claude.injected[0].kind, InjectionKind::HumanSideConversation);
+        assert_eq!(
+            claude.injected[0].kind,
+            InjectionKind::HumanSideConversation
+        );
 
         let codex = extract_codex_human_input(full);
         assert_eq!(codex.text, "ok, deploy");
@@ -517,14 +555,23 @@ mod tests {
         let full = "héllo<system-reminder>ünïcode</system-reminder>wörld";
         let out = extract_claude_human_input(full);
         assert_eq!(out.text, "héllowörld");
-        assert_eq!(out.injected[0].chars, "<system-reminder>ünïcode</system-reminder>".chars().count());
+        assert_eq!(
+            out.injected[0].chars,
+            "<system-reminder>ünïcode</system-reminder>".chars().count()
+        );
     }
 
     #[test]
     fn injection_kinds_spell_themselves_the_way_the_wire_does() {
         // These strings become `status.phase` for a fully-injected turn, so a rename here is a
         // phase no client recognises.
-        assert_eq!(InjectionKind::TaskNotification.as_str(), "task_notification");
-        assert_eq!(InjectionKind::AgentsInstructions.as_str(), "agents_instructions");
+        assert_eq!(
+            InjectionKind::TaskNotification.as_str(),
+            "task_notification"
+        );
+        assert_eq!(
+            InjectionKind::AgentsInstructions.as_str(),
+            "agents_instructions"
+        );
     }
 }

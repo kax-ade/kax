@@ -197,13 +197,21 @@ impl TransportServer {
     /// Build a server. Nothing is bound until [`Self::start`].
     #[must_use]
     pub fn new(host: Arc<dyn SessionHost>, options: TransportServerOptions) -> Self {
-        Self { host, options: Arc::new(options), running: Mutex::new(None) }
+        Self {
+            host,
+            options: Arc::new(options),
+            running: Mutex::new(None),
+        }
     }
 
     /// The bound port, or `0` before [`Self::start`] has returned.
     #[must_use]
     pub fn port(&self) -> u16 {
-        self.running.lock().expect("server state mutex poisoned").as_ref().map_or(0, |r| r.port)
+        self.running
+            .lock()
+            .expect("server state mutex poisoned")
+            .as_ref()
+            .map_or(0, |r| r.port)
     }
 
     /// Bind and begin accepting. Returns once the port is bound, so [`Self::port`] is meaningful
@@ -218,8 +226,17 @@ impl TransportServer {
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, self.options.port));
         let listener = TcpListener::bind(addr)
             .await
-            .map_err(|source| ServerError::Bind { port: self.options.port, source })?;
-        let port = listener.local_addr().map_err(|source| ServerError::Bind { port: self.options.port, source })?.port();
+            .map_err(|source| ServerError::Bind {
+                port: self.options.port,
+                source,
+            })?;
+        let port = listener
+            .local_addr()
+            .map_err(|source| ServerError::Bind {
+                port: self.options.port,
+                source,
+            })?
+            .port();
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (alive, done) = mpsc::channel::<()>(1);
@@ -259,8 +276,12 @@ impl TransportServer {
             }
         });
 
-        *self.running.lock().expect("server state mutex poisoned") =
-            Some(Running { port, shutdown: shutdown_tx, alive, done });
+        *self.running.lock().expect("server state mutex poisoned") = Some(Running {
+            port,
+            shutdown: shutdown_tx,
+            alive,
+            done,
+        });
         Ok(())
     }
 
@@ -270,8 +291,18 @@ impl TransportServer {
     /// still held a `ReplyContext` would leak the task into the next test's runtime, and a daemon
     /// restarting its listener would race the old one for the port.
     pub async fn stop(&self) {
-        let running = self.running.lock().expect("server state mutex poisoned").take();
-        let Some(Running { shutdown, alive, mut done, .. }) = running else {
+        let running = self
+            .running
+            .lock()
+            .expect("server state mutex poisoned")
+            .take();
+        let Some(Running {
+            shutdown,
+            alive,
+            mut done,
+            ..
+        }) = running
+        else {
             return;
         };
         // Ignore the error: it only means every receiver is already gone, which is the state we
@@ -303,13 +334,19 @@ fn spawn_connection(
         // The `Origin` check runs inside the upgrade, so a refused page gets a `403` and never a
         // socket: nothing it could send reaches the auth gate, not even `daemon.info` (#746).
         let mut refused_origin: Option<String> = None;
-        let check = OriginCheck { policy: &options.origin_policy, refused: &mut refused_origin };
+        let check = OriginCheck {
+            policy: &options.origin_policy,
+            refused: &mut refused_origin,
+        };
         let upgraded = tokio::select! {
             result = tokio_tungstenite::accept_hdr_async(stream, check) => result,
             _ = handshake_shutdown.changed() => return,
         };
         if let Some(origin) = refused_origin {
-            report(options.on_error.as_ref(), &ServerError::OriginRefused { origin });
+            report(
+                options.on_error.as_ref(),
+                &ServerError::OriginRefused { origin },
+            );
             return;
         }
         match upgraded {
@@ -385,12 +422,17 @@ pub async fn serve_upgraded<S>(
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
 {
     let connection_id = uuid::Uuid::new_v4().to_string();
-    let daemon_version =
-        options.protocol_version.clone().unwrap_or_else(|| PROTOCOL_VERSION.to_owned());
+    let daemon_version = options
+        .protocol_version
+        .clone()
+        .unwrap_or_else(|| PROTOCOL_VERSION.to_owned());
 
     let (mut write, mut read) = ws.split();
     let (outbox_tx, mut outbox) = mpsc::unbounded_channel::<Outgoing>();
-    let channel = Arc::new(SocketReplyChannel { outbox: outbox_tx, buffered: AtomicU64::new(0) });
+    let channel = Arc::new(SocketReplyChannel {
+        outbox: outbox_tx,
+        buffered: AtomicU64::new(0),
+    });
     let ctx = Arc::new(ReplyContext::new(
         connection_id.clone(),
         is_loopback_address(peer.as_deref()),
@@ -423,8 +465,7 @@ pub async fn serve_upgraded<S>(
     // roster.
     let mut dispatched_any = false;
 
-    let auth_deadline =
-        tokio::time::sleep(std::time::Duration::from_millis(AUTH_DEADLINE_MS));
+    let auth_deadline = tokio::time::sleep(std::time::Duration::from_millis(AUTH_DEADLINE_MS));
     tokio::pin!(auth_deadline);
     // Disarms the deadline arm after it fires. Without it the arm is a **hot loop**: an elapsed
     // `Sleep` polls `Ready` forever, so an unauthenticated connection would re-select that branch
@@ -572,18 +613,23 @@ pub async fn serve_upgraded<S>(
 /// Say both versions and the remedy, then close with a code no network failure produces.
 fn refuse(channel: &SocketReplyChannel, daemon_version: &str, client_version: &str) {
     let reason = describe_protocol_mismatch(daemon_version, client_version);
-    channel.reply(&DaemonEvent::DaemonProtocolMismatch(DaemonProtocolMismatch {
-        r#type: DaemonProtocolMismatch::TYPE.to_owned(),
-        daemon_version: daemon_version.to_owned(),
-        client_version: client_version.to_owned(),
-        reason: reason.clone(),
-        hint: PROTOCOL_MISMATCH_HINT.to_owned(),
-    }));
+    channel.reply(&DaemonEvent::DaemonProtocolMismatch(
+        DaemonProtocolMismatch {
+            r#type: DaemonProtocolMismatch::TYPE.to_owned(),
+            daemon_version: daemon_version.to_owned(),
+            client_version: client_version.to_owned(),
+            reason: reason.clone(),
+            hint: PROTOCOL_MISMATCH_HINT.to_owned(),
+        },
+    ));
     // RFC 6455 caps the close reason at 123 *bytes*, and `client_version` is peer-supplied — a
     // multibyte version string would sail past the limit under a character-count truncation and
     // make the close frame illegal. The event above carries the full text regardless, so
     // truncating hard here costs nothing.
-    channel.close(Some((PROTOCOL_MISMATCH_CLOSE_CODE, truncate_utf8(&reason, 123))));
+    channel.close(Some((
+        PROTOCOL_MISMATCH_CLOSE_CODE,
+        truncate_utf8(&reason, 123),
+    )));
 }
 
 fn on_binary_message(host: &dyn SessionHost, data: Bytes, ctx: &Arc<ReplyContext>) {
@@ -592,7 +638,9 @@ fn on_binary_message(host: &dyn SessionHost, data: Bytes, ctx: &Arc<ReplyContext
     if !host.handles_binary() {
         return;
     }
-    let Some(frame) = decode_binary_frame(data) else { return };
+    let Some(frame) = decode_binary_frame(data) else {
+        return;
+    };
     host.handle_binary(frame, ctx);
 }
 
@@ -633,7 +681,8 @@ struct SocketReplyChannel {
 
 impl SocketReplyChannel {
     fn queue(&self, outgoing: Outgoing) {
-        self.buffered.fetch_add(outgoing.byte_len(), Ordering::Relaxed);
+        self.buffered
+            .fetch_add(outgoing.byte_len(), Ordering::Relaxed);
         if self.outbox.send(outgoing).is_err() {
             // The connection task is gone. Undo the accounting so a host polling
             // `buffered_bytes()` on a dead context does not see a number that only grows.

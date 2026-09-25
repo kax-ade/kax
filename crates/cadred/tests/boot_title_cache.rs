@@ -88,7 +88,10 @@ async fn a_boot_keeps_the_title_of_a_conversation_in_a_registered_folder() {
     let config_dir = std::env::temp_dir().join(format!(
         "cadred-boot-title-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     std::fs::create_dir_all(&config_dir).expect("config dir");
     // Safe here in a way it would not be in `compose.rs`: one test, one process. See the module docs.

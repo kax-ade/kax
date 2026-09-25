@@ -107,8 +107,10 @@ pub fn claude_models_from_initialize(response: &Value) -> Vec<MachineModel> {
         return out;
     };
     for entry in entries {
-        let Some(id) =
-            entry.get("value").and_then(Value::as_str).filter(|s| !s.is_empty() && is_wire_safe(s))
+        let Some(id) = entry
+            .get("value")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && is_wire_safe(s))
         else {
             continue;
         };
@@ -155,8 +157,10 @@ pub fn codex_models_from_list(result: &Value) -> Vec<MachineModel> {
         if entry.get("hidden").and_then(Value::as_bool) == Some(true) {
             continue;
         }
-        let Some(id) =
-            entry.get("id").and_then(Value::as_str).filter(|s| !s.is_empty() && is_wire_safe(s))
+        let Some(id) = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && is_wire_safe(s))
         else {
             continue;
         };
@@ -365,12 +369,17 @@ impl ModelCatalog {
     /// the list* and which is exactly what a failure used to be indistinguishable from.
     #[must_use]
     pub fn harvest_of(&self, vendor: Vendor) -> Option<MachineModelHarvest> {
-        let outcomes = self.outcomes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        outcomes.get(&vendor).map(|(outcome, detail)| MachineModelHarvest {
-            vendor,
-            outcome: outcome.clone(),
-            detail: detail.clone(),
-        })
+        let outcomes = self
+            .outcomes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        outcomes
+            .get(&vendor)
+            .map(|(outcome, detail)| MachineModelHarvest {
+                vendor,
+                outcome: outcome.clone(),
+                detail: detail.clone(),
+            })
     }
 
     /// Every vendor that has been attempted here, sorted by vendor.
@@ -381,11 +390,17 @@ impl ModelCatalog {
     #[must_use]
     pub fn harvests(&self) -> Vec<MachineModelHarvest> {
         let mut vendors: Vec<Vendor> = {
-            let outcomes = self.outcomes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let outcomes = self
+                .outcomes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             outcomes.keys().copied().collect()
         };
         vendors.sort_by_key(|vendor| cadre_protocol::binding::vendor_wire_name(*vendor));
-        vendors.into_iter().filter_map(|vendor| self.harvest_of(vendor)).collect()
+        vendors
+            .into_iter()
+            .filter_map(|vendor| self.harvest_of(vendor))
+            .collect()
     }
 
     /// The on-disk identity of `executable`, for a caller about to start a session it will harvest
@@ -411,8 +426,13 @@ impl ModelCatalog {
     #[must_use]
     pub fn get(&self, vendor: Vendor, executable: &str) -> Vec<MachineModel> {
         let key = (vendor, executable.to_string());
-        let mut memo = self.memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some((seen, models)) = memo.get(&key) else { return Vec::new() };
+        let mut memo = self
+            .memo
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some((seen, models)) = memo.get(&key) else {
+            return Vec::new();
+        };
         if seen.is_none() {
             return models.clone();
         }
@@ -433,8 +453,14 @@ impl ModelCatalog {
     #[must_use]
     pub fn for_vendor(&self, vendor: Vendor) -> Vec<MachineModel> {
         let mut paths: Vec<String> = {
-            let memo = self.memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            memo.keys().filter(|(v, _)| *v == vendor).map(|(_, path)| path.clone()).collect()
+            let memo = self
+                .memo
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            memo.keys()
+                .filter(|(v, _)| *v == vendor)
+                .map(|(_, path)| path.clone())
+                .collect()
         };
         // **Sorted before the de-duplication, not only after it**, and the difference is not
         // cosmetic: the loop below keeps the *first* entry it meets for an id, so two executables
@@ -463,7 +489,10 @@ fn host_stamp(path: &str) -> Option<Stamp> {
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_millis() as i128);
-    Some(Stamp { len: meta.len(), modified_ms: modified })
+    Some(Stamp {
+        len: meta.len(),
+        modified_ms: modified,
+    })
 }
 
 /// The process-wide catalog. Shared, so two adapters driving one binary see one harvest.
@@ -486,7 +515,12 @@ mod tests {
     use serde_json::json;
 
     fn stamped(len: u64) -> impl Fn(&str) -> Option<Stamp> + Send + Sync + 'static {
-        move |_| Some(Stamp { len, modified_ms: 0 })
+        move |_| {
+            Some(Stamp {
+                len,
+                modified_ms: 0,
+            })
+        }
     }
 
     #[test]
@@ -556,8 +590,9 @@ mod tests {
 
     #[test]
     fn a_vendor_list_longer_than_the_cap_is_truncated() {
-        let entries: Vec<Value> =
-            (0..MAX_MODELS_PER_VENDOR + 10).map(|i| json!({ "value": format!("m{i}") })).collect();
+        let entries: Vec<Value> = (0..MAX_MODELS_PER_VENDOR + 10)
+            .map(|i| json!({ "value": format!("m{i}") }))
+            .collect();
         let models = claude_models_from_initialize(&json!({ "models": entries }));
         assert_eq!(models.len(), MAX_MODELS_PER_VENDOR);
     }
@@ -579,10 +614,18 @@ mod tests {
         let size = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(10));
         let on_disk = std::sync::Arc::clone(&size);
         let catalog = ModelCatalog::with_stamp(move |_| {
-            Some(Stamp { len: on_disk.load(std::sync::atomic::Ordering::SeqCst), modified_ms: 0 })
+            Some(Stamp {
+                len: on_disk.load(std::sync::atomic::Ordering::SeqCst),
+                modified_ms: 0,
+            })
         });
         let stamp = catalog.stamp_of("/usr/bin/claude");
-        catalog.record(Vendor::Claude, "/usr/bin/claude", stamp, vec![model("opus")]);
+        catalog.record(
+            Vendor::Claude,
+            "/usr/bin/claude",
+            stamp,
+            vec![model("opus")],
+        );
         assert_eq!(catalog.get(Vendor::Claude, "/usr/bin/claude").len(), 1);
         size.store(11, std::sync::atomic::Ordering::SeqCst);
         assert!(
@@ -607,7 +650,12 @@ mod tests {
         // working list with nothing would empty every client's menu for the daemon's whole life.
         let catalog = ModelCatalog::with_stamp(stamped(1));
         let stamp = catalog.stamp_of("/usr/bin/claude");
-        catalog.record(Vendor::Claude, "/usr/bin/claude", stamp, vec![model("opus")]);
+        catalog.record(
+            Vendor::Claude,
+            "/usr/bin/claude",
+            stamp,
+            vec![model("opus")],
+        );
         catalog.record(Vendor::Claude, "/usr/bin/claude", stamp, Vec::new());
         assert_eq!(catalog.get(Vendor::Claude, "/usr/bin/claude").len(), 1);
     }
@@ -621,13 +669,21 @@ mod tests {
         let size = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(10));
         let on_disk = std::sync::Arc::clone(&size);
         let catalog = ModelCatalog::with_stamp(move |_| {
-            Some(Stamp { len: on_disk.load(std::sync::atomic::Ordering::SeqCst), modified_ms: 0 })
+            Some(Stamp {
+                len: on_disk.load(std::sync::atomic::Ordering::SeqCst),
+                modified_ms: 0,
+            })
         });
         // The session starts, and takes the stamp of the binary it is driving.
         let at_spawn = catalog.stamp_of("/usr/bin/claude");
         // The binary is replaced while the handshake is in flight.
         size.store(11, std::sync::atomic::Ordering::SeqCst);
-        catalog.record(Vendor::Claude, "/usr/bin/claude", at_spawn, vec![model("opus")]);
+        catalog.record(
+            Vendor::Claude,
+            "/usr/bin/claude",
+            at_spawn,
+            vec![model("opus")],
+        );
         assert!(
             catalog.get(Vendor::Claude, "/usr/bin/claude").is_empty(),
             "a list harvested from a binary that has since been replaced read as current"
@@ -679,11 +735,16 @@ mod tests {
             catalog.stamp_of("/b/claude"),
             vec![model("opus")],
         );
-        let ids: Vec<String> =
-            catalog.for_vendor(Vendor::Claude).into_iter().map(|m| m.id).collect();
+        let ids: Vec<String> = catalog
+            .for_vendor(Vendor::Claude)
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
         assert_eq!(ids, vec!["opus".to_string(), "sonnet".to_string()]);
-        assert!(catalog.for_vendor(Vendor::Codex).is_empty(), "vendors do not bleed into each other");
-
+        assert!(
+            catalog.for_vendor(Vendor::Codex).is_empty(),
+            "vendors do not bleed into each other"
+        );
     }
 
     #[test]
@@ -699,7 +760,12 @@ mod tests {
     fn a_successful_harvest_files_ok_beside_the_list() {
         let catalog = ModelCatalog::with_stamp(stamped(1));
         let stamp = catalog.stamp_of("/usr/bin/claude");
-        catalog.record(Vendor::Claude, "/usr/bin/claude", stamp, vec![model("opus")]);
+        catalog.record(
+            Vendor::Claude,
+            "/usr/bin/claude",
+            stamp,
+            vec![model("opus")],
+        );
         let harvest = catalog.harvest_of(Vendor::Claude).expect("an outcome");
         assert_eq!(harvest.outcome, ModelHarvestOutcome::Ok);
         assert_eq!(harvest.detail, None);
@@ -713,11 +779,23 @@ mod tests {
         // never been asked. The list is still not replaced -- only the outcome is filed.
         let catalog = ModelCatalog::with_stamp(stamped(1));
         let stamp = catalog.stamp_of("/usr/bin/claude");
-        catalog.record(Vendor::Claude, "/usr/bin/claude", stamp, vec![model("opus")]);
+        catalog.record(
+            Vendor::Claude,
+            "/usr/bin/claude",
+            stamp,
+            vec![model("opus")],
+        );
         catalog.record(Vendor::Claude, "/usr/bin/claude", stamp, Vec::new());
-        assert_eq!(catalog.get(Vendor::Claude, "/usr/bin/claude").len(), 1, "the good list stands");
         assert_eq!(
-            catalog.harvest_of(Vendor::Claude).expect("an outcome").outcome,
+            catalog.get(Vendor::Claude, "/usr/bin/claude").len(),
+            1,
+            "the good list stands"
+        );
+        assert_eq!(
+            catalog
+                .harvest_of(Vendor::Claude)
+                .expect("an outcome")
+                .outcome,
             ModelHarvestOutcome::Empty
         );
     }
@@ -728,7 +806,12 @@ mod tests {
         // statement about the *attempt*, not about the machine's capability.
         let catalog = ModelCatalog::with_stamp(stamped(1));
         let stamp = catalog.stamp_of("/usr/bin/claude");
-        catalog.record(Vendor::Claude, "/usr/bin/claude", stamp, vec![model("opus")]);
+        catalog.record(
+            Vendor::Claude,
+            "/usr/bin/claude",
+            stamp,
+            vec![model("opus")],
+        );
         catalog.record_outcome(
             Vendor::Claude,
             ModelHarvestOutcome::TimedOut,
@@ -745,15 +828,30 @@ mod tests {
         // A recovery has to be visible, or a machine that failed once reads as broken forever; and
         // a fresh failure has to overwrite an older success, or the field would lie the other way.
         let catalog = ModelCatalog::with_stamp(stamped(1));
-        catalog.record_outcome(Vendor::Codex, ModelHarvestOutcome::VendorError, Some("no".into()));
-        catalog.record(Vendor::Codex, "codex", catalog.stamp_of("codex"), vec![model("gpt")]);
+        catalog.record_outcome(
+            Vendor::Codex,
+            ModelHarvestOutcome::VendorError,
+            Some("no".into()),
+        );
+        catalog.record(
+            Vendor::Codex,
+            "codex",
+            catalog.stamp_of("codex"),
+            vec![model("gpt")],
+        );
         assert_eq!(
-            catalog.harvest_of(Vendor::Codex).expect("an outcome").outcome,
+            catalog
+                .harvest_of(Vendor::Codex)
+                .expect("an outcome")
+                .outcome,
             ModelHarvestOutcome::Ok
         );
         catalog.record_outcome(Vendor::Codex, ModelHarvestOutcome::TimedOut, None);
         assert_eq!(
-            catalog.harvest_of(Vendor::Codex).expect("an outcome").outcome,
+            catalog
+                .harvest_of(Vendor::Codex)
+                .expect("an outcome")
+                .outcome,
             ModelHarvestOutcome::TimedOut
         );
     }
@@ -781,7 +879,10 @@ mod tests {
         );
         let harvest = catalog.harvest_of(Vendor::Codex).expect("an outcome");
         assert_eq!(harvest.outcome, ModelHarvestOutcome::VendorError);
-        assert_eq!(harvest.detail, None, "an unusable detail must not reach the wire");
+        assert_eq!(
+            harvest.detail, None,
+            "an unusable detail must not reach the wire"
+        );
     }
 
     /// **Which duplicate wins is stable**, not whichever the `HashMap` iterated first.
@@ -806,7 +907,16 @@ mod tests {
         // `/a` sorts first; the rest exist only to give an unsorted implementation somewhere else to
         // land. Registered in an order that is not the sorted one, so the input does not do the
         // sorting for us.
-        let paths = ["/h/claude", "/c/claude", "/a/claude", "/g/claude", "/b/claude", "/e/claude", "/f/claude", "/d/claude"];
+        let paths = [
+            "/h/claude",
+            "/c/claude",
+            "/a/claude",
+            "/g/claude",
+            "/b/claude",
+            "/e/claude",
+            "/f/claude",
+            "/d/claude",
+        ];
         for attempt in 0..ATTEMPTS {
             let catalog = ModelCatalog::with_stamp(stamped(1));
             for path in paths {

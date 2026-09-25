@@ -46,14 +46,18 @@ impl ScriptedCli {
             .expect("timed out waiting for the session to write a frame")
             .expect("read error")
             .expect("the session closed its stdin");
-        serde_json::from_str(&line).unwrap_or_else(|e| panic!("session wrote non-JSON {line:?}: {e}"))
+        serde_json::from_str(&line)
+            .unwrap_or_else(|e| panic!("session wrote non-JSON {line:?}: {e}"))
     }
 
     /// The next frame the session wrote, skipping the `initialize` handshake if present.
     async fn next_frame_ignoring_initialize(&mut self) -> Value {
         loop {
             let frame = self.next_frame().await;
-            if frame.get("request").and_then(|r| r.get("subtype")).and_then(Value::as_str)
+            if frame
+                .get("request")
+                .and_then(|r| r.get("subtype"))
+                .and_then(Value::as_str)
                 == Some("initialize")
             {
                 continue;
@@ -64,13 +68,22 @@ impl ScriptedCli {
 
     async fn send(&mut self, frame: &Value) {
         let line = format!("{frame}\n");
-        self.to_session.write_all(line.as_bytes()).await.expect("write to session");
+        self.to_session
+            .write_all(line.as_bytes())
+            .await
+            .expect("write to session");
         self.to_session.flush().await.expect("flush");
     }
 
     async fn send_line(&mut self, line: &str) {
-        self.to_session.write_all(line.as_bytes()).await.expect("write to session");
-        self.to_session.write_all(b"\n").await.expect("write newline");
+        self.to_session
+            .write_all(line.as_bytes())
+            .await
+            .expect("write to session");
+        self.to_session
+            .write_all(b"\n")
+            .await
+            .expect("write newline");
         self.to_session.flush().await.expect("flush");
     }
 
@@ -125,7 +138,9 @@ struct GateState {
 
 impl GatedStdin {
     fn new() -> Self {
-        GatedStdin { state: Arc::new(Mutex::new(GateState::default())) }
+        GatedStdin {
+            state: Arc::new(Mutex::new(GateState::default())),
+        }
     }
 
     /// Stdin dies: the parked write fails, and so does every write after it.
@@ -182,7 +197,11 @@ impl AsyncWrite for GatedStdin {
     ) -> Poll<std::io::Result<usize>> {
         match self.poll_gate(cx) {
             Poll::Ready(Ok(())) => {
-                self.state.lock().expect("gate poisoned").written.extend_from_slice(buf);
+                self.state
+                    .lock()
+                    .expect("gate poisoned")
+                    .written
+                    .extend_from_slice(buf);
                 Poll::Ready(Ok(buf.len()))
             }
             other => other.map_ok(|()| buf.len()),
@@ -202,7 +221,10 @@ impl AsyncWrite for GatedStdin {
 
 /// Writes one frame to a raw CLI-side stdout handle.
 async fn feed(stream: &mut DuplexStream, frame: &Value) {
-    stream.write_all(format!("{frame}\n").as_bytes()).await.expect("write to session");
+    stream
+        .write_all(format!("{frame}\n").as_bytes())
+        .await
+        .expect("write to session");
     stream.flush().await.expect("flush");
 }
 
@@ -212,7 +234,9 @@ fn scripted() -> (Session, Events, ScriptedCli) {
     scripted_with(Duration::from_millis(50))
 }
 
-fn scripted_with(tuning: impl Into<cadre_claude_sdk::SessionTuning>) -> (Session, Events, ScriptedCli) {
+fn scripted_with(
+    tuning: impl Into<cadre_claude_sdk::SessionTuning>,
+) -> (Session, Events, ScriptedCli) {
     // Two independent pipes. `duplex` is bidirectional, so one call per direction: writes into `a`
     // are reads out of `b`.
     let (session_stdin, cli_stdin_reader) = tokio::io::duplex(1 << 20);
@@ -240,8 +264,12 @@ fn scripted_with(tuning: impl Into<cadre_claude_sdk::SessionTuning>) -> (Session
 /// unbounded `.await` here would turn a regression in exactly that property into a hung test binary
 /// instead of a failed assertion. Measured: reverting the unreadable-control-frame fix stalled the
 /// mutation sweep for its full 300 s timeout rather than failing in five seconds.
-async fn settled<T>(task: tokio::task::JoinHandle<T>) -> std::result::Result<T, tokio::task::JoinError> {
-    tokio::time::timeout(BUDGET, task).await.expect("a control request must settle, not hang")
+async fn settled<T>(
+    task: tokio::task::JoinHandle<T>,
+) -> std::result::Result<T, tokio::task::JoinError> {
+    tokio::time::timeout(BUDGET, task)
+        .await
+        .expect("a control request must settle, not hang")
 }
 
 async fn next_event(events: &mut Events) -> Event {
@@ -296,7 +324,10 @@ async fn a_permission_answered_by_tool_use_id_is_addressed_by_the_control_reques
     assert_eq!(ask.request.tool_name, "Write");
 
     session
-        .respond_permission(PermissionKey::tool_use(ASK_TOOL_USE_ID), PermissionResult::allow())
+        .respond_permission(
+            PermissionKey::tool_use(ASK_TOOL_USE_ID),
+            PermissionResult::allow(),
+        )
         .expect("answer accepted");
 
     let frame = cli.next_frame_ignoring_initialize().await;
@@ -344,7 +375,10 @@ async fn an_allow_carries_the_asks_original_input() {
     let asked_input = ask.request.input.clone();
 
     session
-        .respond_permission(PermissionKey::tool_use(ASK_TOOL_USE_ID), PermissionResult::allow())
+        .respond_permission(
+            PermissionKey::tool_use(ASK_TOOL_USE_ID),
+            PermissionResult::allow(),
+        )
         .expect("answer accepted");
 
     let frame = cli.next_frame_ignoring_initialize().await;
@@ -376,7 +410,10 @@ async fn a_non_object_input_is_not_echoed() {
     };
 
     session
-        .respond_permission(PermissionKey::tool_use(ASK_TOOL_USE_ID), PermissionResult::allow())
+        .respond_permission(
+            PermissionKey::tool_use(ASK_TOOL_USE_ID),
+            PermissionResult::allow(),
+        )
         .expect("answer accepted");
 
     let frame = cli.next_frame_ignoring_initialize().await;
@@ -465,7 +502,10 @@ async fn a_permission_is_still_answerable_ten_minutes_later() {
     tokio::time::sleep(Duration::from_secs(600)).await;
 
     session
-        .respond_permission(PermissionKey::tool_use(ASK_TOOL_USE_ID), PermissionResult::allow())
+        .respond_permission(
+            PermissionKey::tool_use(ASK_TOOL_USE_ID),
+            PermissionResult::allow(),
+        )
         .expect("an answer ten minutes late is still an answer");
     let frame = cli.next_frame_ignoring_initialize().await;
     assert_eq!(frame["response"]["request_id"], ASK_REQUEST_ID);
@@ -484,10 +524,15 @@ async fn a_cancelled_ask_is_reported_and_a_late_answer_is_refused() {
     cli.send(&recorded_ask()).await;
     let _ = next_event(&mut events).await;
 
-    cli.send(&json!({ "type": "control_cancel_request", "request_id": ASK_REQUEST_ID })).await;
+    cli.send(&json!({ "type": "control_cancel_request", "request_id": ASK_REQUEST_ID }))
+        .await;
 
     match next_event(&mut events).await {
-        Event::PermissionCancelled { request_id, tool_use_id, reason } => {
+        Event::PermissionCancelled {
+            request_id,
+            tool_use_id,
+            reason,
+        } => {
             assert_eq!(request_id, ASK_REQUEST_ID);
             assert_eq!(tool_use_id, ASK_TOOL_USE_ID);
             assert_eq!(reason, PermissionCancelReason::CancelledByCli);
@@ -497,11 +542,17 @@ async fn a_cancelled_ask_is_reported_and_a_late_answer_is_refused() {
 
     // Both keys must now be unknown — the index is bidirectional, so a half-cleaned entry would
     // leave one of them resolving to a request the CLI has forgotten.
-    for key in [PermissionKey::tool_use(ASK_TOOL_USE_ID), PermissionKey::request(ASK_REQUEST_ID)] {
+    for key in [
+        PermissionKey::tool_use(ASK_TOOL_USE_ID),
+        PermissionKey::request(ASK_REQUEST_ID),
+    ] {
         let err = session
             .respond_permission(key, PermissionResult::allow())
             .expect_err("a cancelled ask must not accept an answer");
-        assert!(matches!(err, ClaudeError::UnknownPermissionRequest(_)), "got {err:?}");
+        assert!(
+            matches!(err, ClaudeError::UnknownPermissionRequest(_)),
+            "got {err:?}"
+        );
     }
     session.close().await.expect("close");
 }
@@ -514,10 +565,14 @@ async fn a_cancelled_ask_is_reported_and_a_late_answer_is_refused() {
 #[tokio::test]
 async fn a_cancel_for_an_unknown_request_is_harmless() {
     let (session, mut events, mut cli) = scripted();
-    cli.send(&json!({ "type": "control_cancel_request", "request_id": "never-seen" })).await;
+    cli.send(&json!({ "type": "control_cancel_request", "request_id": "never-seen" }))
+        .await;
     // Then a real ask, to prove the reader is still running and in order.
     cli.send(&recorded_ask()).await;
-    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+    assert!(matches!(
+        next_event(&mut events).await,
+        Event::PermissionRequest(_)
+    ));
     session.close().await.expect("close");
 }
 
@@ -545,9 +600,16 @@ async fn a_control_request_outstanding_when_the_child_dies_reports_instead_of_ha
 
     cli.die();
 
-    let result = tokio::time::timeout(BUDGET, pending).await.expect("the waiter must not hang");
-    let err = result.expect("task panicked").expect_err("a dead child cannot answer");
-    assert!(matches!(err, ClaudeError::ControlRequestAbandoned { .. }), "got {err:?}");
+    let result = tokio::time::timeout(BUDGET, pending)
+        .await
+        .expect("the waiter must not hang");
+    let err = result
+        .expect("task panicked")
+        .expect_err("a dead child cannot answer");
+    assert!(
+        matches!(err, ClaudeError::ControlRequestAbandoned { .. }),
+        "got {err:?}"
+    );
 }
 
 /// A child that dies with an ask pending must release the human prompt, and must do it **before**
@@ -559,20 +621,33 @@ async fn a_control_request_outstanding_when_the_child_dies_reports_instead_of_ha
 async fn a_child_that_dies_cancels_pending_permissions_before_closing() {
     let (session, mut events, mut cli) = scripted();
     cli.send(&recorded_ask()).await;
-    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+    assert!(matches!(
+        next_event(&mut events).await,
+        Event::PermissionRequest(_)
+    ));
 
     cli.die();
 
     match next_event(&mut events).await {
-        Event::PermissionCancelled { reason, tool_use_id, .. } => {
+        Event::PermissionCancelled {
+            reason,
+            tool_use_id,
+            ..
+        } => {
             assert_eq!(reason, PermissionCancelReason::SessionEnded);
             assert_eq!(tool_use_id, ASK_TOOL_USE_ID);
         }
         other => panic!("expected the cancellation before Closed, got {other:?}"),
     }
-    assert!(matches!(next_event(&mut events).await, Event::Closed { .. }));
+    assert!(matches!(
+        next_event(&mut events).await,
+        Event::Closed { .. }
+    ));
     // And the stream really ends, so a `while let Some(..)` consumer terminates.
-    assert!(tokio::time::timeout(BUDGET, events.next()).await.expect("no hang").is_none());
+    assert!(tokio::time::timeout(BUDGET, events.next())
+        .await
+        .expect("no hang")
+        .is_none());
 
     // Every later attempt is reported, never silently accepted.
     assert!(matches!(
@@ -597,8 +672,14 @@ async fn set_model_on_an_incapable_build_is_reported_as_unsupported() {
     });
 
     let frame = cli.next_frame_ignoring_initialize().await;
-    assert_eq!(frame["request"], json!({ "subtype": "set_model", "model": "claude-opus-5" }));
-    let request_id = frame["request_id"].as_str().expect("request_id").to_string();
+    assert_eq!(
+        frame["request"],
+        json!({ "subtype": "set_model", "model": "claude-opus-5" })
+    );
+    let request_id = frame["request_id"]
+        .as_str()
+        .expect("request_id")
+        .to_string();
 
     cli.send(&json!({
         "type": "control_response",
@@ -610,9 +691,17 @@ async fn set_model_on_an_incapable_build_is_reported_as_unsupported() {
     }))
     .await;
 
-    let err = settled(pending).await.expect("task").expect_err("must not report success");
-    assert!(err.is_unsupported(), "must be recognisable as unavailable, not just failed: {err:?}");
-    assert!(matches!(err, ClaudeError::ControlRequestFailed { ref subtype, .. } if subtype == "set_model"));
+    let err = settled(pending)
+        .await
+        .expect("task")
+        .expect_err("must not report success");
+    assert!(
+        err.is_unsupported(),
+        "must be recognisable as unavailable, not just failed: {err:?}"
+    );
+    assert!(
+        matches!(err, ClaudeError::ControlRequestFailed { ref subtype, .. } if subtype == "set_model")
+    );
 }
 
 /// The frame `set_permission_mode` puts on the wire, and the refusal an older build answers with.
@@ -634,8 +723,14 @@ async fn set_permission_mode_sends_the_vendors_spelling_and_reports_an_incapable
     });
 
     let frame = cli.next_frame_ignoring_initialize().await;
-    assert_eq!(frame["request"], json!({ "subtype": "set_permission_mode", "mode": "plan" }));
-    let request_id = frame["request_id"].as_str().expect("request_id").to_string();
+    assert_eq!(
+        frame["request"],
+        json!({ "subtype": "set_permission_mode", "mode": "plan" })
+    );
+    let request_id = frame["request_id"]
+        .as_str()
+        .expect("request_id")
+        .to_string();
 
     cli.send(&json!({
         "type": "control_response",
@@ -647,8 +742,14 @@ async fn set_permission_mode_sends_the_vendors_spelling_and_reports_an_incapable
     }))
     .await;
 
-    let err = settled(pending).await.expect("task").expect_err("must not report success");
-    assert!(err.is_unsupported(), "must be recognisable as unavailable, not just failed: {err:?}");
+    let err = settled(pending)
+        .await
+        .expect("task")
+        .expect_err("must not report success");
+    assert!(
+        err.is_unsupported(),
+        "must be recognisable as unavailable, not just failed: {err:?}"
+    );
     assert!(
         matches!(err, ClaudeError::ControlRequestFailed { ref subtype, .. }
             if subtype == "set_permission_mode"),
@@ -671,14 +772,20 @@ async fn set_permission_mode_treats_a_bare_acknowledgement_as_success() {
     });
 
     let frame = cli.next_frame_ignoring_initialize().await;
-    let request_id = frame["request_id"].as_str().expect("request_id").to_string();
+    let request_id = frame["request_id"]
+        .as_str()
+        .expect("request_id")
+        .to_string();
     cli.send(&json!({
         "type": "control_response",
         "response": { "subtype": "success", "request_id": request_id }
     }))
     .await;
 
-    settled(pending).await.expect("task").expect("a bare acknowledgement is a success");
+    settled(pending)
+        .await
+        .expect("task")
+        .expect("a bare acknowledgement is a success");
 }
 
 /// **#142, the plumbing half: a malformed answer must not strand its waiter.**
@@ -708,28 +815,46 @@ async fn a_control_response_with_no_request_id_is_reported_not_left_pending() {
 
     let frame = cli.next_frame_ignoring_initialize().await;
     assert_eq!(frame["request"]["subtype"], "set_model");
-    cli.send(&json!({ "type": "control_response", "response": { "subtype": "success" } })).await;
+    cli.send(&json!({ "type": "control_response", "response": { "subtype": "success" } }))
+        .await;
 
-    let err = settled(pending).await.expect("task").expect_err("an unattributable answer is not one");
-    assert!(matches!(err, ClaudeError::ControlRequestTimedOut { .. }), "got {err:?}");
+    let err = settled(pending)
+        .await
+        .expect("task")
+        .expect_err("an unattributable answer is not one");
+    assert!(
+        matches!(err, ClaudeError::ControlRequestTimedOut { .. }),
+        "got {err:?}"
+    );
     let text = err.to_string();
-    assert!(text.contains("set_model"), "the report must name the operation: {text}");
+    assert!(
+        text.contains("set_model"),
+        "the report must name the operation: {text}"
+    );
     assert!(
         text.contains(frame["request_id"].as_str().expect("request_id")),
         "the report must name the request that stalled: {text}"
     );
-    assert!(text.contains("0.25s"), "the report must name the bound that was applied: {text}");
+    assert!(
+        text.contains("0.25s"),
+        "the report must name the bound that was applied: {text}"
+    );
 
     // The unattributable frame is still *reported*, so the timeout is not the only trace of it.
     match next_event(&mut events).await {
         Event::WireDrift { reason, .. } => assert!(reason.contains("control_response"), "{reason}"),
-        other => panic!("the frame that stalled the request must be reported as drift, got {other:?}"),
+        other => {
+            panic!("the frame that stalled the request must be reported as drift, got {other:?}")
+        }
     }
 
     // The correlation entry went with the timeout. Proven by answering *properly*, late: a leaked
     // entry would find its waiter and file the response against a future nobody holds, where a
     // removed one leaves the honest description of a reply to a question nobody is still asking.
-    let request_id = frame["request_id"].as_str().expect("request_id").to_string();
+    let request_id = frame["request_id"]
+        .as_str()
+        .expect("request_id")
+        .to_string();
     cli.send(&json!({
         "type": "control_response",
         "response": { "subtype": "success", "request_id": request_id }
@@ -746,7 +871,10 @@ async fn a_control_response_with_no_request_id_is_reported_not_left_pending() {
     // And the child is still alive and still being read: the bound ended one *request*, not the
     // session. A session torn down by its own timeout would trade a hang for a lost conversation.
     cli.send(&recorded_ask()).await;
-    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+    assert!(matches!(
+        next_event(&mut events).await,
+        Event::PermissionRequest(_)
+    ));
 }
 
 /// **#142, the human half: the plumbing's bound must not reach the approver.**
@@ -785,12 +913,21 @@ async fn a_pending_approval_outlives_the_control_request_bound() {
     });
     let frame = cli.next_frame_ignoring_initialize().await;
     assert_eq!(frame["request"]["subtype"], "set_model");
-    let err = settled(stalled).await.expect("task").expect_err("nothing answered it");
-    assert!(matches!(err, ClaudeError::ControlRequestTimedOut { .. }), "got {err:?}");
+    let err = settled(stalled)
+        .await
+        .expect("task")
+        .expect_err("nothing answered it");
+    assert!(
+        matches!(err, ClaudeError::ControlRequestTimedOut { .. }),
+        "got {err:?}"
+    );
 
     // Whatever that expiry reached, it must not have been the human's question.
     session
-        .respond_permission(PermissionKey::tool_use(ask.tool_use_id()), PermissionResult::allow())
+        .respond_permission(
+            PermissionKey::tool_use(ask.tool_use_id()),
+            PermissionResult::allow(),
+        )
         .expect("a late answer must still be deliverable: nothing may expire a human's decision");
     let answer = cli.next_frame().await;
     assert_eq!(answer["response"]["request_id"], json!(ask.request_id));
@@ -829,14 +966,20 @@ async fn a_control_success_with_no_body_is_not_a_failure() {
         "response": { "subtype": "success", "request_id": request_id }
     }))
     .await;
-    settled(pending).await.expect("task").expect("a bare acknowledgement is success");
+    settled(pending)
+        .await
+        .expect("task")
+        .expect("a bare acknowledgement is success");
 }
 
 /// `interrupt` reads its receipt, and tolerates its absence.
 #[tokio::test]
 async fn interrupt_reads_still_queued_and_tolerates_an_older_build() {
     for (body, expected) in [
-        (json!({ "still_queued": ["cmd-a", "cmd-b"] }), vec!["cmd-a", "cmd-b"]),
+        (
+            json!({ "still_queued": ["cmd-a", "cmd-b"] }),
+            vec!["cmd-a", "cmd-b"],
+        ),
         (Value::Null, vec![]),
     ] {
         let (session, _events, mut cli) = scripted();
@@ -851,7 +994,8 @@ async fn interrupt_reads_still_queued_and_tolerates_an_older_build() {
         if !body.is_null() {
             response["response"] = body;
         }
-        cli.send(&json!({ "type": "control_response", "response": response })).await;
+        cli.send(&json!({ "type": "control_response", "response": response }))
+            .await;
         let receipt = settled(pending).await.expect("task").expect("interrupt");
         assert_eq!(receipt.still_queued, expected);
     }
@@ -899,13 +1043,17 @@ async fn an_unservable_inbound_control_request_is_answered_not_dropped() {
 #[tokio::test]
 async fn a_non_json_line_does_not_end_the_session() {
     let (session, mut events, mut cli) = scripted();
-    cli.send_line("Warning: something wrote to stdout that is not the protocol").await;
+    cli.send_line("Warning: something wrote to stdout that is not the protocol")
+        .await;
     match next_event(&mut events).await {
         Event::WireDrift { reason, .. } => assert!(reason.starts_with("not JSON"), "{reason}"),
         other => panic!("expected drift, got {other:?}"),
     }
     cli.send(&recorded_ask()).await;
-    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+    assert!(matches!(
+        next_event(&mut events).await,
+        Event::PermissionRequest(_)
+    ));
     session.close().await.expect("close");
 }
 
@@ -929,7 +1077,9 @@ async fn an_unmatched_control_response_is_reported() {
 #[tokio::test]
 async fn a_user_turn_serializes_to_the_recorded_shape() {
     let (session, _events, mut cli) = scripted();
-    session.send_user_message("Say the single word: ok").expect("queued");
+    session
+        .send_user_message("Say the single word: ok")
+        .expect("queued");
     let frame = cli.next_frame_ignoring_initialize().await;
     assert_eq!(
         frame,
@@ -955,7 +1105,9 @@ async fn a_user_turn_serializes_to_the_recorded_shape() {
 async fn turns_continue_after_a_turn_has_ended() {
     let (session, mut events, mut cli) = scripted();
     for i in 0..3 {
-        session.send_user_message(format!("turn {i}")).expect("queued");
+        session
+            .send_user_message(format!("turn {i}"))
+            .expect("queued");
         let frame = cli.next_frame_ignoring_initialize().await;
         assert_eq!(frame["message"]["content"], json!(format!("turn {i}")));
 
@@ -981,7 +1133,10 @@ async fn close_is_idempotent_and_final() {
     let (session, mut events, cli) = scripted();
     session.close().await.expect("first close");
     session.close().await.expect("second close");
-    assert!(matches!(session.send_user_message("nope"), Err(ClaudeError::Closed)));
+    assert!(matches!(
+        session.send_user_message("nope"),
+        Err(ClaudeError::Closed)
+    ));
 
     // The CLI sees stdin end, which is its cue to exit; here we simply confirm the session's own
     // stream terminates rather than dangling.
@@ -998,7 +1153,11 @@ async fn close_is_idempotent_and_final() {
         .filter(|(_, e)| matches!(e, Event::Closed { .. }))
         .map(|(i, _)| i)
         .collect();
-    assert_eq!(closed_positions.len(), 1, "Closed must be emitted exactly once: {seen:?}");
+    assert_eq!(
+        closed_positions.len(),
+        1,
+        "Closed must be emitted exactly once: {seen:?}"
+    );
     assert_eq!(
         closed_positions[0],
         seen.len() - 1,
@@ -1032,7 +1191,10 @@ async fn dropping_the_session_closes_the_childs_stdin() {
         .await
         .expect("dropping the session must not leave the writer running")
         .expect("read");
-    assert!(eof.is_none(), "the child's stdin must reach EOF, got {eof:?}");
+    assert!(
+        eof.is_none(),
+        "the child's stdin must reach EOF, got {eof:?}"
+    );
 }
 
 /// Two concurrent asks stay distinct in both directions of the index.
@@ -1054,12 +1216,18 @@ async fn concurrent_asks_are_answered_independently() {
             }
         }))
         .await;
-        assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+        assert!(matches!(
+            next_event(&mut events).await,
+            Event::PermissionRequest(_)
+        ));
     }
 
     // Answered out of arrival order, which is what a human queue actually does.
     session
-        .respond_permission(PermissionKey::tool_use("toolu_b"), PermissionResult::deny("no"))
+        .respond_permission(
+            PermissionKey::tool_use("toolu_b"),
+            PermissionResult::deny("no"),
+        )
         .expect("second answered first");
     session
         .respond_permission(PermissionKey::request("r-1"), PermissionResult::allow())
@@ -1155,12 +1323,19 @@ async fn a_waiter_gets_the_recorded_model_list_when_the_handshake_answers() {
         .expect("the waiter was not woken by the answer; it timed out and re-read")
         .expect("task")
         .expect("a waiter that was woken");
-    let models = response["models"].as_array().expect("the recorded models array");
+    let models = response["models"]
+        .as_array()
+        .expect("the recorded models array");
     let ids: Vec<&str> = models.iter().filter_map(|m| m["value"].as_str()).collect();
-    assert!(ids.contains(&"default"), "the vendor's own default id is missing: {ids:?}");
+    assert!(
+        ids.contains(&"default"),
+        "the vendor's own default id is missing: {ids:?}"
+    );
     assert!(ids.len() >= 2, "only {ids:?} survived the round trip");
     assert!(
-        models[0]["displayName"].as_str().is_some_and(|name| !name.is_empty()),
+        models[0]["displayName"]
+            .as_str()
+            .is_some_and(|name| !name.is_empty()),
         "a model with no displayName would render as a blank row: {}",
         models[0]
     );
@@ -1173,7 +1348,10 @@ async fn a_waiter_gets_the_recorded_model_list_when_the_handshake_answers() {
 #[tokio::test(start_paused = true)]
 async fn a_handshake_that_never_answers_times_out_rather_than_hanging() {
     let (session, _events, _cli) = scripted();
-    assert!(session.initialize_result_within(Duration::from_secs(30)).await.is_none());
+    assert!(session
+        .initialize_result_within(Duration::from_secs(30))
+        .await
+        .is_none());
 }
 
 /// Messages reach the consumer typed the way CADRE's normalizer needs them.
@@ -1195,7 +1373,9 @@ async fn recorded_messages_arrive_typed() {
         // Skip the control traffic; this test is about the conversation channel.
         if matches!(
             Inbound::from_value(value.clone()),
-            Inbound::ControlRequest(_) | Inbound::ControlResponse(_) | Inbound::ControlCancel { .. }
+            Inbound::ControlRequest(_)
+                | Inbound::ControlResponse(_)
+                | Inbound::ControlCancel { .. }
         ) {
             continue;
         }
@@ -1233,18 +1413,27 @@ async fn recorded_messages_arrive_typed() {
             other => panic!("unexpected {other:?}"),
         }
     }
-    assert!(drift.is_empty(), "recorded conversation frames must not drift: {drift:?}");
+    assert!(
+        drift.is_empty(),
+        "recorded conversation frames must not drift: {drift:?}"
+    );
     assert!(assistant_text >= 1);
     assert_eq!(results, 1);
     // The ids and names, not just the block counts. A parser that filled every required field with
     // a default would have satisfied the counting version of this test while producing a
     // `tool_call` with an empty id — which in CADRE means an approval prompt that can never be
     // matched to its tool call.
-    assert_eq!(tool_use.len(), 1, "fixture 03 has exactly one tool_use block");
+    assert_eq!(
+        tool_use.len(),
+        1,
+        "fixture 03 has exactly one tool_use block"
+    );
     let (id, name, input) = &tool_use[0];
     assert!(id.starts_with("toolu_"), "tool_use id {id:?}");
     assert_eq!(name, "Write");
-    assert!(input["file_path"].as_str().is_some_and(|p| p.ends_with("cadre-probe-deny.txt")));
+    assert!(input["file_path"]
+        .as_str()
+        .is_some_and(|p| p.ends_with("cadre-probe-deny.txt")));
     assert_eq!(input["content"], json!("hi."));
     session.close().await.expect("close");
 }
@@ -1261,7 +1450,6 @@ fn control_outcome_exposes_its_request_id_in_both_variants() {
     assert_eq!(success.request_id(), "a");
     assert_eq!(failure.request_id(), "b");
 }
-
 
 // ------------------------------------------------------------------------------------------------
 // Regression fences for defects found in review. Each of these hung, lied, or corrupted before its
@@ -1291,7 +1479,10 @@ async fn an_unreadable_control_response_fails_its_waiter_instead_of_hanging() {
     }))
     .await;
 
-    let err = settled(pending).await.expect("task").expect_err("must not report success");
+    let err = settled(pending)
+        .await
+        .expect("task")
+        .expect_err("must not report success");
     assert!(
         matches!(err, ClaudeError::ControlRequestFailed { .. }),
         "an unreadable answer is a failed request, not a hang: {err:?}"
@@ -1323,7 +1514,10 @@ async fn an_unreadable_control_request_is_still_answered() {
     assert_eq!(frame["response"]["subtype"], "error");
     assert_eq!(frame["response"]["request_id"], "malformed-1");
     assert!(
-        frame["response"]["error"].as_str().unwrap().contains("unreadable control request"),
+        frame["response"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("unreadable control request"),
         "{frame}"
     );
     match next_event(&mut events).await {
@@ -1356,8 +1550,10 @@ async fn an_ask_nobody_can_hear_is_denied_rather_than_left_pending() {
     );
     // And it is no longer pending, so a stale answer is refused rather than double-sent.
     assert!(matches!(
-        session
-            .respond_permission(PermissionKey::request(ASK_REQUEST_ID), PermissionResult::allow()),
+        session.respond_permission(
+            PermissionKey::request(ASK_REQUEST_ID),
+            PermissionResult::allow()
+        ),
         Err(ClaudeError::UnknownPermissionRequest(_))
     ));
 }
@@ -1381,8 +1577,14 @@ async fn a_malformed_interrupt_receipt_is_reported() {
         }
     }))
     .await;
-    let err = settled(pending).await.expect("task").expect_err("must not report an empty receipt");
-    assert!(matches!(err, ClaudeError::ControlRequestFailed { .. }), "{err:?}");
+    let err = settled(pending)
+        .await
+        .expect("task")
+        .expect_err("must not report an empty receipt");
+    assert!(
+        matches!(err, ClaudeError::ControlRequestFailed { .. }),
+        "{err:?}"
+    );
 }
 
 /// A recognised block whose required field is missing becomes `Unknown`, never a default.
@@ -1452,20 +1654,30 @@ async fn a_superseded_ask_is_cancelled_and_answered_rather_than_forgotten() {
     };
 
     cli.send(&ask("r-1")).await;
-    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+    assert!(matches!(
+        next_event(&mut events).await,
+        Event::PermissionRequest(_)
+    ));
     cli.send(&ask("r-2")).await;
 
     // The prompt is withdrawn *before* the replacement is published, so a UI keyed on the shared
     // `tool_use_id` closes the dead question before it is handed the live one.
     match next_event(&mut events).await {
-        Event::PermissionCancelled { request_id, tool_use_id, reason } => {
+        Event::PermissionCancelled {
+            request_id,
+            tool_use_id,
+            reason,
+        } => {
             assert_eq!(request_id, "r-1");
             assert_eq!(tool_use_id, "toolu_dup");
             assert_eq!(reason, PermissionCancelReason::Superseded);
         }
         other => panic!("the superseded ask must be withdrawn, got {other:?}"),
     }
-    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+    assert!(matches!(
+        next_event(&mut events).await,
+        Event::PermissionRequest(_)
+    ));
 
     // And the CLI is not left blocked on it: a gate whose question can no longer be routed to a
     // human is answered closed.
@@ -1480,7 +1692,10 @@ async fn a_superseded_ask_is_cancelled_and_answered_rather_than_forgotten() {
     ));
     // … and the live one still is, through the id a UI actually has.
     session
-        .respond_permission(PermissionKey::tool_use("toolu_dup"), PermissionResult::allow())
+        .respond_permission(
+            PermissionKey::tool_use("toolu_dup"),
+            PermissionResult::allow(),
+        )
         .expect("the surviving ask must remain answerable");
     let frame = cli.next_frame_ignoring_initialize().await;
     assert_eq!(frame["response"]["request_id"], "r-2");
@@ -1520,12 +1735,17 @@ async fn a_child_that_outlives_its_stdout_is_killed_rather_than_awaited_forever(
         .expect("an event");
     match event {
         Event::Closed { status, .. } => assert!(
-            status.as_deref().is_some_and(|s| s.contains("killed after close_grace")),
+            status
+                .as_deref()
+                .is_some_and(|s| s.contains("killed after close_grace")),
             "the child should have been killed, got status {status:?}"
         ),
         other => panic!("expected Closed, got {other:?}"),
     }
-    session.close().await.expect("close after teardown must still succeed");
+    session
+        .close()
+        .await
+        .expect("close after teardown must still succeed");
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1560,7 +1780,10 @@ async fn an_init_frame_that_reports_a_bypassed_gate_says_so() {
         other => panic!("a bypassed gate must be reported, got {other:?}"),
     }
     // The frame itself still reaches the consumer: this is an alarm, not a filter.
-    assert!(matches!(next_event(&mut events).await, Event::Message(Message::System(_))));
+    assert!(matches!(
+        next_event(&mut events).await,
+        Event::Message(Message::System(_))
+    ));
     session.close().await.expect("close");
 }
 
@@ -1576,7 +1799,10 @@ async fn an_init_frame_with_a_gating_mode_raises_no_alarm() {
     }))
     .await;
     assert!(
-        matches!(next_event(&mut events).await, Event::Message(Message::System(_))),
+        matches!(
+            next_event(&mut events).await,
+            Event::Message(Message::System(_))
+        ),
         "a gating mode must not be reported as a bypass"
     );
     session.close().await.expect("close");
@@ -1592,22 +1818,35 @@ async fn an_init_frame_with_a_gating_mode_raises_no_alarm() {
 async fn an_undelivered_permission_answer_is_reported_rather_than_assumed_delivered() {
     let (session, mut events, mut cli) = scripted_with_dead_stdin(None, Duration::from_millis(50));
     feed(&mut cli, &recorded_ask()).await;
-    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+    assert!(matches!(
+        next_event(&mut events).await,
+        Event::PermissionRequest(_)
+    ));
 
     // Accepted — the queue is the only thing that can accept it, and it does.
     session
-        .respond_permission(PermissionKey::request(ASK_REQUEST_ID), PermissionResult::allow())
+        .respond_permission(
+            PermissionKey::request(ASK_REQUEST_ID),
+            PermissionResult::allow(),
+        )
         .expect("the answer is accepted");
 
     match next_event(&mut events).await {
-        Event::PermissionCancelled { request_id, tool_use_id, reason } => {
+        Event::PermissionCancelled {
+            request_id,
+            tool_use_id,
+            reason,
+        } => {
             assert_eq!(request_id, ASK_REQUEST_ID);
             assert_eq!(tool_use_id, ASK_TOOL_USE_ID);
             assert_eq!(reason, PermissionCancelReason::SessionEnded);
         }
         other => panic!("an undelivered decision must be reported, got {other:?}"),
     }
-    assert!(matches!(next_event(&mut events).await, Event::Closed { .. }));
+    assert!(matches!(
+        next_event(&mut events).await,
+        Event::Closed { .. }
+    ));
 }
 
 /// A stdin failure ends the whole session, rather than half of it.
@@ -1622,13 +1861,22 @@ async fn a_stdin_failure_tears_the_session_down_instead_of_stranding_it() {
     let (session, mut events, mut cli) =
         scripted_with_dead_stdin(Some(child), Duration::from_millis(200));
     feed(&mut cli, &recorded_ask()).await;
-    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+    assert!(matches!(
+        next_event(&mut events).await,
+        Event::PermissionRequest(_)
+    ));
 
     // The first write that discovers the broken pipe. Queuing succeeds; delivery cannot.
-    session.send_user_message("this can never be delivered").expect("queued");
+    session
+        .send_user_message("this can never be delivered")
+        .expect("queued");
 
     match next_event(&mut events).await {
-        Event::PermissionCancelled { reason, tool_use_id, .. } => {
+        Event::PermissionCancelled {
+            reason,
+            tool_use_id,
+            ..
+        } => {
             assert_eq!(reason, PermissionCancelReason::SessionEnded);
             assert_eq!(tool_use_id, ASK_TOOL_USE_ID);
         }
@@ -1637,7 +1885,9 @@ async fn a_stdin_failure_tears_the_session_down_instead_of_stranding_it() {
     match next_event(&mut events).await {
         // And the child does not outlive the transport it can no longer be driven over.
         Event::Closed { status, .. } => assert!(
-            status.as_deref().is_some_and(|s| s.contains("killed after close_grace")),
+            status
+                .as_deref()
+                .is_some_and(|s| s.contains("killed after close_grace")),
             "the child should have been killed, got status {status:?}"
         ),
         other => panic!("expected Closed, got {other:?}"),
@@ -1659,7 +1909,10 @@ async fn a_cancelled_control_request_does_not_leak_its_correlation_entry() {
         async move { session.interrupt().await }
     });
     let frame = cli.next_frame().await;
-    let request_id = frame["request_id"].as_str().expect("request_id").to_string();
+    let request_id = frame["request_id"]
+        .as_str()
+        .expect("request_id")
+        .to_string();
 
     // The caller gives up: its future is dropped mid-flight.
     pending.abort();
@@ -1732,9 +1985,15 @@ async fn close_emits_closed_even_when_no_child_can_die() {
         .await
         .expect("close must end the read side too")
         .expect("an event");
-    assert!(matches!(event, Event::Closed { .. }), "expected Closed, got {event:?}");
     assert!(
-        tokio::time::timeout(BUDGET, events.next()).await.expect("no hang").is_none(),
+        matches!(event, Event::Closed { .. }),
+        "expected Closed, got {event:?}"
+    );
+    assert!(
+        tokio::time::timeout(BUDGET, events.next())
+            .await
+            .expect("no hang")
+            .is_none(),
         "the stream must end after Closed"
     );
 }
@@ -1767,7 +2026,10 @@ async fn close_does_not_discard_frames_already_on_the_wire() {
         matches!(seen.first(), Some(Event::Message(Message::Result(_)))),
         "the frame the child flushed before the close must survive it: {seen:?}"
     );
-    assert!(matches!(seen.last(), Some(Event::Closed { .. })), "{seen:?}");
+    assert!(
+        matches!(seen.last(), Some(Event::Closed { .. })),
+        "{seen:?}"
+    );
 }
 
 /// **Fence, not a fix.** The event channel is deliberately unbounded, and this is what a bound would
@@ -1784,7 +2046,8 @@ async fn close_does_not_discard_frames_already_on_the_wire() {
 async fn a_control_request_settles_while_the_consumer_never_drains_events() {
     let (session, events, mut cli) = scripted();
     for i in 0..2048 {
-        cli.send(&json!({ "type": "system", "subtype": "task_notification", "seq": i })).await;
+        cli.send(&json!({ "type": "system", "subtype": "task_notification", "seq": i }))
+            .await;
     }
 
     let pending = tokio::spawn({
@@ -1792,7 +2055,10 @@ async fn a_control_request_settles_while_the_consumer_never_drains_events() {
         async move { session.interrupt().await }
     });
     let frame = cli.next_frame_ignoring_initialize().await;
-    let request_id = frame["request_id"].as_str().expect("request_id").to_string();
+    let request_id = frame["request_id"]
+        .as_str()
+        .expect("request_id")
+        .to_string();
     cli.send(&json!({
         "type": "control_response",
         "response": { "subtype": "success", "request_id": request_id }
@@ -1846,7 +2112,10 @@ async fn an_undelivered_answer_does_not_evict_the_ask_that_replaced_it() {
     };
 
     feed(&mut cli, &ask("r-1")).await;
-    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+    assert!(matches!(
+        next_event(&mut events).await,
+        Event::PermissionRequest(_)
+    ));
     session
         .respond_permission(PermissionKey::request("r-1"), PermissionResult::allow())
         .expect("the answer is accepted");
@@ -1857,14 +2126,21 @@ async fn an_undelivered_answer_does_not_evict_the_ask_that_replaced_it() {
     // The CLI re-asks under the same `tool_use_id`. Nothing collides: the answered ask is gone from
     // the index, so this is simply the live one.
     feed(&mut cli, &ask("r-2")).await;
-    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+    assert!(matches!(
+        next_event(&mut events).await,
+        Event::PermissionRequest(_)
+    ));
 
     stdin.break_pipe();
 
     let mut cancelled: Vec<(String, String)> = Vec::new();
     loop {
         match next_event(&mut events).await {
-            Event::PermissionCancelled { request_id, tool_use_id, reason } => {
+            Event::PermissionCancelled {
+                request_id,
+                tool_use_id,
+                reason,
+            } => {
                 assert_eq!(reason, PermissionCancelReason::SessionEnded);
                 cancelled.push((request_id, tool_use_id));
             }
@@ -1895,16 +2171,25 @@ async fn an_undelivered_answer_does_not_evict_the_ask_that_replaced_it() {
 async fn an_answer_the_queue_refuses_leaves_its_prompt_cancellable() {
     let (session, mut events, mut cli) = scripted();
     cli.send(&recorded_ask()).await;
-    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+    assert!(matches!(
+        next_event(&mut events).await,
+        Event::PermissionRequest(_)
+    ));
 
     session.close().await.expect("close");
 
     // Refused, because nothing can be delivered any more …
     let err = session
-        .respond_permission(PermissionKey::request(ASK_REQUEST_ID), PermissionResult::allow())
+        .respond_permission(
+            PermissionKey::request(ASK_REQUEST_ID),
+            PermissionResult::allow(),
+        )
         .expect_err("a closed session cannot deliver an answer");
     assert!(
-        matches!(err, ClaudeError::Closed | ClaudeError::UnknownPermissionRequest(_)),
+        matches!(
+            err,
+            ClaudeError::Closed | ClaudeError::UnknownPermissionRequest(_)
+        ),
         "got {err:?}"
     );
 
@@ -1928,7 +2213,10 @@ async fn an_answer_the_queue_refuses_leaves_its_prompt_cancellable() {
             )
         })
         .count();
-    assert_eq!(withdrawals, 1, "a refused answer leaves exactly one withdrawable ask: {seen:?}");
+    assert_eq!(
+        withdrawals, 1,
+        "a refused answer leaves exactly one withdrawable ask: {seen:?}"
+    );
 }
 
 /// A decision in the writer when the *child* starts teardown is still withdrawn.
@@ -1952,9 +2240,15 @@ async fn a_decision_in_the_writer_when_the_child_starts_teardown_is_still_report
 
     let mut cli = cli;
     feed(&mut cli, &recorded_ask()).await;
-    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+    assert!(matches!(
+        next_event(&mut events).await,
+        Event::PermissionRequest(_)
+    ));
     session
-        .respond_permission(PermissionKey::request(ASK_REQUEST_ID), PermissionResult::allow())
+        .respond_permission(
+            PermissionKey::request(ASK_REQUEST_ID),
+            PermissionResult::allow(),
+        )
         .expect("the answer is accepted");
     // The decision is in the writer, parked on a write that has not returned.
     tokio::task::yield_now().await;
@@ -1978,7 +2272,10 @@ async fn a_decision_in_the_writer_when_the_child_starts_teardown_is_still_report
         )),
         "the lost decision must be reported even when teardown got there first: {seen:?}"
     );
-    assert!(matches!(seen.last(), Some(Event::Closed { .. })), "{seen:?}");
+    assert!(
+        matches!(seen.last(), Some(Event::Closed { .. })),
+        "{seen:?}"
+    );
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -2011,9 +2308,15 @@ async fn a_decision_still_in_flight_when_teardown_gives_up_waiting_is_still_repo
 
     let mut cli = cli;
     feed(&mut cli, &recorded_ask()).await;
-    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+    assert!(matches!(
+        next_event(&mut events).await,
+        Event::PermissionRequest(_)
+    ));
     session
-        .respond_permission(PermissionKey::request(ASK_REQUEST_ID), PermissionResult::allow())
+        .respond_permission(
+            PermissionKey::request(ASK_REQUEST_ID),
+            PermissionResult::allow(),
+        )
         .expect("the answer is accepted");
     // The writer has the decision and is parked on the gated write.
     tokio::task::yield_now().await;
@@ -2041,7 +2344,10 @@ async fn a_decision_still_in_flight_when_teardown_gives_up_waiting_is_still_repo
             panic!("a decision the writer never confirmed must still be withdrawn: {seen:?}")
         });
     // And before `Closed`, which is the only place it is any use: the stream ends there.
-    assert!(matches!(seen.last(), Some(Event::Closed { .. })), "{seen:?}");
+    assert!(
+        matches!(seen.last(), Some(Event::Closed { .. })),
+        "{seen:?}"
+    );
     assert!(cancelled < seen.len() - 1, "{seen:?}");
 
     // Release the writer so the task can end with the test.
@@ -2081,18 +2387,30 @@ async fn two_decisions_lost_under_one_reused_id_pair_are_two_withdrawals() {
     // Answered, committed, and parked in the writer — so the index no longer holds it and the ids
     // are free for the CLI to use again.
     feed(&mut cli, &ask).await;
-    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+    assert!(matches!(
+        next_event(&mut events).await,
+        Event::PermissionRequest(_)
+    ));
     session
-        .respond_permission(PermissionKey::request("r-reused"), PermissionResult::allow())
+        .respond_permission(
+            PermissionKey::request("r-reused"),
+            PermissionResult::allow(),
+        )
         .expect("the first answer is accepted");
     tokio::task::yield_now().await;
 
     // A second, unrelated ask that happens to carry the same two ids. Nothing collides: the first is
     // gone from the index.
     feed(&mut cli, &ask).await;
-    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+    assert!(matches!(
+        next_event(&mut events).await,
+        Event::PermissionRequest(_)
+    ));
     session
-        .respond_permission(PermissionKey::request("r-reused"), PermissionResult::allow())
+        .respond_permission(
+            PermissionKey::request("r-reused"),
+            PermissionResult::allow(),
+        )
         .expect("the second answer is accepted");
 
     // Neither answer ever reaches the wire.
@@ -2114,7 +2432,10 @@ async fn two_decisions_lost_under_one_reused_id_pair_are_two_withdrawals() {
             )
         })
         .count();
-    assert_eq!(withdrawals, 2, "two lost decisions are two withdrawals: {seen:?}");
+    assert_eq!(
+        withdrawals, 2,
+        "two lost decisions are two withdrawals: {seen:?}"
+    );
 }
 
 /// However many answers pile up behind a wedged writer, every one of them is withdrawn.
@@ -2158,15 +2479,25 @@ async fn every_unconfirmed_answer_is_withdrawn_however_many_are_queued() {
             }
         });
         feed(&mut cli, &ask).await;
-        assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+        assert!(matches!(
+            next_event(&mut events).await,
+            Event::PermissionRequest(_)
+        ));
         session
-            .respond_permission(PermissionKey::request(format!("r-{i}")), PermissionResult::allow())
+            .respond_permission(
+                PermissionKey::request(format!("r-{i}")),
+                PermissionResult::allow(),
+            )
             .unwrap_or_else(|e| panic!("answer {i} must be accepted: {e}"));
     }
 
     // The writer has been parked on the first of them since answer 0; none of the 64 ever reached
     // the wire.
-    assert_eq!(stdin.written(), "", "the gate never opened, so nothing was written");
+    assert_eq!(
+        stdin.written(),
+        "",
+        "the gate never opened, so nothing was written"
+    );
     stdin.break_pipe();
 
     let mut seen = Vec::new();
@@ -2176,9 +2507,11 @@ async fn every_unconfirmed_answer_is_withdrawn_however_many_are_queued() {
     let mut withdrawn: Vec<String> = seen
         .iter()
         .filter_map(|event| match event {
-            Event::PermissionCancelled { request_id, tool_use_id, reason }
-                if *reason == PermissionCancelReason::SessionEnded =>
-            {
+            Event::PermissionCancelled {
+                request_id,
+                tool_use_id,
+                reason,
+            } if *reason == PermissionCancelReason::SessionEnded => {
                 assert_eq!(
                     tool_use_id,
                     &request_id.replace("r-", "toolu_"),
@@ -2197,7 +2530,10 @@ async fn every_unconfirmed_answer_is_withdrawn_however_many_are_queued() {
         "every unconfirmed answer is one withdrawal, whatever the depth: got {} of {ANSWERS}",
         withdrawn.len()
     );
-    assert!(matches!(seen.last(), Some(Event::Closed { .. })), "{seen:?}");
+    assert!(
+        matches!(seen.last(), Some(Event::Closed { .. })),
+        "{seen:?}"
+    );
 }
 
 /// A decision that *did* reach the wire is not withdrawn.
@@ -2210,9 +2546,15 @@ async fn every_unconfirmed_answer_is_withdrawn_however_many_are_queued() {
 async fn a_delivered_answer_is_not_withdrawn_at_teardown() {
     let (session, mut events, mut cli) = scripted();
     cli.send(&recorded_ask()).await;
-    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+    assert!(matches!(
+        next_event(&mut events).await,
+        Event::PermissionRequest(_)
+    ));
     session
-        .respond_permission(PermissionKey::request(ASK_REQUEST_ID), PermissionResult::allow())
+        .respond_permission(
+            PermissionKey::request(ASK_REQUEST_ID),
+            PermissionResult::allow(),
+        )
         .expect("the answer is accepted");
     // Read it off the wire: the write has returned, so the decision is delivered, not in flight.
     let frame = cli.next_frame().await;
@@ -2224,10 +2566,15 @@ async fn a_delivered_answer_is_not_withdrawn_at_teardown() {
         seen.push(event);
     }
     assert!(
-        !seen.iter().any(|event| matches!(event, Event::PermissionCancelled { .. })),
+        !seen
+            .iter()
+            .any(|event| matches!(event, Event::PermissionCancelled { .. })),
         "a delivered answer must not be withdrawn: {seen:?}"
     );
-    assert!(matches!(seen.last(), Some(Event::Closed { .. })), "{seen:?}");
+    assert!(
+        matches!(seen.last(), Some(Event::Closed { .. })),
+        "{seen:?}"
+    );
 }
 
 /// An answer the writer is still holding when teardown begins is **written**, not withdrawn.
@@ -2255,9 +2602,15 @@ async fn an_answer_the_writer_still_holds_at_teardown_is_written_rather_than_wit
 
     let mut cli = cli;
     feed(&mut cli, &recorded_ask()).await;
-    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+    assert!(matches!(
+        next_event(&mut events).await,
+        Event::PermissionRequest(_)
+    ));
     session
-        .respond_permission(PermissionKey::request(ASK_REQUEST_ID), PermissionResult::allow())
+        .respond_permission(
+            PermissionKey::request(ASK_REQUEST_ID),
+            PermissionResult::allow(),
+        )
         .expect("the answer is accepted");
     // Parked in the writer, mid-write.
     tokio::task::yield_now().await;
@@ -2277,10 +2630,15 @@ async fn an_answer_the_writer_still_holds_at_teardown_is_written_rather_than_wit
         stdin.written()
     );
     assert!(
-        !seen.iter().any(|event| matches!(event, Event::PermissionCancelled { .. })),
+        !seen
+            .iter()
+            .any(|event| matches!(event, Event::PermissionCancelled { .. })),
         "an answer that reached the wire must not be withdrawn: {seen:?}"
     );
-    assert!(matches!(seen.last(), Some(Event::Closed { .. })), "{seen:?}");
+    assert!(
+        matches!(seen.last(), Some(Event::Closed { .. })),
+        "{seen:?}"
+    );
 }
 
 /// Environment variable that turns this test binary into a long-lived child process.
@@ -2318,7 +2676,9 @@ fn fake_child_sleeper() {
 /// absolute path: a hard-coded `/cadre-...` is a fixture that another process could create out from
 /// under the test. (Raised by an independent review.)
 fn missing_cwd() -> std::path::PathBuf {
-    std::env::temp_dir().join("cadre-no-such-directory-9f3a").join("nested")
+    std::env::temp_dir()
+        .join("cadre-no-such-directory-9f3a")
+        .join("nested")
 }
 
 /// **A working directory that does not exist must not be reported as a missing executable.**
@@ -2337,7 +2697,11 @@ fn missing_cwd() -> std::path::PathBuf {
 async fn a_missing_working_directory_is_named_rather_than_the_executable() {
     let real_executable = std::env::current_exe().expect("this test binary has a path");
     let missing = missing_cwd();
-    assert!(!missing.exists(), "the fixture directory must not exist: {}", missing.display());
+    assert!(
+        !missing.exists(),
+        "the fixture directory must not exist: {}",
+        missing.display()
+    );
 
     let err = cadre_claude_sdk::Session::spawn(
         cadre_claude_sdk::ClaudeOptions::new(&real_executable).cwd(&missing),
@@ -2364,7 +2728,8 @@ async fn a_missing_working_directory_is_named_rather_than_the_executable() {
 async fn a_bad_executable_in_a_real_directory_still_blames_the_executable() {
     let here = std::env::current_dir().expect("a cwd");
     let err = cadre_claude_sdk::Session::spawn(
-        cadre_claude_sdk::ClaudeOptions::new(here.join("definitely-not-an-executable-9f3a")).cwd(&here),
+        cadre_claude_sdk::ClaudeOptions::new(here.join("definitely-not-an-executable-9f3a"))
+            .cwd(&here),
     )
     .await
     .expect_err("a spawn of a file that is not there must fail");

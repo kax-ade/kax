@@ -124,9 +124,11 @@ impl McpRoster {
     /// answer that would tell us its id — filtering on it would drop the first half of every
     /// roster.
     pub fn apply_startup(&mut self, params: &Value) -> bool {
-        let Some(name) = params.get("name").and_then(Value::as_str) else { return false };
-        let reauth = params.get("failureReason").and_then(Value::as_str)
-            == Some("reauthenticationRequired");
+        let Some(name) = params.get("name").and_then(Value::as_str) else {
+            return false;
+        };
+        let reauth =
+            params.get("failureReason").and_then(Value::as_str) == Some("reauthenticationRequired");
         let status = match params.get("status").and_then(Value::as_str) {
             Some("starting") => "pending",
             Some("ready") => "connected",
@@ -135,7 +137,10 @@ impl McpRoster {
             Some("cancelled") => "disabled",
             _ => return false,
         };
-        let error = params.get("error").and_then(Value::as_str).map(str::to_string);
+        let error = params
+            .get("error")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         let row = self.rows.entry(name.to_string()).or_default();
         // A notification that says what the roster already says is not a change: republishing on
         // it would be noise, and a duplicate `ready` would ask `mcpServerStatus/list` a second
@@ -159,17 +164,29 @@ impl McpRoster {
     /// only when it advertises tools (it answered `tools/list`, so it is connected), and is
     /// otherwise left out rather than guessed at. Returns whether anything changed.
     pub fn apply_list(&mut self, answer: &Value) -> bool {
-        let Some(data) = answer.get("data").and_then(Value::as_array) else { return false };
+        let Some(data) = answer.get("data").and_then(Value::as_array) else {
+            return false;
+        };
         let mut changed = false;
         for server in data {
-            let Some(name) = server.get("name").and_then(Value::as_str) else { continue };
-            let count = server.get("tools").and_then(Value::as_object).map(|t| t.len()).unwrap_or(0);
+            let Some(name) = server.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let count = server
+                .get("tools")
+                .and_then(Value::as_object)
+                .map(|t| t.len())
+                .unwrap_or(0);
             if count == 0 {
                 continue;
             }
             let row = self.rows.entry(name.to_string()).or_insert_with(|| {
                 changed = true;
-                Row { status: "connected", error: None, tools: None }
+                Row {
+                    status: "connected",
+                    error: None,
+                    tools: None,
+                }
             });
             if row.tools != Some(count) {
                 row.tools = Some(count);
@@ -181,7 +198,9 @@ impl McpRoster {
 
     /// The names whose status is `connected` — the servers worth asking `mcpServerStatus/list` about.
     pub fn is_connected(&self, name: &str) -> bool {
-        self.rows.get(name).is_some_and(|row| row.status == "connected")
+        self.rows
+            .get(name)
+            .is_some_and(|row| row.status == "connected")
     }
 
     /// The `mcp_status` payload, with each row stamped `session` if CADRE declared it and `vendor`
@@ -244,15 +263,27 @@ mod tests {
                 "weather": { "command": "npx", "args": ["-y", "w"], "env": { "K": "v" } },
             } })),
         );
-        assert_eq!(thread_config(&BTreeMap::new()).unwrap(), None, "nothing to say, nothing sent");
+        assert_eq!(
+            thread_config(&BTreeMap::new()).unwrap(),
+            None,
+            "nothing to say, nothing sent"
+        );
     }
 
     #[test]
     fn an_sse_server_is_refused_by_name() {
         let mut servers = BTreeMap::new();
-        servers.insert("events".to_string(), config(json!({ "type": "sse", "url": "https://e/sse" })));
+        servers.insert(
+            "events".to_string(),
+            config(json!({ "type": "sse", "url": "https://e/sse" })),
+        );
         let err = thread_config(&servers).unwrap_err();
-        assert_eq!(err, ConfigError::Sse { name: "events".into() });
+        assert_eq!(
+            err,
+            ConfigError::Sse {
+                name: "events".into()
+            }
+        );
         assert!(err.to_string().contains("events"), "{err}");
     }
 
@@ -280,7 +311,9 @@ mod tests {
             "error": "MCP client for `probe_thread` failed to start: MCP startup failed: program not found",
             "failureReason": null,
         })));
-        assert!(roster.apply_startup(&json!({ "name": "openaiDeveloperDocs", "status": "ready", "error": null })));
+        assert!(roster.apply_startup(
+            &json!({ "name": "openaiDeveloperDocs", "status": "ready", "error": null })
+        ));
         assert!(roster.apply_startup(&json!({ "name": "probe_http", "status": "cancelled" })));
         assert_eq!(
             roster.snapshot(&ours),
@@ -306,7 +339,10 @@ mod tests {
         assert!(roster.apply_startup(&json!({ "name": "gh", "status": "ready" })));
         let snap = roster.snapshot(&names(&[]));
         assert_eq!(snap["servers"][0]["status"], json!("connected"));
-        assert!(snap["servers"][0].get("error").is_none(), "a server that came back has no error: {snap}");
+        assert!(
+            snap["servers"][0].get("error").is_none(),
+            "a server that came back has no error: {snap}"
+        );
     }
 
     /// Nothing the fold cannot read becomes an event: a replacement emitted for a malformed
@@ -315,8 +351,14 @@ mod tests {
     #[test]
     fn a_notification_the_fold_cannot_read_changes_nothing() {
         let mut roster = McpRoster::default();
-        assert!(!roster.apply_startup(&json!({ "status": "ready" })), "no name");
-        assert!(!roster.apply_startup(&json!({ "name": "x", "status": "hibernating" })), "unknown status");
+        assert!(
+            !roster.apply_startup(&json!({ "status": "ready" })),
+            "no name"
+        );
+        assert!(
+            !roster.apply_startup(&json!({ "name": "x", "status": "hibernating" })),
+            "unknown status"
+        );
         assert!(!roster.apply_startup(&json!({ "name": "x" })), "no status");
         assert_eq!(roster.snapshot(&names(&[])), json!({ "servers": [] }));
     }
@@ -327,11 +369,26 @@ mod tests {
     fn a_notification_that_repeats_the_roster_changes_nothing() {
         let mut roster = McpRoster::default();
         assert!(roster.apply_startup(&json!({ "name": "x", "status": "ready" })));
-        assert!(!roster.apply_startup(&json!({ "name": "x", "status": "ready" })), "same status");
-        assert!(!roster.apply_startup(&json!({ "name": "x", "status": "ready", "error": null })), "same, null error");
-        assert!(roster.apply_startup(&json!({ "name": "x", "status": "failed", "error": "boom" })), "a real change");
-        assert!(!roster.apply_startup(&json!({ "name": "x", "status": "failed", "error": "boom" })), "same failure");
-        assert!(roster.apply_startup(&json!({ "name": "x", "status": "failed", "error": "other" })), "a new message is a change");
+        assert!(
+            !roster.apply_startup(&json!({ "name": "x", "status": "ready" })),
+            "same status"
+        );
+        assert!(
+            !roster.apply_startup(&json!({ "name": "x", "status": "ready", "error": null })),
+            "same, null error"
+        );
+        assert!(
+            roster.apply_startup(&json!({ "name": "x", "status": "failed", "error": "boom" })),
+            "a real change"
+        );
+        assert!(
+            !roster.apply_startup(&json!({ "name": "x", "status": "failed", "error": "boom" })),
+            "same failure"
+        );
+        assert!(
+            roster.apply_startup(&json!({ "name": "x", "status": "failed", "error": "other" })),
+            "a new message is a change"
+        );
     }
 
     /// The list is the recorded `mcpServerStatus/list` answer (`detail: toolsAndAuthOnly`), cut to
@@ -343,7 +400,9 @@ mod tests {
     fn the_status_list_supplies_tool_counts() {
         let mut roster = McpRoster::default();
         roster.apply_startup(&json!({ "name": "openaiDeveloperDocs", "status": "ready" }));
-        roster.apply_startup(&json!({ "name": "probe_thread", "status": "failed", "error": "program not found" }));
+        roster.apply_startup(
+            &json!({ "name": "probe_thread", "status": "failed", "error": "program not found" }),
+        );
         let changed = roster.apply_list(&json!({ "data": [
             { "name": "cua_repl", "authStatus": "unsupported", "tools": {} },
             { "name": "node_repl", "authStatus": "unsupported", "tools": { "a": {}, "b": {}, "c": {}, "d": {} } },
@@ -362,6 +421,9 @@ mod tests {
         assert!(!roster.apply_list(&json!({ "data": [
             { "name": "openaiDeveloperDocs", "tools": { "s": {}, "f": {}, "l": {}, "g": {}, "r": {} } },
         ] })), "the same answer twice is not a change");
-        assert!(!roster.apply_list(&json!({ "nope": [] })), "no data, no change");
+        assert!(
+            !roster.apply_list(&json!({ "nope": [] })),
+            "no data, no change"
+        );
     }
 }

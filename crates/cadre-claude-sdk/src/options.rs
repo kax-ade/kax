@@ -237,7 +237,11 @@ impl ClaudeOptions {
     /// error, and an `os error 123` is a remarkably hard thing to trace back to an empty string.
     pub fn cwd(mut self, cwd: impl Into<PathBuf>) -> Self {
         let cwd = cwd.into();
-        self.cwd = if cwd.as_os_str().is_empty() { None } else { Some(cwd) };
+        self.cwd = if cwd.as_os_str().is_empty() {
+            None
+        } else {
+            Some(cwd)
+        };
         self
     }
 

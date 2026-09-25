@@ -116,13 +116,32 @@ fn the_version_comparator_is_strict_and_orders_numerically() {
     assert!(version_tuple("3.0.0") > version_tuple("2.999.999"));
     // Everything else is unparseable rather than approximated — including padding, because the
     // inputs are a compile-time constant and a JSON string field, neither of which has any.
-    for bad in ["2.1", "2.1.234.1", "2.1.x", "v2.1.234", "2.1.234-beta", "", "latest", " 2.1.218 "] {
-        assert_eq!(version_tuple(bad), None, "{bad:?} must not be approximated into a version");
+    for bad in [
+        "2.1",
+        "2.1.234.1",
+        "2.1.x",
+        "v2.1.234",
+        "2.1.234-beta",
+        "",
+        "latest",
+        " 2.1.218 ",
+    ] {
+        assert_eq!(
+            version_tuple(bad),
+            None,
+            "{bad:?} must not be approximated into a version"
+        );
     }
 
     // And the version *inside* a version string, which is the form both constants take.
-    assert_eq!(version_in("claude 2.1.218 (Claude Code)"), Some((2, 1, 218)));
-    assert_eq!(version_in("claude 2.1.234 (Claude Code)"), Some((2, 1, 234)));
+    assert_eq!(
+        version_in("claude 2.1.218 (Claude Code)"),
+        Some((2, 1, 218))
+    );
+    assert_eq!(
+        version_in("claude 2.1.234 (Claude Code)"),
+        Some((2, 1, 234))
+    );
     assert_eq!(version_in("claude (Claude Code)"), None);
 }
 
@@ -160,17 +179,23 @@ fn check_capabilities(extra: &serde_json::Map<String, serde_json::Value>) {
         CAPABILITIES_MEASURED_AGAINST
     );
 
-    let items = extra.get("capabilities").and_then(|v| v.as_array()).unwrap_or_else(|| {
-        panic!(
+    let items = extra
+        .get("capabilities")
+        .and_then(|v| v.as_array())
+        .unwrap_or_else(|| {
+            panic!(
             "`system/init` no longer carries a `capabilities` array (it carries {:?}). That field \
              is the only place the CLI states what it can do — the `initialize` control response \
              has none — so without it `wire::CAPABILITIES` cannot be checked against anything. \
              Find where the CLI states its capabilities now.",
             extra.get("capabilities")
         )
-    });
-    let advertised: Vec<String> =
-        items.iter().filter_map(|v| v.as_str()).map(str::to_string).collect();
+        });
+    let advertised: Vec<String> = items
+        .iter()
+        .filter_map(|v| v.as_str())
+        .map(str::to_string)
+        .collect();
     assert_eq!(
         advertised.len(),
         items.len(),
@@ -311,7 +336,9 @@ async fn live_handshake_and_control_surface() {
                     eprintln!("WIRE DRIFT: {reason}\n  frame: {raw}");
                     kinds.push(format!("drift:{reason}"));
                 }
-                Event::Message(message) => kinds.push(format!("{message:?}").chars().take(40).collect()),
+                Event::Message(message) => {
+                    kinds.push(format!("{message:?}").chars().take(40).collect())
+                }
                 other => kinds.push(format!("{other:?}").chars().take(60).collect()),
             }
         }
@@ -322,22 +349,37 @@ async fn live_handshake_and_control_surface() {
         .await
         .expect("initialize timed out")
         .expect("initialize failed");
-    let models = init["models"].as_array().expect("initialize response must carry `models`");
-    assert!(!models.is_empty(), "initialize returned an empty model list");
-    eprintln!("initialize: {} models, output_style {}", models.len(), init["output_style"]);
+    let models = init["models"]
+        .as_array()
+        .expect("initialize response must carry `models`");
+    assert!(
+        !models.is_empty(),
+        "initialize returned an empty model list"
+    );
+    eprintln!(
+        "initialize: {} models, output_style {}",
+        models.len(),
+        init["output_style"]
+    );
 
     session
         .set_model(Some("claude-haiku-4-5-20251001"))
         .await
         .expect("set_model with a real model must succeed");
 
-    let receipt = session.interrupt().await.expect("interrupt with no turn under way must succeed");
+    let receipt = session
+        .interrupt()
+        .await
+        .expect("interrupt with no turn under way must succeed");
     eprintln!("interrupt receipt: still_queued={:?}", receipt.still_queued);
 
     let err = session
-        .control_request("definitely_not_a_real_subtype", serde_json::json!({
-            "subtype": "definitely_not_a_real_subtype"
-        }))
+        .control_request(
+            "definitely_not_a_real_subtype",
+            serde_json::json!({
+                "subtype": "definitely_not_a_real_subtype"
+            }),
+        )
         .await
         .expect_err("an unknown subtype must fail");
     assert!(
@@ -350,7 +392,10 @@ async fn live_handshake_and_control_surface() {
     session.close().await.expect("close");
     let kinds = drain.await.expect("drain task");
     eprintln!("events seen: {}", kinds.len());
-    assert!(kinds.iter().any(|k| k.starts_with("Closed")), "the session must report Closed");
+    assert!(
+        kinds.iter().any(|k| k.starts_with("Closed")),
+        "the session must report Closed"
+    );
 }
 
 /// `system/init` still **states the mode the CLI resolved**, which is the only source
@@ -400,11 +445,14 @@ async fn live_init_frame_states_the_resolved_permission_mode() {
     let path = require_binary!();
     // `permission_mode("manual")` is what `options()` asks for, and the whole point is that the CLI
     // does not have to honour it.
-    let (session, mut events) = tokio::time::timeout(Duration::from_secs(60), Session::spawn(options(path)))
-        .await
-        .expect("the vendor CLI did not finish starting within 60 s")
-        .expect("spawn");
-    session.send_user_message("Reply with the single word: ok").expect("queue the turn");
+    let (session, mut events) =
+        tokio::time::timeout(Duration::from_secs(60), Session::spawn(options(path)))
+            .await
+            .expect("the vendor CLI did not finish starting within 60 s")
+            .expect("spawn");
+    session
+        .send_user_message("Reply with the single word: ok")
+        .expect("queue the turn");
 
     // `loop`-as-expression rather than a sentinel `Option`: the loop leaves only by `break`ing with
     // the mode or by panicking, and a mutable `None` outside it would leave a "the mode was never
@@ -450,7 +498,10 @@ async fn live_init_frame_states_the_resolved_permission_mode() {
             Event::PermissionGateDisabled { permission_mode } => {
                 eprintln!("gate disabled: permissionMode={permission_mode}")
             }
-            Event::Closed { status, stderr_tail } => {
+            Event::Closed {
+                status,
+                stderr_tail,
+            } => {
                 panic!("the child exited before emitting `system/init`: {status:?} {stderr_tail}")
             }
             _ => {}
@@ -551,18 +602,27 @@ async fn live_permission_round_trip() {
                     }
                 }
                 if let Message::Result(result) = &message {
-                    eprintln!("result: subtype={} is_error={}", result.subtype, result.is_error);
+                    eprintln!(
+                        "result: subtype={} is_error={}",
+                        result.subtype, result.is_error
+                    );
                     assert!(!result.is_error, "the turn failed: {result:?}");
                     break;
                 }
             }
-            Event::Closed { status, stderr_tail } => {
+            Event::Closed {
+                status,
+                stderr_tail,
+            } => {
                 panic!("the child exited before the turn finished: {status:?} {stderr_tail}")
             }
         }
     }
 
-    assert!(asked, "the CLI never asked for permission — the gate is not active");
+    assert!(
+        asked,
+        "the CLI never asked for permission — the gate is not active"
+    );
     assert!(tool_ran, "the approved tool never produced a result");
     assert!(
         drift.is_empty(),
@@ -634,7 +694,10 @@ async fn live_default_options_gate_tool_use() {
                 "the CLI resolved permissionMode={permission_mode} under the crate's defaults — \
                  the approval gate is off"
             ),
-            Event::Closed { status, stderr_tail } => {
+            Event::Closed {
+                status,
+                stderr_tail,
+            } => {
                 panic!("the child exited before asking: {status:?} {stderr_tail}")
             }
             Event::WireDrift { reason, raw } => eprintln!("WIRE DRIFT: {reason}\n  frame: {raw}"),
@@ -661,13 +724,21 @@ async fn live_default_options_gate_tool_use() {
 #[tokio::test]
 async fn a_missing_executable_is_reported_with_its_path() {
     let bogus = std::env::temp_dir().join("definitely-not-claude-cadre-test");
-    let err = Session::spawn(ClaudeOptions::new(&bogus)).await.expect_err("must not spawn");
+    let err = Session::spawn(ClaudeOptions::new(&bogus))
+        .await
+        .expect_err("must not spawn");
     match err {
         ClaudeError::Spawn { path, .. } => assert_eq!(path, bogus),
         other => panic!("expected a Spawn error, got {other:?}"),
     }
     // And the message names the path, because this crate never searches and so a bad path is
     // entirely the caller's to fix.
-    let message = Session::spawn(ClaudeOptions::new(&bogus)).await.unwrap_err().to_string();
-    assert!(message.contains("definitely-not-claude-cadre-test"), "{message}");
+    let message = Session::spawn(ClaudeOptions::new(&bogus))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        message.contains("definitely-not-claude-cadre-test"),
+        "{message}"
+    );
 }

@@ -110,9 +110,7 @@ use cadre_daemon::SessionManager;
 use cadre_daemon_support::projects::ProjectManager;
 use cadre_forwarder::host::{BoxFuture, ForwarderHost};
 use cadre_forwarder::Caller;
-use cadre_fs::{
-    local_owner_role_resolver, FsAuthorizer, FsManager, FsRootSources, RootSource,
-};
+use cadre_fs::{local_owner_role_resolver, FsAuthorizer, FsManager, FsRootSources, RootSource};
 use cadre_protocol::generated::{BinaryFrameHeader, DaemonEvent};
 use cadre_transport::{BinaryFrameMessage, ReplyContext};
 
@@ -123,7 +121,9 @@ pub fn create_fs_manager(
     manager: &SessionManager,
     state_dir: &std::path::Path,
 ) -> FsManager {
-    FsManager::builder().authorizer(create_fs_authorizer(projects, manager, state_dir)).build()
+    FsManager::builder()
+        .authorizer(create_fs_authorizer(projects, manager, state_dir))
+        .build()
 }
 
 /// The authorizer alone: the roots, and the role resolver over them.
@@ -147,7 +147,11 @@ pub fn create_fs_authorizer(
                 for_projects
                     .list_projects()
                     .into_iter()
-                    .map(|p| RootSource { id: p.project_id, path: p.path, name: Some(p.name) })
+                    .map(|p| RootSource {
+                        id: p.project_id,
+                        path: p.path,
+                        name: Some(p.name),
+                    })
                     .collect()
             })
             .worktrees(move || {
@@ -156,14 +160,22 @@ pub fn create_fs_authorizer(
                     .into_iter()
                     // The ref is the display label a client shows for a worktree, which is what the
                     // TypeScript passes as `ref` in the same slot.
-                    .map(|w| RootSource { id: w.worktree_id, path: w.path, name: Some(w.r#ref) })
+                    .map(|w| RootSource {
+                        id: w.worktree_id,
+                        path: w.path,
+                        name: Some(w.r#ref),
+                    })
                     .collect()
             })
             .sessions(move || {
                 for_sessions
                     .list_session_summaries()
                     .into_iter()
-                    .map(|s| RootSource { id: s.session_id, path: s.cwd, name: Some(s.name) })
+                    .map(|s| RootSource {
+                        id: s.session_id,
+                        path: s.cwd,
+                        name: Some(s.name),
+                    })
                     .collect()
             })
             .build()
@@ -246,9 +258,10 @@ impl FsContext {
             // Two `CallerIdentity` types with the same two fields, for the same reason there are two
             // `AgentAdapter`s: neither crate depends on the other. Mechanical *because* they agree;
             // if they stop agreeing, this is where it fails to compile.
-            identity: ctx
-                .identity()
-                .map(|id| cadre_fs::CallerIdentity { user_id: id.user_id, name: id.name }),
+            identity: ctx.identity().map(|id| cadre_fs::CallerIdentity {
+                user_id: id.user_id,
+                name: id.name,
+            }),
             ctx: Arc::clone(ctx),
         })
     }
@@ -303,9 +316,10 @@ impl RelayFsContext {
     pub fn of(caller: &Caller) -> Arc<dyn cadre_fs::ReplyContext> {
         Arc::new(Self {
             connection_id: caller.connection_id().to_string(),
-            identity: caller
-                .identity()
-                .map(|id| cadre_fs::CallerIdentity { user_id: id.user_id.clone(), name: id.name.clone() }),
+            identity: caller.identity().map(|id| cadre_fs::CallerIdentity {
+                user_id: id.user_id.clone(),
+                name: id.name.clone(),
+            }),
             caller: caller.clone(),
         })
     }
@@ -452,9 +466,13 @@ impl ForwarderHost for RelayFsHost {
             if frame.header.r#type == cadre_fs::FS_WRITE_CHUNK {
                 // A move: `BinaryFrameMessage::payload` and `cadre_fs::BinaryFrame::payload` are the
                 // same `Bytes`, so a 10 MiB upload changes struct and not address.
-                let frame =
-                    cadre_fs::BinaryFrame { header: frame.header, payload: frame.payload };
-                self.fs.handle_binary(&frame, RelayFsContext::of(caller)).await;
+                let frame = cadre_fs::BinaryFrame {
+                    header: frame.header,
+                    payload: frame.payload,
+                };
+                self.fs
+                    .handle_binary(&frame, RelayFsContext::of(caller))
+                    .await;
                 return;
             }
             // Not ours. Asked rather than assumed: this host answers `handles_binary` for the whole
@@ -520,15 +538,17 @@ mod tests {
     }
 
     fn projects(state_dir: &std::path::Path) -> Arc<ProjectManager> {
-        Arc::new(ProjectManager::new(cadre_daemon_support::projects::ProjectManagerDeps {
-            vcs: Arc::new(cadre_vcs::VcsRegistry::new()),
-            store: Arc::new(cadre_daemon_support::projects::JsonProjectStore::new(
-                state_dir.join("state.json"),
-            )),
-            worktree_root: Some(state_dir.join("worktrees")),
-            new_id: cadre_daemon_support::projects::uuid_ids(),
-            create_watcher: cadre_daemon_support::projects::default_create_watcher(),
-        }))
+        Arc::new(ProjectManager::new(
+            cadre_daemon_support::projects::ProjectManagerDeps {
+                vcs: Arc::new(cadre_vcs::VcsRegistry::new()),
+                store: Arc::new(cadre_daemon_support::projects::JsonProjectStore::new(
+                    state_dir.join("state.json"),
+                )),
+                worktree_root: Some(state_dir.join("worktrees")),
+                new_id: cadre_daemon_support::projects::uuid_ids(),
+                create_watcher: cadre_daemon_support::projects::default_create_watcher(),
+            },
+        ))
     }
 
     #[derive(Default)]
@@ -559,7 +579,8 @@ mod tests {
     async fn a_session_cwd_is_a_grant_and_a_path_outside_every_root_is_refused() {
         let dir = tempdir("roots");
         std::fs::write(dir.join("inside.txt"), b"hello").expect("write");
-        let outside = std::env::temp_dir().join(format!("cadred-fs-outside-{}", std::process::id()));
+        let outside =
+            std::env::temp_dir().join(format!("cadred-fs-outside-{}", std::process::id()));
         std::fs::create_dir_all(&outside).expect("outside");
         std::fs::write(outside.join("secret.txt"), b"nope").expect("write");
 
@@ -611,9 +632,16 @@ mod tests {
             })
             .collect();
         assert_eq!(results.len(), 2, "{events:?}");
-        assert!(results[0].error.is_none(), "a file under a granted root must stat: {:?}", results[0]);
+        assert!(
+            results[0].error.is_none(),
+            "a file under a granted root must stat: {:?}",
+            results[0]
+        );
         assert_eq!(results[0].stat.as_ref().map(|s| s.size), Some(5.0));
-        assert!(results[1].error.is_some(), "a file outside every root must be refused");
+        assert!(
+            results[1].error.is_some(),
+            "a file outside every root must be refused"
+        );
     }
 
     /// The grant list [`create_fs_manager`] builds is the *daemon's own* project list.
@@ -666,7 +694,11 @@ mod tests {
                 },
             )
             .await;
-        assert_eq!(projects.list_projects().len(), 1, "the fixture did not hydrate");
+        assert_eq!(
+            projects.list_projects().len(),
+            1,
+            "the fixture did not hydrate"
+        );
 
         let fs = create_fs_manager(&projects, &manager, &state_dir);
         let (ctx, seen) = context("c1");
@@ -694,7 +726,11 @@ mod tests {
             })
             .collect();
         assert_eq!(results.len(), 2, "{events:?}");
-        assert!(results[0].error.is_none(), "a file in a registered project must stat: {:?}", results[0]);
+        assert!(
+            results[0].error.is_none(),
+            "a file in a registered project must stat: {:?}",
+            results[0]
+        );
         assert!(
             results[1].error.is_some(),
             "the daemon's own state dir is not a grant and must be refused"
@@ -719,9 +755,16 @@ mod tests {
 
         let stranger = cadre_fs::FsRequester {
             connection_id: "relay:m1:u9".into(),
-            identity: Some(cadre_fs::CallerIdentity { user_id: "u9".into(), name: "Nine".into() }),
+            identity: Some(cadre_fs::CallerIdentity {
+                user_id: "u9".into(),
+                name: "Nine".into(),
+            }),
         };
-        assert_eq!(resolve(&stranger), None, "an unshared relay principal must have no role");
+        assert_eq!(
+            resolve(&stranger),
+            None,
+            "an unshared relay principal must have no role"
+        );
 
         manager.set_default_role("u9", Role::Collaborator);
         assert_eq!(resolve(&stranger), Some(Role::Collaborator));
@@ -731,7 +774,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "cadred-fs-{name}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
@@ -766,7 +812,11 @@ mod tests {
                     reply: Arc::new(move |event| events.events.lock().unwrap().push(event)),
                 },
                 Arc::new(move |header: &BinaryFrameHeader, payload: &[u8]| {
-                    frames.frames.lock().unwrap().push((header.clone(), payload.to_vec()));
+                    frames
+                        .frames
+                        .lock()
+                        .unwrap()
+                        .push((header.clone(), payload.to_vec()));
                 }),
             )
         }
@@ -808,7 +858,12 @@ mod tests {
         }
 
         fn payload(&self) -> Vec<u8> {
-            self.frames.lock().unwrap().iter().flat_map(|(_, body)| body.clone()).collect()
+            self.frames
+                .lock()
+                .unwrap()
+                .iter()
+                .flat_map(|(_, body)| body.clone())
+                .collect()
         }
     }
 
@@ -893,11 +948,13 @@ mod tests {
     }
 
     fn roots_cmd(request_id: &str) -> cadre_protocol::generated::ClientCommand {
-        cadre_protocol::generated::ClientCommand::FsRootsCmd(cadre_protocol::generated::FsRootsCmd {
-            r#type: cadre_protocol::generated::FsRootsCmd::TYPE.to_string(),
-            request_id: request_id.to_string(),
-            machine_id: "m1".to_string(),
-        })
+        cadre_protocol::generated::ClientCommand::FsRootsCmd(
+            cadre_protocol::generated::FsRootsCmd {
+                r#type: cadre_protocol::generated::FsRootsCmd::TYPE.to_string(),
+                request_id: request_id.to_string(),
+                machine_id: "m1".to_string(),
+            },
+        )
     }
 
     fn list_dir_cmd(
@@ -915,7 +972,10 @@ mod tests {
         )
     }
 
-    fn read_cmd(path: &std::path::Path, request_id: &str) -> cadre_protocol::generated::ClientCommand {
+    fn read_cmd(
+        path: &std::path::Path,
+        request_id: &str,
+    ) -> cadre_protocol::generated::ClientCommand {
         cadre_protocol::generated::ClientCommand::FsReadFileCmd(
             cadre_protocol::generated::FsReadFileCmd {
                 r#type: cadre_protocol::generated::FsReadFileCmd::TYPE.to_string(),
@@ -950,21 +1010,38 @@ mod tests {
         let wire = Arc::new(RelayWire::default());
         let caller = wire.caller("u-collab");
 
-        host.handle(read_cmd(&dir.join("read-me.bin"), "r1"), &caller).await;
+        host.handle(read_cmd(&dir.join("read-me.bin"), "r1"), &caller)
+            .await;
         let result = wire.read_result();
-        assert!(result.error.is_none(), "a granted file must read over a binding: {result:?}");
+        assert!(
+            result.error.is_none(),
+            "a granted file must read over a binding: {result:?}"
+        );
         assert_eq!(result.bytes, Some(200.0));
-        assert_eq!(result.chunks, Some(4), "the content really was chunked, not summarised");
-        assert_eq!(wire.payload(), content, "the bytes reached the caller's bulk channel");
+        assert_eq!(
+            result.chunks,
+            Some(4),
+            "the content really was chunked, not summarised"
+        );
+        assert_eq!(
+            wire.payload(),
+            content,
+            "the bytes reached the caller's bulk channel"
+        );
 
         // The negative, on the same host: without it a manager that had lost its authorizer would
         // pass everything above.
         let denied_wire = Arc::new(RelayWire::default());
         let denied_caller = denied_wire.caller("u-collab");
-        host.handle(read_cmd(&outside.join("secret.txt"), "r2"), &denied_caller).await;
+        host.handle(read_cmd(&outside.join("secret.txt"), "r2"), &denied_caller)
+            .await;
         let refusal = denied_wire.read_result();
         assert_eq!(
-            refusal.error_detail.as_ref().and_then(|e| e.denied.as_ref()).map(cadre_protocol::generated::FsDenialReason::as_str),
+            refusal
+                .error_detail
+                .as_ref()
+                .and_then(|e| e.denied.as_ref())
+                .map(cadre_protocol::generated::FsDenialReason::as_str),
             Some("outside-roots")
         );
         assert!(
@@ -975,9 +1052,15 @@ mod tests {
         // And a caller the share does not name gets nothing, on the same granted path.
         let stranger_wire = Arc::new(RelayWire::default());
         let stranger = stranger_wire.caller("u-stranger");
-        host.handle(read_cmd(&dir.join("read-me.bin"), "r3"), &stranger).await;
+        host.handle(read_cmd(&dir.join("read-me.bin"), "r3"), &stranger)
+            .await;
         assert_eq!(
-            stranger_wire.read_result().error_detail.and_then(|e| e.denied).as_ref().map(cadre_protocol::generated::FsDenialReason::as_str),
+            stranger_wire
+                .read_result()
+                .error_detail
+                .and_then(|e| e.denied)
+                .as_ref()
+                .map(cadre_protocol::generated::FsDenialReason::as_str),
             Some("no-role"),
             "the relay-stamped identity is what the role check reads"
         );
@@ -1012,8 +1095,7 @@ mod tests {
                 )))
                 .build()
         };
-        let host =
-            RelayFsHost::new(Arc::new(InnerHost::default()) as Arc<dyn ForwarderHost>, fs);
+        let host = RelayFsHost::new(Arc::new(InnerHost::default()) as Arc<dyn ForwarderHost>, fs);
 
         let wire = Arc::new(RelayWire::default());
         let caller = wire.caller("u-remote");
@@ -1022,9 +1104,14 @@ mod tests {
             "the context must present itself under the relay namespace"
         );
 
-        host.handle(read_cmd(&dir.join("f.txt"), "r1"), &caller).await;
+        host.handle(read_cmd(&dir.join("f.txt"), "r1"), &caller)
+            .await;
         assert_eq!(
-            wire.read_result().error_detail.and_then(|e| e.denied).as_ref().map(cadre_protocol::generated::FsDenialReason::as_str),
+            wire.read_result()
+                .error_detail
+                .and_then(|e| e.denied)
+                .as_ref()
+                .map(cadre_protocol::generated::FsDenialReason::as_str),
             Some("no-role"),
             "an unshared relay principal must be refused a file inside a granted root"
         );
@@ -1032,7 +1119,11 @@ mod tests {
         // The same caller, once the machine has shared with them.
         manager.set_default_role("u-remote", Role::Collaborator);
         let shared = Arc::new(RelayWire::default());
-        host.handle(read_cmd(&dir.join("f.txt"), "r2"), &shared.caller("u-remote")).await;
+        host.handle(
+            read_cmd(&dir.join("f.txt"), "r2"),
+            &shared.caller("u-remote"),
+        )
+        .await;
         assert!(
             shared.read_result().error.is_none(),
             "a shared relay principal reads inside the grant"
@@ -1078,7 +1169,8 @@ mod tests {
 
         // Before: the machine has not been told who owns it, which is the state every daemon was in.
         let before = Arc::new(RelayWire::default());
-        host.handle(roots_cmd("r1"), &before.caller("u-owner")).await;
+        host.handle(roots_cmd("r1"), &before.caller("u-owner"))
+            .await;
         let empty = before.roots_result();
         assert_eq!(empty.scoped, Some(true));
         assert!(
@@ -1092,16 +1184,29 @@ mod tests {
         let after = Arc::new(RelayWire::default());
         host.handle(roots_cmd("r2"), &after.caller("u-owner")).await;
         let listed = after.roots_result();
-        assert_eq!(listed.scoped, None, "the owner browses the machine, not a set of grants");
-        assert!(!listed.roots.is_empty(), "the owner is offered the machine's roots");
-        assert!(!listed.home.is_empty(), "...and their own home, which a scoped caller is not told");
+        assert_eq!(
+            listed.scoped, None,
+            "the owner browses the machine, not a set of grants"
+        );
+        assert!(
+            !listed.roots.is_empty(),
+            "the owner is offered the machine's roots"
+        );
+        assert!(
+            !listed.home.is_empty(),
+            "...and their own home, which a scoped caller is not told"
+        );
 
         // And browsing really works, outside the one granted project: that directory is what the
         // picker exists to reach, since a path has to be reachable before it can become a checkout.
         let dir = Arc::new(RelayWire::default());
-        host.handle(list_dir_cmd(&elsewhere, "r3"), &dir.caller("u-owner")).await;
+        host.handle(list_dir_cmd(&elsewhere, "r3"), &dir.caller("u-owner"))
+            .await;
         let entries = dir.list_result();
-        assert!(entries.error.is_none(), "the owner lists an ungranted directory: {entries:?}");
+        assert!(
+            entries.error.is_none(),
+            "the owner lists an ungranted directory: {entries:?}"
+        );
         assert!(entries.entries.iter().any(|e| e.name == "mine.txt"));
 
         // A share cannot demote the owner of the machine it is on. The relay declines to mint one
@@ -1110,7 +1215,8 @@ mod tests {
         manager.set_default_role("u-owner", Role::Observer);
         manager.revoke_default_role("u-owner");
         let still = Arc::new(RelayWire::default());
-        host.handle(list_dir_cmd(&elsewhere, "r4"), &still.caller("u-owner")).await;
+        host.handle(list_dir_cmd(&elsewhere, "r4"), &still.caller("u-owner"))
+            .await;
         assert!(
             still.list_result().error.is_none(),
             "ownership outranks the share map, including an explicit revocation"
@@ -1118,7 +1224,8 @@ mod tests {
 
         // The negative, on the same host: all of the above must still fail for everybody else.
         let stranger = Arc::new(RelayWire::default());
-        host.handle(list_dir_cmd(&elsewhere, "r5"), &stranger.caller("u-other")).await;
+        host.handle(list_dir_cmd(&elsewhere, "r5"), &stranger.caller("u-other"))
+            .await;
         assert_eq!(
             stranger
                 .list_result()
@@ -1141,8 +1248,10 @@ mod tests {
     async fn the_machine_owner_is_passed_down_to_the_inner_host() {
         let dir = tempdir("relay-owner-delegation");
         let inner = Arc::new(InnerHost::default());
-        let host =
-            RelayFsHost::new(Arc::clone(&inner) as Arc<dyn ForwarderHost>, relay_fs(&dir, "u"));
+        let host = RelayFsHost::new(
+            Arc::clone(&inner) as Arc<dyn ForwarderHost>,
+            relay_fs(&dir, "u"),
+        );
 
         host.set_machine_owner("u-owner");
 
@@ -1158,7 +1267,10 @@ mod tests {
     async fn a_non_fs_command_is_passed_through_and_request_cancel_is_not() {
         let dir = tempdir("relay-passthrough");
         let inner = Arc::new(InnerHost::default());
-        let host = RelayFsHost::new(Arc::clone(&inner) as Arc<dyn ForwarderHost>, relay_fs(&dir, "u"));
+        let host = RelayFsHost::new(
+            Arc::clone(&inner) as Arc<dyn ForwarderHost>,
+            relay_fs(&dir, "u"),
+        );
         let wire = Arc::new(RelayWire::default());
         let caller = wire.caller("u");
 
@@ -1171,7 +1283,10 @@ mod tests {
             &caller,
         )
         .await;
-        assert_eq!(*inner.passed.lock().unwrap(), vec!["session.list".to_string()]);
+        assert_eq!(
+            *inner.passed.lock().unwrap(),
+            vec!["session.list".to_string()]
+        );
 
         // The daemon's **broadcast** goes through too, and it is asserted here rather than assumed
         // from `handle` above because the two travel different paths: a command is a request with an
@@ -1224,8 +1339,14 @@ mod tests {
     #[tokio::test]
     async fn the_bulk_path_is_declared_for_both_halves_and_frames_are_routed_by_owner() {
         let dir = tempdir("relay-bulk");
-        let inner = Arc::new(InnerHost { binary: true, ..InnerHost::default() });
-        let host = RelayFsHost::new(Arc::clone(&inner) as Arc<dyn ForwarderHost>, relay_fs(&dir, "u"));
+        let inner = Arc::new(InnerHost {
+            binary: true,
+            ..InnerHost::default()
+        });
+        let host = RelayFsHost::new(
+            Arc::clone(&inner) as Arc<dyn ForwarderHost>,
+            relay_fs(&dir, "u"),
+        );
         assert!(host.handles_binary());
         assert!(
             RelayFsHost::new(
@@ -1257,15 +1378,28 @@ mod tests {
             &caller,
         )
         .await;
-        assert!(!target.exists(), "nothing is written until the payload arrives");
+        assert!(
+            !target.exists(),
+            "nothing is written until the payload arrives"
+        );
 
-        host.handle_binary(bulk_frame(cadre_fs::FS_WRITE_CHUNK, "w1", b"hello relay"), &caller)
-            .await;
-        assert_eq!(std::fs::read(&target).expect("the written file"), b"hello relay");
-        assert!(inner.bulk.lock().unwrap().is_empty(), "an fs chunk is not the inner host's");
+        host.handle_binary(
+            bulk_frame(cadre_fs::FS_WRITE_CHUNK, "w1", b"hello relay"),
+            &caller,
+        )
+        .await;
+        assert_eq!(
+            std::fs::read(&target).expect("the written file"),
+            b"hello relay"
+        );
+        assert!(
+            inner.bulk.lock().unwrap().is_empty(),
+            "an fs chunk is not the inner host's"
+        );
 
         // A frame that is not the filesystem's goes to the inner host rather than being eaten.
-        host.handle_binary(bulk_frame("pty.input", "p1", b"x"), &caller).await;
+        host.handle_binary(bulk_frame("pty.input", "p1", b"x"), &caller)
+            .await;
         assert_eq!(*inner.bulk.lock().unwrap(), vec!["pty.input".to_string()]);
     }
 

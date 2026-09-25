@@ -37,7 +37,10 @@ pub struct Paths {
 ///
 /// Kept byte-for-byte equivalent to `default_config_dir()` in `crates/cadred/src/paths.rs`; the two
 /// disagreeing would mean the app reveals one folder and the daemon locks another.
-pub fn state_dir_from(config_dir: Option<String>, home: Option<PathBuf>) -> Result<PathBuf, String> {
+pub fn state_dir_from(
+    config_dir: Option<String>,
+    home: Option<PathBuf>,
+) -> Result<PathBuf, String> {
     if let Some(dir) = config_dir.filter(|dir| !dir.is_empty()) {
         return Ok(PathBuf::from(dir));
     }
@@ -74,8 +77,10 @@ const NATIVE_CLI_STEM: &str = "cadre";
 /// `debug` even if `release` is newer. Freshness is deliberately not consulted: this resolver is
 /// pure over an `exists` predicate so it stays testable without a filesystem, and a modification
 /// time is exactly the kind of ambient state that would cost that.
-const DEV_NATIVE_CLI_DIRS: [[&str; 3]; 2] =
-    [["crates", "target", "debug"], ["crates", "target", "release"]];
+const DEV_NATIVE_CLI_DIRS: [[&str; 3]; 2] = [
+    ["crates", "target", "debug"],
+    ["crates", "target", "release"],
+];
 
 /// Proves an ancestor really is the repository root before anything under it is run.
 ///
@@ -259,24 +264,22 @@ fn unrepresentable_in_win32(component: &std::path::Component<'_>) -> bool {
         return true;
     }
     let stem = name.split('.').next().unwrap_or(name);
-    RESERVED.iter().any(|reserved| stem.eq_ignore_ascii_case(reserved))
+    RESERVED
+        .iter()
+        .any(|reserved| stem.eq_ignore_ascii_case(reserved))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         resolve_native_cli, resolve_plugin_bundle, state_dir_from, without_verbatim_prefix,
-        DEV_NATIVE_CLI_DIRS,
-        NATIVE_CLI_STEM,
+        DEV_NATIVE_CLI_DIRS, NATIVE_CLI_STEM,
     };
     use std::fs;
     use std::path::{Path, PathBuf};
 
     fn only(present: &[&str]) -> impl Fn(&Path) -> bool {
-        let present: Vec<String> = present
-            .iter()
-            .map(|path| path.replace('\\', "/"))
-            .collect();
+        let present: Vec<String> = present.iter().map(|path| path.replace('\\', "/")).collect();
         move |path: &Path| present.contains(&path.to_string_lossy().replace('\\', "/"))
     }
 
@@ -309,14 +312,24 @@ mod tests {
     #[test]
     fn a_verbatim_volume_path_is_left_alone() {
         let guid = r"\\?\Volume{b75e2c83-0000-0000-0000-602f00000000}\Gear Cadre";
-        assert_eq!(without_verbatim_prefix(Path::new(guid)), PathBuf::from(guid));
+        assert_eq!(
+            without_verbatim_prefix(Path::new(guid)),
+            PathBuf::from(guid)
+        );
     }
 
     #[cfg(windows)]
     #[test]
     fn an_ordinary_path_is_returned_unchanged() {
-        for path in [r"C:\Program Files\Gear Cadre", r"\\server\share\Gear Cadre", r"relative\dir"] {
-            assert_eq!(without_verbatim_prefix(Path::new(path)), PathBuf::from(path));
+        for path in [
+            r"C:\Program Files\Gear Cadre",
+            r"\\server\share\Gear Cadre",
+            r"relative\dir",
+        ] {
+            assert_eq!(
+                without_verbatim_prefix(Path::new(path)),
+                PathBuf::from(path)
+            );
         }
     }
 
@@ -327,7 +340,10 @@ mod tests {
     #[test]
     fn a_drive_relative_verbatim_path_is_not_rooted() {
         let relative = r"\\?\C:relative";
-        assert_eq!(without_verbatim_prefix(Path::new(relative)), PathBuf::from(relative));
+        assert_eq!(
+            without_verbatim_prefix(Path::new(relative)),
+            PathBuf::from(relative)
+        );
     }
 
     /// The namespaces disagree about these, so rewriting would name a different file. `install.` is
@@ -369,8 +385,14 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn redundant_separators_are_normalised_away() {
-        assert_eq!(without_verbatim_prefix(Path::new(r"\\?\C:\dir\")), PathBuf::from(r"C:\dir"));
-        assert_eq!(without_verbatim_prefix(Path::new(r"\\?\C:\")), PathBuf::from(r"C:\"));
+        assert_eq!(
+            without_verbatim_prefix(Path::new(r"\\?\C:\dir\")),
+            PathBuf::from(r"C:\dir")
+        );
+        assert_eq!(
+            without_verbatim_prefix(Path::new(r"\\?\C:\")),
+            PathBuf::from(r"C:\")
+        );
         assert_eq!(
             without_verbatim_prefix(Path::new(r"\\?\UNC\server\share")),
             PathBuf::from(r"\\server\share"),
@@ -380,7 +402,11 @@ mod tests {
     #[test]
     fn state_dir_prefers_cadre_config_dir_over_home() {
         assert_eq!(
-            state_dir_from(Some("/tmp/cadre-test".into()), Some(PathBuf::from("/home/me"))).unwrap(),
+            state_dir_from(
+                Some("/tmp/cadre-test".into()),
+                Some(PathBuf::from("/home/me"))
+            )
+            .unwrap(),
             PathBuf::from("/tmp/cadre-test"),
         );
         assert_eq!(
@@ -442,7 +468,10 @@ mod tests {
     fn a_binary_planted_above_the_checkout_is_not_run() {
         let exe_dir = Path::new("/repo/packages/client/src-tauri/target/debug");
         let decoy = native_at("/crates/target/debug");
-        assert_eq!(resolve_native_cli(exe_dir, true, None, &only(&[&decoy])), None);
+        assert_eq!(
+            resolve_native_cli(exe_dir, true, None, &only(&[&decoy])),
+            None
+        );
         // Even with a manifest of its own at that level, the walk stops at the nearer root, so the
         // repository's own build is what runs.
         let ours = native_at("/repo/crates/target/debug");
@@ -507,7 +536,10 @@ mod tests {
     #[test]
     fn the_apps_own_binary_is_never_mistaken_for_the_cli() {
         let app = format!("/app/cadre-desktop{}", std::env::consts::EXE_SUFFIX);
-        assert_eq!(resolve_native_cli(Path::new("/app"), false, None, &only(&[&app])), None);
+        assert_eq!(
+            resolve_native_cli(Path::new("/app"), false, None, &only(&[&app])),
+            None
+        );
     }
 
     /// Windows canonicalisation returns `\\?\C:\…`, and a verbatim path is not one `Command` can
@@ -518,8 +550,9 @@ mod tests {
     fn bundled_strips_the_windows_verbatim_prefix() {
         let resource = PathBuf::from(r"\\?\C:\Program Files\Gear Cadre\resources");
         let placed = native_at("C:/Program Files/Gear Cadre/resources");
-        let resolved = resolve_native_cli(Path::new("/app"), false, Some(&resource), &only(&[&placed]))
-            .expect("resolves once the verbatim prefix is stripped");
+        let resolved =
+            resolve_native_cli(Path::new("/app"), false, Some(&resource), &only(&[&placed]))
+                .expect("resolves once the verbatim prefix is stripped");
         assert!(
             !resolved.to_string_lossy().starts_with(r"\\?\"),
             "resolved path still carries the verbatim prefix: {}",
@@ -569,7 +602,9 @@ mod tests {
         let named: Vec<&str> = declared
             .iter()
             .filter_map(|value| value.as_str())
-            .filter(|entry| Path::new(entry).file_name().and_then(|name| name.to_str()) == Some(NATIVE_CLI_STEM))
+            .filter(|entry| {
+                Path::new(entry).file_name().and_then(|name| name.to_str()) == Some(NATIVE_CLI_STEM)
+            })
             .collect();
         assert_eq!(
             named.len(),
@@ -650,19 +685,23 @@ mod tests {
         );
 
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let client = manifest.parent().expect("src-tauri sits inside the client package");
+        let client = manifest
+            .parent()
+            .expect("src-tauri sits inside the client package");
         let package_json = client.join("package.json");
         let package: serde_json::Value = fs::read_to_string(&package_json)
             .map_err(|err| err.to_string())
             .and_then(|text| serde_json::from_str(&text).map_err(|err| err.to_string()))
             .unwrap_or_else(|err| panic!("{} is unreadable ({err})", package_json.display()));
-        let script = package["scripts"]["build:sidecar"].as_str().unwrap_or_else(|| {
-            panic!(
+        let script = package["scripts"]["build:sidecar"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
                 "{} has no `build:sidecar` script, so `beforeBuildCommand` names a command that \
                  does not exist",
                 package_json.display(),
             )
-        });
+            });
         assert!(
             script.contains(PACK_SIDECAR_SCRIPT),
             "`build:sidecar` (`{script}`) no longer runs {PACK_SIDECAR_SCRIPT}",
@@ -676,8 +715,9 @@ mod tests {
         // comment while the code hardcodes a path would pass. It catches the rewrite that drops the
         // config read outright, which is the way this drifts in practice — proving the stronger
         // claim would mean running the packer from a Rust test, and it needs cargo and a Node.
-        let source = fs::read_to_string(client.join(PACK_SIDECAR_SCRIPT))
-            .unwrap_or_else(|err| panic!("packages/client/{PACK_SIDECAR_SCRIPT} is unreadable ({err})"));
+        let source = fs::read_to_string(client.join(PACK_SIDECAR_SCRIPT)).unwrap_or_else(|err| {
+            panic!("packages/client/{PACK_SIDECAR_SCRIPT} is unreadable ({err})")
+        });
         assert!(
             source.contains("externalBin") && source.contains("tauri.conf.json"),
             "packages/client/{PACK_SIDECAR_SCRIPT} no longer so much as mentions \
@@ -701,15 +741,20 @@ mod tests {
     fn the_installer_hook_is_named_by_the_config_and_exists() {
         let conf: serde_json::Value =
             serde_json::from_str(TAURI_CONF).expect("tauri.conf.json is valid JSON");
-        let hook = conf["bundle"]["windows"]["nsis"]["installerHooks"].as_str().unwrap_or_else(|| {
-            panic!(
+        let hook = conf["bundle"]["windows"]["nsis"]["installerHooks"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
                 "tauri.conf.json no longer sets `bundle.windows.nsis.installerHooks`, so nothing \
                  moves a running `{NATIVE_CLI_STEM}.exe` out of the way and a Windows update will \
                  fail to replace it while a daemon is running"
             )
-        });
+            });
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(hook);
-        assert!(path.is_file(), "`installerHooks` names {hook}, which does not exist at {path:?}");
+        assert!(
+            path.is_file(),
+            "`installerHooks` names {hook}, which does not exist at {path:?}"
+        );
 
         // Naming a file that exists is not enough: an empty one would satisfy that and do nothing.
         // The rename is the entire purpose, so assert the hook still performs one.
@@ -735,11 +780,26 @@ mod tests {
             uninstall.contains(&format!("{NATIVE_CLI_STEM}.exe\" uninstall'")),
             "{hook}'s pre-uninstall hook no longer offers `cadre uninstall`",
         );
-        for guard in ["$UpdateMode <> 1", "$PassiveMode <> 1", "/SD IDNO", "MB_YESNO", "MB_DEFBUTTON2"] {
-            assert!(uninstall.contains(guard), "{hook}'s pre-uninstall hook lost `{guard}`");
+        for guard in [
+            "$UpdateMode <> 1",
+            "$PassiveMode <> 1",
+            "/SD IDNO",
+            "MB_YESNO",
+            "MB_DEFBUTTON2",
+        ] {
+            assert!(
+                uninstall.contains(guard),
+                "{hook}'s pre-uninstall hook lost `{guard}`"
+            );
         }
-        assert!(!uninstall.contains("uninstall --purge'"), "{hook} must never purge on its own");
-        assert!(!uninstall.contains("--yes"), "{hook} must never answer the purge prompt");
+        assert!(
+            !uninstall.contains("uninstall --purge'"),
+            "{hook} must never purge on its own"
+        );
+        assert!(
+            !uninstall.contains("--yes"),
+            "{hook} must never answer the purge prompt"
+        );
     }
 
     /// **The committed config must carry no feed and no key.**
@@ -795,9 +855,12 @@ mod tests {
             })
             .find(|path| path.is_file());
         assert_eq!(
-            resolve_native_cli(&manifest.join("target").join("debug"), true, None, &|path| {
-                path.is_file()
-            }),
+            resolve_native_cli(
+                &manifest.join("target").join("debug"),
+                true,
+                None,
+                &|path| { path.is_file() }
+            ),
             built,
             "the resolver and this checkout's `crates/target` disagree about the native CLI",
         );
@@ -841,8 +904,12 @@ mod tests {
             if !inside {
                 continue;
             }
-            let Some(value) = line.strip_prefix("version") else { continue };
-            let Some(value) = value.trim_start().strip_prefix('=') else { continue };
+            let Some(value) = line.strip_prefix("version") else {
+                continue;
+            };
+            let Some(value) = value.trim_start().strip_prefix('=') else {
+                continue;
+            };
             let value = value.trim();
             // Quoted, or it is not the literal this test thinks it is reading — a bare
             // `version = 1` or a trailing `# comment` fails here instead of comparing rubbish.
@@ -975,7 +1042,9 @@ mod tests {
     fn the_product_version_has_a_shape_the_windows_msi_bundler_will_accept() {
         let conf: serde_json::Value =
             serde_json::from_str(TAURI_CONF).expect("tauri.conf.json is valid JSON");
-        let version = conf["version"].as_str().expect("tauri.conf.json declares a `version`");
+        let version = conf["version"]
+            .as_str()
+            .expect("tauri.conf.json declares a `version`");
 
         let fields: Vec<&str> = version.split('.').collect();
         let [major, minor, patch] = fields.as_slice() else {
@@ -1011,13 +1080,31 @@ mod tests {
             Path::new("/Applications/Gear Cadre.app/Contents/Resources")
         };
         let root = resource.join("plugin-bundles");
-        let studio = root.join("asset-studio/service.mjs").to_string_lossy().into_owned();
-        let ui_studio = root.join("ui-studio/service.mjs").to_string_lossy().into_owned();
-        assert_eq!(resolve_plugin_bundle(false, Some(resource), &only(&[&studio, &ui_studio])), Some(root.clone()));
+        let studio = root
+            .join("asset-studio/service.mjs")
+            .to_string_lossy()
+            .into_owned();
+        let ui_studio = root
+            .join("ui-studio/service.mjs")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(
+            resolve_plugin_bundle(false, Some(resource), &only(&[&studio, &ui_studio])),
+            Some(root.clone())
+        );
         // One bundle is enough to hand the directory down; the daemon reports the other missing.
-        assert_eq!(resolve_plugin_bundle(false, Some(resource), &only(&[&ui_studio])), Some(root.clone()));
-        assert_eq!(resolve_plugin_bundle(true, Some(resource), &only(&[&studio])), None);
-        assert_eq!(resolve_plugin_bundle(false, Some(resource), &only(&[])), None);
+        assert_eq!(
+            resolve_plugin_bundle(false, Some(resource), &only(&[&ui_studio])),
+            Some(root.clone())
+        );
+        assert_eq!(
+            resolve_plugin_bundle(true, Some(resource), &only(&[&studio])),
+            None
+        );
+        assert_eq!(
+            resolve_plugin_bundle(false, Some(resource), &only(&[])),
+            None
+        );
         assert_eq!(resolve_plugin_bundle(false, None, &only(&[&studio])), None);
     }
 }

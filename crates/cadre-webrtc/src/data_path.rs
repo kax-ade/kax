@@ -301,7 +301,9 @@ impl WebRtcDataPath {
             // `Closed` rather than falling through to the queue because a frame parked on a path
             // whose peer has vanished is a lost frame, which is the whole defect this signature
             // fixes.
-            let Some(peer) = state.peer.clone() else { return Err(SendError::Closed) };
+            let Some(peer) = state.peer.clone() else {
+                return Err(SendError::Closed);
+            };
             drop(state);
             return peer.send(data).await.map_err(SendError::Peer);
         }
@@ -551,7 +553,9 @@ impl WebRtcDataPath {
                     }
                     state.peer.clone()?
                 };
-                let _ = peer.add_remote_candidate(&ice.candidate, ice.sdp_mid.as_deref()).await;
+                let _ = peer
+                    .add_remote_candidate(&ice.candidate, ice.sdp_mid.as_deref())
+                    .await;
                 None
             }
         }
@@ -565,7 +569,9 @@ impl WebRtcDataPath {
         };
         let Some(peer) = peer else { return };
         for (candidate, sdp_mid) in pending {
-            let _ = peer.add_remote_candidate(&candidate, sdp_mid.as_deref()).await;
+            let _ = peer
+                .add_remote_candidate(&candidate, sdp_mid.as_deref())
+                .await;
         }
     }
 

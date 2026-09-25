@@ -78,7 +78,9 @@ struct Pending {
 
 impl std::fmt::Debug for Pending {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Pending").field("options", &self.options.len()).finish_non_exhaustive()
+        f.debug_struct("Pending")
+            .field("options", &self.options.len())
+            .finish_non_exhaustive()
     }
 }
 
@@ -100,9 +102,9 @@ fn cancel_pending(pending: &PendingMap) {
         // Best-effort: the transport may already be closed, which is not an error worth
         // reporting — the question is dead either way, and nobody is waiting on this reply but
         // the agent we are shutting down.
-        let _ = entry
-            .responder
-            .respond(RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled));
+        let _ = entry.responder.respond(RequestPermissionResponse::new(
+            RequestPermissionOutcome::Cancelled,
+        ));
     }
 }
 
@@ -197,8 +199,8 @@ impl AgentAdapter for GeminiAcpAdapter {
         &self,
         opts: SpawnOptions,
     ) -> Result<(Box<dyn AgentSession>, Events), AdapterError> {
-        let resolved = resolve_gemini_command(&PathSearchDeps::host())
-            .map_err(AdapterError::Unavailable)?;
+        let resolved =
+            resolve_gemini_command(&PathSearchDeps::host()).map_err(AdapterError::Unavailable)?;
         // The bare-name last resort carries its diagnosis with it. Raised **now** rather than at
         // the spawn, because from here the failure would arrive as a transport error with no
         // mention of `PATH` — and the resolver's message names both fixes.
@@ -407,8 +409,9 @@ impl AgentAdapter for GeminiAcpAdapter {
                                 })?;
                             }
                             Command::Interrupt => {
-                                connection
-                                    .send_notification(CancelNotification::new(session_id.clone()))?;
+                                connection.send_notification(CancelNotification::new(
+                                    session_id.clone(),
+                                ))?;
                                 // **A v1 MUST, not a courtesy.** The schema: "When a client sends
                                 // a `session/cancel` notification to cancel an ongoing prompt
                                 // turn, it MUST respond to all pending
@@ -476,7 +479,10 @@ impl AgentAdapter for GeminiAcpAdapter {
 /// pending map on it, which is also what makes the id safe to broadcast: it names an entry in a
 /// map this process owns rather than a transport-level id a client could use to forge a reply.
 fn request_id_of(request: &RequestPermissionRequest) -> String {
-    format!("acp:{}:{}", request.session_id.0, request.tool_call.tool_call_id.0)
+    format!(
+        "acp:{}:{}",
+        request.session_id.0, request.tool_call.tool_call_id.0
+    )
 }
 
 /// What the approval is *for*, as a client renders it. v1's tool-call update carries a `title`
@@ -512,9 +518,9 @@ pub struct AcpSession {
 
 impl AcpSession {
     fn dispatch(&self, command: Command) -> Result<(), AdapterError> {
-        self.commands.send(command).map_err(|_| {
-            AdapterError::Other("this ACP session's agent has exited".to_owned())
-        })
+        self.commands
+            .send(command)
+            .map_err(|_| AdapterError::Other("this ACP session's agent has exited".to_owned()))
     }
 }
 
@@ -576,9 +582,11 @@ impl AgentSession for AcpSession {
         }
         entry
             .responder
-            .respond(RequestPermissionResponse::new(RequestPermissionOutcome::Selected(
-                SelectedPermissionOutcome::new(selection.option_id),
-            )))
+            .respond(RequestPermissionResponse::new(
+                RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+                    selection.option_id,
+                )),
+            ))
             .map_err(|error| AdapterError::Other(crate::failure::readable(&error)))
     }
 
@@ -696,7 +704,10 @@ mod tests {
     /// registers a driver every refusal path denies.
     #[test]
     fn the_protocol_agrees_that_this_pair_is_runnable() {
-        assert!(cadre_protocol::binding::vendor_can_run_mode(Vendor::Gemini, SessionMode::Acp));
+        assert!(cadre_protocol::binding::vendor_can_run_mode(
+            Vendor::Gemini,
+            SessionMode::Acp
+        ));
     }
 
     /// A session with **no pending requests and no live connection**.
@@ -743,7 +754,10 @@ mod tests {
             .expect_err("v1 has no model-selection method");
         let message = error.to_string();
         assert!(message.contains("Agent Client Protocol v1"), "{message}");
-        assert!(!message.contains("this session cannot"), "the trait default leaked: {message}");
+        assert!(
+            !message.contains("this session cannot"),
+            "the trait default leaked: {message}"
+        );
     }
 
     /// The per-session answer stays `false` even where a per-request answer could be `true` —
@@ -763,7 +777,10 @@ mod tests {
             .respond_permission("acp:s:1", true, ApprovalScope::Once, None)
             .await
             .expect_err("a stale answer must not be invented");
-        assert!(error.to_string().contains("no permission request"), "{error}");
+        assert!(
+            error.to_string().contains("no permission request"),
+            "{error}"
+        );
     }
 
     /// A session whose driver loop is gone reports that, rather than dropping the message into a
@@ -774,8 +791,14 @@ mod tests {
         // Dropping the receiver is what the driver loop ending looks like from here.
         let (commands, inbox) = tokio::sync::mpsc::unbounded_channel::<Command>();
         drop(inbox);
-        let session = AcpSession { commands, ..session };
-        let error = session.send("hello").await.expect_err("a closed channel delivers nothing");
+        let session = AcpSession {
+            commands,
+            ..session
+        };
+        let error = session
+            .send("hello")
+            .await
+            .expect_err("a closed channel delivers nothing");
         assert!(error.to_string().contains("has exited"), "{error}");
         // `interrupt` must **not** report: "there is no turn running" is the outcome the caller
         // wanted, which is the contract's own rule for a `Turn`-correlated operation.

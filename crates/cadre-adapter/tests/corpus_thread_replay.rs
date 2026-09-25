@@ -20,7 +20,9 @@ fn corpus_root() -> Option<PathBuf> {
     if let Ok(explicit) = std::env::var("CADRE_CORPUS") {
         return Some(PathBuf::from(explicit));
     }
-    let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).ok()?;
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .ok()?;
     Some(Path::new(&home).join(".claude").join("projects"))
 }
 
@@ -28,7 +30,9 @@ fn jsonl_files(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
@@ -98,7 +102,11 @@ fn replay_the_corpus() {
         return;
     };
     let files = jsonl_files(&root);
-    assert!(!files.is_empty(), "no .jsonl transcripts under {}", root.display());
+    assert!(
+        !files.is_empty(),
+        "no .jsonl transcripts under {}",
+        root.display()
+    );
 
     let mut total_records = 0usize;
     let mut total_dropped_streaming = 0usize;
@@ -109,9 +117,14 @@ fn replay_the_corpus() {
     let mut disagreements: Vec<(PathBuf, usize, usize)> = Vec::new();
 
     for path in &files {
-        let Ok(text) = fs::read_to_string(path) else { continue };
-        let lines: Vec<String> =
-            text.lines().map(str::to_string).filter(|l| !l.trim().is_empty()).collect();
+        let Ok(text) = fs::read_to_string(path) else {
+            continue;
+        };
+        let lines: Vec<String> = text
+            .lines()
+            .map(str::to_string)
+            .filter(|l| !l.trim().is_empty())
+            .collect();
         if lines.is_empty() {
             continue;
         }
@@ -162,6 +175,9 @@ fn replay_the_corpus() {
 
     println!("\n--- streaming/batch disagreements ---");
     for (path, streaming, batch) in disagreements.iter().take(25) {
-        println!("streaming {streaming:>6}  batch {batch:>6}  {}", path.display());
+        println!(
+            "streaming {streaming:>6}  batch {batch:>6}  {}",
+            path.display()
+        );
     }
 }

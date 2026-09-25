@@ -90,7 +90,10 @@ pub trait SessionTransport: Send + Sync {
 
     /// What this transport is.
     fn transport_info(&self) -> TransportInfo {
-        TransportInfo { mode: TransportMode::Direct, relay_only: false }
+        TransportInfo {
+            mode: TransportMode::Direct,
+            relay_only: false,
+        }
     }
 
     /// Bulk payload path. Returns `false` when the frame could not be sent — including when this

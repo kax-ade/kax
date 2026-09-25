@@ -112,23 +112,40 @@ fn check_segment(segment: &str) -> Result<(), String> {
         return Err("a config name must not have an empty segment".into());
     }
     if segment.len() > MAX_SEGMENT {
-        return Err(format!("config name segment is longer than {MAX_SEGMENT} characters"));
+        return Err(format!(
+            "config name segment is longer than {MAX_SEGMENT} characters"
+        ));
     }
     // `.` and `..` are excluded by this as well as by the leading-dot rule below, and both are kept:
     // the character allowlist is what makes traversal unrepresentable, and the explicit dot rules
     // are what make the refusal legible to whoever hits it.
-    if !segment.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')) {
-        return Err(format!("config name segment '{segment}' has characters outside [A-Za-z0-9._-]"));
+    if !segment
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    {
+        return Err(format!(
+            "config name segment '{segment}' has characters outside [A-Za-z0-9._-]"
+        ));
     }
     if segment.starts_with('.') {
-        return Err(format!("config name segment '{segment}' must not start with '.'"));
+        return Err(format!(
+            "config name segment '{segment}' must not start with '.'"
+        ));
     }
     if segment.starts_with('-') {
-        return Err(format!("config name segment '{segment}' must not start with '-'"));
+        return Err(format!(
+            "config name segment '{segment}' must not start with '-'"
+        ));
     }
-    let stem = segment.split('.').next().unwrap_or(segment).to_ascii_lowercase();
+    let stem = segment
+        .split('.')
+        .next()
+        .unwrap_or(segment)
+        .to_ascii_lowercase();
     if RESERVED.contains(&stem.as_str()) {
-        return Err(format!("config name segment '{segment}' is a reserved device name"));
+        return Err(format!(
+            "config name segment '{segment}' is a reserved device name"
+        ));
     }
     Ok(())
 }
@@ -190,7 +207,10 @@ fn read_path(path: &Path) -> Result<Option<String>, String> {
 pub fn write(state_dir: &Path, name: &str, body: &str) -> Result<(), String> {
     let path = resolve(state_dir, name)?;
     if body.len() > MAX_BYTES {
-        return Err(format!("{name} is {} bytes, over the {MAX_BYTES}-byte limit", body.len()));
+        return Err(format!(
+            "{name} is {} bytes, over the {MAX_BYTES}-byte limit",
+            body.len()
+        ));
     }
     serde_json::from_str::<serde_json::Value>(body)
         .map_err(|err| format!("{name} is not JSON: {err}"))?;
@@ -244,13 +264,19 @@ pub fn list(state_dir: &Path, prefix: &str) -> Result<Vec<(String, String)>, Str
     let mut out = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|err| format!("could not read {}: {err}", dir.display()))?;
-        if !entry.file_type().map(|kind| kind.is_file()).unwrap_or(false) {
+        if !entry
+            .file_type()
+            .map(|kind| kind.is_file())
+            .unwrap_or(false)
+        {
             continue;
         }
         let file_name = entry.file_name().to_string_lossy().to_string();
         // `.tmp` files from an interrupted write are skipped by this, as is anything else that is
         // not a document.
-        let Some(stem) = file_name.strip_suffix(".json") else { continue };
+        let Some(stem) = file_name.strip_suffix(".json") else {
+            continue;
+        };
         // The contract is that a listed name can be handed back to `read`, and a file this writer
         // did not create need not satisfy the grammar - `-draft.json`, `.hidden.json`, `théme.json`
         // are all placeable by hand. Skipped rather than returned, so the contract is true rather
@@ -299,15 +325,23 @@ pub fn import_legacy_themes(state_dir: &Path, legacy_dir: &Path) -> Result<usize
     };
     let mut copied = 0usize;
     for entry in entries.flatten() {
-        if !entry.file_type().map(|kind| kind.is_file()).unwrap_or(false) {
+        if !entry
+            .file_type()
+            .map(|kind| kind.is_file())
+            .unwrap_or(false)
+        {
             continue;
         }
         let file_name = entry.file_name().to_string_lossy().to_string();
-        let Some(stem) = file_name.strip_suffix(".json") else { continue };
+        let Some(stem) = file_name.strip_suffix(".json") else {
+            continue;
+        };
         if check_segment(stem).is_err() {
             continue;
         }
-        let Ok(Some(body)) = read_path(&entry.path()) else { continue };
+        let Ok(Some(body)) = read_path(&entry.path()) else {
+            continue;
+        };
         // Through `write`, so the copy is subject to the same JSON and size checks as anything else
         // the app writes - a corrupt legacy file does not become a corrupt document.
         if write(state_dir, &format!("themes/{stem}"), &body).is_ok() {
@@ -397,7 +431,10 @@ mod tests {
     #[test]
     fn a_name_lands_under_the_gui_directory_with_an_extension_we_chose() {
         let root = Path::new("/state");
-        assert_eq!(resolve(root, "settings").unwrap(), root.join("gui").join("settings.json"));
+        assert_eq!(
+            resolve(root, "settings").unwrap(),
+            root.join("gui").join("settings.json")
+        );
         assert_eq!(
             resolve(root, "themes/solarized").unwrap(),
             root.join("gui").join("themes").join("solarized.json")
@@ -441,7 +478,18 @@ mod tests {
     #[test]
     fn reserved_device_names_are_refused_on_every_platform() {
         let root = Path::new("/state");
-        for name in ["nul", "NUL", "con", "Con", "aux", "prn", "com1", "LPT9", "nul.json", "themes/nul"] {
+        for name in [
+            "nul",
+            "NUL",
+            "con",
+            "Con",
+            "aux",
+            "prn",
+            "com1",
+            "LPT9",
+            "nul.json",
+            "themes/nul",
+        ] {
             assert!(resolve(root, name).is_err(), "not refused: {name:?}");
         }
         // Not reserved, and must not be caught by an over-broad prefix check.
@@ -461,7 +509,10 @@ mod tests {
     #[test]
     fn a_missing_document_reads_as_none_rather_than_failing() {
         let scratch = Scratch::new("missing");
-        assert_eq!(read(scratch.path(), "settings").expect("not an error"), None);
+        assert_eq!(
+            read(scratch.path(), "settings").expect("not an error"),
+            None
+        );
     }
 
     #[test]
@@ -469,7 +520,10 @@ mod tests {
         let scratch = Scratch::new("round-trip");
         let body = r#"{"themeId":"quiet-editorial"}"#;
         write(scratch.path(), "settings", body).expect("written");
-        assert_eq!(read(scratch.path(), "settings").expect("read").as_deref(), Some(body));
+        assert_eq!(
+            read(scratch.path(), "settings").expect("read").as_deref(),
+            Some(body)
+        );
     }
 
     #[test]
@@ -477,7 +531,9 @@ mod tests {
         let scratch = Scratch::new("nested");
         write(scratch.path(), "themes/solarized", r#"{"id":"solarized"}"#).expect("written");
         assert_eq!(
-            read(scratch.path(), "themes/solarized").expect("read").as_deref(),
+            read(scratch.path(), "themes/solarized")
+                .expect("read")
+                .as_deref(),
             Some(r#"{"id":"solarized"}"#)
         );
     }
@@ -487,8 +543,13 @@ mod tests {
         let scratch = Scratch::new("replace");
         write(scratch.path(), "settings", r#"{"a":1}"#).expect("first");
         write(scratch.path(), "settings", r#"{"b":2}"#).expect("second");
-        assert_eq!(read(scratch.path(), "settings").expect("read").as_deref(), Some(r#"{"b":2}"#));
-        let temp = resolve(scratch.path(), "settings").unwrap().with_extension("json.tmp");
+        assert_eq!(
+            read(scratch.path(), "settings").expect("read").as_deref(),
+            Some(r#"{"b":2}"#)
+        );
+        let temp = resolve(scratch.path(), "settings")
+            .unwrap()
+            .with_extension("json.tmp");
         assert!(!temp.exists(), "temp file left behind");
     }
 
@@ -500,7 +561,10 @@ mod tests {
         write(scratch.path(), "settings", r#"{"good":1}"#).expect("first");
         let err = write(scratch.path(), "settings", "not json").expect_err("refused");
         assert!(err.contains("not JSON"), "unhelpful: {err}");
-        assert_eq!(read(scratch.path(), "settings").expect("read").as_deref(), Some(r#"{"good":1}"#));
+        assert_eq!(
+            read(scratch.path(), "settings").expect("read").as_deref(),
+            Some(r#"{"good":1}"#)
+        );
     }
 
     #[test]
@@ -553,7 +617,10 @@ mod tests {
     fn list_refuses_a_prefix_that_could_escape() {
         let scratch = Scratch::new("list-escape");
         for prefix in ["..", "../gui", "themes/nested", "/abs", ""] {
-            assert!(list(scratch.path(), prefix).is_err(), "not refused: {prefix:?}");
+            assert!(
+                list(scratch.path(), prefix).is_err(),
+                "not refused: {prefix:?}"
+            );
         }
     }
 
@@ -581,10 +648,19 @@ mod tests {
         }
 
         let listed = list(scratch.path(), "themes").expect("listed");
-        assert_eq!(listed.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), vec!["themes/good"]);
+        assert_eq!(
+            listed
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["themes/good"]
+        );
         // And the promise holds for everything it did return.
         for (name, _) in &listed {
-            assert!(resolve(scratch.path(), name).is_ok(), "listed a name read refuses: {name}");
+            assert!(
+                resolve(scratch.path(), name).is_ok(),
+                "listed a name read refuses: {name}"
+            );
         }
     }
 
@@ -594,12 +670,17 @@ mod tests {
     #[test]
     fn a_leftover_temp_file_is_unlinked_rather_than_followed() {
         let scratch = Scratch::new("temp-planted");
-        let temp = resolve(scratch.path(), "settings").unwrap().with_extension("json.tmp");
+        let temp = resolve(scratch.path(), "settings")
+            .unwrap()
+            .with_extension("json.tmp");
         std::fs::create_dir_all(temp.parent().unwrap()).expect("dir");
         std::fs::write(&temp, "planted").expect("seeded");
 
         write(scratch.path(), "settings", r#"{"a":1}"#).expect("written despite the leftover");
-        assert_eq!(read(scratch.path(), "settings").expect("read").as_deref(), Some(r#"{"a":1}"#));
+        assert_eq!(
+            read(scratch.path(), "settings").expect("read").as_deref(),
+            Some(r#"{"a":1}"#)
+        );
         assert!(!temp.exists());
     }
 
@@ -614,17 +695,27 @@ mod tests {
         std::fs::write(legacy.join("notes.txt"), "hello").expect("seeded");
         std::fs::write(legacy.join("broken.json"), "not json").expect("seeded");
 
-        assert_eq!(import_legacy_themes(scratch.path(), &legacy).expect("imported"), 1);
         assert_eq!(
-            read(scratch.path(), "themes/solarized").expect("read").as_deref(),
+            import_legacy_themes(scratch.path(), &legacy).expect("imported"),
+            1
+        );
+        assert_eq!(
+            read(scratch.path(), "themes/solarized")
+                .expect("read")
+                .as_deref(),
             Some(r#"{"id":"solarized"}"#)
         );
 
         // Idempotent, and it must not overwrite what is already there.
         write(scratch.path(), "themes/solarized", r#"{"id":"edited"}"#).expect("edited");
-        assert_eq!(import_legacy_themes(scratch.path(), &legacy).expect("second run"), 0);
         assert_eq!(
-            read(scratch.path(), "themes/solarized").expect("read").as_deref(),
+            import_legacy_themes(scratch.path(), &legacy).expect("second run"),
+            0
+        );
+        assert_eq!(
+            read(scratch.path(), "themes/solarized")
+                .expect("read")
+                .as_deref(),
             Some(r#"{"id":"edited"}"#)
         );
     }
@@ -635,12 +726,18 @@ mod tests {
     fn a_missing_legacy_directory_imports_nothing_and_blocks_nothing() {
         let scratch = Scratch::new("legacy-absent");
         let legacy = scratch.path().join("appconfig").join("themes");
-        assert_eq!(import_legacy_themes(scratch.path(), &legacy).expect("no error"), 0);
+        assert_eq!(
+            import_legacy_themes(scratch.path(), &legacy).expect("no error"),
+            0
+        );
         assert!(!scratch.path().join("gui").join("themes").exists());
 
         std::fs::create_dir_all(&legacy).expect("dir");
         std::fs::write(legacy.join("late.json"), r#"{"id":"late"}"#).expect("seeded");
-        assert_eq!(import_legacy_themes(scratch.path(), &legacy).expect("imported"), 1);
+        assert_eq!(
+            import_legacy_themes(scratch.path(), &legacy).expect("imported"),
+            1
+        );
     }
 
     #[test]

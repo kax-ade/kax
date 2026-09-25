@@ -56,7 +56,9 @@ const OBSERVE: Duration = Duration::from_secs(45);
 const SAMPLE_EVERY: Duration = Duration::from_secs(3);
 
 fn main() {
-    let exe = std::env::args().nth(1).map_or_else(default_daemon_path, PathBuf::from);
+    let exe = std::env::args()
+        .nth(1)
+        .map_or_else(default_daemon_path, PathBuf::from);
     if !exe.exists() {
         eprintln!(
             "no cadre at {}. Build it first:\n    cargo build --release -p cadre-cli",
@@ -80,7 +82,10 @@ fn main() {
     let (codex_files, codex_bytes) = corpus(&codex_root);
 
     println!("binary   : {}", exe.display());
-    println!("state dir: {} (empty: no bindings, no projects)", state_dir.display());
+    println!(
+        "state dir: {} (empty: no bindings, no projects)",
+        state_dir.display()
+    );
     println!(
         "corpus   : {claude_files} files / {:.2} GB under {}",
         claude_bytes as f64 / 1e9,
@@ -107,7 +112,10 @@ fn main() {
     let stdout = child.stdout.take().expect("stdout");
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+        for line in std::io::BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+        {
             println!("[cadre] {line}");
             let _ = tx.send(line);
         }
@@ -118,7 +126,11 @@ fn main() {
         eprintln!("cadre up never reported a listening URL");
         std::process::exit(1);
     };
-    let url = banner.rsplit(' ').next().expect("a url on the banner").to_string();
+    let url = banner
+        .rsplit(' ')
+        .next()
+        .expect("a url on the banner")
+        .to_string();
 
     // Warm the adapter probes before the clock starts. `AdapterRegistry::advertisement` is what
     // walks `PATH` looking for `claude` and `codex`, and it runs only when something asks — so a
@@ -126,7 +138,10 @@ fn main() {
     // pays within its first `daemon.info`. One round trip, then the client disconnects, so the
     // samples below are still of a daemon with zero attached clients.
     let warmed = warm_up(&url);
-    println!("probe warm-up (one daemon.info): {}", if warmed { "done" } else { "FAILED" });
+    println!(
+        "probe warm-up (one daemon.info): {}",
+        if warmed { "done" } else { "FAILED" }
+    );
     // Counted **before** the samples as well as after, because "the daemon was still busy adopting
     // during the window" is otherwise an unanswerable objection to a flat memory trace. Two equal
     // numbers say discovery's cold sweep had already finished.
@@ -183,7 +198,10 @@ fn main() {
         peak.private as f64 / 1e6
     );
     if let Ok(metadata) = std::fs::metadata(&exe) {
-        println!("release binary on disk: {:.1} MB", metadata.len() as f64 / 1e6);
+        println!(
+            "release binary on disk: {:.1} MB",
+            metadata.len() as f64 / 1e6
+        );
     }
 
     let _ = child.kill();
@@ -194,24 +212,33 @@ fn main() {
 /// One `daemon.info`, to force the `PATH` probes an idle daemon defers.
 fn warm_up(url: &str) -> bool {
     use std::sync::{Arc, Mutex};
-    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
         return false;
     };
     runtime.block_on(async {
         let client = cadre_transport::TransportClient::new(
             url.to_string(),
-            cadre_transport::TransportClientOptions { connect_timeout_ms: 5_000 },
+            cadre_transport::TransportClientOptions {
+                connect_timeout_ms: 5_000,
+            },
         );
         let (tx, rx) = tokio::sync::oneshot::channel();
         let tx = Arc::new(Mutex::new(Some(tx)));
-        let _subscription =
-            client.on_event(Arc::new(move |event: &cadre_protocol::generated::DaemonEvent| {
-                if matches!(event, cadre_protocol::generated::DaemonEvent::DaemonInfoResult(_)) {
+        let _subscription = client.on_event(Arc::new(
+            move |event: &cadre_protocol::generated::DaemonEvent| {
+                if matches!(
+                    event,
+                    cadre_protocol::generated::DaemonEvent::DaemonInfoResult(_)
+                ) {
                     if let Some(tx) = tx.lock().unwrap().take() {
                         let _ = tx.send(());
                     }
                 }
-            }));
+            },
+        ));
         if client.connect().await.is_err() {
             return false;
         }
@@ -220,7 +247,9 @@ fn warm_up(url: &str) -> bool {
                 r#type: cadre_protocol::generated::DaemonInfoCmd::TYPE.to_string(),
             },
         ));
-        let answered = tokio::time::timeout(Duration::from_secs(20), rx).await.is_ok();
+        let answered = tokio::time::timeout(Duration::from_secs(20), rx)
+            .await
+            .is_ok();
         client.close().await;
         answered
     })
@@ -232,22 +261,28 @@ fn warm_up(url: &str) -> bool {
 /// are in this process rather than anywhere near the number being reported.
 fn count_sessions(url: &str, state_dir: &std::path::Path) -> Option<usize> {
     use std::sync::{Arc, Mutex};
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?;
     runtime.block_on(async {
         let client = cadre_transport::TransportClient::new(
             url.to_string(),
-            cadre_transport::TransportClientOptions { connect_timeout_ms: 5_000 },
+            cadre_transport::TransportClientOptions {
+                connect_timeout_ms: 5_000,
+            },
         );
         let (tx, rx) = tokio::sync::oneshot::channel();
         let tx = Arc::new(Mutex::new(Some(tx)));
-        let _subscription =
-            client.on_event(Arc::new(move |event: &cadre_protocol::generated::DaemonEvent| {
+        let _subscription = client.on_event(Arc::new(
+            move |event: &cadre_protocol::generated::DaemonEvent| {
                 if let cadre_protocol::generated::DaemonEvent::SessionListResult(result) = event {
                     if let Some(tx) = tx.lock().unwrap().take() {
                         let _ = tx.send(result.sessions.len());
                     }
                 }
-            }));
+            },
+        ));
         client.connect().await.ok()?;
         // `session.list` needs the loopback token, which the daemon requires by default (#746).
         let token = cadred::lock::read_lock_record(state_dir)
@@ -267,7 +302,10 @@ fn count_sessions(url: &str, state_dir: &std::path::Path) -> Option<usize> {
                 r#type: cadre_protocol::generated::SessionList::TYPE.to_string(),
             },
         ));
-        let count = tokio::time::timeout(Duration::from_secs(10), rx).await.ok()?.ok();
+        let count = tokio::time::timeout(Duration::from_secs(10), rx)
+            .await
+            .ok()?
+            .ok();
         client.close().await;
         count
     })
@@ -303,9 +341,13 @@ fn home_dir() -> PathBuf {
 
 fn corpus(root: &std::path::Path) -> (usize, u64) {
     fn walk(dir: &std::path::Path, files: &mut usize, bytes: &mut u64) {
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
         for entry in entries.flatten() {
-            let Ok(kind) = entry.file_type() else { continue };
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
             if kind.is_dir() {
                 walk(&entry.path(), files, bytes);
             } else if entry.path().extension().is_some_and(|ext| ext == "jsonl") {

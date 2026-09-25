@@ -13,7 +13,6 @@ use super::contract;
 use super::mcp;
 use super::normalize::normalize_app_server_notification;
 use super::protocol::is_approval_method;
-use crate::version::VersionProbe;
 use crate::availability::AdapterAvailability;
 use crate::codex::executable::{
     codex_app_server_env, codex_availability, resolve_codex_app_server_command,
@@ -25,6 +24,7 @@ use crate::types::{
     AdapterCapabilities, AdapterError, AgentAdapter, AgentSession, ApprovalDecider, ApprovalScope,
     SpawnOptions,
 };
+use crate::version::VersionProbe;
 
 /// How a session's transport is created. Production spawns `codex app-server`.
 pub enum Connect {
@@ -57,7 +57,12 @@ pub struct CodexAppServerAdapter {
 
 impl Default for CodexAppServerAdapter {
     fn default() -> Self {
-        Self { connect: Connect::Spawn, versions: None, version_of: None, models: None }
+        Self {
+            connect: Connect::Spawn,
+            versions: None,
+            version_of: None,
+            models: None,
+        }
     }
 }
 
@@ -69,12 +74,19 @@ impl CodexAppServerAdapter {
 
     #[must_use]
     pub fn scripted(transport: Arc<ScriptedTransport>) -> Self {
-        Self { connect: Connect::Scripted(transport), ..Self::default() }
+        Self {
+            connect: Connect::Scripted(transport),
+            ..Self::default()
+        }
     }
 
     /// Report the version of `executable` through `probe` rather than through the process-wide one.
     #[must_use]
-    pub fn with_versions(mut self, probe: Arc<VersionProbe>, executable: impl Into<String>) -> Self {
+    pub fn with_versions(
+        mut self,
+        probe: Arc<VersionProbe>,
+        executable: impl Into<String>,
+    ) -> Self {
         self.versions = Some(probe);
         self.version_of = Some(executable.into());
         self
@@ -121,7 +133,10 @@ impl AgentAdapter for CodexAppServerAdapter {
     }
 
     fn capabilities(&self) -> AdapterCapabilities {
-        AdapterCapabilities { interactive_approvals: true, mode: None }
+        AdapterCapabilities {
+            interactive_approvals: true,
+            mode: None,
+        }
     }
 
     /// The `codex` this adapter would spawn, resolved without spawning it.
@@ -224,11 +239,17 @@ impl AgentAdapter for CodexAppServerAdapter {
                     );
                     return;
                 }
-                let turn = params["threadId"].as_str().zip(params["turn"]["id"].as_str());
+                let turn = params["threadId"]
+                    .as_str()
+                    .zip(params["turn"]["id"].as_str());
                 if matches!(method, "turn/started" | "turn/completed") {
                     if let Some((thread, _)) = turn {
-                        if thread_for_roster.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .as_deref().is_some_and(|own| own != thread) {
+                        if thread_for_roster
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .as_deref()
+                            .is_some_and(|own| own != thread)
+                        {
                             return;
                         }
                     }
@@ -243,7 +264,9 @@ impl AgentAdapter for CodexAppServerAdapter {
                                 state.active = Some(target);
                             } else {
                                 state.completed = Some(target.clone());
-                                if emit { state.active = None; }
+                                if emit {
+                                    state.active = None;
+                                }
                                 if let Some(pending) = &mut state.interruption {
                                     if pending.target == target {
                                         pending.terminal = Some(params.clone());
@@ -268,7 +291,6 @@ impl AgentAdapter for CodexAppServerAdapter {
                 for event in normalize_app_server_notification(method, params) {
                     notification_sink.push(event);
                 }
-
             }),
             on_server_request: Box::new(move |id, method, params| {
                 if !is_approval_method(method) {
@@ -295,14 +317,17 @@ impl AgentAdapter for CodexAppServerAdapter {
                     return;
                 }
                 let request_id = id_key(id);
-                pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(
-                    request_id.clone(),
-                    PendingApproval {
-                        id: id.clone(),
-                        method: method.to_string(),
-                        params: params.clone(),
-                    },
-                );
+                pending
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(
+                        request_id.clone(),
+                        PendingApproval {
+                            id: id.clone(),
+                            method: method.to_string(),
+                            params: params.clone(),
+                        },
+                    );
                 request_sink.emit(
                     EventKind::PermissionRequest,
                     json!({ "requestId": request_id, "tool": method, "input": params }),
@@ -449,7 +474,11 @@ async fn harvest_codex_models(
             complete = true;
             break;
         }
-        match answer.get("nextCursor").and_then(Value::as_str).filter(|c| !c.is_empty()) {
+        match answer
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty())
+        {
             Some(next) => cursor = Some(next.to_string()),
             None => {
                 complete = true;
@@ -508,9 +537,13 @@ struct InterruptGuard<'a> {
 impl Drop for InterruptGuard<'_> {
     fn drop(&mut self) {
         self.turns.send_modify(|state| {
-            let Some(pending) = state.interruption.take() else { return };
-            if !self.committed && state.active.is_none()
-                && state.completed.as_ref() == Some(&pending.target) {
+            let Some(pending) = state.interruption.take() else {
+                return;
+            };
+            if !self.committed
+                && state.active.is_none()
+                && state.completed.as_ref() == Some(&pending.target)
+            {
                 if let Some(params) = pending.terminal {
                     for event in normalize_app_server_notification("turn/completed", &params) {
                         self.sink.push(event);
@@ -571,7 +604,9 @@ fn on_mcp_startup(
     thread_id: &Arc<Mutex<Option<String>>>,
 ) {
     let (changed, snapshot, connected) = {
-        let mut roster = roster.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut roster = roster
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let changed = roster.apply_startup(params);
         let connected = params
             .get("name")
@@ -586,7 +621,9 @@ fn on_mcp_startup(
     if !connected {
         return;
     }
-    let Some(client) = client.upgrade() else { return };
+    let Some(client) = client.upgrade() else {
+        return;
+    };
     let roster = Arc::clone(roster);
     let session_mcp = Arc::clone(session_mcp);
     let sink = sink.clone();
@@ -595,8 +632,15 @@ fn on_mcp_startup(
         // The error is dropped on purpose here: a failed list loses a tool count and nothing else,
         // because the roster already said the server is connected, which is the fact that matters.
         // The *asked-for* refresh keeps it — see [`CodexAppServerSession::refresh_mcp`].
-        let _ = harvest_roster(&client, &roster, &session_mcp, &sink, &thread_id, Harvest::Startup)
-            .await;
+        let _ = harvest_roster(
+            &client,
+            &roster,
+            &session_mcp,
+            &sink,
+            &thread_id,
+            Harvest::Startup,
+        )
+        .await;
     });
 }
 
@@ -652,7 +696,10 @@ async fn harvest_roster(
     };
     let mut id = None;
     for poll in 0..polls {
-        id = thread_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        id = thread_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         if id.is_some() {
             break;
         }
@@ -677,7 +724,9 @@ async fn harvest_roster(
         Err(_) => return Err("codex did not answer mcpServerStatus/list in time".to_string()),
     };
     let publish = {
-        let mut roster = roster.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut roster = roster
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let changed = roster.apply_list(&answer);
         // The snapshot is taken under the lock that applied the answer, so a refresh publishes the
         // roster this answer produced rather than one a concurrent notification wrote afterwards.
@@ -744,7 +793,10 @@ impl CodexAppServerSession {
             .and_then(Value::as_str)
             .map(str::to_string)
             .or(resume);
-        *self.thread_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = id;
+        *self
+            .thread_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = id;
         Ok(())
     }
 }
@@ -767,7 +819,8 @@ impl AgentSession for CodexAppServerSession {
             ));
         };
         let before = self.turns.borrow().clone();
-        let response = self.client
+        let response = self
+            .client
             .request(
                 "turn/start",
                 json!({
@@ -782,11 +835,18 @@ impl AgentSession for CodexAppServerSession {
             // The reply may precede turn/started. Conversely, a complete short turn may have
             // arrived before the reply: never resurrect it or overwrite a newer notification.
             self.turns.send_if_modified(|state| {
-                if *state == before && state.completed.as_ref() != Some(&target)
-                    && !matches!(response["turn"]["status"].as_str(), Some("completed" | "failed" | "interrupted")) {
+                if *state == before
+                    && state.completed.as_ref() != Some(&target)
+                    && !matches!(
+                        response["turn"]["status"].as_str(),
+                        Some("completed" | "failed" | "interrupted")
+                    )
+                {
                     state.active = Some(target);
                     true
-                } else { false }
+                } else {
+                    false
+                }
             });
         }
         Ok(())
@@ -849,8 +909,10 @@ impl AgentSession for CodexAppServerSession {
         // both claim one approval and answer the same JSON-RPC id twice — something the single
         // `remove` this replaced could not do, so it must not be lost in the rearrangement.
         let (id, reply) = {
-            let mut pending =
-                self.approvals.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut pending = self
+                .approvals
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let Some(entry) = pending.get(request_id) else {
                 return Err(AdapterError::BadRequest(format!(
                     "no tool call is waiting on {request_id} in this codex session"
@@ -858,7 +920,9 @@ impl AgentSession for CodexAppServerSession {
             };
             // `?` leaves the entry in the map. That is the refusal path, not an oversight.
             let reply = approval_reply(entry, allow, scope, by)?;
-            let entry = pending.remove(request_id).expect("the entry just read is still there");
+            let entry = pending
+                .remove(request_id)
+                .expect("the entry just read is still there");
             (entry.id, reply)
         };
         self.client.respond(&id, reply);
@@ -921,7 +985,10 @@ impl AgentSession for CodexAppServerSession {
     }
 
     fn vendor_session_id(&self) -> Option<String> {
-        self.thread_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        self.thread_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -1045,7 +1112,9 @@ fn permissions_grant(
 /// [`super::protocol`]), and a profile CADRE neither reads nor rewrites is one the vendor is
 /// answering to itself.
 fn requested_profile(params: &Value) -> Option<&Value> {
-    params.get("permissions").filter(|profile| profile.is_object())
+    params
+        .get("permissions")
+        .filter(|profile| profile.is_object())
 }
 
 /// The `codex` this spawns is resolved rather than left to the OS (see [`crate::codex`]): the
@@ -1104,7 +1173,10 @@ fn spawn_app_server(opts: &SpawnOptions) -> Result<(Arc<dyn Transport>, String),
     })?;
     // The resolved command travels back with the transport so the version probe asks about the
     // binary this session is actually driving — not about whatever a second `PATH` walk would find.
-    Ok((Arc::new(ChildTransport::new(child, stdin, stdout)), resolved.command))
+    Ok((
+        Arc::new(ChildTransport::new(child, stdin, stdout)),
+        resolved.command,
+    ))
 }
 
 /// A child-process failure turned into something the operator can act on.
@@ -1219,8 +1291,11 @@ impl Transport for ChildTransport {
     }
 
     fn close(&self) {
-        if let Some(mut child) =
-            self.killer.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+        if let Some(mut child) = self
+            .killer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
         {
             // `start_kill` rather than `kill().await`: `close` is called from a synchronous
             // teardown path, and a child that has already exited makes this a no-op.
@@ -1244,9 +1319,13 @@ mod tests {
     async fn handshake(transport: &Arc<ScriptedTransport>, thread_id: &str) {
         assert!(transport.wrote(1).await, "initialize was never sent");
         transport.feed(json!({ "jsonrpc": "2.0", "id": 1, "result": {} }));
-        assert!(transport.wrote(3).await, "initialized + thread/start were never sent");
-        transport
-            .feed(json!({ "jsonrpc": "2.0", "id": 2, "result": { "thread": { "id": thread_id } } }));
+        assert!(
+            transport.wrote(3).await,
+            "initialized + thread/start were never sent"
+        );
+        transport.feed(
+            json!({ "jsonrpc": "2.0", "id": 2, "result": { "thread": { "id": thread_id } } }),
+        );
     }
 
     async fn started(
@@ -1258,7 +1337,10 @@ mod tests {
         let feeding = Arc::clone(&transport);
         let thread = thread_id.to_string();
         let driver = tokio::spawn(async move { handshake(&feeding, &thread).await });
-        let (session, events) = adapter.start(opts).await.expect("the handshake to complete");
+        let (session, events) = adapter
+            .start(opts)
+            .await
+            .expect("the handshake to complete");
         driver.await.unwrap();
         (transport, session, events)
     }
@@ -1274,52 +1356,91 @@ mod tests {
     async fn issue_646_interrupt_sends_the_active_turn_and_waits_for_completion() {
         let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
         issue_646_start_turn(&transport, &mut events, "turn-1").await;
-        let task = tokio::spawn(async move { let result = session.interrupt().await; (session, result) });
-        let request = spin_for(|| transport.sent().into_iter().find(|v| v["method"] == "turn/interrupt"))
-            .await.expect("Stop must reach Codex");
-        assert_eq!(request["params"], json!({ "threadId": "t-1", "turnId": "turn-1" }));
+        let task = tokio::spawn(async move {
+            let result = session.interrupt().await;
+            (session, result)
+        });
+        let request = spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .find(|v| v["method"] == "turn/interrupt")
+        })
+        .await
+        .expect("Stop must reach Codex");
+        assert_eq!(
+            request["params"],
+            json!({ "threadId": "t-1", "turnId": "turn-1" })
+        );
         transport.feed(json!({ "id": request["id"], "result": {} }));
         transport.feed(json!({ "method": "turn/completed", "params": {
             "threadId": "other-thread", "turn": { "id": "turn-1", "status": "interrupted" }
         } }));
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        assert!(!task.is_finished(), "RPC acknowledgement or another thread cannot confirm cancellation");
+        assert!(
+            !task.is_finished(),
+            "RPC acknowledgement or another thread cannot confirm cancellation"
+        );
         transport.feed(json!({ "method": "turn/completed", "params": {
             "threadId": "t-1", "turn": { "id": "turn-1", "status": "interrupted" }
         } }));
         let (session, result) = task.await.unwrap();
         result.unwrap();
         session.interrupt().await.unwrap(); // Idle remains usable and sends no stale interrupt.
-        assert_eq!(transport.sent().iter().filter(|v| v["method"] == "turn/interrupt").count(), 1);
+        assert_eq!(
+            transport
+                .sent()
+                .iter()
+                .filter(|v| v["method"] == "turn/interrupt")
+                .count(),
+            1
+        );
         session.stop().await.unwrap();
     }
 
     #[tokio::test]
     async fn issue_646_stop_during_turn_start_waits_for_the_turn_id() {
         for notification_first in [false, true] {
-        let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
-        let session: Arc<dyn AgentSession> = Arc::from(session);
-        let sending = Arc::clone(&session);
-        let send = tokio::spawn(async move { sending.send("hello").await });
-        let request = spin_for(|| transport.sent().into_iter().find(|v| v["method"] == "turn/start"))
-            .await.unwrap();
-        let stopping = Arc::clone(&session);
-        let stop = tokio::spawn(async move { stopping.interrupt().await });
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        assert!(!stop.is_finished(), "a pending start is not an idle turn");
-        if notification_first { issue_646_start_turn(&transport, &mut events, "turn-1").await; }
-        transport.feed(json!({ "id": request["id"], "result": { "turn": { "id": "turn-1" } } }));
-        send.await.unwrap().unwrap();
-        let request = spin_for(|| transport.sent().into_iter().find(|v| v["method"] == "turn/interrupt"))
-            .await.unwrap();
-        assert_eq!(request["params"]["turnId"], "turn-1");
-        if !notification_first { issue_646_start_turn(&transport, &mut events, "turn-1").await; }
-        transport.feed(json!({ "id": request["id"], "result": {} }));
-        transport.feed(json!({ "method": "turn/completed", "params": {
+            let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+            let session: Arc<dyn AgentSession> = Arc::from(session);
+            let sending = Arc::clone(&session);
+            let send = tokio::spawn(async move { sending.send("hello").await });
+            let request = spin_for(|| {
+                transport
+                    .sent()
+                    .into_iter()
+                    .find(|v| v["method"] == "turn/start")
+            })
+            .await
+            .unwrap();
+            let stopping = Arc::clone(&session);
+            let stop = tokio::spawn(async move { stopping.interrupt().await });
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            assert!(!stop.is_finished(), "a pending start is not an idle turn");
+            if notification_first {
+                issue_646_start_turn(&transport, &mut events, "turn-1").await;
+            }
+            transport
+                .feed(json!({ "id": request["id"], "result": { "turn": { "id": "turn-1" } } }));
+            send.await.unwrap().unwrap();
+            let request = spin_for(|| {
+                transport
+                    .sent()
+                    .into_iter()
+                    .find(|v| v["method"] == "turn/interrupt")
+            })
+            .await
+            .unwrap();
+            assert_eq!(request["params"]["turnId"], "turn-1");
+            if !notification_first {
+                issue_646_start_turn(&transport, &mut events, "turn-1").await;
+            }
+            transport.feed(json!({ "id": request["id"], "result": {} }));
+            transport.feed(json!({ "method": "turn/completed", "params": {
             "threadId": "t-1", "turn": { "id": "turn-1", "status": "interrupted" }
         } }));
-        stop.await.unwrap().unwrap();
-        session.stop().await.unwrap();
+            stop.await.unwrap().unwrap();
+            session.stop().await.unwrap();
         }
     }
 
@@ -1328,8 +1449,14 @@ mod tests {
         let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
         issue_646_start_turn(&transport, &mut events, "turn-1").await;
         let task = tokio::spawn(async move { session.interrupt().await });
-        let request = spin_for(|| transport.sent().into_iter().find(|v| v["method"] == "turn/interrupt"))
-            .await.unwrap();
+        let request = spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .find(|v| v["method"] == "turn/interrupt")
+        })
+        .await
+        .unwrap();
         transport.feed(json!({ "id": request["id"], "result": {} }));
         issue_646_start_turn(&transport, &mut events, "turn-2").await;
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -1337,7 +1464,12 @@ mod tests {
         transport.feed(json!({ "method": "turn/completed", "params": {
             "threadId": "t-1", "turn": { "id": "turn-1", "status": "interrupted" }
         } }));
-        assert!(task.await.unwrap().unwrap_err().to_string().contains("different Codex turn"));
+        assert!(task
+            .await
+            .unwrap()
+            .unwrap_err()
+            .to_string()
+            .contains("different Codex turn"));
         transport.close();
     }
 
@@ -1346,19 +1478,38 @@ mod tests {
         let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
         issue_646_start_turn(&transport, &mut events, "turn-1").await;
         let task = tokio::spawn(async move { session.interrupt().await });
-        spin_for(|| transport.sent().into_iter().find(|v| v["method"] == "turn/interrupt"))
-            .await.unwrap();
+        spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .find(|v| v["method"] == "turn/interrupt")
+        })
+        .await
+        .unwrap();
         // No RPC acknowledgement: the matching terminal notification is still proof. Another
         // completion must not erase it before the waiter runs on this current-thread runtime.
-        for (method, id) in [("turn/completed", "turn-1"), ("turn/started", "turn-2"), ("turn/completed", "turn-2")] {
+        for (method, id) in [
+            ("turn/completed", "turn-1"),
+            ("turn/started", "turn-2"),
+            ("turn/completed", "turn-2"),
+        ] {
             transport.feed(json!({ "method": method, "params": {
                 "threadId": "t-1", "turn": { "id": id, "status": "completed" }
             } }));
         }
-        tokio::time::timeout(std::time::Duration::from_secs(1), task).await.unwrap().unwrap().unwrap();
-        while let Ok(Some(event)) = tokio::time::timeout(std::time::Duration::from_millis(10), events.recv()).await {
-            assert!(!(event.data["phase"] == "turn/completed" && event.data["detail"]["turn"]["id"] == "turn-1"),
-                "the daemon must not consume a second settle for the requested Stop");
+        tokio::time::timeout(std::time::Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        while let Ok(Some(event)) =
+            tokio::time::timeout(std::time::Duration::from_millis(10), events.recv()).await
+        {
+            assert!(
+                !(event.data["phase"] == "turn/completed"
+                    && event.data["detail"]["turn"]["id"] == "turn-1"),
+                "the daemon must not consume a second settle for the requested Stop"
+            );
         }
         transport.close();
     }
@@ -1367,14 +1518,23 @@ mod tests {
     async fn issue_646_a_failed_interrupt_does_not_discard_a_racing_terminal() {
         let (sink, mut events) = queue::channel();
         let target = ("t-1".to_string(), "turn-1".to_string());
-        let terminal = json!({ "threadId": "t-1", "turn": { "id": "turn-1", "status": "completed" } });
+        let terminal =
+            json!({ "threadId": "t-1", "turn": { "id": "turn-1", "status": "completed" } });
         let (turns, _) = tokio::sync::watch::channel(TurnState {
-            active: None, completed: Some(target.clone()),
-            interruption: Some(PendingInterrupt { target, terminal: Some(terminal) }),
+            active: None,
+            completed: Some(target.clone()),
+            interruption: Some(PendingInterrupt {
+                target,
+                terminal: Some(terminal),
+            }),
         });
         // This is the ordering where the RPC failure check won, then a completion arrived,
         // then the request scope exited. The terminal must reach the daemon on the error path.
-        drop(InterruptGuard { turns: &turns, sink: &sink, committed: false });
+        drop(InterruptGuard {
+            turns: &turns,
+            sink: &sink,
+            committed: false,
+        });
         let event = events.recv().await.unwrap();
         assert_eq!(event.data["phase"], "turn/completed");
         assert_eq!(event.data["detail"]["turn"]["id"], "turn-1");
@@ -1386,10 +1546,23 @@ mod tests {
         let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
         issue_646_start_turn(&transport, &mut events, "turn-1").await;
         let task = tokio::spawn(async move { session.interrupt().await });
-        let request = spin_for(|| transport.sent().into_iter().find(|v| v["method"] == "turn/interrupt"))
-            .await.expect("Stop must reach Codex");
-        transport.feed(json!({ "id": request["id"], "error": { "code": -1, "message": "interrupt refused" } }));
-        assert!(task.await.unwrap().unwrap_err().to_string().contains("interrupt refused"));
+        let request = spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .find(|v| v["method"] == "turn/interrupt")
+        })
+        .await
+        .expect("Stop must reach Codex");
+        transport.feed(
+            json!({ "id": request["id"], "error": { "code": -1, "message": "interrupt refused" } }),
+        );
+        assert!(task
+            .await
+            .unwrap()
+            .unwrap_err()
+            .to_string()
+            .contains("interrupt refused"));
         transport.close();
     }
 
@@ -1399,9 +1572,16 @@ mod tests {
         issue_646_start_turn(&transport, &mut events, "turn-1").await;
         tokio::time::pause();
         let task = tokio::spawn(async move { session.interrupt().await });
-        for _ in 0..10 { tokio::task::yield_now().await; }
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
         tokio::time::advance(std::time::Duration::from_secs(20)).await;
-        assert!(task.await.unwrap().unwrap_err().to_string().contains("confirm"));
+        assert!(task
+            .await
+            .unwrap()
+            .unwrap_err()
+            .to_string()
+            .contains("confirm"));
         transport.close();
     }
 
@@ -1413,7 +1593,12 @@ mod tests {
         let transport = ScriptedTransport::new(None);
         let probe = Arc::new(crate::version::VersionProbe::scripted(
             move |_| version_line.clone(),
-            |_| Some(crate::version::Stamp { len: 1, modified_ms: 0 }),
+            |_| {
+                Some(crate::version::Stamp {
+                    len: 1,
+                    modified_ms: 0,
+                })
+            },
         ));
         let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport))
             .with_versions(probe, "/usr/bin/codex");
@@ -1435,7 +1620,10 @@ mod tests {
         assert_eq!(first.data["vendor"], json!("codex"));
         assert_eq!(first.data["version"], json!("99.0.0"));
         assert_eq!(first.data["drift"], json!("ahead"));
-        assert_eq!(first.data["recordedAgainst"], json!(contract::RECORDED_AGAINST));
+        assert_eq!(
+            first.data["recordedAgainst"],
+            json!(contract::RECORDED_AGAINST)
+        );
     }
 
     #[tokio::test]
@@ -1445,7 +1633,11 @@ mod tests {
         let (session, mut events) = started_reporting(Err("no such file".into())).await;
         let first = events.recv().await.unwrap();
         assert_eq!(first.data["drift"], json!("unknown"));
-        assert_eq!(session.vendor_session_id().as_deref(), Some("t-1"), "the session still started");
+        assert_eq!(
+            session.vendor_session_id().as_deref(),
+            Some("t-1"),
+            "the session still started"
+        );
     }
 
     #[tokio::test]
@@ -1481,7 +1673,10 @@ mod tests {
             let (transport, _session, _events) = started(opts, "probe-thread").await;
             let sent = transport.sent();
             let start = sent.iter().find(|m| m["method"] == "thread/start").unwrap();
-            assert_eq!(start["params"].get("ephemeral"), (persist == Some(false)).then_some(&json!(true)));
+            assert_eq!(
+                start["params"].get("ephemeral"),
+                (persist == Some(false)).then_some(&json!(true))
+            );
         }
     }
 
@@ -1529,7 +1724,10 @@ mod tests {
         // And none when nothing was named: the request that shipped before, byte for byte.
         let (transport, _session, _events) = started(SpawnOptions::new("/repo"), "t-2").await;
         let sent = transport.sent();
-        let start = sent.iter().find(|m| m.get("method") == Some(&json!("thread/start"))).unwrap();
+        let start = sent
+            .iter()
+            .find(|m| m.get("method") == Some(&json!("thread/start")))
+            .unwrap();
         assert!(start["params"].get("config").is_none(), "{start}");
     }
 
@@ -1546,12 +1744,17 @@ mod tests {
         let transport = ScriptedTransport::new(None);
         let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport));
         let err = adapter
-            .start(with_mcp(json!({ "events": { "type": "sse", "url": "https://e/sse" } })))
+            .start(with_mcp(
+                json!({ "events": { "type": "sse", "url": "https://e/sse" } }),
+            ))
             .await
             .unwrap_err();
         assert!(matches!(err, AdapterError::BadRequest(_)), "{err}");
         assert!(err.to_string().contains("events"), "{err}");
-        assert!(transport.sent().is_empty(), "nothing may be written for a request that is refused");
+        assert!(
+            transport.sent().is_empty(),
+            "nothing may be written for a request that is refused"
+        );
     }
 
     /*
@@ -1596,14 +1799,20 @@ mod tests {
         // Nothing has asked for the list yet: a pending or failed server has no tools to count.
         let before = transport.sent().len();
         assert!(
-            !transport.sent().iter().any(|m| m.get("method") == Some(&json!("mcpServerStatus/list"))),
+            !transport
+                .sent()
+                .iter()
+                .any(|m| m.get("method") == Some(&json!("mcpServerStatus/list"))),
             "the list was asked before any server was ready"
         );
 
         transport.feed(notify("openaiDeveloperDocs", "ready", None));
         let ready = next_of(&mut events, EventKind::McpStatus).await;
         assert_eq!(ready.data["servers"][0]["status"], json!("connected"));
-        assert!(transport.wrote(before + 1).await, "mcpServerStatus/list was never asked");
+        assert!(
+            transport.wrote(before + 1).await,
+            "mcpServerStatus/list was never asked"
+        );
         let sent = transport.sent();
         let list = sent
             .iter()
@@ -1614,11 +1823,13 @@ mod tests {
             json!({ "detail": "toolsAndAuthOnly", "threadId": "t-9" }),
             "asked about this thread — the global list omits the servers thread/start added"
         );
-        transport.feed(json!({ "jsonrpc": "2.0", "id": list["id"], "result": { "data": [
+        transport.feed(
+            json!({ "jsonrpc": "2.0", "id": list["id"], "result": { "data": [
             { "name": "openaiDeveloperDocs", "authStatus": "unsupported",
               "tools": { "search": {}, "fetch": {}, "list": {}, "get": {}, "read": {} } },
             { "name": "probe", "authStatus": "unsupported", "tools": {} },
-        ] } }));
+        ] } }),
+        );
         let counted = next_of(&mut events, EventKind::McpStatus).await;
         assert_eq!(
             counted.data,
@@ -1661,9 +1872,11 @@ mod tests {
     */
     #[tokio::test]
     async fn a_refresh_asks_the_list_again_and_republishes_the_roster() {
-        let (transport, session, mut events) =
-            started(with_mcp(json!({ "docs": { "type": "http", "url": "https://d/mcp" } })), "t-1")
-                .await;
+        let (transport, session, mut events) = started(
+            with_mcp(json!({ "docs": { "type": "http", "url": "https://d/mcp" } })),
+            "t-1",
+        )
+        .await;
 
         let task = tokio::spawn(async move {
             let result = session.refresh_mcp().await;
@@ -1702,9 +1915,11 @@ mod tests {
     */
     #[tokio::test]
     async fn a_second_refresh_republishes_a_roster_that_did_not_change() {
-        let (transport, session, mut events) =
-            started(with_mcp(json!({ "docs": { "type": "http", "url": "https://d/mcp" } })), "t-1")
-                .await;
+        let (transport, session, mut events) = started(
+            with_mcp(json!({ "docs": { "type": "http", "url": "https://d/mcp" } })),
+            "t-1",
+        )
+        .await;
         let session = Arc::<dyn AgentSession>::from(session);
 
         for round in 0..2 {
@@ -1722,7 +1937,11 @@ mod tests {
             transport.feed(list_answer(&list["id"], 3));
             task.await.unwrap().expect("codex answered");
             let published = next_of(&mut events, EventKind::McpStatus).await;
-            assert_eq!(published.data["servers"][0]["tools"], json!(3), "round {round}");
+            assert_eq!(
+                published.data["servers"][0]["tools"],
+                json!(3),
+                "round {round}"
+            );
         }
         session.stop().await.unwrap();
     }
@@ -1731,9 +1950,11 @@ mod tests {
     /// difference between "this cannot be asked" and "this was asked and could not answer".
     #[tokio::test]
     async fn a_refresh_reports_what_the_vendor_said_when_the_list_fails() {
-        let (transport, session, _events) =
-            started(with_mcp(json!({ "docs": { "type": "http", "url": "https://d/mcp" } })), "t-1")
-                .await;
+        let (transport, session, _events) = started(
+            with_mcp(json!({ "docs": { "type": "http", "url": "https://d/mcp" } })),
+            "t-1",
+        )
+        .await;
 
         let task = tokio::spawn(async move {
             let result = session.refresh_mcp().await;
@@ -1745,7 +1966,9 @@ mod tests {
         } }));
 
         let (session, result) = task.await.unwrap();
-        let message = result.expect_err("a refused list is not a refresh").to_string();
+        let message = result
+            .expect_err("a refused list is not a refresh")
+            .to_string();
         assert!(message.contains("Method not found"), "{message}");
         session.stop().await.unwrap();
     }
@@ -1767,16 +1990,23 @@ mod tests {
         let driver = tokio::spawn(async move {
             assert!(feeding.wrote(1).await, "initialize was never sent");
             feeding.feed(json!({ "jsonrpc": "2.0", "id": 1, "result": {} }));
-            assert!(feeding.wrote(3).await, "initialized + thread/start were never sent");
+            assert!(
+                feeding.wrote(3).await,
+                "initialized + thread/start were never sent"
+            );
             // The notification first, the answer that names the thread only afterwards.
             feeding.feed(json!({ "jsonrpc": "2.0", "method": MCP_STARTUP_STATUS, "params": {
                 "threadId": "t-late", "name": "docs", "status": "ready", "error": null, "failureReason": null,
             } }));
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            feeding.feed(json!({ "jsonrpc": "2.0", "id": 2, "result": { "thread": { "id": "t-late" } } }));
+            feeding.feed(
+                json!({ "jsonrpc": "2.0", "id": 2, "result": { "thread": { "id": "t-late" } } }),
+            );
         });
         let (_session, mut events) = adapter
-            .start(with_mcp(json!({ "docs": { "type": "http", "url": "https://d/mcp" } })))
+            .start(with_mcp(
+                json!({ "docs": { "type": "http", "url": "https://d/mcp" } }),
+            ))
             .await
             .expect("the handshake to complete");
         driver.await.unwrap();
@@ -1784,7 +2014,11 @@ mod tests {
         let ready = next_of(&mut events, EventKind::McpStatus).await;
         assert_eq!(ready.data["servers"][0]["status"], json!("connected"));
         for _ in 0..100 {
-            if transport.sent().iter().any(|m| m.get("method") == Some(&json!("mcpServerStatus/list"))) {
+            if transport
+                .sent()
+                .iter()
+                .any(|m| m.get("method") == Some(&json!("mcpServerStatus/list")))
+            {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -1815,7 +2049,10 @@ mod tests {
             .iter()
             .position(|m| m.get("method") == Some(&json!("thread/start")))
             .expect("thread/start");
-        assert!(asked > thread, "model/list was asked before the thread started");
+        assert!(
+            asked > thread,
+            "model/list was asked before the thread started"
+        );
         // Every member of `ModelListParams` is optional at the recorded build, so `{}` is a complete
         // request -- and `includeHidden` is deliberately absent: the vendor's own word for those
         // models is "hidden from the default picker list", and this list is a picker.
@@ -1890,16 +2127,27 @@ mod tests {
         let (session, _events) = adapter.start(SpawnOptions::new("/repo")).await.unwrap();
         driver.await.unwrap();
         assert_eq!(session.vendor_session_id().as_deref(), Some("t-1"));
-        assert!(adapter.models().is_empty(), "a refusal must not become a model");
+        assert!(
+            adapter.models().is_empty(),
+            "a refusal must not become a model"
+        );
 
         // **And it must not become a silence either**, which is what it used to be: the error broke
         // the pagination loop, the pages were discarded, and the empty `Vec` that reached the
         // catalog was indistinguishable from a codex nobody had ever asked. The list stays empty;
         // the *reason* is now readable.
-        let harvest = spin_for(|| adapter.harvest()).await.expect("the refusal must be reported");
-        assert_eq!(harvest.outcome, cadre_protocol::generated::ModelHarvestOutcome::VendorError);
+        let harvest = spin_for(|| adapter.harvest())
+            .await
+            .expect("the refusal must be reported");
+        assert_eq!(
+            harvest.outcome,
+            cadre_protocol::generated::ModelHarvestOutcome::VendorError
+        );
         assert!(
-            harvest.detail.as_deref().is_some_and(|d| d.contains("model/list")),
+            harvest
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("model/list")),
             "the reason must name what was asked: {:?}",
             harvest.detail
         );
@@ -1980,8 +2228,13 @@ mod tests {
         // The good list surviving is only half the answer. Without the other half, a client sees a
         // one-entry menu and no hint that the machine just tried and failed to refresh it -- so it
         // says "start a session to fill this in", which is exactly what did just happen.
-        let harvest = spin_for(|| adapter.harvest()).await.expect("the failure must be reported");
-        assert_eq!(harvest.outcome, cadre_protocol::generated::ModelHarvestOutcome::VendorError);
+        let harvest = spin_for(|| adapter.harvest())
+            .await
+            .expect("the failure must be reported");
+        assert_eq!(
+            harvest.outcome,
+            cadre_protocol::generated::ModelHarvestOutcome::VendorError
+        );
     }
 
     #[tokio::test]
@@ -2016,7 +2269,10 @@ mod tests {
             .into_iter()
             .find(|m| m.get("method") == Some(&json!("thread/start")))
             .unwrap();
-        assert!(start["params"].get("model").is_none(), "an absent model must omit the key");
+        assert!(
+            start["params"].get("model").is_none(),
+            "an absent model must omit the key"
+        );
     }
 
     #[tokio::test]
@@ -2032,7 +2288,10 @@ mod tests {
         }));
         let raised = events.recv().await.unwrap();
         assert_eq!(raised.kind, EventKind::PermissionRequest);
-        session.respond_permission("a1", true, ApprovalScope::Once, None).await.unwrap();
+        session
+            .respond_permission("a1", true, ApprovalScope::Once, None)
+            .await
+            .unwrap();
 
         // v2, with a session scope this adapter can actually keep.
         transport.feed(json!({
@@ -2041,10 +2300,16 @@ mod tests {
         }));
         let raised = events.recv().await.unwrap();
         assert_eq!(raised.data["requestId"], json!("a2"));
-        session.respond_permission("a2", true, ApprovalScope::Session, None).await.unwrap();
+        session
+            .respond_permission("a2", true, ApprovalScope::Session, None)
+            .await
+            .unwrap();
 
-        let replies: Vec<Value> =
-            transport.sent().into_iter().filter(|m| m.get("method").is_none() && m.get("id").is_some()).collect();
+        let replies: Vec<Value> = transport
+            .sent()
+            .into_iter()
+            .filter(|m| m.get("method").is_none() && m.get("id").is_some())
+            .collect();
         assert_eq!(replies[0]["result"]["decision"], json!("approved"));
         assert_eq!(replies[1]["result"]["decision"], json!("acceptForSession"));
     }
@@ -2052,15 +2317,26 @@ mod tests {
     #[tokio::test]
     async fn a_denial_uses_each_dialects_own_refusal() {
         let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
-        transport.feed(json!({ "jsonrpc": "2.0", "id": "a1", "method": "applyPatchApproval", "params": {} }));
+        transport.feed(
+            json!({ "jsonrpc": "2.0", "id": "a1", "method": "applyPatchApproval", "params": {} }),
+        );
         events.recv().await.unwrap();
-        session.respond_permission("a1", false, ApprovalScope::Once, None).await.unwrap();
+        session
+            .respond_permission("a1", false, ApprovalScope::Once, None)
+            .await
+            .unwrap();
         transport.feed(json!({ "jsonrpc": "2.0", "id": "a2", "method": "item/fileChange/requestApproval", "params": {} }));
         events.recv().await.unwrap();
-        session.respond_permission("a2", false, ApprovalScope::Once, None).await.unwrap();
+        session
+            .respond_permission("a2", false, ApprovalScope::Once, None)
+            .await
+            .unwrap();
 
-        let replies: Vec<Value> =
-            transport.sent().into_iter().filter(|m| m.get("method").is_none() && m.get("id").is_some()).collect();
+        let replies: Vec<Value> = transport
+            .sent()
+            .into_iter()
+            .filter(|m| m.get("method").is_none() && m.get("id").is_some())
+            .collect();
         assert_eq!(
             replies[0]["result"]["decision"],
             json!({ "denied": { "rejection": "a CADRE reviewer denied this tool call in CADRE" } })
@@ -2074,16 +2350,32 @@ mod tests {
         // `scope: "session"` through and records it on `approval_resolved`. Sending plain
         // `"approved"` would make that record a standing rule the agent never agreed to.
         let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
-        transport.feed(json!({ "jsonrpc": "2.0", "id": "a1", "method": "execCommandApproval", "params": {} }));
+        transport.feed(
+            json!({ "jsonrpc": "2.0", "id": "a1", "method": "execCommandApproval", "params": {} }),
+        );
         events.recv().await.unwrap();
-        session.respond_permission("a1", true, ApprovalScope::Session, None).await.unwrap();
-        transport.feed(json!({ "jsonrpc": "2.0", "id": "a2", "method": "applyPatchApproval", "params": {} }));
+        session
+            .respond_permission("a1", true, ApprovalScope::Session, None)
+            .await
+            .unwrap();
+        transport.feed(
+            json!({ "jsonrpc": "2.0", "id": "a2", "method": "applyPatchApproval", "params": {} }),
+        );
         events.recv().await.unwrap();
-        session.respond_permission("a2", true, ApprovalScope::Once, None).await.unwrap();
+        session
+            .respond_permission("a2", true, ApprovalScope::Once, None)
+            .await
+            .unwrap();
 
-        let replies: Vec<Value> =
-            transport.sent().into_iter().filter(|m| m.get("method").is_none() && m.get("id").is_some()).collect();
-        assert_eq!(replies[0]["result"]["decision"], json!("approved_for_session"));
+        let replies: Vec<Value> = transport
+            .sent()
+            .into_iter()
+            .filter(|m| m.get("method").is_none() && m.get("id").is_some())
+            .collect();
+        assert_eq!(
+            replies[0]["result"]["decision"],
+            json!("approved_for_session")
+        );
         assert_eq!(replies[1]["result"]["decision"], json!("approved"));
     }
 
@@ -2092,10 +2384,18 @@ mod tests {
         // `ReviewDecision::denied` is an externally-tagged object with a **required** `rejection`
         // at 0.147; a bare `"denied"` is not one of the seven variants and fails to deserialize.
         let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
-        transport.feed(json!({ "jsonrpc": "2.0", "id": "a1", "method": "execCommandApproval", "params": {} }));
+        transport.feed(
+            json!({ "jsonrpc": "2.0", "id": "a1", "method": "execCommandApproval", "params": {} }),
+        );
         events.recv().await.unwrap();
-        let by = ApprovalDecider { user_id: "u-1".into(), name: "Ada".into() };
-        session.respond_permission("a1", false, ApprovalScope::Once, Some(&by)).await.unwrap();
+        let by = ApprovalDecider {
+            user_id: "u-1".into(),
+            name: "Ada".into(),
+        };
+        session
+            .respond_permission("a1", false, ApprovalScope::Once, Some(&by))
+            .await
+            .unwrap();
 
         let reply = transport
             .sent()
@@ -2131,7 +2431,10 @@ mod tests {
         let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
         transport.feed(permissions_request("p1"));
         events.recv().await.unwrap();
-        session.respond_permission("p1", true, ApprovalScope::Once, None).await.unwrap();
+        session
+            .respond_permission("p1", true, ApprovalScope::Once, None)
+            .await
+            .unwrap();
 
         let reply = transport
             .sent()
@@ -2156,7 +2459,10 @@ mod tests {
         let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
         transport.feed(permissions_request("p1"));
         events.recv().await.unwrap();
-        session.respond_permission("p1", true, ApprovalScope::Session, None).await.unwrap();
+        session
+            .respond_permission("p1", true, ApprovalScope::Session, None)
+            .await
+            .unwrap();
         let reply = transport
             .sent()
             .into_iter()
@@ -2182,13 +2488,22 @@ mod tests {
             "the refusal has to say where the escalation can be declined: {err}"
         );
         assert!(
-            !transport.sent().iter().any(|m| m.get("method").is_none() && m.get("id") == Some(&json!("p1"))),
+            !transport
+                .sent()
+                .iter()
+                .any(|m| m.get("method").is_none() && m.get("id") == Some(&json!("p1"))),
             "a refused decision must send nothing at all"
         );
         // And the request stays open, so the caller can still allow it. A refusal that consumed the
         // pending entry would leave the CLI blocked forever on a prompt nothing can answer.
-        session.respond_permission("p1", true, ApprovalScope::Once, None).await.unwrap();
-        assert!(transport.sent().iter().any(|m| m.get("method").is_none() && m.get("id") == Some(&json!("p1"))));
+        session
+            .respond_permission("p1", true, ApprovalScope::Once, None)
+            .await
+            .unwrap();
+        assert!(transport
+            .sent()
+            .iter()
+            .any(|m| m.get("method").is_none() && m.get("id") == Some(&json!("p1"))));
     }
 
     #[tokio::test]
@@ -2207,14 +2522,27 @@ mod tests {
             },
         }));
         let raised = events.recv().await.unwrap();
-        assert_eq!(raised.kind, EventKind::Error, "an unanswerable ask must not become a prompt");
+        assert_eq!(
+            raised.kind,
+            EventKind::Error,
+            "an unanswerable ask must not become a prompt"
+        );
         assert!(
-            raised.data["message"].as_str().unwrap().contains("Codex TUI"),
+            raised.data["message"]
+                .as_str()
+                .unwrap()
+                .contains("Codex TUI"),
             "it has to say where the escalation can still be answered: {}",
             raised.data
         );
-        assert!(session.respond_permission("p1", true, ApprovalScope::Once, None).await.is_err());
-        assert!(!transport.sent().iter().any(|m| m.get("method").is_none() && m.get("id") == Some(&json!("p1"))));
+        assert!(session
+            .respond_permission("p1", true, ApprovalScope::Once, None)
+            .await
+            .is_err());
+        assert!(!transport
+            .sent()
+            .iter()
+            .any(|m| m.get("method").is_none() && m.get("id") == Some(&json!("p1"))));
     }
 
     #[test]
@@ -2270,9 +2598,15 @@ mod tests {
         use crate::codex_app_server::contract::{At, Use, CONTRACT};
 
         for (method, reply) in every_reply_shape() {
-            let spec = CONTRACT.iter().find(|s| s.method == method).expect("declared in CONTRACT");
-            let written: Vec<&crate::codex_app_server::contract::Claim> =
-                spec.claims.iter().filter(|c| c.at == At::Result && c.use_ == Use::Writes).collect();
+            let spec = CONTRACT
+                .iter()
+                .find(|s| s.method == method)
+                .expect("declared in CONTRACT");
+            let written: Vec<&crate::codex_app_server::contract::Claim> = spec
+                .claims
+                .iter()
+                .filter(|c| c.at == At::Result && c.use_ == Use::Writes)
+                .collect();
 
             for (field, value) in reply.as_object().expect("a reply object") {
                 let claim = written
@@ -2295,7 +2629,8 @@ mod tests {
             for claim in &written {
                 for literal in claim.literals {
                     let produced = every_reply_shape().into_iter().any(|(m, reply)| {
-                        m == method && reply.get(claim.path).and_then(Value::as_str) == Some(literal)
+                        m == method
+                            && reply.get(claim.path).and_then(Value::as_str) == Some(literal)
                     });
                     assert!(
                         produced,
@@ -2310,16 +2645,24 @@ mod tests {
     #[tokio::test]
     async fn a_server_request_cadre_does_not_serve_raises_no_prompt() {
         let (transport, _session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
-        transport.feed(json!({ "jsonrpc": "2.0", "id": "x", "method": "somethingElse", "params": {} }));
+        transport
+            .feed(json!({ "jsonrpc": "2.0", "id": "x", "method": "somethingElse", "params": {} }));
         transport.feed(json!({ "jsonrpc": "2.0", "method": "turn/started" }));
         let next = events.recv().await.unwrap();
-        assert_eq!(next.kind, EventKind::Status, "the unserved request must not have raised one");
+        assert_eq!(
+            next.kind,
+            EventKind::Status,
+            "the unserved request must not have raised one"
+        );
     }
 
     #[tokio::test]
     async fn answering_a_request_that_is_not_open_is_an_error() {
         let (_transport, session, _events) = started(SpawnOptions::new("/repo"), "t-1").await;
-        assert!(session.respond_permission("nope", true, ApprovalScope::Once, None).await.is_err());
+        assert!(session
+            .respond_permission("nope", true, ApprovalScope::Once, None)
+            .await
+            .is_err());
     }
 
     #[tokio::test]
@@ -2360,13 +2703,22 @@ mod tests {
         };
         let error = std::io::Error::from(std::io::ErrorKind::NotFound);
 
-        let missing = std::env::temp_dir().join("cadre-no-such-directory-9f3a").join("nested");
-        assert!(!missing.exists(), "fixture must not exist: {}", missing.display());
+        let missing = std::env::temp_dir()
+            .join("cadre-no-such-directory-9f3a")
+            .join("nested");
+        assert!(
+            !missing.exists(),
+            "fixture must not exist: {}",
+            missing.display()
+        );
         let missing = missing.to_string_lossy().into_owned();
 
         let message = codex_spawn_error(&error, &resolved, &missing);
 
-        assert!(message.contains(&missing), "the directory must be named: {message}");
+        assert!(
+            message.contains(&missing),
+            "the directory must be named: {message}"
+        );
         assert!(message.contains("does not exist"), "{message}");
         assert!(
             !message.contains("Check the installation") && !message.contains("was not found"),
@@ -2402,7 +2754,10 @@ mod tests {
         };
         let error = std::io::Error::from(std::io::ErrorKind::NotFound);
         // This source file, which is certainly a file and certainly not a directory.
-        let a_file = concat!(env!("CARGO_MANIFEST_DIR"), "/src/codex_app_server/adapter.rs");
+        let a_file = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/codex_app_server/adapter.rs"
+        );
 
         let message = codex_spawn_error(&error, &resolved, a_file);
 

@@ -11,9 +11,7 @@ pub use human_input::{
     extract_claude_human_input, extract_codex_human_input, HumanInput, InjectedSpan, InjectionKind,
 };
 pub use tail::{start, FileTailer, FileTailerOptions, TailerHandle};
-pub use transcript::{
-    human_turn, report_unknown, unclassified_record, TranscriptNormalizeOptions,
-};
+pub use transcript::{human_turn, report_unknown, unclassified_record, TranscriptNormalizeOptions};
 
 /// A mirrored session's identity, derived from its transcript path.
 ///
@@ -105,7 +103,9 @@ pub async fn head_lines_until(
     mut stop: impl FnMut(&str) -> bool,
 ) {
     use tokio::io::AsyncReadExt as _;
-    let Ok(mut file) = tokio::fs::File::open(path).await else { return };
+    let Ok(mut file) = tokio::fs::File::open(path).await else {
+        return;
+    };
     let mut buf = Vec::new();
     // How much of `buf` has already been handed to `stop`, so a chunk that completes a line does not
     // re-deliver the lines before it.

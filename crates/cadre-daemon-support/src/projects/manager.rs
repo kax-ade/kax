@@ -425,7 +425,10 @@ impl ProjectManager {
             .ok_or_else(|| ProjectError::Unknown(format!("unknown project {project_id}")))
     }
 
-    fn require_provider(&self, project: &ProjectInfo) -> Result<Arc<dyn VcsProvider>, ProjectError> {
+    fn require_provider(
+        &self,
+        project: &ProjectInfo,
+    ) -> Result<Arc<dyn VcsProvider>, ProjectError> {
         self.vcs.resolve(&project.vcs.kind).ok_or_else(|| {
             ProjectError::Unknown(format!("unknown VCS provider {}", project.vcs.kind))
         })
@@ -528,11 +531,7 @@ impl ProjectManager {
     }
 
     async fn stop_watcher(&self, worktree_id: &str) {
-        let watcher = self
-            .watchers
-            .lock()
-            .expect("watchers")
-            .remove(worktree_id);
+        let watcher = self.watchers.lock().expect("watchers").remove(worktree_id);
         if let Some(watcher) = watcher {
             watcher.stop().await;
         }

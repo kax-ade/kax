@@ -84,12 +84,18 @@ mod tests {
         assert_eq!(fields["taskId"], json!("a"));
         assert_eq!(fields["toolUseId"], json!("t"));
         assert_eq!(fields["status"], json!("failed"));
-        assert_eq!(fields["summary"], json!("Background command \"x\" failed with exit code 1"));
+        assert_eq!(
+            fields["summary"],
+            json!("Background command \"x\" failed with exit code 1")
+        );
     }
 
     #[test]
     fn a_payload_without_tags_names_nothing() {
-        assert_eq!(task_notification_fields("<task-notification>done</task-notification>"), None);
+        assert_eq!(
+            task_notification_fields("<task-notification>done</task-notification>"),
+            None
+        );
         assert_eq!(task_notification_fields(""), None);
     }
 
@@ -116,7 +122,10 @@ mod tests {
             "<task-id>a</task-id>\n<summary>Agent \"print <result> tags\" finished</summary>\n<status>completed</status>\n<result>body</result>",
         )
         .expect("fields");
-        assert_eq!(literal["summary"], json!("Agent \"print <result> tags\" finished"));
+        assert_eq!(
+            literal["summary"],
+            json!("Agent \"print <result> tags\" finished")
+        );
         assert_eq!(literal["status"], json!("completed"));
     }
 

@@ -115,11 +115,8 @@ pub trait ConversationStore: Send + Sync {
         binding: BindingSpec,
         at: &str,
     ) -> Result<(), ConversationError>;
-    async fn close_binding(
-        &self,
-        conversation_id: &str,
-        at: &str,
-    ) -> Result<(), ConversationError>;
+    async fn close_binding(&self, conversation_id: &str, at: &str)
+        -> Result<(), ConversationError>;
     async fn live_binding(
         &self,
         conversation_id: &str,
@@ -147,12 +144,9 @@ pub trait ConversationStore: Send + Sync {
 
 #[async_trait::async_trait]
 pub trait LiveSessionStore: Send + Sync {
-    async fn record_live_session(
-        &self,
-        record: LiveSessionRecord,
-    ) -> Result<(), ConversationError>;
-    async fn clear_live_session(&self, native_session_id: &str)
+    async fn record_live_session(&self, record: LiveSessionRecord)
         -> Result<(), ConversationError>;
+    async fn clear_live_session(&self, native_session_id: &str) -> Result<(), ConversationError>;
     async fn live_sessions(&self) -> Result<Vec<LiveSessionRecord>, ConversationError>;
 }
 
@@ -386,38 +380,39 @@ impl SqliteConversationStore {
         let path = self.path.clone();
         // A failed open must not poison every later call — the TypeScript drops its rejected
         // promise for the same reason. Here that is free: nothing is stored unless it succeeded.
-        let connection = tokio::task::spawn_blocking(move || -> Result<Connection, ConversationError> {
-            // `:memory:` is SQLite's in-memory database, not a path — creating a directory for it
-            // would leave a stray `:memory:`-shaped folder wherever the process happened to run.
-            if path != Path::new(":memory:") {
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-            }
-            let db = Connection::open(&path)?;
-            // SQLite creates the file `0o644`, and it holds binding and conversation rows (#755).
-            // Best-effort: the daemon's start-time hardening covers a file this misses.
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-            }
-            db.execute_batch(SCHEMA)?;
-            for migration in MIGRATIONS {
-                if let Err(err) = db.execute_batch(migration) {
-                    // Only "already applied" is tolerable. Swallowing everything would let a
-                    // locked, corrupt or permission-denied database open successfully and then
-                    // fail on the first binding write, with the error surfacing somewhere that
-                    // cannot explain it.
-                    if !is_duplicate_column(&err) {
-                        return Err(err.into());
+        let connection =
+            tokio::task::spawn_blocking(move || -> Result<Connection, ConversationError> {
+                // `:memory:` is SQLite's in-memory database, not a path — creating a directory for it
+                // would leave a stray `:memory:`-shaped folder wherever the process happened to run.
+                if path != Path::new(":memory:") {
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent)?;
                     }
                 }
-            }
-            Ok(db)
-        })
-        .await
-        .expect("sqlite open task")?;
+                let db = Connection::open(&path)?;
+                // SQLite creates the file `0o644`, and it holds binding and conversation rows (#755).
+                // Best-effort: the daemon's start-time hardening covers a file this misses.
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+                }
+                db.execute_batch(SCHEMA)?;
+                for migration in MIGRATIONS {
+                    if let Err(err) = db.execute_batch(migration) {
+                        // Only "already applied" is tolerable. Swallowing everything would let a
+                        // locked, corrupt or permission-denied database open successfully and then
+                        // fail on the first binding write, with the error surfacing somewhere that
+                        // cannot explain it.
+                        if !is_duplicate_column(&err) {
+                            return Err(err.into());
+                        }
+                    }
+                }
+                Ok(db)
+            })
+            .await
+            .expect("sqlite open task")?;
         let shared = Arc::new(Mutex::new(connection));
         *guard = Some(Arc::clone(&shared));
         Ok(shared)
@@ -653,7 +648,6 @@ fn parse_mode(raw: &str) -> Result<SessionMode, ConversationError> {
     }
 }
 
-
 /// The three statements `openBinding` runs between `BEGIN IMMEDIATE` and `COMMIT`.
 ///
 /// Split out so the caller's rollback path is one `if`, rather than a `?` in the middle of a
@@ -852,7 +846,9 @@ impl ConversationStore for SqliteConversationStore {
             // both insert was **wrong**; only one connection may hold RESERVED, so the second is
             // refused at its first write. What `IMMEDIATE` buys is that the refusal arrives before
             // the `UPDATE` has read anything, so the retry is a clean attempt.
-            in_transaction(db, |db| open_binding_body(db, &conversation_id, &binding, &at))
+            in_transaction(db, |db| {
+                open_binding_body(db, &conversation_id, &binding, &at)
+            })
         })
         .await
     }
@@ -985,8 +981,10 @@ impl ConversationStore for SqliteConversationStore {
 impl crate::session_meta::SessionMetaStore for SqliteConversationStore {
     async fn load(
         &self,
-    ) -> Result<Vec<crate::session_meta::SessionMetaRecord>, crate::session_meta::SessionMetaStoreError>
-    {
+    ) -> Result<
+        Vec<crate::session_meta::SessionMetaRecord>,
+        crate::session_meta::SessionMetaStoreError,
+    > {
         Ok(self
             .with_db(move |db| {
                 // **`ORDER BY rowid`, which is exactly the order `save` was given.** The eviction
@@ -1061,8 +1059,10 @@ fn replace_session_meta(
 impl crate::mirror_title::MirrorTitleStore for SqliteConversationStore {
     async fn load(
         &self,
-    ) -> Result<Vec<crate::mirror_title::MirrorTitleRecord>, crate::mirror_title::MirrorTitleStoreError>
-    {
+    ) -> Result<
+        Vec<crate::mirror_title::MirrorTitleRecord>,
+        crate::mirror_title::MirrorTitleStoreError,
+    > {
         self.with_db(move |db| {
             let mut stmt =
                 db.prepare("SELECT session_id, title, size, updated_at, cwd FROM mirror_title")?;
@@ -1079,7 +1079,9 @@ impl crate::mirror_title::MirrorTitleStore for SqliteConversationStore {
                     // row cannot answer the scope question", and treating `""` as a *directory* would
                     // hand `within("", cwd)` the empty root it explicitly refuses — so the row would
                     // survive the purge by being unanswerable in a second way.
-                    cwd: row.get::<_, Option<String>>(4)?.filter(|cwd| !cwd.is_empty()),
+                    cwd: row
+                        .get::<_, Option<String>>(4)?
+                        .filter(|cwd| !cwd.is_empty()),
                 })
             })?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -1174,8 +1176,10 @@ impl crate::mirror_title::MirrorTitleStore for SqliteConversationStore {
 impl crate::mirror_entry::MirrorEntryStore for SqliteConversationStore {
     async fn load(
         &self,
-    ) -> Result<Vec<crate::mirror_entry::MirrorEntryRecord>, crate::mirror_entry::MirrorEntryStoreError>
-    {
+    ) -> Result<
+        Vec<crate::mirror_entry::MirrorEntryRecord>,
+        crate::mirror_entry::MirrorEntryStoreError,
+    > {
         self.with_db(move |db| {
             let mut stmt = db.prepare(
                 "SELECT path, vendor, session_id, resume_id, cwd, size, modified_ms, updated_at,
@@ -1311,10 +1315,7 @@ impl LiveSessionStore for SqliteConversationStore {
         .await
     }
 
-    async fn clear_live_session(
-        &self,
-        native_session_id: &str,
-    ) -> Result<(), ConversationError> {
+    async fn clear_live_session(&self, native_session_id: &str) -> Result<(), ConversationError> {
         let native_session_id = native_session_id.to_string();
         self.with_db(move |db| {
             db.execute(

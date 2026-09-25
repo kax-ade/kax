@@ -169,7 +169,11 @@ fn machine_token(key: &SigningKey, kid: &str, subject: &str, machine_public_key:
 }
 
 fn token(key: &SigningKey, kid: &str, kind: &str, subject: &str) -> String {
-    let audience = if kind == "machine" { MACHINE_AUDIENCE } else { USER_AUDIENCE };
+    let audience = if kind == "machine" {
+        MACHINE_AUDIENCE
+    } else {
+        USER_AUDIENCE
+    };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("the clock is after 1970")
@@ -299,7 +303,9 @@ impl Relay {
             match announced {
                 Some(line) => break (port, child, lines, line),
                 None if in_use && attempt < 5 => {
-                    eprintln!("cadre-relay: port {port} was taken before the relay bound it; retrying");
+                    eprintln!(
+                        "cadre-relay: port {port} was taken before the relay bound it; retrying"
+                    );
                 }
                 None => panic!("the relay printed a listening line"),
             }
@@ -316,7 +322,13 @@ impl Relay {
             }
         });
 
-        Self { workdir, port, child: Some(child), key, kid }
+        Self {
+            workdir,
+            port,
+            child: Some(child),
+            key,
+            kid,
+        }
     }
 
     fn http_url(&self) -> String {
@@ -372,7 +384,10 @@ impl std::fmt::Debug for LiveRest {
 impl HttpTransport for LiveRest {
     async fn send(&self, request: HttpRequest) -> cadre_archive::Result<HttpResponse> {
         let json = |value: serde_json::Value| {
-            Ok(HttpResponse { status: 200, body: value.to_string().into_bytes() })
+            Ok(HttpResponse {
+                status: 200,
+                body: value.to_string().into_bytes(),
+            })
         };
         if request.url.ends_with("/auth/challenge") {
             return json(serde_json::json!({
@@ -441,7 +456,8 @@ async fn next_matching<T>(
 /// independent implementations.
 #[tokio::test]
 async fn a_machine_and_a_user_exchange_sealed_traffic_through_the_real_relay() {
-    let binary = relay_or_skip!("a_machine_and_a_user_exchange_sealed_traffic_through_the_real_relay");
+    let binary =
+        relay_or_skip!("a_machine_and_a_user_exchange_sealed_traffic_through_the_real_relay");
     let relay = Relay::start(&binary, "live").await;
 
     // ---- the human's side: an ordinary relay client, holding nothing but its own keypair.
@@ -453,7 +469,10 @@ async fn a_machine_and_a_user_exchange_sealed_traffic_through_the_real_relay() {
     .await
     .expect("the user connects to the real relay");
     assert_eq!(principal.id, OWNER);
-    assert!(user.join_machine(MACHINE).await.expect("the room request is acked"));
+    assert!(user
+        .join_machine(MACHINE)
+        .await
+        .expect("the room request is acked"));
 
     // A second entitled human in the same room, who must **not** receive the first one's reply.
     let (second, second_principal, mut second_events) = RelayClient::connect(
@@ -464,7 +483,10 @@ async fn a_machine_and_a_user_exchange_sealed_traffic_through_the_real_relay() {
     .expect("the second user connects");
     assert_eq!(second_principal.id, SECOND);
     assert!(
-        second.join_machine(MACHINE).await.expect("the room request is acked"),
+        second
+            .join_machine(MACHINE)
+            .await
+            .expect("the room request is acked"),
         "the sharee really is entitled to the machine room, or the negative below proves nothing"
     );
 
@@ -473,12 +495,12 @@ async fn a_machine_and_a_user_exchange_sealed_traffic_through_the_real_relay() {
     // The reply carries a marker session, and the broadcast at the end carries none. The two must
     // be told apart by *content*: a check on `targetUserId` alone would pass under a mutation that
     // simply stopped setting it, because then the reply and the broadcast look identical.
-    *host.echo.lock().expect("echo") = Some(cadre_protocol::generated::DaemonEvent::SessionListResult(
-        SessionListResult {
+    *host.echo.lock().expect("echo") = Some(
+        cadre_protocol::generated::DaemonEvent::SessionListResult(SessionListResult {
             r#type: SessionListResult::TYPE.to_owned(),
             sessions: vec![summary("s-only-for-the-owner")],
-        },
-    ));
+        }),
+    );
     let machine = generate_signing_key_pair();
     let fence_dir = common::TempDir::new_public("live-fence");
     let keys = Arc::new(SessionKeyStore::new());
@@ -516,17 +538,21 @@ async fn a_machine_and_a_user_exchange_sealed_traffic_through_the_real_relay() {
         sink.lock().expect("log mutex").push(line.to_owned());
     }));
     let forwarder = RelayForwarder::new(options);
-    forwarder.start().await.expect("the uplink starts against the real relay");
+    forwarder
+        .start()
+        .await
+        .expect("the uplink starts against the real relay");
 
     // ---- 1. The relay stored the grants and delivered them to the owner's room, and only there.
     let mut grants: Vec<KeyGrant> = Vec::new();
     let machine_key = next_matching(&mut user_events, "the machine key grant", |event| {
-        let RelayEvent::Event { name, data } = event else { return None };
+        let RelayEvent::Event { name, data } = event else {
+            return None;
+        };
         if name != "key.grant" {
             return None;
         }
-        let grant: KeyGrant =
-            serde_json::from_value(data.clone()?.get("grant")?.clone()).ok()?;
+        let grant: KeyGrant = serde_json::from_value(data.clone()?.get("grant")?.clone()).ok()?;
         assert_eq!(grant.grantee_user_id, OWNER);
         assert_eq!(grant.machine_id, MACHINE);
         grants.push(grant.clone());
@@ -539,7 +565,9 @@ async fn a_machine_and_a_user_exchange_sealed_traffic_through_the_real_relay() {
     // The session grant too, with the epoch stamped on it. Waited for separately because the relay
     // delivers them in whatever order it stored them.
     let session_grant = next_matching(&mut user_events, "the session key grant", |event| {
-        let RelayEvent::Event { name, data } = event else { return None };
+        let RelayEvent::Event { name, data } = event else {
+            return None;
+        };
         if name != "key.grant" {
             return None;
         }
@@ -548,11 +576,18 @@ async fn a_machine_and_a_user_exchange_sealed_traffic_through_the_real_relay() {
     })
     .await;
     assert_eq!(session_grant.session_id.as_deref(), Some(SESSION));
-    assert_eq!(session_grant.key_id, Some(0), "a fresh session's key is epoch 0");
+    assert_eq!(
+        session_grant.key_id,
+        Some(0),
+        "a fresh session's key is epoch 0"
+    );
     assert_eq!(session_grant.sender_public_key, machine.public_key);
     let session_key = common::open_grant(&session_grant, &owner.secret_key)
         .expect("the owner opens the session grant the relay delivered");
-    assert_eq!(session_key, keys.get(SESSION).expect("the daemon holds the same key"));
+    assert_eq!(
+        session_key,
+        keys.get(SESSION).expect("the daemon holds the same key")
+    );
 
     // ---- 2. A command from the human, sealed under the machine key. The relay stamps the sender.
     let hello = cadre_crypto::secretbox_seal(
@@ -593,13 +628,18 @@ async fn a_machine_and_a_user_exchange_sealed_traffic_through_the_real_relay() {
 
     // ---- 3. The targeted reply comes back, and only the requesting user's room sees it.
     let reply = next_matching(&mut user_events, "the daemon's reply frame", |event| {
-        let RelayEvent::Frame(frame) = event else { return None };
+        let RelayEvent::Frame(frame) = event else {
+            return None;
+        };
         Some((**frame).clone())
     })
     .await;
     assert_eq!(reply.machine_id, MACHINE);
     let plain = cadre_crypto::secretbox_open(
-        &cadre_crypto::Sealed { nonce: reply.nonce.clone(), ciphertext: reply.ciphertext.clone() },
+        &cadre_crypto::Sealed {
+            nonce: reply.nonce.clone(),
+            ciphertext: reply.ciphertext.clone(),
+        },
         &machine_key,
     )
     .expect("the machine key the grant carried opens the reply");
@@ -616,7 +656,10 @@ async fn a_machine_and_a_user_exchange_sealed_traffic_through_the_real_relay() {
         "the relay stamped the real sender over `u-impostor`, and the daemon demuxed on it"
     );
     let identity = host.identities()[0].clone().expect("an identity");
-    assert_eq!(identity.user_id, OWNER, "the hello's claimed userId was discarded");
+    assert_eq!(
+        identity.user_id, OWNER,
+        "the hello's claimed userId was discarded"
+    );
 
     // ---- 5. The reply was a **unicast**: the other entitled human in the same room never saw it.
     //
@@ -624,10 +667,15 @@ async fn a_machine_and_a_user_exchange_sealed_traffic_through_the_real_relay() {
     // machine-scoped event, and the second client's first frame must be that one. A bare "nothing
     // arrived yet" would only mean the test asked too early.
     forwarder.on_daemon_event(&cadre_protocol::generated::DaemonEvent::SessionListResult(
-        SessionListResult { r#type: SessionListResult::TYPE.to_owned(), sessions: Vec::new() },
+        SessionListResult {
+            r#type: SessionListResult::TYPE.to_owned(),
+            sessions: Vec::new(),
+        },
     ));
     let broadcast = next_matching(&mut second_events, "the untargeted broadcast", |event| {
-        let RelayEvent::Frame(frame) = event else { return None };
+        let RelayEvent::Frame(frame) = event else {
+            return None;
+        };
         Some((**frame).clone())
     })
     .await;
@@ -694,11 +742,7 @@ impl cadre_fs::ReplyContext for FsCallerContext {
     fn supports_binary(&self) -> bool {
         true
     }
-    fn reply_binary(
-        &self,
-        header: cadre_protocol::generated::BinaryFrameHeader,
-        payload: &[u8],
-    ) {
+    fn reply_binary(&self, header: cadre_protocol::generated::BinaryFrameHeader, payload: &[u8]) {
         self.caller.reply_binary(&header, payload);
     }
 }
@@ -766,7 +810,10 @@ impl ForwarderHost for FsHost {
     ) -> cadre_forwarder::host::BoxFuture<'a, ()> {
         Box::pin(async move {
             // A move, not a copy: both `payload`s are the same `Bytes`.
-            let frame = cadre_fs::BinaryFrame { header: frame.header, payload: frame.payload };
+            let frame = cadre_fs::BinaryFrame {
+                header: frame.header,
+                payload: frame.payload,
+            };
             self.fs.handle_binary(&frame, fs_context(caller)).await;
         })
     }
@@ -808,14 +855,17 @@ fn send_command(user: &RelayClient, key: &str, body: serde_json::Value) {
 /// doing its job rather than an absent policy), and it is the one that can still write.
 #[tokio::test]
 async fn a_relay_collaborator_reads_and_writes_a_granted_file_through_the_real_relay() {
-    let binary =
-        relay_or_skip!("a_relay_collaborator_reads_and_writes_a_granted_file_through_the_real_relay");
+    let binary = relay_or_skip!(
+        "a_relay_collaborator_reads_and_writes_a_granted_file_through_the_real_relay"
+    );
     let relay = Relay::start(&binary, "live-fs").await;
 
     // ---- the granted tree, and one file bigger than a single chunk.
     let project = common::TempDir::new_public("live-fs-project");
     let outside = common::TempDir::new_public("live-fs-outside");
-    let content: Vec<u8> = (0..200u32).map(|i| u8::try_from((i * 7) % 251).unwrap_or(0)).collect();
+    let content: Vec<u8> = (0..200u32)
+        .map(|i| u8::try_from((i * 7) % 251).unwrap_or(0))
+        .collect();
     std::fs::write(project.0.join("read-me.bin"), &content).expect("write the fixture");
     std::fs::write(outside.0.join("secret.txt"), b"nope").expect("write the secret");
     let granted = project.0.to_string_lossy().into_owned();
@@ -850,7 +900,10 @@ async fn a_relay_collaborator_reads_and_writes_a_granted_file_through_the_real_r
     .await
     .expect("the user connects to the real relay");
     assert_eq!(principal.id, OWNER);
-    assert!(user.join_machine(MACHINE).await.expect("the room request is acked"));
+    assert!(user
+        .join_machine(MACHINE)
+        .await
+        .expect("the room request is acked"));
 
     // ---- the machine's side.
     let machine = generate_signing_key_pair();
@@ -884,10 +937,15 @@ async fn a_relay_collaborator_reads_and_writes_a_granted_file_through_the_real_r
     });
     options.log = Some(Arc::new(|line: &str| eprintln!("forwarder: {line}")));
     let forwarder = RelayForwarder::new(options);
-    forwarder.start().await.expect("the uplink starts against the real relay");
+    forwarder
+        .start()
+        .await
+        .expect("the uplink starts against the real relay");
 
     let machine_key = next_matching(&mut user_events, "the machine key grant", |event| {
-        let RelayEvent::Event { name, data } = event else { return None };
+        let RelayEvent::Event { name, data } = event else {
+            return None;
+        };
         if name != "key.grant" {
             return None;
         }
@@ -916,7 +974,9 @@ async fn a_relay_collaborator_reads_and_writes_a_granted_file_through_the_real_r
 
     let mut chunks: Vec<(i64, Vec<u8>)> = Vec::new();
     let read_result = next_matching(&mut user_events, "the fs.readFile result", |event| {
-        let RelayEvent::Frame(frame) = event else { return None };
+        let RelayEvent::Frame(frame) = event else {
+            return None;
+        };
         assert_eq!(
             frame.target_user_id.as_deref(),
             Some(OWNER),
@@ -956,7 +1016,10 @@ async fn a_relay_collaborator_reads_and_writes_a_granted_file_through_the_real_r
         "the frames are seq-numbered from zero"
     );
     let received: Vec<u8> = chunks.iter().flat_map(|(_, body)| body.clone()).collect();
-    assert_eq!(received, content, "the file came back byte for byte through the relay");
+    assert_eq!(
+        received, content,
+        "the file came back byte for byte through the relay"
+    );
 
     // ---- 2. A read outside every grant: refused, with **no** content on the wire.
     //
@@ -973,7 +1036,9 @@ async fn a_relay_collaborator_reads_and_writes_a_granted_file_through_the_real_r
         }),
     );
     let denied = next_matching(&mut user_events, "the refusal", |event| {
-        let RelayEvent::Frame(frame) = event else { return None };
+        let RelayEvent::Frame(frame) = event else {
+            return None;
+        };
         let body = open_body(frame, &machine_key);
         assert_ne!(
             body["type"], "binary.frame",
@@ -1029,7 +1094,9 @@ async fn a_relay_collaborator_reads_and_writes_a_granted_file_through_the_real_r
     );
 
     let written = next_matching(&mut user_events, "the fs.writeFile result", |event| {
-        let RelayEvent::Frame(frame) = event else { return None };
+        let RelayEvent::Frame(frame) = event else {
+            return None;
+        };
         let body = open_body(frame, &machine_key);
         (body["type"] == "fs.writeFile.result").then_some(body)
     })
@@ -1104,7 +1171,10 @@ async fn the_machines_owner_browses_it_over_the_real_relay() {
     .await
     .expect("the user connects to the real relay");
     assert_eq!(principal.id, OWNER);
-    assert!(user.join_machine(MACHINE).await.expect("the room request is acked"));
+    assert!(user
+        .join_machine(MACHINE)
+        .await
+        .expect("the room request is acked"));
 
     // ---- the machine's side.
     assert_eq!(
@@ -1124,7 +1194,10 @@ async fn the_machines_owner_browses_it_over_the_real_relay() {
             public_key: machine.public_key.clone(),
             secret_key: machine.secret_key.clone(),
         },
-        Arc::new(FsHost { fs, roles: Some(manager.clone()) }) as Arc<dyn ForwarderHost>,
+        Arc::new(FsHost {
+            fs,
+            roles: Some(manager.clone()),
+        }) as Arc<dyn ForwarderHost>,
         Arc::new(LiveRest {
             key: relay.key.clone(),
             kid: relay.kid.clone(),
@@ -1144,7 +1217,10 @@ async fn the_machines_owner_browses_it_over_the_real_relay() {
     });
     options.log = Some(Arc::new(|line: &str| eprintln!("forwarder: {line}")));
     let forwarder = RelayForwarder::new(options);
-    forwarder.start().await.expect("the uplink starts against the real relay");
+    forwarder
+        .start()
+        .await
+        .expect("the uplink starts against the real relay");
 
     assert_eq!(
         manager.machine_role_for(OWNER),
@@ -1154,7 +1230,9 @@ async fn the_machines_owner_browses_it_over_the_real_relay() {
     );
 
     let machine_key = next_matching(&mut user_events, "the machine key grant", |event| {
-        let RelayEvent::Event { name, data } = event else { return None };
+        let RelayEvent::Event { name, data } = event else {
+            return None;
+        };
         if name != "key.grant" {
             return None;
         }
@@ -1176,13 +1254,19 @@ async fn the_machines_owner_browses_it_over_the_real_relay() {
         }),
     );
     let roots = next_matching(&mut user_events, "the fs.roots result", |event| {
-        let RelayEvent::Frame(frame) = event else { return None };
+        let RelayEvent::Frame(frame) = event else {
+            return None;
+        };
         let body = open_body(frame, &machine_key);
         (body["type"] == "fs.roots.result").then_some(body)
     })
     .await;
 
-    assert_eq!(roots["error"], serde_json::Value::Null, "the roots call failed: {roots}");
+    assert_eq!(
+        roots["error"],
+        serde_json::Value::Null,
+        "the roots call failed: {roots}"
+    );
     assert_eq!(
         roots["scoped"],
         serde_json::Value::Null,
@@ -1190,7 +1274,9 @@ async fn the_machines_owner_browses_it_over_the_real_relay() {
          the owner of the machine is not such a caller: {roots}"
     );
     assert!(
-        roots["roots"].as_array().is_some_and(|list| !list.is_empty()),
+        roots["roots"]
+            .as_array()
+            .is_some_and(|list| !list.is_empty()),
         "the empty list behind the empty Browse dialog: {roots}"
     );
     assert!(
@@ -1211,12 +1297,18 @@ async fn the_machines_owner_browses_it_over_the_real_relay() {
         }),
     );
     let listed = next_matching(&mut user_events, "the fs.listDir result", |event| {
-        let RelayEvent::Frame(frame) = event else { return None };
+        let RelayEvent::Frame(frame) = event else {
+            return None;
+        };
         let body = open_body(frame, &machine_key);
         (body["type"] == "fs.listDir.result").then_some(body)
     })
     .await;
-    assert_eq!(listed["error"], serde_json::Value::Null, "the listing was refused: {listed}");
+    assert_eq!(
+        listed["error"],
+        serde_json::Value::Null,
+        "the listing was refused: {listed}"
+    );
     assert!(
         listed["entries"]
             .as_array()
@@ -1232,7 +1324,10 @@ async fn the_machines_owner_browses_it_over_the_real_relay() {
 /// Open one sealed machine → client frame as JSON.
 fn open_body(frame: &RelayFrame, key: &str) -> serde_json::Value {
     let plain = cadre_crypto::secretbox_open(
-        &cadre_crypto::Sealed { nonce: frame.nonce.clone(), ciphertext: frame.ciphertext.clone() },
+        &cadre_crypto::Sealed {
+            nonce: frame.nonce.clone(),
+            ciphertext: frame.ciphertext.clone(),
+        },
         key,
     )
     .expect("the machine key the grant carried opens the frame");
@@ -1298,7 +1393,10 @@ async fn loopback_get(url: &str, bearer: &str) -> std::io::Result<HttpResponse> 
         .nth(1)
         .and_then(|code| code.parse().ok())
         .expect("a status line");
-    Ok(HttpResponse { status, body: raw[split + 4..].to_vec() })
+    Ok(HttpResponse {
+        status,
+        body: raw[split + 4..].to_vec(),
+    })
 }
 
 impl std::fmt::Debug for ClientRest {
@@ -1311,7 +1409,10 @@ impl std::fmt::Debug for ClientRest {
 impl HttpTransport for ClientRest {
     async fn send(&self, request: HttpRequest) -> cadre_archive::Result<HttpResponse> {
         let json = |value: serde_json::Value| {
-            Ok(HttpResponse { status: 200, body: value.to_string().into_bytes() })
+            Ok(HttpResponse {
+                status: 200,
+                body: value.to_string().into_bytes(),
+            })
         };
         if request.url.ends_with("/auth/challenge") {
             return json(serde_json::json!({
@@ -1379,11 +1480,12 @@ async fn a_relay_transport_client_lists_a_machines_sessions_through_the_real_rel
     // the relay's registry when the client asks for them, rather than arriving as a live push the
     // client happened to be in the room for.
     let host = TestHost::new(vec![summary(SESSION)]);
-    *host.echo.lock().expect("echo") =
-        Some(cadre_protocol::generated::DaemonEvent::SessionListResult(SessionListResult {
+    *host.echo.lock().expect("echo") = Some(
+        cadre_protocol::generated::DaemonEvent::SessionListResult(SessionListResult {
             r#type: SessionListResult::TYPE.to_owned(),
             sessions: vec![summary("s-listed-over-the-real-relay")],
-        }));
+        }),
+    );
     let fence_dir = common::TempDir::new_public("live-ps-fence");
     let keys = Arc::new(SessionKeyStore::new());
     let mut forwarder_options = RelayForwarderOptions::new(
@@ -1414,7 +1516,10 @@ async fn a_relay_transport_client_lists_a_machines_sessions_through_the_real_rel
     });
     forwarder_options.log = Some(Arc::new(|line: &str| eprintln!("forwarder: {line}")));
     let forwarder = RelayForwarder::new(forwarder_options);
-    forwarder.start().await.expect("the uplink starts against the real relay");
+    forwarder
+        .start()
+        .await
+        .expect("the uplink starts against the real relay");
 
     // ---- the human's side: the transport under test, pinned to the machine's real key.
     let mut options = RelayTransportClientOptions::new(
@@ -1441,7 +1546,10 @@ async fn a_relay_transport_client_lists_a_machines_sessions_through_the_real_rel
     let _subscription = client.on_event(Arc::new(move |event| {
         seen.lock().expect("events mutex").push(event.clone());
     }));
-    client.connect().await.expect("the transport connects to the real relay");
+    client
+        .connect()
+        .await
+        .expect("the transport connects to the real relay");
 
     // The machine key crossed the relay — as a row this client read back from
     // `GET /machines/m-1/keys`, boxed to its own identity — and survived the pin. Waited for rather
@@ -1465,12 +1573,16 @@ async fn a_relay_transport_client_lists_a_machines_sessions_through_the_real_rel
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     let listed = loop {
-        let found = events.lock().expect("events mutex").iter().find_map(|event| match event {
-            cadre_protocol::generated::DaemonEvent::SessionListResult(result) => {
-                Some(result.clone())
-            }
-            _ => None,
-        });
+        let found = events
+            .lock()
+            .expect("events mutex")
+            .iter()
+            .find_map(|event| match event {
+                cadre_protocol::generated::DaemonEvent::SessionListResult(result) => {
+                    Some(result.clone())
+                }
+                _ => None,
+            });
         if let Some(found) = found {
             break found;
         }
@@ -1482,13 +1594,20 @@ async fn a_relay_transport_client_lists_a_machines_sessions_through_the_real_rel
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
     assert_eq!(
-        listed.sessions.iter().map(|s| s.session_id.clone()).collect::<Vec<_>>(),
+        listed
+            .sessions
+            .iter()
+            .map(|s| s.session_id.clone())
+            .collect::<Vec<_>>(),
         vec!["s-listed-over-the-real-relay".to_owned()],
         "the reply this client decrypted is the one the daemon sent"
     );
     // The daemon saw it as the relay-stamped owner, which is what a share role would be enforced
     // against.
-    assert_eq!(host.connection_ids(), vec![format!("relay:{MACHINE}:{OWNER}")]);
+    assert_eq!(
+        host.connection_ids(),
+        vec![format!("relay:{MACHINE}:{OWNER}")]
+    );
 
     forwarder.stop().await;
     client.close().await;
@@ -1556,7 +1675,10 @@ async fn both_of_an_owners_devices_get_an_openable_grant_from_the_real_relay() {
     });
     options.log = Some(Arc::new(|line: &str| eprintln!("forwarder: {line}")));
     let forwarder = RelayForwarder::new(options);
-    forwarder.start().await.expect("the uplink starts against the real relay");
+    forwarder
+        .start()
+        .await
+        .expect("the uplink starts against the real relay");
 
     // The grants cross the socket after `start` returns, so poll the relay's own view of them
     // rather than sleeping. Four is the whole set: two scopes times two devices.
@@ -1569,7 +1691,9 @@ async fn both_of_an_owners_devices_get_an_openable_grant_from_the_real_relay() {
     let url = format!("{}/machines/{MACHINE}/keys", relay.http_url());
     let mut stored: Vec<KeyGrant> = Vec::new();
     for _ in 0..24 {
-        let response = loopback_get(&url, &bearer).await.expect("the grant route answers");
+        let response = loopback_get(&url, &bearer)
+            .await
+            .expect("the grant route answers");
         assert_eq!(response.status, 200, "GET /machines/{MACHINE}/keys");
         stored = serde_json::from_slice(&response.body).expect("the relay serves a grant list");
         if stored.len() >= 4 {
@@ -1582,8 +1706,10 @@ async fn both_of_an_owners_devices_get_an_openable_grant_from_the_real_relay() {
         let mut addressed: Vec<&KeyGrant> =
             stored.iter().filter(|grant| grant.scope == scope).collect();
         addressed.sort_by(|a, b| a.grantee_device_id.cmp(&b.grantee_device_id));
-        let devices: Vec<Option<&str>> =
-            addressed.iter().map(|grant| grant.grantee_device_id.as_deref()).collect();
+        let devices: Vec<Option<&str>> = addressed
+            .iter()
+            .map(|grant| grant.grantee_device_id.as_deref())
+            .collect();
         assert_eq!(
             devices,
             vec![Some(OWNER_SECOND_DEVICE), Some(OWNER_FIRST_DEVICE)],
@@ -1598,10 +1724,14 @@ async fn both_of_an_owners_devices_get_an_openable_grant_from_the_real_relay() {
 
         let by_laptop = common::open_grant(laptop_grant, &laptop.secret_key)
             .expect("the first machine opens the grant addressed to its device");
-        let by_desktop = common::open_grant(desktop_grant, &desktop.secret_key).unwrap_or_else(
-            || panic!("the second machine could not open the {scope:?} grant addressed to it"),
+        let by_desktop =
+            common::open_grant(desktop_grant, &desktop.secret_key).unwrap_or_else(|| {
+                panic!("the second machine could not open the {scope:?} grant addressed to it")
+            });
+        assert_eq!(
+            by_laptop, by_desktop,
+            "both devices recover the same scope key"
         );
-        assert_eq!(by_laptop, by_desktop, "both devices recover the same scope key");
         if scope == FrameScope::Session {
             assert_eq!(
                 by_laptop,
@@ -1690,7 +1820,10 @@ async fn the_first_input_after_an_attach_reaches_the_daemon() {
     });
     forwarder_options.log = Some(Arc::new(|line: &str| eprintln!("forwarder: {line}")));
     let forwarder = RelayForwarder::new(forwarder_options);
-    forwarder.start().await.expect("the uplink starts against the real relay");
+    forwarder
+        .start()
+        .await
+        .expect("the uplink starts against the real relay");
 
     // The daemon "has been up a while" only once it has minted the session key and published its
     // grant, so wait for that before the human connects. See the note on the next wait for why the
@@ -1722,7 +1855,10 @@ async fn the_first_input_after_an_attach_reaches_the_daemon() {
     );
     options.log = Some(Arc::new(|line: &str| eprintln!("client: {line}")));
     let client = RelayTransportClient::new(options);
-    client.connect().await.expect("the transport connects to the real relay");
+    client
+        .connect()
+        .await
+        .expect("the transport connects to the real relay");
 
     // The session key really is in hand before a byte of input is sent, which is what makes this a
     // test of the *room* race and not of a key still in flight: `session_client.rs` sends the attach
@@ -1771,7 +1907,10 @@ async fn the_first_input_after_an_attach_reaches_the_daemon() {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
         let commands = host.commands();
-        if commands.iter().any(|command| matches!(command, ClientCommand::SessionInput(_))) {
+        if commands
+            .iter()
+            .any(|command| matches!(command, ClientCommand::SessionInput(_)))
+        {
             break;
         }
         assert!(
@@ -1782,7 +1921,10 @@ async fn the_first_input_after_an_attach_reaches_the_daemon() {
                 .map(|command| serde_json::to_value(command)
                     .ok()
                     .and_then(|value| {
-                        value.get("type").and_then(|kind| kind.as_str()).map(str::to_owned)
+                        value
+                            .get("type")
+                            .and_then(|kind| kind.as_str())
+                            .map(str::to_owned)
                     })
                     .unwrap_or_default())
                 .collect::<Vec<_>>()
@@ -1881,7 +2023,10 @@ async fn what_the_spawning_terminal_types_reaches_the_daemon() {
     });
     forwarder_options.log = Some(Arc::new(|line: &str| eprintln!("forwarder: {line}")));
     let forwarder = RelayForwarder::new(forwarder_options);
-    forwarder.start().await.expect("the uplink starts against the real relay");
+    forwarder
+        .start()
+        .await
+        .expect("the uplink starts against the real relay");
 
     // ---- the human's side: the transport `cadre spawn --machine` builds.
     let mut options = RelayTransportClientOptions::new(
@@ -1908,7 +2053,9 @@ async fn what_the_spawning_terminal_types_reaches_the_daemon() {
     let attached: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let adopted = Arc::clone(&attached);
     let _subscription = client.on_event(Arc::new(move |event: &DaemonEvent| {
-        let DaemonEvent::SessionLifecycle(lifecycle) = event else { return };
+        let DaemonEvent::SessionLifecycle(lifecycle) = event else {
+            return;
+        };
         if lifecycle.change != SessionLifecycleChange::Created
             || lifecycle.request_id.as_deref() != Some(REQUEST)
         {
@@ -1934,7 +2081,10 @@ async fn what_the_spawning_terminal_types_reaches_the_daemon() {
             queue_when_busy: false,
         }));
     }));
-    client.connect().await.expect("the transport connects to the real relay");
+    client
+        .connect()
+        .await
+        .expect("the transport connects to the real relay");
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     while !client.has_machine_key() {
@@ -1978,7 +2128,10 @@ async fn what_the_spawning_terminal_types_reaches_the_daemon() {
     // `requestId` the caller asked under. `SessionManager::spawn` → `emit_lifecycle`.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
-        if host.commands().iter().any(|command| matches!(command, ClientCommand::SessionSpawn(_)))
+        if host
+            .commands()
+            .iter()
+            .any(|command| matches!(command, ClientCommand::SessionSpawn(_)))
         {
             break;
         }
@@ -1988,7 +2141,10 @@ async fn what_the_spawning_terminal_types_reaches_the_daemon() {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    host.sessions.lock().expect("sessions mutex").push(summary(SPAWNED));
+    host.sessions
+        .lock()
+        .expect("sessions mutex")
+        .push(summary(SPAWNED));
     host.broadcast(&DaemonEvent::SessionLifecycle(SessionLifecycle {
         change: SessionLifecycleChange::Created,
         request_id: Some(REQUEST.to_owned()),
@@ -2000,10 +2156,13 @@ async fn what_the_spawning_terminal_types_reaches_the_daemon() {
     // ---- the property.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     loop {
-        let delivered = host.commands().into_iter().find_map(|command| match command {
-            ClientCommand::SessionInput(input) => Some(input),
-            _ => None,
-        });
+        let delivered = host
+            .commands()
+            .into_iter()
+            .find_map(|command| match command {
+                ClientCommand::SessionInput(input) => Some(input),
+                _ => None,
+            });
         if let Some(input) = delivered {
             assert_eq!(
                 input.session_id, SPAWNED,
@@ -2023,7 +2182,10 @@ async fn what_the_spawning_terminal_types_reaches_the_daemon() {
                 .map(|command| serde_json::to_value(command)
                     .ok()
                     .and_then(|value| {
-                        value.get("type").and_then(|kind| kind.as_str()).map(str::to_owned)
+                        value
+                            .get("type")
+                            .and_then(|kind| kind.as_str())
+                            .map(str::to_owned)
                     })
                     .unwrap_or_default())
                 .collect::<Vec<_>>()
@@ -2035,7 +2197,6 @@ async fn what_the_spawning_terminal_types_reaches_the_daemon() {
     client.close().await;
     cadre_archive::revoke_writer_lease(MACHINE);
 }
-
 
 /// **A spawn that closes the moment it adopts still delivers what it was given.**
 ///
@@ -2065,7 +2226,8 @@ async fn a_spawn_that_closes_as_soon_as_it_adopts_still_delivers_its_prompt() {
     const SPAWNED: &str = "s-spawned-then-closed";
     const REQUEST: &str = "spawn-live-pipe";
 
-    let binary = relay_or_skip!("a_spawn_that_closes_as_soon_as_it_adopts_still_delivers_its_prompt");
+    let binary =
+        relay_or_skip!("a_spawn_that_closes_as_soon_as_it_adopts_still_delivers_its_prompt");
     let relay = Relay::start(&binary, "live-spawn-pipe").await;
 
     let owner = generate_signing_key_pair();
@@ -2102,7 +2264,10 @@ async fn a_spawn_that_closes_as_soon_as_it_adopts_still_delivers_its_prompt() {
     });
     forwarder_options.log = Some(Arc::new(|line: &str| eprintln!("forwarder: {line}")));
     let forwarder = RelayForwarder::new(forwarder_options);
-    forwarder.start().await.expect("the uplink starts against the real relay");
+    forwarder
+        .start()
+        .await
+        .expect("the uplink starts against the real relay");
 
     let mut options = RelayTransportClientOptions::new(
         relay.http_url(),
@@ -2134,7 +2299,9 @@ async fn a_spawn_that_closes_as_soon_as_it_adopts_still_delivers_its_prompt() {
     let attached: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let adopted = Arc::clone(&attached);
     let _subscription = client.on_event(Arc::new(move |event: &DaemonEvent| {
-        let DaemonEvent::SessionLifecycle(lifecycle) = event else { return };
+        let DaemonEvent::SessionLifecycle(lifecycle) = event else {
+            return;
+        };
         if lifecycle.change != SessionLifecycleChange::Created
             || lifecycle.request_id.as_deref() != Some(REQUEST)
         {
@@ -2177,7 +2344,10 @@ async fn a_spawn_that_closes_as_soon_as_it_adopts_still_delivers_its_prompt() {
             done.notify_one();
         });
     }));
-    client.connect().await.expect("the transport connects to the real relay");
+    client
+        .connect()
+        .await
+        .expect("the transport connects to the real relay");
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     while !client.has_machine_key() {
@@ -2219,7 +2389,10 @@ async fn a_spawn_that_closes_as_soon_as_it_adopts_still_delivers_its_prompt() {
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
-        if host.commands().iter().any(|command| matches!(command, ClientCommand::SessionSpawn(_)))
+        if host
+            .commands()
+            .iter()
+            .any(|command| matches!(command, ClientCommand::SessionSpawn(_)))
         {
             break;
         }
@@ -2229,7 +2402,10 @@ async fn a_spawn_that_closes_as_soon_as_it_adopts_still_delivers_its_prompt() {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    host.sessions.lock().expect("sessions mutex").push(summary(SPAWNED));
+    host.sessions
+        .lock()
+        .expect("sessions mutex")
+        .push(summary(SPAWNED));
     host.broadcast(&DaemonEvent::SessionLifecycle(SessionLifecycle {
         change: SessionLifecycleChange::Created,
         request_id: Some(REQUEST.to_owned()),
@@ -2246,10 +2422,13 @@ async fn a_spawn_that_closes_as_soon_as_it_adopts_still_delivers_its_prompt() {
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     loop {
-        let delivered = host.commands().into_iter().find_map(|command| match command {
-            ClientCommand::SessionInput(input) => Some(input),
-            _ => None,
-        });
+        let delivered = host
+            .commands()
+            .into_iter()
+            .find_map(|command| match command {
+                ClientCommand::SessionInput(input) => Some(input),
+                _ => None,
+            });
         if let Some(input) = delivered {
             assert_eq!(input.session_id, SPAWNED);
             assert_eq!(input.text, "what the piped terminal typed");
@@ -2276,7 +2455,6 @@ async fn a_spawn_that_closes_as_soon_as_it_adopts_still_delivers_its_prompt() {
     forwarder.stop().await;
     cadre_archive::revoke_writer_lease(MACHINE);
 }
-
 
 // ------------------------------------------------------------------ two machines, one client (5b)
 
@@ -2321,7 +2499,10 @@ struct Recording {
 }
 
 impl cadre_transport::session_transport::SessionTransport for Recording {
-    fn connect(&self) -> cadre_transport::session_transport::BoxFuture<'_, Result<(), cadre_transport::ClientError>> {
+    fn connect(
+        &self,
+    ) -> cadre_transport::session_transport::BoxFuture<'_, Result<(), cadre_transport::ClientError>>
+    {
         self.inner.connect()
     }
 
@@ -2333,7 +2514,10 @@ impl cadre_transport::session_transport::SessionTransport for Recording {
         self.inner.send(command);
     }
 
-    fn on_event(&self, handler: cadre_transport::host::EventHandler) -> cadre_transport::host::Subscription {
+    fn on_event(
+        &self,
+        handler: cadre_transport::host::EventHandler,
+    ) -> cadre_transport::host::Subscription {
         self.inner.on_event(handler)
     }
 
@@ -2341,7 +2525,10 @@ impl cadre_transport::session_transport::SessionTransport for Recording {
         self.inner.close()
     }
 
-    fn on_close(&self, handler: cadre_transport::session_transport::CloseHandler) -> cadre_transport::host::Subscription {
+    fn on_close(
+        &self,
+        handler: cadre_transport::session_transport::CloseHandler,
+    ) -> cadre_transport::host::Subscription {
         self.inner.on_close(handler)
     }
 
@@ -2349,11 +2536,18 @@ impl cadre_transport::session_transport::SessionTransport for Recording {
         self.inner.transport_info()
     }
 
-    fn send_binary(&self, header: &cadre_protocol::generated::BinaryFrameHeader, payload: &[u8]) -> bool {
+    fn send_binary(
+        &self,
+        header: &cadre_protocol::generated::BinaryFrameHeader,
+        payload: &[u8],
+    ) -> bool {
         self.inner.send_binary(header, payload)
     }
 
-    fn on_binary(&self, handler: cadre_transport::session_transport::BinaryHandler) -> Option<cadre_transport::host::Subscription> {
+    fn on_binary(
+        &self,
+        handler: cadre_transport::session_transport::BinaryHandler,
+    ) -> Option<cadre_transport::host::Subscription> {
         self.inner.on_binary(handler)
     }
 
@@ -2383,14 +2577,20 @@ async fn start_machine(
     machine_id: &str,
     session_id: &str,
     owner: &SigningKeyPairB64,
-) -> (RelayForwarder, Arc<TestHost>, SigningKeyPairB64, common::TempDir) {
+) -> (
+    RelayForwarder,
+    Arc<TestHost>,
+    SigningKeyPairB64,
+    common::TempDir,
+) {
     let identity = generate_signing_key_pair();
     let host = TestHost::new(vec![summary(session_id)]);
-    *host.echo.lock().expect("echo") =
-        Some(cadre_protocol::generated::DaemonEvent::SessionListResult(SessionListResult {
+    *host.echo.lock().expect("echo") = Some(
+        cadre_protocol::generated::DaemonEvent::SessionListResult(SessionListResult {
             r#type: SessionListResult::TYPE.to_owned(),
             sessions: vec![summary(session_id)],
-        }));
+        }),
+    );
     let fence_dir = common::TempDir::new_public(&format!("live-two-{machine_id}-fence"));
     let keys = Arc::new(SessionKeyStore::new());
     let mut options = RelayForwarderOptions::new(
@@ -2420,9 +2620,14 @@ async fn start_machine(
         writer_id: Some(format!("w-live-two-{machine_id}")),
     });
     let tag = machine_id.to_owned();
-    options.log = Some(Arc::new(move |line: &str| eprintln!("forwarder[{tag}]: {line}")));
+    options.log = Some(Arc::new(move |line: &str| {
+        eprintln!("forwarder[{tag}]: {line}")
+    }));
     let forwarder = RelayForwarder::new(options);
-    forwarder.start().await.expect("the uplink starts against the real relay");
+    forwarder
+        .start()
+        .await
+        .expect("the uplink starts against the real relay");
     (forwarder, host, identity, fence_dir)
 }
 
@@ -2503,9 +2708,13 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
             );
             options.pinned_machine_public_key = pinned.get(machine_id).cloned();
             let tag = machine_id.to_owned();
-            options.log = Some(Arc::new(move |line: &str| eprintln!("client[{tag}]: {line}")));
+            options.log = Some(Arc::new(move |line: &str| {
+                eprintln!("client[{tag}]: {line}")
+            }));
             let client = RelayTransportClient::new(options);
-            made.lock().expect("clients mutex").insert(machine_id.to_owned(), Arc::clone(&client));
+            made.lock()
+                .expect("clients mutex")
+                .insert(machine_id.to_owned(), Arc::clone(&client));
             Arc::new(Recording {
                 inner: client as Arc<dyn cadre_transport::session_transport::SessionTransport>,
                 machine: machine_id.to_owned(),
@@ -2530,7 +2739,9 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
     let _subscription = pool.on_machine_event({
         let seen = Arc::clone(&seen);
         move |machine_id: &str, event: &DaemonEvent| {
-            seen.lock().expect("events mutex").push((machine_id.to_owned(), event.clone()));
+            seen.lock()
+                .expect("events mutex")
+                .push((machine_id.to_owned(), event.clone()));
         }
     });
 
@@ -2604,7 +2815,10 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
     };
     assert_eq!(
         roster,
-        vec![(MM_A.to_owned(), SESSION_A.to_owned()), (MM_B.to_owned(), SESSION_B.to_owned())],
+        vec![
+            (MM_A.to_owned(), SESSION_A.to_owned()),
+            (MM_B.to_owned(), SESSION_B.to_owned())
+        ],
         "each session must be filed under the machine whose uplink answered for it"
     );
 
@@ -2670,7 +2884,10 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(
-        !host_a.commands().iter().any(|command| matches!(command, ClientCommand::SessionSpawn(_))),
+        !host_a
+            .commands()
+            .iter()
+            .any(|command| matches!(command, ClientCommand::SessionSpawn(_))),
         "and machine A must not have seen it: {:?}",
         command_types(&host_a)
     );
@@ -2693,10 +2910,13 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
     }));
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     let delivered = loop {
-        let found = host_b.commands().into_iter().find_map(|command| match command {
-            ClientCommand::SessionInput(input) => Some(input),
-            _ => None,
-        });
+        let found = host_b
+            .commands()
+            .into_iter()
+            .find_map(|command| match command {
+                ClientCommand::SessionInput(input) => Some(input),
+                _ => None,
+            });
         if let Some(found) = found {
             break found;
         }
@@ -2710,7 +2930,10 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
     assert_eq!(delivered.session_id, SESSION_B);
     assert_eq!(delivered.text, "typed at the machine that is not here");
     assert!(
-        !host_a.commands().iter().any(|command| matches!(command, ClientCommand::SessionInput(_))),
+        !host_a
+            .commands()
+            .iter()
+            .any(|command| matches!(command, ClientCommand::SessionInput(_))),
         "machine A must not have received another machine's input: {:?}",
         command_types(&host_a)
     );
@@ -2725,7 +2948,9 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
         "machine A was handed commands for machine B's session"
     );
     assert!(
-        for_session(&handed, MM_B, SESSION_B).iter().any(|kind| kind == "session.input"),
+        for_session(&handed, MM_B, SESSION_B)
+            .iter()
+            .any(|kind| kind == "session.input"),
         "and B was handed the input: {:?}",
         for_session(&handed, MM_B, SESSION_B)
     );
@@ -2775,7 +3000,10 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
         "a removed machine must receive nothing more"
     );
     assert!(
-        !host_a.commands().iter().any(|command| matches!(command, ClientCommand::SessionInput(_))),
+        !host_a
+            .commands()
+            .iter()
+            .any(|command| matches!(command, ClientCommand::SessionInput(_))),
         "and it must not have been broadcast to the machine that is still pooled: {:?}",
         command_types(&host_a)
     );
@@ -2836,7 +3064,12 @@ fn handed_types(
 fn type_of(command: &cadre_protocol::generated::ClientCommand) -> String {
     serde_json::to_value(command)
         .ok()
-        .and_then(|value| value.get("type").and_then(|k| k.as_str()).map(str::to_owned))
+        .and_then(|value| {
+            value
+                .get("type")
+                .and_then(|k| k.as_str())
+                .map(str::to_owned)
+        })
         .unwrap_or_default()
 }
 
@@ -2847,12 +3080,16 @@ fn command_types(host: &Arc<TestHost>) -> Vec<String> {
         .map(|command| {
             serde_json::to_value(command)
                 .ok()
-                .and_then(|value| value.get("type").and_then(|k| k.as_str()).map(str::to_owned))
+                .and_then(|value| {
+                    value
+                        .get("type")
+                        .and_then(|k| k.as_str())
+                        .map(str::to_owned)
+                })
                 .unwrap_or_default()
         })
         .collect()
 }
-
 
 /// **Can a machine's refusal about a session it does not have reach the client that asked?**
 ///
@@ -2902,7 +3139,8 @@ async fn a_refusal_about_a_session_the_machine_lacks_still_reaches_the_asker() {
     };
     use cadre_transport::session_transport::SessionTransport as _;
 
-    let binary = relay_or_skip!("a_refusal_about_a_session_the_machine_lacks_still_reaches_the_asker");
+    let binary =
+        relay_or_skip!("a_refusal_about_a_session_the_machine_lacks_still_reaches_the_asker");
     let relay = Relay::start(&binary, "live-unknown").await;
 
     let owner = generate_signing_key_pair();
@@ -2951,7 +3189,10 @@ async fn a_refusal_about_a_session_the_machine_lacks_still_reaches_the_asker() {
     });
     forwarder_options.log = Some(Arc::new(|line: &str| eprintln!("forwarder: {line}")));
     let forwarder = RelayForwarder::new(forwarder_options);
-    forwarder.start().await.expect("the uplink starts against the real relay");
+    forwarder
+        .start()
+        .await
+        .expect("the uplink starts against the real relay");
 
     let mut options = RelayTransportClientOptions::new(
         relay.http_url(),
@@ -2976,11 +3217,17 @@ async fn a_refusal_about_a_session_the_machine_lacks_still_reaches_the_asker() {
     let _subscription = client.on_event(Arc::new(move |event| {
         heard.lock().expect("events mutex").push(event.clone());
     }));
-    client.connect().await.expect("the transport connects to the real relay");
+    client
+        .connect()
+        .await
+        .expect("the transport connects to the real relay");
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     while !client.has_machine_key() {
-        assert!(tokio::time::Instant::now() < deadline, "the machine key grant never arrived");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the machine key grant never arrived"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
@@ -2999,19 +3246,23 @@ async fn a_refusal_about_a_session_the_machine_lacks_still_reaches_the_asker() {
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     loop {
-        let refusal = seen.lock().expect("events mutex").iter().any(|event| match event {
-            DaemonEvent::SessionEvent(session_event) => {
-                session_event.event.kind == EventKind::Error
-                    && session_event
-                        .event
-                        .data
-                        .as_ref()
-                        .and_then(|data| data.get("message"))
-                        .and_then(|message| message.as_str())
-                        .is_some_and(|message| message.contains("unknown session"))
-            }
-            _ => false,
-        });
+        let refusal = seen
+            .lock()
+            .expect("events mutex")
+            .iter()
+            .any(|event| match event {
+                DaemonEvent::SessionEvent(session_event) => {
+                    session_event.event.kind == EventKind::Error
+                        && session_event
+                            .event
+                            .data
+                            .as_ref()
+                            .and_then(|data| data.get("message"))
+                            .and_then(|message| message.as_str())
+                            .is_some_and(|message| message.contains("unknown session"))
+                }
+                _ => false,
+            });
         if refusal {
             break;
         }
@@ -3025,10 +3276,12 @@ async fn a_refusal_about_a_session_the_machine_lacks_still_reaches_the_asker() {
                 .lock()
                 .expect("events mutex")
                 .iter()
-                .map(|event| serde_json::to_value(event)
-                    .ok()
-                    .and_then(|v| v.get("type").and_then(|k| k.as_str()).map(str::to_owned))
-                    .unwrap_or_default())
+                .map(|event| {
+                    serde_json::to_value(event)
+                        .ok()
+                        .and_then(|v| v.get("type").and_then(|k| k.as_str()).map(str::to_owned))
+                        .unwrap_or_default()
+                })
                 .collect::<Vec<_>>();
             forwarder.stop().await;
             client.close().await;
@@ -3208,7 +3461,10 @@ async fn golden_path_two_humans_share_one_session_over_the_real_relay() {
     });
     forwarder_options.log = Some(Arc::new(|line: &str| eprintln!("forwarder: {line}")));
     let forwarder = RelayForwarder::new(forwarder_options);
-    forwarder.start().await.expect("the uplink starts against the real relay");
+    forwarder
+        .start()
+        .await
+        .expect("the uplink starts against the real relay");
 
     // ---- one human: a relay transport and everything it hears.
     type Heard = Arc<Mutex<Vec<DaemonEvent>>>;
@@ -3241,7 +3497,10 @@ async fn golden_path_two_humans_share_one_session_over_the_real_relay() {
     async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         while !done() {
-            assert!(tokio::time::Instant::now() < deadline, "timed out waiting for {what}");
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for {what}"
+            );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
@@ -3268,7 +3527,10 @@ async fn golden_path_two_humans_share_one_session_over_the_real_relay() {
         secret_key: owner.secret_key.clone(),
     };
     let (owner_client, owner_heard, _owner_subscription) = human(OWNER, &owner_keys);
-    owner_client.connect().await.expect("the owner connects to the real relay");
+    owner_client
+        .connect()
+        .await
+        .expect("the owner connects to the real relay");
     wait_until("the owner's machine key", || owner_client.has_machine_key()).await;
     owner_client.send(&hello(OWNER));
     owner_client.send(&ClientCommand::SessionSpawn(SessionSpawn {
@@ -3293,20 +3555,34 @@ async fn golden_path_two_humans_share_one_session_over_the_real_relay() {
         vendor: Vendor::Claude,
     }));
     let created = |heard: &Heard| {
-        heard.lock().expect("heard mutex").iter().find_map(|event| match event {
-            DaemonEvent::SessionLifecycle(lifecycle)
-                if lifecycle.change == SessionLifecycleChange::Created
-                    && lifecycle.request_id.as_deref() == Some(REQUEST) =>
-            {
-                Some(lifecycle.session_id.clone())
-            }
-            _ => None,
-        })
+        heard
+            .lock()
+            .expect("heard mutex")
+            .iter()
+            .find_map(|event| match event {
+                DaemonEvent::SessionLifecycle(lifecycle)
+                    if lifecycle.change == SessionLifecycleChange::Created
+                        && lifecycle.request_id.as_deref() == Some(REQUEST) =>
+                {
+                    Some(lifecycle.session_id.clone())
+                }
+                _ => None,
+            })
     };
-    wait_until("the spawn's session.lifecycle created", || created(&owner_heard).is_some()).await;
+    wait_until("the spawn's session.lifecycle created", || {
+        created(&owner_heard).is_some()
+    })
+    .await;
     let session_id = created(&owner_heard).expect("created");
-    assert_eq!(adapter.starts().len(), 1, "the spawn reached the scripted vendor exactly once");
-    wait_until("the owner's session key", || owner_client.has_session_key(&session_id)).await;
+    assert_eq!(
+        adapter.starts().len(),
+        1,
+        "the spawn reached the scripted vendor exactly once"
+    );
+    wait_until("the owner's session key", || {
+        owner_client.has_session_key(&session_id)
+    })
+    .await;
     owner_client.send(&attach(&session_id));
 
     // ---- steps 11-12: the collaborator joins, and the owner's presence names them.
@@ -3315,44 +3591,73 @@ async fn golden_path_two_humans_share_one_session_over_the_real_relay() {
         secret_key: second.secret_key.clone(),
     };
     let (second_client, second_heard, _second_subscription) = human(SECOND, &second_keys);
-    second_client.connect().await.expect("the collaborator connects to the real relay");
-    wait_until("the collaborator's machine key", || second_client.has_machine_key()).await;
-    wait_until("the collaborator's session key", || second_client.has_session_key(&session_id))
-        .await;
+    second_client
+        .connect()
+        .await
+        .expect("the collaborator connects to the real relay");
+    wait_until("the collaborator's machine key", || {
+        second_client.has_machine_key()
+    })
+    .await;
+    wait_until("the collaborator's session key", || {
+        second_client.has_session_key(&session_id)
+    })
+    .await;
     second_client.send(&hello(FORGED));
     second_client.send(&attach(&session_id));
     let sees_second = |heard: &Heard| {
-        heard.lock().expect("heard mutex").iter().any(|event| match event {
-            DaemonEvent::Presence(presence) => {
-                presence.session_id == session_id
-                    && presence.viewers.iter().any(|viewer| viewer.user_id == SECOND)
-            }
-            _ => false,
-        })
+        heard
+            .lock()
+            .expect("heard mutex")
+            .iter()
+            .any(|event| match event {
+                DaemonEvent::Presence(presence) => {
+                    presence.session_id == session_id
+                        && presence
+                            .viewers
+                            .iter()
+                            .any(|viewer| viewer.user_id == SECOND)
+                }
+                _ => false,
+            })
     };
-    wait_until("a presence naming the collaborator, on the owner's side", || {
-        sees_second(&owner_heard)
-    })
+    wait_until(
+        "a presence naming the collaborator, on the owner's side",
+        || sees_second(&owner_heard),
+    )
     .await;
     // That presence may be the *relay's* roster, which it keeps from its own fixture. The daemon's
     // own is the claim that the collaborator's attach reached the session, so check it directly.
     wait_until("the daemon listing the collaborator as a viewer", || {
         manager.list_local_presence().iter().any(|presence| {
             presence.session_id == session_id
-                && presence.viewers.iter().any(|viewer| viewer.user_id == SECOND)
+                && presence
+                    .viewers
+                    .iter()
+                    .any(|viewer| viewer.user_id == SECOND)
         })
     })
     .await;
     // Step 12's other half: B sees A.
-    wait_until("a presence naming the owner, on the collaborator's side", || {
-        second_heard.lock().expect("heard mutex").iter().any(|event| match event {
-            DaemonEvent::Presence(presence) => {
-                presence.session_id == session_id
-                    && presence.viewers.iter().any(|viewer| viewer.user_id == OWNER)
-            }
-            _ => false,
-        })
-    })
+    wait_until(
+        "a presence naming the owner, on the collaborator's side",
+        || {
+            second_heard
+                .lock()
+                .expect("heard mutex")
+                .iter()
+                .any(|event| match event {
+                    DaemonEvent::Presence(presence) => {
+                        presence.session_id == session_id
+                            && presence
+                                .viewers
+                                .iter()
+                                .any(|viewer| viewer.user_id == OWNER)
+                    }
+                    _ => false,
+                })
+        },
+    )
     .await;
 
     // ---- step 13: the collaborator's message reaches the agent.
@@ -3366,41 +3671,59 @@ async fn golden_path_two_humans_share_one_session_over_the_real_relay() {
         queue_when_busy: false,
     }));
     wait_until("the collaborator's input at the agent", || {
-        adapter
-            .last_session()
-            .is_some_and(|session| session.sent().iter().any(|t| t == "a message from the second human"))
+        adapter.last_session().is_some_and(|session| {
+            session
+                .sent()
+                .iter()
+                .any(|t| t == "a message from the second human")
+        })
     })
     .await;
     // Step 13's other half: the owner sees the message, attributed to the collaborator by the
     // relay's stamp rather than by the `userId` the command claimed.
-    wait_until("the owner seeing the message attributed to the collaborator", || {
-        owner_heard.lock().expect("heard mutex").iter().any(|event| match event {
-            DaemonEvent::SessionEvent(event) => {
-                event.session_id == session_id
-                    && event.event.kind == EventKind::UserMessage
-                    && event.event.data.as_ref().is_some_and(|d| {
-                        d.get("text") == Some(&serde_json::json!("a message from the second human"))
-                            && d.get("userId") == Some(&serde_json::json!(SECOND))
-                    })
-            }
-            _ => false,
-        })
-    })
+    wait_until(
+        "the owner seeing the message attributed to the collaborator",
+        || {
+            owner_heard
+                .lock()
+                .expect("heard mutex")
+                .iter()
+                .any(|event| match event {
+                    DaemonEvent::SessionEvent(event) => {
+                        event.session_id == session_id
+                            && event.event.kind == EventKind::UserMessage
+                            && event.event.data.as_ref().is_some_and(|d| {
+                                d.get("text")
+                                    == Some(&serde_json::json!("a message from the second human"))
+                                    && d.get("userId") == Some(&serde_json::json!(SECOND))
+                            })
+                    }
+                    _ => false,
+                })
+        },
+    )
     .await;
 
     // ---- step 14: the agent's permission request reaches the collaborator, who approves it.
     let asked = |heard: &Heard| {
-        heard.lock().expect("heard mutex").iter().any(|event| match event {
-            DaemonEvent::SessionEvent(event) => {
-                event.session_id == session_id
-                    && event.event.kind == EventKind::PermissionRequest
-                    && event.event.data.as_ref().and_then(|d| d.get("requestId"))
-                        == Some(&serde_json::json!(TOOL_REQUEST))
-            }
-            _ => false,
-        })
+        heard
+            .lock()
+            .expect("heard mutex")
+            .iter()
+            .any(|event| match event {
+                DaemonEvent::SessionEvent(event) => {
+                    event.session_id == session_id
+                        && event.event.kind == EventKind::PermissionRequest
+                        && event.event.data.as_ref().and_then(|d| d.get("requestId"))
+                            == Some(&serde_json::json!(TOOL_REQUEST))
+                }
+                _ => false,
+            })
     };
-    wait_until("the permission request at the collaborator", || asked(&second_heard)).await;
+    wait_until("the permission request at the collaborator", || {
+        asked(&second_heard)
+    })
+    .await;
     second_client.send(&ClientCommand::PermissionDecision(PermissionDecision {
         r#type: PermissionDecision::TYPE.to_string(),
         session_id: session_id.clone(),
@@ -3409,9 +3732,16 @@ async fn golden_path_two_humans_share_one_session_over_the_real_relay() {
         decision: PermissionDecisionDecision::Allow,
         scope: PermissionDecisionScope::Once,
     }));
-    wait_until("the decision at the agent", || !adapter.decisions().is_empty()).await;
+    wait_until("the decision at the agent", || {
+        !adapter.decisions().is_empty()
+    })
+    .await;
     let decisions = adapter.decisions();
-    assert_eq!(decisions.len(), 1, "exactly one answer reached the agent: {decisions:?}");
+    assert_eq!(
+        decisions.len(),
+        1,
+        "exactly one answer reached the agent: {decisions:?}"
+    );
     let decision = &decisions[0];
     assert_eq!(decision.request_id, TOOL_REQUEST);
     assert_eq!(decision.decision, PermissionDecisionDecision::Allow);
@@ -3422,22 +3752,27 @@ async fn golden_path_two_humans_share_one_session_over_the_real_relay() {
         "the agent was told the collaborator decided, not the id their command claimed"
     );
     let resolved_by_second = |heard: &Heard| {
-        heard.lock().expect("heard mutex").iter().any(|event| match event {
-            DaemonEvent::SessionEvent(event) => {
-                event.session_id == session_id
-                    && event.event.kind == EventKind::ApprovalResolved
-                    && event.event.data.as_ref().is_some_and(|d| {
-                        d.get("userId") == Some(&serde_json::json!(SECOND))
-                            && d.get("requestId") == Some(&serde_json::json!(TOOL_REQUEST))
-                            && d.get("decision") == Some(&serde_json::json!("allow"))
-                    })
-            }
-            _ => false,
-        })
+        heard
+            .lock()
+            .expect("heard mutex")
+            .iter()
+            .any(|event| match event {
+                DaemonEvent::SessionEvent(event) => {
+                    event.session_id == session_id
+                        && event.event.kind == EventKind::ApprovalResolved
+                        && event.event.data.as_ref().is_some_and(|d| {
+                            d.get("userId") == Some(&serde_json::json!(SECOND))
+                                && d.get("requestId") == Some(&serde_json::json!(TOOL_REQUEST))
+                                && d.get("decision") == Some(&serde_json::json!("allow"))
+                        })
+                }
+                _ => false,
+            })
     };
-    wait_until("the owner seeing the approval resolved by the collaborator", || {
-        resolved_by_second(&owner_heard)
-    })
+    wait_until(
+        "the owner seeing the approval resolved by the collaborator",
+        || resolved_by_second(&owner_heard),
+    )
     .await;
 
     forwarder.stop().await;

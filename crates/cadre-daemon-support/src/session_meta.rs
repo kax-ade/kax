@@ -217,7 +217,10 @@ impl SessionMetaSet {
     /// dropping the change the user just made would look like the gesture failing.
     #[must_use]
     pub fn with_cap(cap: usize) -> Self {
-        Self { order: Vec::new(), cap: cap.max(1) }
+        Self {
+            order: Vec::new(),
+            cap: cap.max(1),
+        }
     }
 
     /// Rehydrate from a store's `load`, keeping the **newest** `cap` records.
@@ -240,7 +243,10 @@ impl SessionMetaSet {
             if record.is_empty() {
                 continue;
             }
-            if !unique.iter().any(|held| held.session_id == record.session_id) {
+            if !unique
+                .iter()
+                .any(|held| held.session_id == record.session_id)
+            {
                 unique.push(record);
             }
         }
@@ -259,7 +265,9 @@ impl SessionMetaSet {
 
     #[must_use]
     pub fn get(&self, session_id: &str) -> Option<&SessionMetaRecord> {
-        self.order.iter().find(|record| record.session_id == session_id)
+        self.order
+            .iter()
+            .find(|record| record.session_id == session_id)
     }
 
     /// The value `SessionSummary::done` takes for this session.
@@ -268,13 +276,16 @@ impl SessionMetaSet {
     /// common case (spec §3.1), so the roster does not grow a key per session to say "no".
     #[must_use]
     pub fn flag(&self, session_id: &str) -> Option<bool> {
-        self.get(session_id).filter(|record| record.done).map(|_| true)
+        self.get(session_id)
+            .filter(|record| record.done)
+            .map(|_| true)
     }
 
     /// The name a person chose for this session, if any.
     #[must_use]
     pub fn name(&self, session_id: &str) -> Option<&str> {
-        self.get(session_id).and_then(|record| record.name.as_deref())
+        self.get(session_id)
+            .and_then(|record| record.name.as_deref())
     }
 
     /// Apply `done`, and say whether anything actually changed.
@@ -329,7 +340,10 @@ impl SessionMetaSet {
     /// Returns whether the set knew this session at all, which is what makes "touching an unknown
     /// id creates nothing" testable rather than merely intended.
     pub fn touch(&mut self, session_id: &str) -> bool {
-        let Some(index) = self.order.iter().position(|record| record.session_id == session_id)
+        let Some(index) = self
+            .order
+            .iter()
+            .position(|record| record.session_id == session_id)
         else {
             return false;
         };
@@ -367,7 +381,10 @@ impl SessionMetaSet {
         now: &str,
         edit: impl FnOnce(&mut SessionMetaRecord) -> bool,
     ) -> bool {
-        let at = self.order.iter().position(|record| record.session_id == session_id);
+        let at = self
+            .order
+            .iter()
+            .position(|record| record.session_id == session_id);
         let mut record = match at {
             Some(index) => self.order.remove(index),
             None => SessionMetaRecord {
@@ -480,13 +497,19 @@ pub async fn fold_legacy_done_file(
         return Ok(LegacyFold::AlreadyDone);
     }
     let ids = read_legacy_done_ids(path).await?;
-    let existing = if ids.is_empty() { Vec::new() } else { store.load().await? };
+    let existing = if ids.is_empty() {
+        Vec::new()
+    } else {
+        store.load().await?
+    };
     // Whatever the table already knows about wins outright: the file holds ids and nothing else,
     // while a row may carry a name. A repeat inside the file itself collapses here too, so the count
     // returned is sessions carried over rather than lines read.
     let mut carried: Vec<SessionMetaRecord> = Vec::new();
     for session_id in ids {
-        if existing.iter().any(|record| record.session_id == session_id)
+        if existing
+            .iter()
+            .any(|record| record.session_id == session_id)
             || carried.iter().any(|record| record.session_id == session_id)
         {
             continue;
@@ -540,23 +563,35 @@ mod tests {
     }
 
     fn ids(set: &SessionMetaSet) -> Vec<&str> {
-        set.records().iter().map(|record| record.session_id.as_str()).collect()
+        set.records()
+            .iter()
+            .map(|record| record.session_id.as_str())
+            .collect()
     }
 
     #[test]
     fn set_done_reports_whether_anything_changed() {
         let mut set = SessionMetaSet::default();
         assert!(set.set_done("s-1", true, T));
-        assert!(!set.set_done("s-1", true, T), "marking it again changes nothing");
+        assert!(
+            !set.set_done("s-1", true, T),
+            "marking it again changes nothing"
+        );
         assert!(set.set_done("s-1", false, T));
-        assert!(!set.set_done("s-1", false, T), "un-marking an unmarked session changes nothing");
+        assert!(
+            !set.set_done("s-1", false, T),
+            "un-marking an unmarked session changes nothing"
+        );
     }
 
     #[test]
     fn set_name_reports_whether_anything_changed() {
         let mut set = SessionMetaSet::default();
         assert!(set.set_name("s-1", "the deploy one", T));
-        assert!(!set.set_name("s-1", "the deploy one", T), "the same name again changes nothing");
+        assert!(
+            !set.set_name("s-1", "the deploy one", T),
+            "the same name again changes nothing"
+        );
         assert!(set.set_name("s-1", "the other one", T));
         assert_eq!(set.name("s-1"), Some("the other one"));
     }
@@ -581,7 +616,11 @@ mod tests {
         set.set_done("s-1", false, T);
         assert_eq!(set.name("s-1"), Some("the deploy one"));
         assert_eq!(set.flag("s-1"), None);
-        assert_eq!(set.len(), 1, "the row survives because it still says something");
+        assert_eq!(
+            set.len(),
+            1,
+            "the row survives because it still says something"
+        );
     }
 
     /// …and a row that says nothing is deleted rather than kept as a `done = 0` tombstone.
@@ -623,7 +662,11 @@ mod tests {
         set.set_done("s-2", true, T);
         set.set_name("s-1", "still wanted", T);
         set.set_done("s-3", true, T);
-        assert_eq!(ids(&set), ["s-1", "s-3"], "s-2 is now the least recently changed");
+        assert_eq!(
+            ids(&set),
+            ["s-1", "s-3"],
+            "s-2 is now the least recently changed"
+        );
     }
 
     /// **The ordering issue #369 is about.** The cap prunes by age of write, which says nothing
@@ -640,7 +683,11 @@ mod tests {
         assert!(set.touch("s-live"), "the set knows this session");
         set.set_done("s-new", true, T);
 
-        assert_eq!(ids(&set), ["s-live", "s-new"], "the row nobody has seen is what went");
+        assert_eq!(
+            ids(&set),
+            ["s-live", "s-new"],
+            "the row nobody has seen is what went"
+        );
         assert_eq!(set.name("s-live"), Some("the deploy one"));
     }
 
@@ -663,13 +710,18 @@ mod tests {
         let record = set.get("s-1").expect("record");
         assert_eq!(record.name.as_deref(), Some("the deploy one"));
         assert!(record.done);
-        assert_eq!(record.updated_at, T, "seeing a session is not a person changing it");
+        assert_eq!(
+            record.updated_at, T,
+            "seeing a session is not a person changing it"
+        );
     }
 
     #[test]
     fn from_records_keeps_the_newest_at_the_cap_and_collapses_duplicates() {
-        let set =
-            SessionMetaSet::from_records([done("a", T), done("b", T), done("b", T), done("c", T)], 2);
+        let set = SessionMetaSet::from_records(
+            [done("a", T), done("b", T), done("b", T), done("c", T)],
+            2,
+        );
         assert_eq!(ids(&set), ["b", "c"]);
     }
 
@@ -677,8 +729,10 @@ mod tests {
     /// time the repeat arrives, so it reads as new and takes a second slot.
     #[test]
     fn from_records_collapses_a_duplicate_whose_first_occurrence_was_already_evicted() {
-        let set =
-            SessionMetaSet::from_records([done("a", T), done("b", T), done("c", T), done("a", T)], 2);
+        let set = SessionMetaSet::from_records(
+            [done("a", T), done("b", T), done("c", T), done("a", T)],
+            2,
+        );
         assert_eq!(ids(&set), ["b", "c"]);
     }
 
@@ -698,7 +752,10 @@ mod tests {
         let dir = TempDir::new("cadre-meta-malformed");
         let path = dir.join("done.json");
         std::fs::write(&path, "{ this is not json").unwrap();
-        assert_eq!(read_legacy_done_ids(&path).await.unwrap(), Vec::<String>::new());
+        assert_eq!(
+            read_legacy_done_ids(&path).await.unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     /// A file whose `sessions` key is the wrong *type* is malformed too — it must not coerce.
@@ -707,7 +764,10 @@ mod tests {
         let dir = TempDir::new("cadre-meta-wrong-type");
         let path = dir.join("done.json");
         std::fs::write(&path, r#"{"sessions": "s-1"}"#).unwrap();
-        assert_eq!(read_legacy_done_ids(&path).await.unwrap(), Vec::<String>::new());
+        assert_eq!(
+            read_legacy_done_ids(&path).await.unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[tokio::test]
@@ -778,11 +838,15 @@ mod tests {
         let dir = TempDir::new("cadre-meta-fold-none");
         let store = SqliteConversationStore::new(dir.join("cadre.db"));
         assert_eq!(
-            fold_legacy_done_file(&dir.join("done.json"), &store, 512, T).await.unwrap(),
+            fold_legacy_done_file(&dir.join("done.json"), &store, 512, T)
+                .await
+                .unwrap(),
             LegacyFold::Folded(0)
         );
         assert_eq!(
-            fold_legacy_done_file(&dir.join("done.json"), &store, 512, T).await.unwrap(),
+            fold_legacy_done_file(&dir.join("done.json"), &store, 512, T)
+                .await
+                .unwrap(),
             LegacyFold::AlreadyDone
         );
         store.close().await.unwrap();
@@ -814,7 +878,10 @@ mod tests {
         );
         let rows = store.load().await.unwrap();
         assert_eq!(rows.len(), 1, "the cap holds");
-        assert_eq!(rows[0].session_id, "s-named", "and the named row is what survived");
+        assert_eq!(
+            rows[0].session_id, "s-named",
+            "and the named row is what survived"
+        );
         store.close().await.unwrap();
     }
 

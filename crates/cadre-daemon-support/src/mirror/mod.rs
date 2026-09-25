@@ -870,7 +870,9 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             phase.detail(format!("n={}", want.len()));
         }
         for (path, session_id, size, _, cwd) in want {
-            let Some(locate) = self.source_for(&path).map(|source| Arc::clone(&source.locate))
+            let Some(locate) = self
+                .source_for(&path)
+                .map(|source| Arc::clone(&source.locate))
             else {
                 continue;
             };
@@ -880,7 +882,9 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                 // nor a human turn is a real answer, and re-asking it on every sweep for the life of
                 // the daemon would be the one case that pays the full read budget forever.
                 let mut state = self.state.lock().expect("mirror state");
-                let Some(entry) = state.tracked.get_mut(&path) else { continue };
+                let Some(entry) = state.tracked.get_mut(&path) else {
+                    continue;
+                };
                 let first = entry.titled_size.is_none();
                 entry.titled_size = Some(size);
                 first
@@ -922,7 +926,10 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                 // `size` is the one read *before* the file was opened, so a transcript appended to
                 // during the read is re-derived next sweep rather than remembered at a length it
                 // never had — the same rule `titled_size` above keeps.
-                self.opts.manager.remember_title(&session_id, &title, size, &cwd).await;
+                self.opts
+                    .manager
+                    .remember_title(&session_id, &title, size, &cwd)
+                    .await;
             }
         }
     }
@@ -1044,7 +1051,8 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                     spent += 1;
                 }
             }
-            self.visit(&self.opts.sources[index], &path, &info, now).await;
+            self.visit(&self.opts.sources[index], &path, &info, now)
+                .await;
         }
         if let Some(phase) = sweep_phase.as_mut() {
             // `adopted` is the count that costs a `locate`; the rest of the visits are a `stat`
@@ -1084,9 +1092,9 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         let vanished: Vec<String> = {
             let mut state = self.state.lock().expect("mirror state");
             let freshness = self.opts.tuning.freshness;
-            state
-                .rejected
-                .retain(|path, &mut (mtime, _)| seen.contains(path) && !stale(freshness, mtime, now));
+            state.rejected.retain(|path, &mut (mtime, _)| {
+                seen.contains(path) && !stale(freshness, mtime, now)
+            });
             // **Nothing is retired on an incomplete sweep.** A root this process could not enumerate
             // yields no paths, and treating that as "every mirror under it is gone" would let one
             // permission error or an unmounted home wipe the roster. The refusal memo above is
@@ -1102,12 +1110,18 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                     .collect();
                 let mut retired = Vec::new();
                 for path in gone {
-                    let Some(tracked) = state.tracked.remove(&path) else { continue };
+                    let Some(tracked) = state.tracked.remove(&path) else {
+                        continue;
+                    };
                     // Only if no surviving path still stands for that session. A session id is a
                     // filename stem, so two roots *could* hold the same one, and dropping the manager's
                     // entry while a live path still tracks it would leave the survivor unrepairable.
                     // (Also raised by that review.)
-                    if state.tracked.values().any(|other| other.session_id == tracked.session_id) {
+                    if state
+                        .tracked
+                        .values()
+                        .any(|other| other.session_id == tracked.session_id)
+                    {
                         continue;
                     }
                     retired.push(tracked.session_id);
@@ -1163,7 +1177,9 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             // Unbudgeted, and it must stay that way: a watcher reported this file *because it just
             // changed*, which is the strongest signal there is that somebody is working in it.
             if let Some(source) = self.source_for(&path) {
-                let Some(info) = safe_stat(&path).await else { continue };
+                let Some(info) = safe_stat(&path).await else {
+                    continue;
+                };
                 self.visit(source, &path, &info, now).await;
             }
         }
@@ -1251,7 +1267,10 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
     /// Permissive when no scope was supplied, which is the previous behaviour and the right default
     /// for an embedder with no project registry to ask.
     fn publishable(&self, cwd: &str) -> bool {
-        self.opts.publish_scope.as_ref().is_none_or(|scope| scope(cwd))
+        self.opts
+            .publish_scope
+            .as_ref()
+            .is_none_or(|scope| scope(cwd))
     }
 
     fn source_for(&self, path: &Path) -> Option<&MirrorSource<Tail>> {
@@ -1390,7 +1409,13 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                     }
                 };
                 if stalled {
-                    if let Some(entry) = self.state.lock().expect("mirror state").tracked.get_mut(path) {
+                    if let Some(entry) = self
+                        .state
+                        .lock()
+                        .expect("mirror state")
+                        .tracked
+                        .get_mut(path)
+                    {
                         entry.stall_strikes = 0;
                         entry.tail_offset = None;
                     }
@@ -1463,7 +1488,10 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         // is, and it is the majority one — roughly 1,500 of 2,507 files on the corpus measured are
         // subagent transcripts and non-interactive rollouts — so `Refused` short-circuits to the same
         // memo the uncached path writes below, rather than falling through to a read.
-        let cached = self.opts.manager.cached_entry(path, source.vendor, size, modified_ms);
+        let cached = self
+            .opts
+            .manager
+            .cached_entry(path, source.vendor, size, modified_ms);
         let loc = match cached {
             Some(CachedLocate::Refused) => {
                 self.state
@@ -1498,7 +1526,9 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         // Keep the vendor file and located metadata. This heuristic refusal is process-local so
         // changing the filter later cannot leave a legitimate conversation permanently hidden.
         if is_provider_probe_cwd(&loc.cwd) {
-            self.state.lock().expect("mirror state")
+            self.state
+                .lock()
+                .expect("mirror state")
                 .rejected
                 .insert(path.to_path_buf(), (modified_ms, size));
             return;
@@ -1629,7 +1659,10 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             // registered folder gets no binding, so `list_session_summaries_for` never returns it and
             // nothing about it crosses the relay. Local listing is unaffected — see
             // [`MirrorDiscoveryOptions::publish_scope`] for why that asymmetry is the whole point.
-            binding_id: self.publishable(&loc.cwd).then(|| self.opts.binding_id.clone()).flatten(),
+            binding_id: self
+                .publishable(&loc.cwd)
+                .then(|| self.opts.binding_id.clone())
+                .flatten(),
             modified_at: iso_8601(modified_ms),
             status,
             // Clamped to the mtime, because a creation time can legitimately be *later*: copying
@@ -1654,7 +1687,9 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         // because "there is no cap" and "the cap is very large" should not be the same code path:
         // the second still pays a scan of every tracked entry on every adoption, which over an
         // uncapped roster is quadratic in the size of the corpus.
-        let Some(cap) = self.opts.tuning.max_listed_mirrors else { return true };
+        let Some(cap) = self.opts.tuning.max_listed_mirrors else {
+            return true;
+        };
         let victim = {
             let mut state = self.state.lock().expect("mirror state");
             let mut listed = 0usize;
@@ -1878,7 +1913,12 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                 .tracked
                 .iter()
                 .map(|(path, entry)| {
-                    (path.clone(), entry.session_id.clone(), entry.modified_ms, entry.listed)
+                    (
+                        path.clone(),
+                        entry.session_id.clone(),
+                        entry.modified_ms,
+                        entry.listed,
+                    )
                 })
                 .collect()
         };
@@ -1886,7 +1926,13 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             .into_iter()
             .filter_map(|(path, session_id, modified_ms, listed)| {
                 let vendor = self.source_for(&path)?.vendor;
-                Some(TrackedTranscript { path, session_id, vendor, modified_ms, listed })
+                Some(TrackedTranscript {
+                    path,
+                    session_id,
+                    vendor,
+                    modified_ms,
+                    listed,
+                })
             })
             .collect()
     }
@@ -2038,13 +2084,19 @@ async fn collect_shards(
 /// Old probes from a different custom temp root are deliberately left alone.
 fn is_provider_probe_cwd(cwd: &str) -> bool {
     let path = Path::new(cwd);
-    let Some(suffix) = path.file_name().and_then(|s| s.to_str())
+    let Some(suffix) = path
+        .file_name()
+        .and_then(|s| s.to_str())
         .and_then(|s| s.strip_prefix("cadre-probe-"))
-    else { return false };
+    else {
+        return false;
+    };
     if suffix.len() != 6 || !suffix.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return false;
     }
-    let Some(parent) = path.parent() else { return false };
+    let Some(parent) = path.parent() else {
+        return false;
+    };
     let temp = std::env::temp_dir();
     parent == temp
         || match (parent.canonicalize(), temp.canonicalize()) {
@@ -2082,7 +2134,9 @@ fn now_ms() -> i64 {
 /// drift: they disagreed once already, which is how the memo came to be bounded by a window that
 /// adoption no longer consults.
 fn stale(freshness: Option<Duration>, modified_ms: i64, now: i64) -> bool {
-    let Some(freshness) = freshness else { return false };
+    let Some(freshness) = freshness else {
+        return false;
+    };
     now - modified_ms > i64::try_from(freshness.as_millis()).unwrap_or(i64::MAX)
 }
 

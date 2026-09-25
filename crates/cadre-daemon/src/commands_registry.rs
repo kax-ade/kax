@@ -74,10 +74,7 @@ pub(crate) fn cadre_commands(can_set_model: bool) -> Vec<SlashCommand> {
 ///
 /// A vendor name is compared **exactly**. Case-folding would be inventing a rule neither vendor
 /// follows, and a vendor that shipped `Goal` beside CADRE's `goal` is offering something else.
-pub(crate) fn merge(
-    cadre: Vec<SlashCommand>,
-    vendor: Vec<SlashCommand>,
-) -> Vec<SlashCommand> {
+pub(crate) fn merge(cadre: Vec<SlashCommand>, vendor: Vec<SlashCommand>) -> Vec<SlashCommand> {
     let ours: std::collections::BTreeSet<&str> =
         cadre.iter().map(|command| command.name.as_str()).collect();
     let kept: Vec<SlashCommand> = vendor
@@ -109,7 +106,11 @@ mod tests {
     }
 
     fn refusal_of<'a>(commands: &'a [SlashCommand], name: &str) -> &'a Option<SlashCommandRefusal> {
-        &commands.iter().find(|c| c.name == name).expect("advertised").refusal
+        &commands
+            .iter()
+            .find(|c| c.name == name)
+            .expect("advertised")
+            .refusal
     }
 
     /// **The identity is the feature**, so it is asserted rather than assumed: everything except
@@ -123,8 +124,10 @@ mod tests {
 
     #[test]
     fn model_is_refused_where_the_adapter_cannot_change_it_in_place() {
-        assert_eq!(refusal_of(&cadre_commands(false), "model"),
-            &Some(SlashCommandRefusal::VendorLacksCapability));
+        assert_eq!(
+            refusal_of(&cadre_commands(false), "model"),
+            &Some(SlashCommandRefusal::VendorLacksCapability)
+        );
         assert_eq!(refusal_of(&cadre_commands(true), "model"), &None);
     }
 
@@ -158,9 +161,15 @@ mod tests {
             cadre_commands(true),
             vec![vendor("goal"), vendor("compact"), vendor("model")],
         );
-        let goal = merged.iter().find(|c| c.name == "goal").expect("advertised");
+        let goal = merged
+            .iter()
+            .find(|c| c.name == "goal")
+            .expect("advertised");
         assert_eq!(goal.source, SlashCommandSource::Cadre);
-        assert_eq!(goal.description, None, "the vendor's prose reached a CADRE row");
+        assert_eq!(
+            goal.description, None,
+            "the vendor's prose reached a CADRE row"
+        );
         assert_eq!(merged.iter().filter(|c| c.name == "goal").count(), 1);
         assert_eq!(merged.iter().filter(|c| c.name == "model").count(), 1);
     }
@@ -168,8 +177,14 @@ mod tests {
     /// What is *not* CADRE's comes through untouched, prose and all — it is the vendor's to write.
     #[test]
     fn a_vendor_only_command_survives_the_merge() {
-        let merged = merge(cadre_commands(true), vec![vendor("compact"), vendor("rewind")]);
-        let compact = merged.iter().find(|c| c.name == "compact").expect("advertised");
+        let merged = merge(
+            cadre_commands(true),
+            vec![vendor("compact"), vendor("rewind")],
+        );
+        let compact = merged
+            .iter()
+            .find(|c| c.name == "compact")
+            .expect("advertised");
         assert_eq!(compact.source, SlashCommandSource::Vendor);
         assert_eq!(compact.description.as_deref(), Some("the vendor's compact"));
     }
@@ -178,20 +193,30 @@ mod tests {
     /// walking the list once rather than sorting it.
     #[test]
     fn cadre_comes_first() {
-        let merged = merge(cadre_commands(true), vec![vendor("compact"), vendor("rewind")]);
+        let merged = merge(
+            cadre_commands(true),
+            vec![vendor("compact"), vendor("rewind")],
+        );
         let sources: Vec<&SlashCommandSource> = merged.iter().map(|c| &c.source).collect();
         let boundary = sources
             .iter()
             .position(|source| **source == SlashCommandSource::Vendor)
             .expect("a vendor row");
-        assert!(sources[..boundary].iter().all(|s| **s == SlashCommandSource::Cadre));
-        assert!(sources[boundary..].iter().all(|s| **s == SlashCommandSource::Vendor));
+        assert!(sources[..boundary]
+            .iter()
+            .all(|s| **s == SlashCommandSource::Cadre));
+        assert!(sources[boundary..]
+            .iter()
+            .all(|s| **s == SlashCommandSource::Vendor));
     }
 
     /// A vendor that advertises nothing — or has not yet — leaves CADRE's own list exactly as it is.
     #[test]
     fn no_vendor_commands_changes_nothing() {
-        assert_eq!(merge(cadre_commands(true), Vec::new()), cadre_commands(true));
+        assert_eq!(
+            merge(cadre_commands(true), Vec::new()),
+            cadre_commands(true)
+        );
     }
 
     /// Exact comparison: a vendor's `Goal` is a different command from CADRE's `goal`, and folding
@@ -199,8 +224,12 @@ mod tests {
     #[test]
     fn shadowing_is_by_exact_name() {
         let merged = merge(cadre_commands(true), vec![vendor("Goal")]);
-        assert!(merged.iter().any(|c| c.name == "Goal" && c.source == SlashCommandSource::Vendor));
-        assert!(merged.iter().any(|c| c.name == "goal" && c.source == SlashCommandSource::Cadre));
+        assert!(merged
+            .iter()
+            .any(|c| c.name == "Goal" && c.source == SlashCommandSource::Vendor));
+        assert!(merged
+            .iter()
+            .any(|c| c.name == "goal" && c.source == SlashCommandSource::Cadre));
     }
 
     /// The two that would be uniform but have nowhere to go, and the one that would be worse

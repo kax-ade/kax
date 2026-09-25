@@ -75,7 +75,11 @@ pub struct NormalizedEvent {
 impl NormalizedEvent {
     #[must_use]
     pub fn new(kind: EventKind, data: Value) -> Self {
-        Self { kind, data, occurred_at: None }
+        Self {
+            kind,
+            data,
+            occurred_at: None,
+        }
     }
 
     /// Say when the vendor recorded this happening. See [`NormalizedEvent::occurred_at`].
@@ -291,12 +295,16 @@ pub trait AgentSession: Send + Sync {
     /// `ask` and `bypass` are answered in `state.rs` and never reach an agent. See
     /// `cadre_adapter::AgentSession::set_permission_mode`, which this seam mirrors.
     async fn set_permission_mode(&self, _mode: &str) -> Result<(), AgentError> {
-        Err(AgentError::new("agent cannot change its permission mode in place"))
+        Err(AgentError::new(
+            "agent cannot change its permission mode in place",
+        ))
     }
 
     /// Stop the turn in flight, leaving the session usable. Refuse unsupported interruption.
     async fn interrupt(&self) -> Result<InterruptOutcome, AgentError> {
-        Err(AgentError::new("this session cannot interrupt a running turn"))
+        Err(AgentError::new(
+            "this session cannot interrupt a running turn",
+        ))
     }
 
     /// Consumed byte offset of a file-tailing agent, so an evicted mirror resumes without
@@ -329,14 +337,18 @@ pub struct PtySubscription {
 
 impl std::fmt::Debug for PtySubscription {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PtySubscription").field("live", &self.inner.is_some()).finish()
+        f.debug_struct("PtySubscription")
+            .field("live", &self.inner.is_some())
+            .finish()
     }
 }
 
 impl PtySubscription {
     #[must_use]
     pub fn new(cancel: impl FnOnce() + Send + 'static) -> Self {
-        Self { inner: Some(Box::new(cancel)) }
+        Self {
+            inner: Some(Box::new(cancel)),
+        }
     }
 
     /// A subscription to nothing — what a channel with no byte stream hands back.

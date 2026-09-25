@@ -192,7 +192,10 @@ impl RelayRest {
     /// # Errors
     ///
     /// [`RelayRestError::Signing`] if the configured secret key cannot produce a signature.
-    pub fn prove_possession(&self, nonce: &str) -> Result<cadre_relay_client::Proof, RelayRestError> {
+    pub fn prove_possession(
+        &self,
+        nonce: &str,
+    ) -> Result<cadre_relay_client::Proof, RelayRestError> {
         let transcript = cadre_relay_client::possession_transcript(&self.machine_id, nonce);
         // `sign_detached` takes its message base64-encoded, as the whole `@cadre/crypto` surface
         // does; the relay signs and verifies the decoded bytes.
@@ -250,7 +253,10 @@ impl RelayRest {
                 body: None,
             })
             .await
-            .map_err(|err| RelayRestError::Transport { route: ROUTE, detail: err.to_string() })?;
+            .map_err(|err| RelayRestError::Transport {
+                route: ROUTE,
+                detail: err.to_string(),
+            })?;
         if !response.ok() {
             return Ok(None);
         }
@@ -300,7 +306,10 @@ impl RelayRest {
                 body: None,
             })
             .await
-            .map_err(|err| RelayRestError::Transport { route: ROUTE, detail: err.to_string() })?;
+            .map_err(|err| RelayRestError::Transport {
+                route: ROUTE,
+                detail: err.to_string(),
+            })?;
         if !response.ok() {
             return Ok(Vec::new());
         }
@@ -311,7 +320,10 @@ impl RelayRest {
         let Ok(rows) = serde_json::from_slice::<Vec<serde_json::Value>>(&response.body) else {
             return Ok(Vec::new());
         };
-        Ok(rows.into_iter().filter_map(|row| serde_json::from_value::<KeyGrant>(row).ok()).collect())
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| serde_json::from_value::<KeyGrant>(row).ok())
+            .collect())
     }
 
     /// `GET /ice-servers`, re-authenticating once on a `401`.
@@ -339,7 +351,9 @@ impl RelayRest {
             Err(_) => return Vec::new(),
         };
         if response.status == 401 {
-            let Ok(fresh) = self.authenticate().await else { return Vec::new() };
+            let Ok(fresh) = self.authenticate().await else {
+                return Vec::new();
+            };
             match get(fresh).await {
                 Ok(retried) => response = retried,
                 Err(_) => return Vec::new(),
@@ -377,9 +391,15 @@ impl RelayRest {
                 body: body.map(|value| value.to_string().into_bytes()),
             })
             .await
-            .map_err(|err| RelayRestError::Transport { route, detail: err.to_string() })?;
+            .map_err(|err| RelayRestError::Transport {
+                route,
+                detail: err.to_string(),
+            })?;
         if !response.ok() {
-            return Err(RelayRestError::Status { route, status: response.status });
+            return Err(RelayRestError::Status {
+                route,
+                status: response.status,
+            });
         }
         Ok(response.body)
     }
@@ -389,8 +409,10 @@ fn parse<T: serde::de::DeserializeOwned>(
     route: &'static str,
     body: &[u8],
 ) -> Result<T, RelayRestError> {
-    serde_json::from_slice(body)
-        .map_err(|err| RelayRestError::Body { route, detail: err.to_string() })
+    serde_json::from_slice(body).map_err(|err| RelayRestError::Body {
+        route,
+        detail: err.to_string(),
+    })
 }
 
 #[derive(serde::Deserialize)]

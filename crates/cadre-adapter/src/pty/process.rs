@@ -79,7 +79,7 @@ pub const ANSWER_STARTUP_DSR: bool = false;
 const DSR_QUERY: &[u8] = b"\x1b[6n";
 const DSR_REPLY: &[u8] = b"\x1b[1;1R";
 
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use portable_pty::{CommandBuilder, PtySize};
@@ -248,7 +248,10 @@ impl PtyExit {
     /// The child's own status.
     #[must_use]
     pub fn child(exit_code: u32) -> Self {
-        Self { exit_code, synthetic: None }
+        Self {
+            exit_code,
+            synthetic: None,
+        }
     }
 
     /// A stand-in, because the child's own status could not be obtained.
@@ -257,7 +260,10 @@ impl PtyExit {
     /// code must not read this as success.
     #[must_use]
     pub fn unknown(reason: impl Into<String>) -> Self {
-        Self { exit_code: 1, synthetic: Some(reason.into()) }
+        Self {
+            exit_code: 1,
+            synthetic: Some(reason.into()),
+        }
     }
 
     /// True when [`Self::exit_code`] is CADRE's invention rather than the child's.
@@ -315,7 +321,10 @@ impl PtyHandle {
         if self.exited.load(Ordering::SeqCst) {
             return;
         }
-        let mut killer = self.killer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut killer = self
+            .killer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // A dead PTY's kill errors on some platforms, and stopping a session that already ended is
         // the normal path, not a failure.
         let _ = killer.kill();
@@ -403,8 +412,10 @@ impl PtyChannel for PtyProcess {
         // lock is held from the take until the backlog has been delivered, so the reader cannot
         // dispatch a newer chunk to this listener ahead of the older bytes.
         if self.backlog_open.load(Ordering::SeqCst) {
-            let mut backlog =
-                self.backlog.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut backlog = self
+                .backlog
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(held) = backlog.take() {
                 self.backlog_open.store(false, Ordering::SeqCst);
                 // Delivered **before** the listener is registered, still under the lock: the reader
@@ -431,7 +442,10 @@ impl PtyChannel for PtyProcess {
     }
 
     fn write(&self, data: &[u8]) -> bool {
-        let mut writer = self.writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut writer = self
+            .writer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // **Answered, not swallowed, and issue #187 is why.** This used to discard both results on
         // the grounds that "the session is ending, and the exit event is already on its way" — which
         // is true of the ordinary case and is exactly what made the *other* case invisible: the
@@ -452,13 +466,17 @@ impl PtyChannel for PtyProcess {
 
     fn pause(&self) -> bool {
         let (lock, _) = &*self.paused;
-        *lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        *lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
         true
     }
 
     fn resume(&self) -> bool {
         let (lock, notify) = &*self.paused;
-        *lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = false;
+        *lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = false;
         notify.notify_all();
         true
     }
@@ -467,10 +485,21 @@ impl PtyChannel for PtyProcess {
         if self.exited.load(Ordering::SeqCst) {
             return false;
         }
-        let master = self.master.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let master = self
+            .master
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // A resize of a PTY whose child has just gone fails on some platforms. The terminal is
         // ending either way, and a failed resize is not a reason to take the caller down with it.
-        if master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).is_err() {
+        if master
+            .resize(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .is_err()
+        {
             return false;
         }
         self.cols.store(cols, Ordering::Relaxed);
@@ -531,10 +560,18 @@ fn without_first(haystack: &[u8], needle: &[u8]) -> Option<Vec<u8>> {
 /// on failure.
 pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error> {
     if let Some(refusal) = batch_shim_refusal(&options.file, Platform::host()) {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, refusal));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            refusal,
+        ));
     }
     let system = portable_pty::native_pty_system();
-    let size = PtySize { rows: options.rows, cols: options.cols, pixel_width: 0, pixel_height: 0 };
+    let size = PtySize {
+        rows: options.rows,
+        cols: options.cols,
+        pixel_width: 0,
+        pixel_height: 0,
+    };
     let pair = system
         .openpty(size)
         .map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -552,7 +589,13 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
             cmd.env(key, value);
         }
     }
-    cmd.env("TERM", options.term.clone().unwrap_or_else(|| "xterm-256color".to_string()));
+    cmd.env(
+        "TERM",
+        options
+            .term
+            .clone()
+            .unwrap_or_else(|| "xterm-256color".to_string()),
+    );
 
     let mut child = pair
         .slave
@@ -618,8 +661,9 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
                     // The pause. Holding here is what stops the master being read, which fills the
                     // pipe, which blocks the child's next write — real backpressure, not a courtesy.
                     let (lock, notify) = &*paused;
-                    let mut is_paused =
-                        lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut is_paused = lock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     while *is_paused {
                         is_paused = notify
                             .wait(is_paused)
@@ -657,8 +701,9 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
                         // The dispatch turn (see [`Backlog`]): held across the whole chunk, so the
                         // first subscriber's backlog handover cannot interleave with it. Until then
                         // the chunk is held rather than handed to an empty list (issue #735).
-                        let mut turn =
-                            backlog.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let mut turn = backlog
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                         if let Some(held) = turn.as_mut() {
                             held.extend_from_slice(chunk);
                             if held.len() > BACKLOG_LIMIT {
@@ -724,7 +769,12 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
         })
         .map_err(|e| std::io::Error::other(e.to_string()))?;
 
-    Ok(PtyHandle { channel: process, killer: Mutex::new(killer), exit: exit_rx, exited })
+    Ok(PtyHandle {
+        channel: process,
+        killer: Mutex::new(killer),
+        exit: exit_rx,
+        exited,
+    })
 }
 
 #[cfg(test)]
@@ -741,8 +791,14 @@ mod tests {
         assert!(refusal.contains(r"C:\npm\gemini.cmd"), "{refusal}");
         assert!(refusal.contains("cmd.exe"), "{refusal}");
         assert!(refusal.contains("CVE-2024-24576"), "{refusal}");
-        assert_eq!(batch_shim_refusal(r"C:\p\claude.exe", Platform::Windows), None);
-        assert_eq!(batch_shim_refusal("/opt/agent/gemini.cmd", Platform::Posix), None);
+        assert_eq!(
+            batch_shim_refusal(r"C:\p\claude.exe", Platform::Windows),
+            None
+        );
+        assert_eq!(
+            batch_shim_refusal("/opt/agent/gemini.cmd", Platform::Posix),
+            None
+        );
     }
 
     /// …and the fence is wired into the spawn rather than only tested as a function. Windows-gated
@@ -762,9 +818,15 @@ mod tests {
         let args = if cfg!(windows) {
             // `ping -n N` waits about N-1 seconds; `cmd` has no sub-second sleep.
             let pings = delay_ms.div_ceil(1000) + 1;
-            vec!["/c".to_string(), format!("ping -n {pings} 127.0.0.1 >NUL & echo cadre-pty-ok")]
+            vec![
+                "/c".to_string(),
+                format!("ping -n {pings} 127.0.0.1 >NUL & echo cadre-pty-ok"),
+            ]
         } else {
-            vec!["-c".to_string(), format!("sleep {}; echo cadre-pty-ok", delay_ms as f64 / 1000.0)]
+            vec![
+                "-c".to_string(),
+                format!("sleep {}; echo cadre-pty-ok", delay_ms as f64 / 1000.0),
+            ]
         };
         SpawnPtyOptions { args, ..echo() }
     }
@@ -772,9 +834,15 @@ mod tests {
     /// A program every platform has, that writes something and exits.
     fn echo() -> SpawnPtyOptions {
         let (file, args) = if cfg!(windows) {
-            ("cmd.exe".to_string(), vec!["/c".to_string(), "echo cadre-pty-ok".to_string()])
+            (
+                "cmd.exe".to_string(),
+                vec!["/c".to_string(), "echo cadre-pty-ok".to_string()],
+            )
         } else {
-            ("/bin/sh".to_string(), vec!["-c".to_string(), "echo cadre-pty-ok".to_string()])
+            (
+                "/bin/sh".to_string(),
+                vec!["-c".to_string(), "echo cadre-pty-ok".to_string()],
+            )
         };
         SpawnPtyOptions {
             file,
@@ -875,7 +943,10 @@ mod tests {
         let _second = handle.channel().on_data(Box::new(move |chunk| {
             sink.lock().unwrap().extend_from_slice(chunk);
         }));
-        assert!(again.lock().unwrap().is_empty(), "the backlog was delivered twice");
+        assert!(
+            again.lock().unwrap().is_empty(),
+            "the backlog was delivered twice"
+        );
     }
 
     /// **`on_live_data` does not take the backlog** — a byte counter subscribed before the
@@ -894,33 +965,48 @@ mod tests {
         if cfg!(windows) {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         } else {
-            tokio::task::spawn_blocking(move || ended_rx.recv_timeout(std::time::Duration::from_secs(10)))
-                .await
-                .expect("join")
-                .expect("the reader must report the end of the stream");
+            tokio::task::spawn_blocking(move || {
+                ended_rx.recv_timeout(std::time::Duration::from_secs(10))
+            })
+            .await
+            .expect("join")
+            .expect("the reader must report the end of the stream");
         }
         let counted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let tally = Arc::clone(&counted);
         let _counter = handle.channel().on_live_data(Box::new(move |chunk| {
             tally.fetch_add(chunk.len(), Ordering::SeqCst);
         }));
-        assert_eq!(counted.load(Ordering::SeqCst), 0, "a live-only subscriber was handed the backlog");
+        assert_eq!(
+            counted.load(Ordering::SeqCst),
+            0,
+            "a live-only subscriber was handed the backlog"
+        );
         let seen = Arc::new(Mutex::new(Vec::<u8>::new()));
         let sink = Arc::clone(&seen);
         let _viewer = handle.channel().on_data(Box::new(move |chunk| {
             sink.lock().unwrap().extend_from_slice(chunk);
         }));
         let text = String::from_utf8_lossy(&seen.lock().unwrap()).into_owned();
-        assert!(text.contains("cadre-pty-ok"), "the first real subscriber lost the backlog: {text:?}");
+        assert!(
+            text.contains("cadre-pty-ok"),
+            "the first real subscriber lost the backlog: {text:?}"
+        );
     }
 
     /// The start-up DSR is cut out of the chunk it arrived in, and nothing else is.
     #[test]
     fn the_answered_startup_query_is_cut_out_of_its_chunk_and_the_rest_is_kept() {
-        assert_eq!(without_first(b"ab\x1b[6ncd", DSR_QUERY), Some(b"abcd".to_vec()));
+        assert_eq!(
+            without_first(b"ab\x1b[6ncd", DSR_QUERY),
+            Some(b"abcd".to_vec())
+        );
         assert_eq!(without_first(b"\x1b[6n", DSR_QUERY), Some(Vec::new()));
         // Only the first: a second query in the same read is the application's, not ConPTY's.
-        assert_eq!(without_first(b"\x1b[6nx\x1b[6n", DSR_QUERY), Some(b"x\x1b[6n".to_vec()));
+        assert_eq!(
+            without_first(b"\x1b[6nx\x1b[6n", DSR_QUERY),
+            Some(b"x\x1b[6n".to_vec())
+        );
         assert_eq!(without_first(b"no query here", DSR_QUERY), None);
     }
 
@@ -958,8 +1044,10 @@ mod tests {
         }));
         // Let the shell draw its banner and prompt before typing into it.
         tokio::time::sleep(std::time::Duration::from_millis(750)).await;
-        channel.write(b"echo cadre-write-ok
-");
+        channel.write(
+            b"echo cadre-write-ok
+",
+        );
         let mut text = String::new();
         for _ in 0..150 {
             tokio::time::sleep(std::time::Duration::from_millis(40)).await;
@@ -1002,8 +1090,15 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         let text = String::from_utf8_lossy(&control.lock().unwrap()).into_owned();
-        assert!(text.contains("cadre-pty-ok"), "the output never arrived, so nothing was tested: {text:?}");
-        assert_eq!(count.load(Ordering::SeqCst), 0, "an unsubscribed listener still fired");
+        assert!(
+            text.contains("cadre-pty-ok"),
+            "the output never arrived, so nothing was tested: {text:?}"
+        );
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            0,
+            "an unsubscribed listener still fired"
+        );
     }
 
     #[tokio::test]
@@ -1060,7 +1155,11 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         let told = told.lock().expect("told").clone();
-        assert_eq!(told.len(), 1, "the end is reported exactly once, got {told:?}");
+        assert_eq!(
+            told.len(),
+            1,
+            "the end is reported exactly once, got {told:?}"
+        );
         // Whichever it was, it has to *say* something a reader can put in a sentence.
         assert!(!told[0].describe().is_empty());
     }
@@ -1075,11 +1174,18 @@ mod tests {
     fn a_status_cadre_had_to_invent_is_not_equal_to_the_same_code_from_a_child() {
         let crashed = PtyExit::child(1);
         let lost = PtyExit::unknown("waiting on this terminal's child failed (EINVAL)");
-        assert_eq!(crashed.exit_code, lost.exit_code, "the codes are the same; that is the trap");
+        assert_eq!(
+            crashed.exit_code, lost.exit_code,
+            "the codes are the same; that is the trap"
+        );
         assert_ne!(crashed, lost);
         assert!(!crashed.is_synthetic());
         assert!(lost.is_synthetic());
-        assert!(lost.synthetic.as_deref().unwrap_or_default().contains("EINVAL"));
+        assert!(lost
+            .synthetic
+            .as_deref()
+            .unwrap_or_default()
+            .contains("EINVAL"));
     }
 
     #[tokio::test]

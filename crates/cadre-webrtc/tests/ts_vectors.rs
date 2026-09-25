@@ -34,7 +34,11 @@ fn vectors() -> Value {
 fn sha_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
-    hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// `(i + offset) % 251`, the emitter's `ramp`. 251 is prime and below 256, so the sequence never
@@ -52,7 +56,12 @@ fn header_of(value: &Value) -> BinaryFrameHeader {
 }
 
 fn u(value: &Value, key: &str) -> usize {
-    usize::try_from(value[key].as_u64().unwrap_or_else(|| panic!("{key} is a number"))).expect("fits usize")
+    usize::try_from(
+        value[key]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{key} is a number")),
+    )
+    .expect("fits usize")
 }
 
 /* ------------------------------------------------------------------ *
@@ -63,7 +72,10 @@ fn u(value: &Value, key: &str) -> usize {
 fn constants_match_the_typescript() {
     let v = vectors();
     let c = &v["constants"];
-    assert_eq!(u(c, "MAX_DATACHANNEL_MESSAGE_BYTES"), MAX_DATACHANNEL_MESSAGE_BYTES);
+    assert_eq!(
+        u(c, "MAX_DATACHANNEL_MESSAGE_BYTES"),
+        MAX_DATACHANNEL_MESSAGE_BYTES
+    );
     assert_eq!(u(c, "CHUNK_PAYLOAD_BYTES"), CHUNK_PAYLOAD_BYTES);
     assert_eq!(c["MAX_CHUNK_SEQ"].as_i64().unwrap(), MAX_CHUNK_SEQ);
     assert_eq!(c["TRANSPORT_CHUNK"].as_str().unwrap(), TRANSPORT_CHUNK);
@@ -105,10 +117,17 @@ fn exceeds_message_limit_agrees_with_the_typescript() {
     for case in vectors()["exceeds"].as_array().unwrap() {
         let ch = case["ch"].as_str().unwrap();
         let value = ch.repeat(u(case, "repeat"));
-        let limit = case["limit"].as_u64().map_or(MAX_DATACHANNEL_MESSAGE_BYTES, |l| {
-            usize::try_from(l).unwrap()
-        });
-        assert_eq!(utf8_byte_length(&value), u(case, "byteLength"), "byte length for {}", case["name"]);
+        let limit = case["limit"]
+            .as_u64()
+            .map_or(MAX_DATACHANNEL_MESSAGE_BYTES, |l| {
+                usize::try_from(l).unwrap()
+            });
+        assert_eq!(
+            utf8_byte_length(&value),
+            u(case, "byteLength"),
+            "byte length for {}",
+            case["name"]
+        );
         assert_eq!(
             exceeds_message_limit(&value, limit),
             case["expected"].as_bool().unwrap(),
@@ -132,7 +151,10 @@ fn frame_may_exceed_agrees_with_the_typescript() {
             Some(ch.repeat(usize::try_from(n).unwrap()))
         };
         let frame = SealedFrameShape {
-            ciphertext: case["ciphertextCh"].as_str().unwrap_or("c").repeat(u(case, "ciphertextLen")),
+            ciphertext: case["ciphertextCh"]
+                .as_str()
+                .unwrap_or("c")
+                .repeat(u(case, "ciphertextLen")),
             nonce: "n".repeat(u(case, "nonceLen")),
             machine_id: rep("machineIdCh", "machineIdRepeat", "m-1")
                 .unwrap_or_else(|| "m-1".to_owned()),
@@ -141,7 +163,9 @@ fn frame_may_exceed_agrees_with_the_typescript() {
         };
         let limit = case["limit"]
             .as_u64()
-            .map_or(MAX_DATACHANNEL_MESSAGE_BYTES, |l| usize::try_from(l).unwrap());
+            .map_or(MAX_DATACHANNEL_MESSAGE_BYTES, |l| {
+                usize::try_from(l).unwrap()
+            });
         let answer = frame_may_exceed(&frame, limit);
         assert_eq!(
             answer,
@@ -177,18 +201,26 @@ fn splits_reproduce_the_typescript_byte_for_byte() {
         // The encoded frame that gets sliced. Fenced first, because if this differs then every
         // chunk below differs for a reason that has nothing to do with chunking.
         let encoded = encode_binary_frame(&header, &payload).expect("the corpus headers encode");
-        assert_eq!(encoded.len(), u(case, "encodedLen"), "{name}: encoded length");
+        assert_eq!(
+            encoded.len(),
+            u(case, "encodedLen"),
+            "{name}: encoded length"
+        );
 
         let envelopes = chunk_binary_frame(
             &header,
             &payload,
             &ChunkOptions {
-                chunk_bytes: case["chunkBytes"].as_u64().map(|b| usize::try_from(b).unwrap()),
+                chunk_bytes: case["chunkBytes"]
+                    .as_u64()
+                    .map(|b| usize::try_from(b).unwrap()),
                 message_limit: None,
                 group_id: Some(case["groupId"].as_str().unwrap().to_owned()),
             },
         )
-        .unwrap_or_else(|| panic!("{name}: chunk_binary_frame refused a split the TypeScript made"));
+        .unwrap_or_else(|| {
+            panic!("{name}: chunk_binary_frame refused a split the TypeScript made")
+        });
 
         assert_eq!(envelopes.len(), u(case, "count"), "{name}: chunk count");
 
@@ -207,7 +239,11 @@ fn splits_reproduce_the_typescript_byte_for_byte() {
         for envelope in &envelopes {
             rolling.update(canonical_envelope_json(envelope).as_bytes());
         }
-        let rolling: String = rolling.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        let rolling: String = rolling
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         assert_eq!(
             rolling,
             case["allEnvelopesCanonicalSha256"].as_str().unwrap(),
@@ -226,7 +262,11 @@ fn splits_reproduce_the_typescript_byte_for_byte() {
                 "{name}: chunk {i} header, as a key/value set"
             );
             let decoded = base64_decode(&envelope.payload_b64);
-            assert_eq!(decoded.len(), u(chunk, "payloadBytes"), "{name}: chunk {i} payload bytes");
+            assert_eq!(
+                decoded.len(),
+                u(chunk, "payloadBytes"),
+                "{name}: chunk {i} payload bytes"
+            );
             assert_eq!(
                 envelope.payload_b64.len(),
                 u(chunk, "payloadB64Len"),
@@ -270,7 +310,9 @@ fn derived_chunk_widths_match_the_typescript() {
             &header,
             &payload,
             &ChunkOptions {
-                chunk_bytes: case["chunkBytes"].as_u64().map(|b| usize::try_from(b).unwrap()),
+                chunk_bytes: case["chunkBytes"]
+                    .as_u64()
+                    .map(|b| usize::try_from(b).unwrap()),
                 message_limit: None,
                 group_id: Some(case["groupId"].as_str().unwrap().to_owned()),
             },
@@ -298,7 +340,10 @@ fn refuses_every_split_the_typescript_refuses() {
         // negative, fractional and NaN. Asserting the type excludes them is the honest form of
         // that claim; calling with them is impossible, which is the point.
         let requested = &case["options"]["chunkBytes"];
-        if matches!(name, "negative_chunk_bytes" | "fractional_chunk_bytes" | "nan_chunk_bytes") {
+        if matches!(
+            name,
+            "negative_chunk_bytes" | "fractional_chunk_bytes" | "nan_chunk_bytes"
+        ) {
             assert!(
                 requested.as_u64().is_none(),
                 "{name}: the corpus should record a chunkBytes usize cannot represent"
@@ -316,7 +361,11 @@ fn refuses_every_split_the_typescript_refuses() {
                 group_id: Some("chk-null".to_owned()),
             },
         );
-        assert!(got.is_none(), "{name}: should have refused, produced {:?} chunks", got.map(|c| c.len()));
+        assert!(
+            got.is_none(),
+            "{name}: should have refused, produced {:?} chunks",
+            got.map(|c| c.len())
+        );
     }
 }
 
@@ -332,7 +381,10 @@ fn the_max_seq_split_is_one_a_default_reassembler_refuses() {
         .iter()
         .find(|s| s["name"] == "at_max_seq_boundary")
         .expect("the corpus has the boundary case");
-    assert_eq!(u(case, "count"), usize::try_from(MAX_CHUNK_SEQ).unwrap() + 1);
+    assert_eq!(
+        u(case, "count"),
+        usize::try_from(MAX_CHUNK_SEQ).unwrap() + 1
+    );
     assert!(!case["defaultReassemblerCompletes"].as_bool().unwrap());
 
     let header = header_of(&case["header"]);
@@ -340,7 +392,11 @@ fn the_max_seq_split_is_one_a_default_reassembler_refuses() {
     let envelopes = chunk_binary_frame(
         &header,
         &payload,
-        &ChunkOptions { chunk_bytes: Some(1), message_limit: None, group_id: Some("chk-max".to_owned()) },
+        &ChunkOptions {
+            chunk_bytes: Some(1),
+            message_limit: None,
+            group_id: Some("chk-max".to_owned()),
+        },
     )
     .expect("the sender accepts exactly MAX_CHUNK_SEQ + 1 chunks");
     assert_eq!(envelopes.len(), usize::try_from(MAX_CHUNK_SEQ).unwrap() + 1);
@@ -353,7 +409,10 @@ fn the_max_seq_split_is_one_a_default_reassembler_refuses() {
             completed = Some(done);
         }
     }
-    assert!(completed.is_none(), "a default reassembler must not complete a 65536-chunk group");
+    assert!(
+        completed.is_none(),
+        "a default reassembler must not complete a 65536-chunk group"
+    );
 }
 
 /* ------------------------------------------------------------------ *
@@ -401,7 +460,10 @@ fn the_reassembler_reproduces_every_recorded_decision() {
             match (&step["completed"], out.as_ref()) {
                 (Value::Null, None) => {}
                 (Value::Null, Some(_)) => {
-                    panic!("{name} step {i} ({}): completed but the TypeScript did not", step["label"])
+                    panic!(
+                        "{name} step {i} ({}): completed but the TypeScript did not",
+                        step["label"]
+                    )
                 }
                 (expected, None) => panic!(
                     "{name} step {i} ({}): the TypeScript completed {expected} but this did not",
@@ -441,8 +503,12 @@ fn the_reassembler_reproduces_every_recorded_decision() {
                 step["label"]
             );
 
-            let expected_drops: Vec<&str> =
-                step["drops"].as_array().unwrap().iter().map(|d| d.as_str().unwrap()).collect();
+            let expected_drops: Vec<&str> = step["drops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|d| d.as_str().unwrap())
+                .collect();
             let got = drops.lock().unwrap();
             let actual: Vec<&str> = got[seen_drops..].iter().map(String::as_str).collect();
             assert_eq!(
@@ -464,16 +530,28 @@ fn the_reassembler_reproduces_every_recorded_decision() {
 /// and would pass, because it would then be asserting against the recorded outcome of a *different*
 /// input. The emitter materialises from the same three specs, so both sides build the same bytes.
 fn materialise(spec: &Value) -> Vec<u8> {
-    match spec["kind"].as_str().expect("every payload spec has a kind") {
-        "ramp" => ramp(u(spec, "length"), spec["offset"].as_u64().map_or(0, |o| usize::try_from(o).unwrap())),
-        "frame" => encode_binary_frame(&header_of(&spec["header"]), &ramp(u(spec, "payloadLen"), 0))
-            .expect("the corpus records encodable headers"),
+    match spec["kind"]
+        .as_str()
+        .expect("every payload spec has a kind")
+    {
+        "ramp" => ramp(
+            u(spec, "length"),
+            spec["offset"]
+                .as_u64()
+                .map_or(0, |o| usize::try_from(o).unwrap()),
+        ),
+        "frame" => {
+            encode_binary_frame(&header_of(&spec["header"]), &ramp(u(spec, "payloadLen"), 0))
+                .expect("the corpus records encodable headers")
+        }
         "split" => {
             let envelopes = chunk_binary_frame(
                 &header_of(&spec["header"]),
                 &ramp(u(spec, "payloadLen"), 0),
                 &ChunkOptions {
-                    chunk_bytes: spec["chunkBytes"].as_u64().map(|b| usize::try_from(b).unwrap()),
+                    chunk_bytes: spec["chunkBytes"]
+                        .as_u64()
+                        .map(|b| usize::try_from(b).unwrap()),
                     message_limit: None,
                     group_id: Some(spec["groupId"].as_str().unwrap().to_owned()),
                 },
@@ -504,7 +582,9 @@ fn completing_groups_rebuild_the_original_frame() {
             &header,
             &payload,
             &ChunkOptions {
-                chunk_bytes: case["chunkBytes"].as_u64().map(|b| usize::try_from(b).unwrap()),
+                chunk_bytes: case["chunkBytes"]
+                    .as_u64()
+                    .map(|b| usize::try_from(b).unwrap()),
                 message_limit: None,
                 group_id: Some(case["groupId"].as_str().unwrap().to_owned()),
             },
@@ -545,8 +625,13 @@ fn a_plain_frame_passes_straight_through() {
         "type": "fs.readFile.chunk", "requestId": "r-1", "seq": 3, "final": true
     }))
     .unwrap();
-    let frame = BinaryFrame { header: header.clone(), payload: bytes::Bytes::from_static(b"hello") };
-    let out = r.accept(frame).expect("an unchunked frame is returned as-is");
+    let frame = BinaryFrame {
+        header: header.clone(),
+        payload: bytes::Bytes::from_static(b"hello"),
+    };
+    let out = r
+        .accept(frame)
+        .expect("an unchunked frame is returned as-is");
     assert_eq!(out.header, header);
     assert_eq!(out.payload.as_ref(), b"hello");
     assert_eq!(r.pending_groups(), 0);
@@ -562,7 +647,11 @@ fn reset_forgets_everything_in_flight() {
     let envelopes = chunk_binary_frame(
         &header,
         &ramp(400_000, 0),
-        &ChunkOptions { chunk_bytes: None, message_limit: None, group_id: Some("chk-reset".to_owned()) },
+        &ChunkOptions {
+            chunk_bytes: None,
+            message_limit: None,
+            group_id: Some("chk-reset".to_owned()),
+        },
     )
     .expect("splits");
     let mut r = BinaryChunkReassembler::new(&ChunkReassemblerLimits::default());
@@ -583,20 +672,27 @@ fn reset_forgets_everything_in_flight() {
 fn drop_reporting_is_rate_limited() {
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
     let counter = std::sync::Arc::clone(&calls);
-    let mut r = BinaryChunkReassembler::new(&ChunkReassemblerLimits::default())
-        .with_drop_reporter(move |_| {
+    let mut r = BinaryChunkReassembler::new(&ChunkReassemblerLimits::default()).with_drop_reporter(
+        move |_| {
             counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        });
+        },
+    );
     for i in 0..500 {
         let header: BinaryFrameHeader = serde_json::from_value(serde_json::json!({
             "type": TRANSPORT_CHUNK, "requestId": format!("r-{i}"), "seq": MAX_CHUNK_SEQ + 1, "final": false
         }))
         .unwrap();
         assert!(r
-            .accept(BinaryFrame { header, payload: bytes::Bytes::from_static(b"abcd") })
+            .accept(BinaryFrame {
+                header,
+                payload: bytes::Bytes::from_static(b"abcd")
+            })
             .is_none());
     }
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), DROP_REPORT_BUDGET);
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        DROP_REPORT_BUDGET
+    );
 }
 
 /// A chunk's payload must be **copied**, not retained as a slice of the inbound buffer.
@@ -640,11 +736,17 @@ fn a_chunk_does_not_retain_the_inbound_message() {
     let envelopes = chunk_binary_frame(
         &header,
         &payload,
-        &ChunkOptions { chunk_bytes: None, message_limit: None, group_id: Some("chk-copy".to_owned()) },
+        &ChunkOptions {
+            chunk_bytes: None,
+            message_limit: None,
+            group_id: Some("chk-copy".to_owned()),
+        },
     )
     .expect("splits");
-    let mut frames: Vec<BinaryFrame> =
-        envelopes.into_iter().map(|e| from_binary_envelope(e).unwrap()).collect();
+    let mut frames: Vec<BinaryFrame> = envelopes
+        .into_iter()
+        .map(|e| from_binary_envelope(e).unwrap())
+        .collect();
 
     let mut r = BinaryChunkReassembler::new(&ChunkReassemblerLimits::default());
 
@@ -663,10 +765,16 @@ fn a_chunk_does_not_retain_the_inbound_message() {
     let inbound = bytes::Bytes::from_owner(owner);
     let slice = inbound.slice(..first_len);
     drop(inbound);
-    assert!(!dropped.load(Ordering::SeqCst), "the owner is alive while the slice is held");
+    assert!(
+        !dropped.load(Ordering::SeqCst),
+        "the owner is alive while the slice is held"
+    );
 
     assert!(r
-        .accept(BinaryFrame { header: frames[0].header.clone(), payload: slice })
+        .accept(BinaryFrame {
+            header: frames[0].header.clone(),
+            payload: slice
+        })
         .is_none());
     // The group is still open and one chunk short. If it were holding the slice, the 8 MiB owner
     // would still be alive.
@@ -681,7 +789,10 @@ fn a_chunk_does_not_retain_the_inbound_message() {
     for frame in frames.drain(1..) {
         done = r.accept(frame).or(done);
     }
-    assert_eq!(done.expect("completes").payload.as_ref(), payload.as_slice());
+    assert_eq!(
+        done.expect("completes").payload.as_ref(),
+        payload.as_slice()
+    );
 }
 
 /* ------------------------------------------------------------------ *
@@ -718,7 +829,6 @@ fn as_limit(value: &Value) -> Option<usize> {
     Some(if n < 1.0 { 0 } else { n as usize })
 }
 
-
 /// A JSON value with every object's keys sorted, recursively.
 ///
 /// Used wherever a header is compared: `serde` emits struct fields in declaration order and
@@ -749,7 +859,9 @@ fn canonical_envelope_json(envelope: &cadre_protocol::generated::BinaryEnvelope)
 
 fn base64_decode(value: &str) -> Vec<u8> {
     use base64::Engine;
-    base64::engine::general_purpose::STANDARD.decode(value).expect("our own base64 decodes")
+    base64::engine::general_purpose::STANDARD
+        .decode(value)
+        .expect("our own base64 decodes")
 }
 
 /// A binary frame the decoder refuses is a group discarded, not a panic. Kept as a smoke check

@@ -38,18 +38,23 @@ pub fn run_accounts(verb: &AccountsVerb) -> u8 {
      */
     let _ = cadred::paths::migrate_user_config(&config_dir);
     match verb {
-        AccountsVerb::ExportRecoveryKey { out, relay_url, user_id, force } => {
-            crate::verbs::recovery_key_verb::run_export(
-                out,
-                relay_url.as_deref(),
-                user_id.as_deref(),
-                *force,
-            )
-        }
+        AccountsVerb::ExportRecoveryKey {
+            out,
+            relay_url,
+            user_id,
+            force,
+        } => crate::verbs::recovery_key_verb::run_export(
+            out,
+            relay_url.as_deref(),
+            user_id.as_deref(),
+            *force,
+        ),
         AccountsVerb::List { json, all } => {
             let accounts = cadred::paths::read_accounts(&config_dir);
-            let visible: Vec<cadred::paths::Account> =
-                accounts.into_iter().filter(|a| *all || a.is_signed_in()).collect();
+            let visible: Vec<cadred::paths::Account> = accounts
+                .into_iter()
+                .filter(|a| *all || a.is_signed_in())
+                .collect();
             if *json {
                 match serde_json::to_string(&visible) {
                     Ok(body) => println!("{body}"),
@@ -67,7 +72,8 @@ pub fn run_accounts(verb: &AccountsVerb) -> u8 {
         }
         AccountsVerb::Upsert => {
             let mut body = String::new();
-            if let Err(err) = std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut body) {
+            if let Err(err) = std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut body)
+            {
                 eprintln!("error: the account could not be read from stdin ({err})");
                 return 1;
             }
@@ -125,7 +131,11 @@ fn account_from_payload(body: &str) -> Result<cadred::paths::Account, String> {
         .as_object_mut()
         .ok_or_else(|| "error: an account is a JSON object".to_string())?;
     let text = |object: &serde_json::Map<String, serde_json::Value>, key: &str| {
-        object.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_string()
+        object
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string()
     };
     let (relay_url, user_id) = (text(object, "relayUrl"), text(object, "userId"));
     if relay_url.is_empty()
@@ -134,7 +144,7 @@ fn account_from_payload(body: &str) -> Result<cadred::paths::Account, String> {
         || text(object, "secretKey").is_empty()
     {
         return Err(
-            "error: an account needs a relayUrl, a userId, a publicKey and a secretKey".to_string()
+            "error: an account needs a relayUrl, a userId, a publicKey and a secretKey".to_string(),
         );
     }
     object.insert(
@@ -161,7 +171,10 @@ fn account_from_payload(body: &str) -> Result<cadred::paths::Account, String> {
 /// `signedOut` is deliberately taken from the payload: an upsert is how the GUI records a sign-in, and
 /// a sign-in is what reverses a sign-out. Migration must therefore not upsert an account the machine
 /// already holds — that guard belongs to the caller, and lives in `resolveCredentials`.
-fn merge_over_existing(mut next: cadred::paths::Account, existing: cadred::paths::Account) -> cadred::paths::Account {
+fn merge_over_existing(
+    mut next: cadred::paths::Account,
+    existing: cadred::paths::Account,
+) -> cadred::paths::Account {
     next.device_id = next.device_id.or(existing.device_id);
     next.usk = next.usk.or(existing.usk);
     next.recovery_public_key = next.recovery_public_key.or(existing.recovery_public_key);
@@ -186,7 +199,11 @@ fn account_lines(accounts: &[cadred::paths::Account]) -> Vec<String> {
                 account.relay_url,
                 account.user_id,
                 account.display_name,
-                if account.signed_out { "  (signed out)" } else { "" }
+                if account.signed_out {
+                    "  (signed out)"
+                } else {
+                    ""
+                }
             )
         })
         .collect()
@@ -223,7 +240,10 @@ mod tests {
     #[test]
     fn a_payload_without_an_account_id_is_what_upsert_expects() {
         let parsed = account_from_payload(&payload("")).expect("the GUI sends no accountId");
-        assert_eq!(parsed.account_id, cadred::paths::account_id_for("https://relay.test", "dee"));
+        assert_eq!(
+            parsed.account_id,
+            cadred::paths::account_id_for("https://relay.test", "dee")
+        );
         assert_eq!(parsed.user_id, "dee");
     }
 
@@ -292,7 +312,10 @@ mod tests {
         existing.usk = Some("old-usk".to_string());
         let incoming = account_from_payload(&payload(r#","usk":"new-usk""#)).expect("valid");
 
-        assert_eq!(merge_over_existing(incoming, existing).usk.as_deref(), Some("new-usk"));
+        assert_eq!(
+            merge_over_existing(incoming, existing).usk.as_deref(),
+            Some("new-usk")
+        );
     }
 
     #[test]
@@ -302,9 +325,15 @@ mod tests {
         held.refresh_token = Some("refresh-value".to_string());
         let text = account_lines(&[held]).join("\n");
         assert!(text.contains("dee"), "{text}");
-        assert!(!text.contains("sk-dee"), "the secret key must not be printed: {text}");
+        assert!(
+            !text.contains("sk-dee"),
+            "the secret key must not be printed: {text}"
+        );
         assert!(!text.contains("usk-value"), "nor the usk: {text}");
-        assert!(!text.contains("refresh-value"), "nor the refresh token: {text}");
+        assert!(
+            !text.contains("refresh-value"),
+            "nor the refresh token: {text}"
+        );
     }
 
     #[test]

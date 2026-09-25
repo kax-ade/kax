@@ -88,8 +88,12 @@ mod tests {
     #[test]
     fn the_shim_flag_is_only_honoured_as_the_first_argument() {
         let argv = |args: &[&str]| args.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
-        assert!(should_run_approval_shim(argv(&["cadred", "--approve-hook"]).into_iter()));
-        assert!(!should_run_approval_shim(argv(&["cadred", "up", "--approve-hook"]).into_iter()));
+        assert!(should_run_approval_shim(
+            argv(&["cadred", "--approve-hook"]).into_iter()
+        ));
+        assert!(!should_run_approval_shim(
+            argv(&["cadred", "up", "--approve-hook"]).into_iter()
+        ));
         assert!(!should_run_approval_shim(argv(&["cadred"]).into_iter()));
     }
 }

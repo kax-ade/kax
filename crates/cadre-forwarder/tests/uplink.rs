@@ -79,7 +79,10 @@ fn list_result() -> DaemonEvent {
 #[tokio::test]
 async fn senders_are_demuxed_by_the_relay_stamped_id() {
     let h = harness("m-demux", vec![summary("s-1")], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     deliver(
@@ -102,15 +105,26 @@ async fn senders_are_demuxed_by_the_relay_stamped_id() {
     wait_for_commands(&h.host, 2).await;
     assert_eq!(
         h.host.connection_ids(),
-        vec!["relay:m-demux:u-a".to_owned(), "relay:m-demux:u-b".to_owned()]
+        vec![
+            "relay:m-demux:u-a".to_owned(),
+            "relay:m-demux:u-b".to_owned()
+        ]
     );
     let names: Vec<String> = h
         .host
         .identities()
         .into_iter()
-        .map(|identity| identity.expect("a relay caller always has an identity").name)
+        .map(|identity| {
+            identity
+                .expect("a relay caller always has an identity")
+                .name
+        })
         .collect();
-    assert_eq!(names, vec!["Alice".to_owned(), "Bob".to_owned()], "identities must not clobber");
+    assert_eq!(
+        names,
+        vec!["Alice".to_owned(), "Bob".to_owned()],
+        "identities must not clobber"
+    );
 }
 
 /// A `client.hello` that names someone else's userId is answered as the sender the **relay**
@@ -122,7 +136,10 @@ async fn senders_are_demuxed_by_the_relay_stamped_id() {
 #[tokio::test]
 async fn a_hello_cannot_claim_another_users_identity() {
     let h = harness("m-spoof", vec![], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     deliver(
@@ -136,22 +153,37 @@ async fn a_hello_cannot_claim_another_users_identity() {
 
     wait_for_commands(&h.host, 1).await;
     let identity = h.host.identities()[0].clone().expect("an identity");
-    assert_eq!(identity.user_id, "u-attacker", "the relay-verified id wins over the hello's");
-    assert_eq!(identity.name, "Impostor", "the display name is still the client's to choose");
-    assert_eq!(h.host.connection_ids(), vec!["relay:m-spoof:u-attacker".to_owned()]);
+    assert_eq!(
+        identity.user_id, "u-attacker",
+        "the relay-verified id wins over the hello's"
+    );
+    assert_eq!(
+        identity.name, "Impostor",
+        "the display name is still the client's to choose"
+    );
+    assert_eq!(
+        h.host.connection_ids(),
+        vec!["relay:m-spoof:u-attacker".to_owned()]
+    );
 }
 
 /// A reply carries `targetUserId`, so the relay delivers it to the requesting user's room only.
 #[tokio::test]
 async fn a_reply_is_addressed_to_the_requesting_user() {
     let h = harness("m-reply", vec![], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
     *h.host.echo.lock().expect("echo") = Some(list_result());
 
     deliver(&h, "m-reply", &key, session_list(), Some("u-a"));
 
-    let recorded = h.relay.wait_for("the reply frame", |r| !r.frames().is_empty()).await;
+    let recorded = h
+        .relay
+        .wait_for("the reply frame", |r| !r.frames().is_empty())
+        .await;
     let reply = &recorded.frames()[0];
     assert_eq!(reply.target_user_id.as_deref(), Some("u-a"));
     assert_eq!(reply.scope, FrameScope::Machine);
@@ -170,7 +202,10 @@ async fn a_version_mismatch_is_refused_with_a_targeted_reply() {
         options.protocol_version = Some("0.1.0".to_owned());
     })
     .await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     deliver(
@@ -192,9 +227,16 @@ async fn a_version_mismatch_is_refused_with_a_targeted_reply() {
     );
     deliver(&h, "m-proto", &key, session_list(), Some("u-b"));
 
-    let recorded = h.relay.wait_for("the mismatch reply", |r| !r.frames().is_empty()).await;
+    let recorded = h
+        .relay
+        .wait_for("the mismatch reply", |r| !r.frames().is_empty())
+        .await;
     let mismatch = &recorded.frames()[0];
-    assert_eq!(mismatch.target_user_id.as_deref(), Some("u-b"), "not broadcast to the machine room");
+    assert_eq!(
+        mismatch.target_user_id.as_deref(),
+        Some("u-b"),
+        "not broadcast to the machine room"
+    );
     let body = open_frame(mismatch, &key);
     assert_eq!(body["type"], "daemon.protocol.mismatch");
     assert_eq!(body["daemonVersion"], "0.1.0");
@@ -202,7 +244,11 @@ async fn a_version_mismatch_is_refused_with_a_targeted_reply() {
     assert!(body["hint"].as_str().is_some_and(|hint| !hint.is_empty()));
 
     // Give the refused sender's `session.list` every chance to arrive before concluding it did not.
-    h.relay.wait_for("the mismatch reply to have landed", |r| !r.frames().is_empty()).await;
+    h.relay
+        .wait_for("the mismatch reply to have landed", |r| {
+            !r.frames().is_empty()
+        })
+        .await;
     tokio::task::yield_now().await;
     assert_eq!(
         h.host.connection_ids(),
@@ -222,7 +268,10 @@ async fn a_refused_sender_is_let_back_in_by_a_compatible_hello() {
         options.protocol_version = Some("0.1.0".to_owned());
     })
     .await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     deliver(
@@ -233,7 +282,9 @@ async fn a_refused_sender_is_let_back_in_by_a_compatible_hello() {
         Some("u-a"),
     );
     deliver(&h, "m-recover", &key, session_list(), Some("u-a"));
-    h.relay.wait_for("the mismatch reply", |r| !r.frames().is_empty()).await;
+    h.relay
+        .wait_for("the mismatch reply", |r| !r.frames().is_empty())
+        .await;
     assert!(h.host.commands().is_empty());
 
     deliver(
@@ -255,7 +306,10 @@ async fn an_unversioned_hello_is_accepted() {
         options.protocol_version = Some("9.9.9".to_owned());
     })
     .await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     deliver(
@@ -267,7 +321,10 @@ async fn an_unversioned_hello_is_accepted() {
     );
     deliver(&h, "m-legacy", &key, session_list(), Some("u-a"));
     wait_for_commands(&h.host, 1).await;
-    assert!(h.relay.recorded().frames().is_empty(), "no mismatch was sent");
+    assert!(
+        h.relay.recorded().frames().is_empty(),
+        "no mismatch was sent"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -282,48 +339,60 @@ async fn an_unversioned_hello_is_accepted() {
 #[tokio::test]
 async fn relay_merged_presence_is_not_uplinked_again() {
     let h = harness("m-presence", vec![summary("s-1")], |_| {}).await;
-    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let before = h.relay.recorded().uplinks("uplink.presence").len();
 
-    h.forwarder.on_daemon_event(&DaemonEvent::Presence(Presence {
-        session_id: "s-1".to_owned(),
-        r#type: Presence::TYPE.to_owned(),
-        viewers: vec![PresenceViewer {
-            avatar: None,
-            name: "Local".to_owned(),
-            role: None,
-            user_id: "gui-1".to_owned(),
-            verified: None,
-        }],
-    }));
+    h.forwarder
+        .on_daemon_event(&DaemonEvent::Presence(Presence {
+            session_id: "s-1".to_owned(),
+            r#type: Presence::TYPE.to_owned(),
+            viewers: vec![PresenceViewer {
+                avatar: None,
+                name: "Local".to_owned(),
+                role: None,
+                user_id: "gui-1".to_owned(),
+                verified: None,
+            }],
+        }));
     let recorded = h
         .relay
-        .wait_for("the local presence delta", |r| r.uplinks("uplink.presence").len() > before)
+        .wait_for("the local presence delta", |r| {
+            r.uplinks("uplink.presence").len() > before
+        })
         .await;
     let after_local = recorded.uplinks("uplink.presence").len();
-    assert!(recorded.frames().is_empty(), "presence is not forwarded as a sealed frame any more");
+    assert!(
+        recorded.frames().is_empty(),
+        "presence is not forwarded as a sealed frame any more"
+    );
 
-    h.forwarder.on_daemon_event(&DaemonEvent::Presence(Presence {
-        session_id: "s-1".to_owned(),
-        r#type: Presence::TYPE.to_owned(),
-        viewers: vec![PresenceViewer {
-            avatar: None,
-            name: "Remote".to_owned(),
-            role: None,
-            user_id: "u-1".to_owned(),
-            verified: Some(true),
-        }],
-    }));
+    h.forwarder
+        .on_daemon_event(&DaemonEvent::Presence(Presence {
+            session_id: "s-1".to_owned(),
+            r#type: Presence::TYPE.to_owned(),
+            viewers: vec![PresenceViewer {
+                avatar: None,
+                name: "Remote".to_owned(),
+                role: None,
+                user_id: "u-1".to_owned(),
+                verified: Some(true),
+            }],
+        }));
     // A negative: nothing new may appear. Driven by pushing a *different* uplink through the same
     // socket and waiting for it, so this is not a sleep pretending to be a synchronisation.
-    h.forwarder.on_daemon_event(&DaemonEvent::Presence(Presence {
-        session_id: "s-1".to_owned(),
-        r#type: Presence::TYPE.to_owned(),
-        viewers: Vec::new(),
-    }));
+    h.forwarder
+        .on_daemon_event(&DaemonEvent::Presence(Presence {
+            session_id: "s-1".to_owned(),
+            r#type: Presence::TYPE.to_owned(),
+            viewers: Vec::new(),
+        }));
     let recorded = h
         .relay
-        .wait_for("the trailing local delta", |r| r.uplinks("uplink.presence").len() > after_local)
+        .wait_for("the trailing local delta", |r| {
+            r.uplinks("uplink.presence").len() > after_local
+        })
         .await;
     assert_eq!(
         recorded.uplinks("uplink.presence").len(),
@@ -336,9 +405,12 @@ async fn relay_merged_presence_is_not_uplinked_again() {
 #[tokio::test]
 async fn inbound_relay_presence_is_injected_locally() {
     let h = harness("m-inject", vec![summary("s-1")], |_| {}).await;
-    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
 
-    h.relay.push("presence", serde_json::json!({ "garbage": true }));
+    h.relay
+        .push("presence", serde_json::json!({ "garbage": true }));
     h.relay.push(
         "presence",
         serde_json::json!({
@@ -352,7 +424,11 @@ async fn inbound_relay_presence_is_injected_locally() {
     })
     .await;
     let injected = h.host.log.lock().expect("log").external_presence.clone();
-    assert_eq!(injected.len(), 1, "the malformed payload was dropped, not injected");
+    assert_eq!(
+        injected.len(),
+        1,
+        "the malformed payload was dropped, not injected"
+    );
     assert_eq!(injected[0].session_id, "s-1");
 }
 
@@ -365,7 +441,10 @@ async fn inbound_relay_presence_is_injected_locally() {
 #[tokio::test]
 async fn a_departing_viewer_is_retired_under_the_id_the_commands_used() {
     let h = harness("m-left", vec![summary("s-1")], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     deliver(&h, "m-left", &key, session_list(), Some("u-remote"));
@@ -381,7 +460,10 @@ async fn a_departing_viewer_is_retired_under_the_id_the_commands_used() {
         "viewer.left",
         serde_json::json!({"type":"relay.viewer.left","machineId":"m-left","sessionId":"not-ours","userId":"u-remote"}),
     );
-    h.relay.push("viewer.left", serde_json::json!({"machineId":"m-left","sessionId":"s-1"}));
+    h.relay.push(
+        "viewer.left",
+        serde_json::json!({"machineId":"m-left","sessionId":"s-1"}),
+    );
     // Honoured.
     h.relay.push(
         "viewer.left",
@@ -405,7 +487,9 @@ async fn a_departing_viewer_is_retired_under_the_id_the_commands_used() {
 #[tokio::test]
 async fn relay_pushed_session_events_reach_their_hooks() {
     let h = harness("m-hooks", vec![], |_| {}).await;
-    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
 
     h.relay.push(
         "session.fork",
@@ -418,7 +502,8 @@ async fn relay_pushed_session_events_reach_their_hooks() {
         "session.rotate-key",
         serde_json::json!({"type":"session.rotate-key","sessionId":"s-1","archiveId":"a-1","newKeyId":1}),
     );
-    h.relay.push("session.rotate-key", serde_json::json!({"nonsense": true}));
+    h.relay
+        .push("session.rotate-key", serde_json::json!({"nonsense": true}));
 
     wait_until("the hooks to fire", || {
         let log = h.host.log.lock().expect("log");
@@ -439,12 +524,16 @@ async fn relay_pushed_session_events_reach_their_hooks() {
 #[tokio::test]
 async fn the_writer_lease_rides_the_hello_and_is_published() {
     let h = harness("m-lease", vec![], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let hello = recorded.hello().expect("a hello");
     assert_eq!(hello["writerId"], "w-m-lease");
     assert!(hello["fenceEpoch"].as_i64().is_some_and(|epoch| epoch >= 1));
 
-    let lease = cadre_archive::writer_lease_for("m-lease").expect("the archiver can read the lease");
+    let lease =
+        cadre_archive::writer_lease_for("m-lease").expect("the archiver can read the lease");
     assert_eq!(lease.writer_id, "w-m-lease");
     cadre_archive::revoke_writer_lease("m-lease");
 }
@@ -461,7 +550,9 @@ async fn a_fence_revokes_the_lease_and_is_terminal() {
         }));
     })
     .await;
-    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     assert!(cadre_archive::writer_lease_for("m-fenced").is_some());
 
     h.relay.push(
@@ -471,14 +562,21 @@ async fn a_fence_revokes_the_lease_and_is_terminal() {
         }),
     );
 
-    wait_until("the fence to be honoured", || !fenced.lock().expect("fenced mutex").is_empty())
-        .await;
+    wait_until("the fence to be honoured", || {
+        !fenced.lock().expect("fenced mutex").is_empty()
+    })
+    .await;
     assert_eq!(*fenced.lock().expect("fenced mutex"), vec![9999]);
     assert!(
         cadre_archive::writer_lease_for("m-fenced").is_none(),
         "the archiver must stop presenting a lease this daemon no longer holds"
     );
-    assert!(h.logs.lock().expect("logs").iter().any(|line| line.contains("identity-fenced")));
+    assert!(h
+        .logs
+        .lock()
+        .expect("logs")
+        .iter()
+        .any(|line| line.contains("identity-fenced")));
     // A fenced identity must not re-announce itself.
     assert!(h.forwarder.start().await.is_err());
 }
@@ -506,9 +604,17 @@ async fn a_stale_fence_for_a_superseded_epoch_is_ignored() {
         }));
     })
     .await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
-    let held = recorded.hello().expect("a hello")["fenceEpoch"].as_i64().expect("an epoch");
-    assert!(held >= 1, "the harness claims a real epoch from its own counter");
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
+    let held = recorded.hello().expect("a hello")["fenceEpoch"]
+        .as_i64()
+        .expect("an epoch");
+    assert!(
+        held >= 1,
+        "the harness claims a real epoch from its own counter"
+    );
 
     h.relay.push(
         "fenced",
@@ -517,9 +623,14 @@ async fn a_stale_fence_for_a_superseded_epoch_is_ignored() {
             "fenceEpoch": held - 1
         }),
     );
-    h.relay.wait_hung_up("the connection to end after the stale notice").await;
+    h.relay
+        .wait_hung_up("the connection to end after the stale notice")
+        .await;
 
-    assert!(fenced.lock().expect("fenced mutex").is_empty(), "the hook must not have fired");
+    assert!(
+        fenced.lock().expect("fenced mutex").is_empty(),
+        "the hook must not have fired"
+    );
     assert!(
         cadre_archive::writer_lease_for("m-stale").is_some(),
         "a stale notice must not take this daemon's lease"
@@ -541,7 +652,9 @@ async fn a_stale_fence_for_a_superseded_epoch_is_ignored() {
 #[tokio::test]
 async fn a_fence_for_another_machine_is_ignored() {
     let h = harness("m-keep", vec![], |_| {}).await;
-    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
 
     h.relay.push(
         "fenced",
@@ -550,7 +663,9 @@ async fn a_fence_for_another_machine_is_ignored() {
             "fenceEpoch": 9999
         }),
     );
-    h.relay.wait_hung_up("the connection to end after the foreign notice").await;
+    h.relay
+        .wait_hung_up("the connection to end after the foreign notice")
+        .await;
 
     assert!(
         cadre_archive::writer_lease_for("m-keep").is_some(),
@@ -568,9 +683,14 @@ async fn a_fence_for_another_machine_is_ignored() {
 #[tokio::test]
 async fn a_binary_frame_reaches_the_bulk_path() {
     let h = harness("m-binary", vec![], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
-    let payload: Vec<u8> = (0..300u32).map(|i| u8::try_from((i * 13) % 256).unwrap_or(0)).collect();
+    let payload: Vec<u8> = (0..300u32)
+        .map(|i| u8::try_from((i * 13) % 256).unwrap_or(0))
+        .collect();
 
     let envelope = cadre_transport::to_binary_envelope(
         BinaryFrameHeader {
@@ -596,11 +716,17 @@ async fn a_binary_frame_reaches_the_bulk_path() {
         Some("u-owner"),
     );
 
-    wait_until("the bulk payload", || !h.host.log.lock().expect("log").binaries.is_empty()).await;
+    wait_until("the bulk payload", || {
+        !h.host.log.lock().expect("log").binaries.is_empty()
+    })
+    .await;
     let log = h.host.log.lock().expect("log");
     assert_eq!(log.binaries[0].0.payload.as_ref(), payload.as_slice());
     assert_eq!(log.binaries[0].1, "relay:m-binary:u-owner");
-    assert!(log.commands.is_empty(), "a binary frame is not a text command");
+    assert!(
+        log.commands.is_empty(),
+        "a binary frame is not a text command"
+    );
 }
 
 /// One sender's half-assembled chunk group cannot be completed by another sender's chunks.
@@ -613,7 +739,10 @@ async fn a_binary_frame_reaches_the_bulk_path() {
 #[tokio::test]
 async fn a_chunk_group_cannot_be_spliced_across_two_senders() {
     let h = harness("m-splice", vec![], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     let header = BinaryFrameHeader {
@@ -629,7 +758,9 @@ async fn a_chunk_group_cannot_be_spliced_across_two_senders() {
         truncated: None,
         r#type: "fs.writeFile.chunk".to_owned(),
     };
-    let payload: Vec<u8> = (0..4096u32).map(|i| u8::try_from(i % 256).unwrap_or(0)).collect();
+    let payload: Vec<u8> = (0..4096u32)
+        .map(|i| u8::try_from(i % 256).unwrap_or(0))
+        .collect();
     // A **fixed** group id, which is exactly what two independent senders can legitimately collide
     // on: each mints from its own counter and neither can see the other's.
     let split = |group: &str| {
@@ -649,20 +780,45 @@ async fn a_chunk_group_cannot_be_spliced_across_two_senders() {
 
     // The opening chunk from one sender, the rest from another. A shared reassembler completes this
     // into a frame neither of them sent.
-    deliver(&h, "m-splice", &key, serde_json::to_value(&colliding[0]).expect("json"), Some("u-a"));
+    deliver(
+        &h,
+        "m-splice",
+        &key,
+        serde_json::to_value(&colliding[0]).expect("json"),
+        Some("u-a"),
+    );
     for chunk in &colliding[1..] {
-        deliver(&h, "m-splice", &key, serde_json::to_value(chunk).expect("json"), Some("u-b"));
+        deliver(
+            &h,
+            "m-splice",
+            &key,
+            serde_json::to_value(chunk).expect("json"),
+            Some("u-b"),
+        );
     }
     // ...then one honest transfer, under its own group id. Its arrival is the synchronisation point:
     // it can only be observed after every delivery above was processed, so "exactly one" below is a
     // real count rather than a race.
     for chunk in &split("g-honest") {
-        deliver(&h, "m-splice", &key, serde_json::to_value(chunk).expect("json"), Some("u-a"));
+        deliver(
+            &h,
+            "m-splice",
+            &key,
+            serde_json::to_value(chunk).expect("json"),
+            Some("u-a"),
+        );
     }
 
-    wait_until("the honest transfer", || !h.host.log.lock().expect("log").binaries.is_empty()).await;
+    wait_until("the honest transfer", || {
+        !h.host.log.lock().expect("log").binaries.is_empty()
+    })
+    .await;
     let log = h.host.log.lock().expect("log");
-    assert_eq!(log.binaries.len(), 1, "the spliced pair must not have completed a frame");
+    assert_eq!(
+        log.binaries.len(),
+        1,
+        "the spliced pair must not have completed a frame"
+    );
     assert_eq!(log.binaries[0].1, "relay:m-splice:u-a");
     assert_eq!(log.binaries[0].0.payload.as_ref(), payload.as_slice());
 }
@@ -676,7 +832,10 @@ async fn a_chunk_group_cannot_be_spliced_across_two_senders() {
 #[tokio::test]
 async fn an_oversized_reply_is_split_rather_than_closing_the_uplink() {
     let h = harness("m-big", vec![], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     let big: Vec<u8> = (0..1024u32 * 1024)
@@ -710,8 +869,12 @@ async fn an_oversized_reply_is_split_rather_than_closing_the_uplink() {
     *h.host.echo_binary.lock().expect("echo") = Some((header.clone(), big.clone()));
     deliver(&h, "m-big", &key, session_list(), Some("u-owner"));
 
-    let recorded =
-        h.relay.wait_for("every chunk of the split reply", |r| r.frames().len() >= expected).await;
+    let recorded = h
+        .relay
+        .wait_for("every chunk of the split reply", |r| {
+            r.frames().len() >= expected
+        })
+        .await;
     let frames = recorded.frames();
     let mut reassembler = BinaryChunkReassembler::new(&ChunkReassemblerLimits::default());
     let mut restored = Vec::new();
@@ -721,7 +884,11 @@ async fn an_oversized_reply_is_split_rather_than_closing_the_uplink() {
             !exceeds_message_limit(&wire, MAX_DATACHANNEL_MESSAGE_BYTES),
             "every chunk must fit one message"
         );
-        assert_eq!(frame.target_user_id.as_deref(), Some("u-owner"), "targeted chunk by chunk");
+        assert_eq!(
+            frame.target_user_id.as_deref(),
+            Some("u-owner"),
+            "targeted chunk by chunk"
+        );
         let body = open_frame(frame, &key);
         assert_eq!(body["header"]["type"], TRANSPORT_CHUNK);
         let envelope: cadre_protocol::generated::BinaryEnvelope =
@@ -731,7 +898,11 @@ async fn an_oversized_reply_is_split_rather_than_closing_the_uplink() {
             restored.push(whole);
         }
     }
-    assert_eq!(restored.len(), 1, "the group reassembles into exactly one frame");
+    assert_eq!(
+        restored.len(),
+        1,
+        "the group reassembles into exactly one frame"
+    );
     assert_eq!(restored[0].header.request_id, "r-big");
     assert_eq!(restored[0].payload.as_ref(), big.as_slice());
 }
@@ -744,10 +915,15 @@ async fn an_oversized_reply_is_split_rather_than_closing_the_uplink() {
 #[tokio::test]
 async fn an_unsplittable_oversized_reply_is_dropped_and_logged() {
     let h = harness("m-drop", vec![], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
-    let huge: Vec<u8> = (0..900u32 * 1024).map(|i| u8::try_from(i % 256).unwrap_or(0)).collect();
+    let huge: Vec<u8> = (0..900u32 * 1024)
+        .map(|i| u8::try_from(i % 256).unwrap_or(0))
+        .collect();
     *h.host.echo_binary.lock().expect("echo") = Some((
         BinaryFrameHeader {
             cols: None,
@@ -769,11 +945,21 @@ async fn an_unsplittable_oversized_reply_is_dropped_and_logged() {
 
     // The text reply is emitted after the binary one, so its arrival is proof the binary one was
     // considered and refused rather than merely still in flight.
-    let recorded = h.relay.wait_for("the text reply", |r| !r.frames().is_empty()).await;
+    let recorded = h
+        .relay
+        .wait_for("the text reply", |r| !r.frames().is_empty())
+        .await;
     assert_eq!(recorded.frames().len(), 1, "only the small reply went out");
-    assert_eq!(open_frame(&recorded.frames()[0], &key)["type"], "session.list.result");
+    assert_eq!(
+        open_frame(&recorded.frames()[0], &key)["type"],
+        "session.list.result"
+    );
     assert!(
-        h.logs.lock().expect("logs").iter().any(|line| line.contains("relay frame budget")),
+        h.logs
+            .lock()
+            .expect("logs")
+            .iter()
+            .any(|line| line.contains("relay frame budget")),
         "the refusal must be logged: {:?}",
         h.logs.lock().expect("logs")
     );
@@ -788,7 +974,10 @@ async fn an_unsplittable_oversized_reply_is_dropped_and_logged() {
 #[tokio::test]
 async fn a_session_less_reply_is_machine_scoped() {
     let h = harness("m-scope", vec![summary("s-1")], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
     *h.host.echo.lock().expect("echo") = Some(DaemonEvent::FsRootsResult(
         cadre_protocol::generated::FsRootsResult {
@@ -806,7 +995,10 @@ async fn a_session_less_reply_is_machine_scoped() {
 
     deliver(&h, "m-scope", &key, session_list(), Some("u-owner"));
 
-    let recorded = h.relay.wait_for("the fs reply", |r| !r.frames().is_empty()).await;
+    let recorded = h
+        .relay
+        .wait_for("the fs reply", |r| !r.frames().is_empty())
+        .await;
     let reply = &recorded.frames()[0];
     assert_eq!(reply.scope, FrameScope::Machine);
     assert_eq!(reply.session_id, None);
@@ -831,7 +1023,10 @@ async fn a_session_less_reply_is_machine_scoped() {
 #[tokio::test]
 async fn a_host_can_own_its_caller_and_answer_after_handle_returned() {
     let h = harness("m-own", vec![], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     deliver(&h, "m-own", &key, session_list(), Some("u-owner"));
@@ -839,7 +1034,12 @@ async fn a_host_can_own_its_caller_and_answer_after_handle_returned() {
 
     // `handle` has returned; everything below happens on the *test's* stack, holding nothing the
     // forwarder lent it.
-    let caller = h.host.retained().into_iter().next().expect("a caller was retained");
+    let caller = h
+        .host
+        .retained()
+        .into_iter()
+        .next()
+        .expect("a caller was retained");
     assert_eq!(caller.connection_id(), "relay:m-own:u-owner");
     caller.reply(list_result());
     caller.reply_binary(
@@ -859,7 +1059,10 @@ async fn a_host_can_own_its_caller_and_answer_after_handle_returned() {
         b"late bytes",
     );
 
-    let recorded = h.relay.wait_for("both deferred replies", |r| r.frames().len() >= 2).await;
+    let recorded = h
+        .relay
+        .wait_for("both deferred replies", |r| r.frames().len() >= 2)
+        .await;
     let frames = recorded.frames();
     assert_eq!(open_frame(&frames[0], &key)["type"], "session.list.result");
     assert_eq!(
@@ -897,7 +1100,10 @@ async fn a_host_can_own_its_caller_and_answer_after_handle_returned() {
 #[tokio::test]
 async fn the_uplink_subscribes_itself_to_the_daemons_broadcast() {
     let h = harness("m-broadcast", vec![summary("s-1")], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let before = recorded.frames().len();
 
     let heard = h.host.broadcast(&DaemonEvent::SessionEvent(
@@ -913,16 +1119,26 @@ async fn the_uplink_subscribes_itself_to_the_daemons_broadcast() {
             r#type: cadre_protocol::generated::SessionEvent::TYPE.to_owned(),
         },
     ));
-    assert_eq!(heard, 1, "start() must have subscribed the uplink to the daemon's broadcast");
+    assert_eq!(
+        heard, 1,
+        "start() must have subscribed the uplink to the daemon's broadcast"
+    );
 
-    let recorded =
-        h.relay.wait_for("the broadcast event on the wire", |r| r.frames().len() > before).await;
+    let recorded = h
+        .relay
+        .wait_for("the broadcast event on the wire", |r| {
+            r.frames().len() > before
+        })
+        .await;
     let frame = &recorded.frames()[before];
     assert_eq!(frame.scope, FrameScope::Session);
     assert_eq!(frame.session_id.as_deref(), Some("s-1"));
     // Straight from the store the uplink and the archiver share, which is the key the grant for
     // `s-1` carries — see `tests/manager.rs` for the test that ties the two together.
-    let session_key = h.keys.get("s-1").expect("the uplink minted a key for the session it owns");
+    let session_key = h
+        .keys
+        .get("s-1")
+        .expect("the uplink minted a key for the session it owns");
     let opened = open_frame(frame, &session_key);
     assert_eq!(opened["type"], "session.event");
     assert_eq!(opened["event"]["data"]["phase"], "spawned");
@@ -954,7 +1170,9 @@ async fn the_uplink_subscribes_itself_to_the_daemons_broadcast() {
 #[tokio::test]
 async fn an_inbound_frame_for_an_unknown_session_is_reported() {
     let h = harness("m-drop-nokey", vec![summary("s-1")], |_| {}).await;
-    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let stranger = cadre_crypto::generate_symmetric_key();
 
     deliver_sealed(
@@ -972,9 +1190,18 @@ async fn an_inbound_frame_for_an_unknown_session_is_reported() {
         line.contains("no-session-key")
     })
     .await;
-    assert!(line.contains("s-gone"), "the line must name the session: {line}");
-    assert!(line.contains("u-a"), "the line must name the sender: {line}");
-    assert!(line.contains("session-scope"), "the line must name the scope: {line}");
+    assert!(
+        line.contains("s-gone"),
+        "the line must name the session: {line}"
+    );
+    assert!(
+        line.contains("u-a"),
+        "the line must name the sender: {line}"
+    );
+    assert!(
+        line.contains("session-scope"),
+        "the line must name the scope: {line}"
+    );
 }
 
 /// **The machine key opens a `session.attach` for a session this daemon has no key for.**
@@ -989,7 +1216,10 @@ async fn an_inbound_frame_for_an_unknown_session_is_reported() {
 #[tokio::test]
 async fn a_session_attach_sealed_under_the_machine_key_is_served() {
     let h = harness("m-attach-fallback", vec![summary("s-1")], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     // `s-gone` is a session this daemon holds no key for, which is the case that deadlocked.
@@ -1021,7 +1251,10 @@ async fn a_session_attach_sealed_under_the_machine_key_is_served() {
 #[tokio::test]
 async fn a_session_command_that_is_not_attach_is_refused_under_the_machine_key() {
     let h = harness("m-attach-only", vec![summary("s-1")], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     deliver_sealed(
@@ -1047,8 +1280,14 @@ async fn a_session_command_that_is_not_attach_is_refused_under_the_machine_key()
         line.contains("machine-key-not-attach")
     })
     .await;
-    assert!(line.contains("s-1"), "the line must name the session: {line}");
-    assert!(line.contains("u-a"), "the line must name the sender: {line}");
+    assert!(
+        line.contains("s-1"),
+        "the line must name the session: {line}"
+    );
+    assert!(
+        line.contains("u-a"),
+        "the line must name the sender: {line}"
+    );
 }
 
 /// A frame the daemon's own key will not open is named too — the shape a key rotation the sender
@@ -1056,8 +1295,12 @@ async fn a_session_command_that_is_not_attach_is_refused_under_the_machine_key()
 #[tokio::test]
 async fn an_inbound_frame_the_key_does_not_open_is_reported() {
     let h = harness("m-drop-unopenable", vec![summary("s-1")], |_| {}).await;
-    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
-    h.keys.get("s-1").expect("the uplink minted a key for the session it owns");
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
+    h.keys
+        .get("s-1")
+        .expect("the uplink minted a key for the session it owns");
     let wrong = cadre_crypto::generate_symmetric_key();
 
     deliver_sealed(
@@ -1071,10 +1314,18 @@ async fn an_inbound_frame_the_key_does_not_open_is_reported() {
         Some("u-a"),
     );
 
-    let line =
-        wait_for_log(&h, "the unopenable drop", |line| line.contains("unopenable")).await;
-    assert!(line.contains("s-1"), "the line must name the session: {line}");
-    assert!(line.contains("u-a"), "the line must name the sender: {line}");
+    let line = wait_for_log(&h, "the unopenable drop", |line| {
+        line.contains("unopenable")
+    })
+    .await;
+    assert!(
+        line.contains("s-1"),
+        "the line must name the session: {line}"
+    );
+    assert!(
+        line.contains("u-a"),
+        "the line must name the sender: {line}"
+    );
 }
 
 /// A payload that opens and is not a command names the **type** it carried, and nothing else from
@@ -1082,7 +1333,10 @@ async fn an_inbound_frame_the_key_does_not_open_is_reported() {
 #[tokio::test]
 async fn an_inbound_payload_that_is_not_a_command_is_reported() {
     let h = harness("m-drop-noncommand", vec![summary("s-1")], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     deliver(
@@ -1093,9 +1347,14 @@ async fn an_inbound_payload_that_is_not_a_command_is_reported() {
         Some("u-a"),
     );
 
-    let line =
-        wait_for_log(&h, "the not-a-command drop", |line| line.contains("not-a-command")).await;
-    assert!(line.contains("session.from-the-future"), "the line must name the type: {line}");
+    let line = wait_for_log(&h, "the not-a-command drop", |line| {
+        line.contains("not-a-command")
+    })
+    .await;
+    assert!(
+        line.contains("session.from-the-future"),
+        "the line must name the type: {line}"
+    );
     assert!(
         !line.contains("do-not-log-me"),
         "the line must not paste the client's payload into the log: {line}"
@@ -1106,20 +1365,39 @@ async fn an_inbound_payload_that_is_not_a_command_is_reported() {
 #[tokio::test]
 async fn inbound_plaintext_that_is_not_json_is_reported() {
     let h = harness("m-drop-nonjson", vec![summary("s-1")], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
-    deliver_sealed(&h, "m-drop-nonjson", "machine", None, &key, "not json at all", Some("u-a"));
+    deliver_sealed(
+        &h,
+        "m-drop-nonjson",
+        "machine",
+        None,
+        &key,
+        "not json at all",
+        Some("u-a"),
+    );
 
-    let line = wait_for_log(&h, "the non-JSON drop", |line| line.contains("not-a-command")).await;
-    assert!(line.contains("not JSON"), "the line must say where it failed: {line}");
+    let line = wait_for_log(&h, "the non-JSON drop", |line| {
+        line.contains("not-a-command")
+    })
+    .await;
+    assert!(
+        line.contains("not JSON"),
+        "the line must say where it failed: {line}"
+    );
 }
 
 /// A session-scoped frame with no `sessionId` has no key to look up, and says so.
 #[tokio::test]
 async fn an_inbound_session_frame_without_a_session_id_is_reported() {
     let h = harness("m-drop-nosid", vec![summary("s-1")], |_| {}).await;
-    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let stranger = cadre_crypto::generate_symmetric_key();
 
     deliver_sealed(
@@ -1132,8 +1410,10 @@ async fn an_inbound_session_frame_without_a_session_id_is_reported() {
         Some("u-a"),
     );
 
-    wait_for_log(&h, "the missing-session-id drop", |line| line.contains("missing-session-id"))
-        .await;
+    wait_for_log(&h, "the missing-session-id drop", |line| {
+        line.contains("missing-session-id")
+    })
+    .await;
 }
 
 /// A command from a sender this daemon refused at `client.hello` is **named**, and issue #187 is
@@ -1151,7 +1431,10 @@ async fn a_command_from_a_refused_sender_is_reported() {
         options.protocol_version = Some("0.1.0".to_owned());
     })
     .await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     deliver(
@@ -1163,10 +1446,18 @@ async fn a_command_from_a_refused_sender_is_reported() {
     );
     deliver(&h, "m-drop-refused", &key, session_list(), Some("u-a"));
 
-    let line =
-        wait_for_log(&h, "the refused-sender drop", |line| line.contains("refused-sender")).await;
-    assert!(line.contains("u-a"), "the line must name the sender: {line}");
-    assert!(h.host.commands().is_empty(), "the command must still be refused");
+    let line = wait_for_log(&h, "the refused-sender drop", |line| {
+        line.contains("refused-sender")
+    })
+    .await;
+    assert!(
+        line.contains("u-a"),
+        "the line must name the sender: {line}"
+    );
+    assert!(
+        h.host.commands().is_empty(),
+        "the command must still be refused"
+    );
 }
 
 /// Two refused senders are two lines, and a sender let back in and refused again is named twice.
@@ -1182,11 +1473,12 @@ async fn each_refused_sender_is_named_and_a_re_refusal_is_named_again() {
         options.protocol_version = Some("0.1.0".to_owned());
     })
     .await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
-    let refuse = |user: &str| {
-        serde_json::json!({"type":"client.hello","userId":user,"name":user,"protocolVersion":"0.2.0"})
-    };
+    let refuse = |user: &str| serde_json::json!({"type":"client.hello","userId":user,"name":user,"protocolVersion":"0.2.0"});
     let drops_for = |user: &str| {
         h.logs
             .lock()
@@ -1198,14 +1490,22 @@ async fn each_refused_sender_is_named_and_a_re_refusal_is_named_again() {
 
     deliver(&h, "m-drop-refused-2", &key, refuse("u-a"), Some("u-a"));
     deliver(&h, "m-drop-refused-2", &key, session_list(), Some("u-a"));
-    wait_for_log(&h, "u-a's drop", |line| line.contains("refused-sender") && line.contains("u-a"))
-        .await;
+    wait_for_log(&h, "u-a's drop", |line| {
+        line.contains("refused-sender") && line.contains("u-a")
+    })
+    .await;
 
     deliver(&h, "m-drop-refused-2", &key, refuse("u-b"), Some("u-b"));
     deliver(&h, "m-drop-refused-2", &key, session_list(), Some("u-b"));
-    wait_for_log(&h, "u-b's drop", |line| line.contains("refused-sender") && line.contains("u-b"))
-        .await;
-    assert_eq!(drops_for("u-a"), 1, "u-b's drop must be its own line, not u-a's repeated");
+    wait_for_log(&h, "u-b's drop", |line| {
+        line.contains("refused-sender") && line.contains("u-b")
+    })
+    .await;
+    assert_eq!(
+        drops_for("u-a"),
+        1,
+        "u-b's drop must be its own line, not u-a's repeated"
+    );
 
     // Let u-a back in, then refuse them again: the second refusal is news, not a repeat.
     deliver(
@@ -1236,7 +1536,10 @@ async fn each_refused_sender_is_named_and_a_re_refusal_is_named_again() {
 #[tokio::test]
 async fn an_inbound_frame_for_another_machine_is_reported() {
     let h = harness("m-mine", vec![summary("s-1")], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     // Addressed to a machine that is not this one, and sealed under a key that *would* have opened
@@ -1249,9 +1552,14 @@ async fn an_inbound_frame_for_another_machine_is_reported() {
         Some("u-a"),
     );
 
-    let line = wait_for_log(&h, "the wrong-machine drop", |line| line.contains("wrong-machine"))
-        .await;
-    assert!(line.contains("m-somebody-elses"), "the line must name the machine: {line}");
+    let line = wait_for_log(&h, "the wrong-machine drop", |line| {
+        line.contains("wrong-machine")
+    })
+    .await;
+    assert!(
+        line.contains("m-somebody-elses"),
+        "the line must name the machine: {line}"
+    );
 }
 
 /// **The mark set is capped**, so a peer cannot grow the daemon's memory by naming session ids that
@@ -1264,7 +1572,9 @@ async fn an_inbound_frame_for_another_machine_is_reported() {
 #[tokio::test]
 async fn the_inbound_drop_marks_do_not_grow_without_bound() {
     let h = harness("m-drop-cap", vec![summary("s-1")], |_| {}).await;
-    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let stranger = cadre_crypto::generate_symmetric_key();
     let input = |session_id: &str| {
         serde_json::json!({ "type": "session.input", "sessionId": session_id, "text": "x" })
@@ -1283,7 +1593,10 @@ async fn the_inbound_drop_marks_do_not_grow_without_bound() {
     };
 
     send("s-first");
-    wait_for_log(&h, "the first invented session's drop", |line| line.contains("s-first")).await;
+    wait_for_log(&h, "the first invented session's drop", |line| {
+        line.contains("s-first")
+    })
+    .await;
 
     // More invented sessions than the cap, each one a fresh mark — memory a peer chose.
     for index in 0..600 {
@@ -1325,7 +1638,9 @@ async fn the_inbound_drop_marks_do_not_grow_without_bound() {
 #[tokio::test]
 async fn repeated_inbound_drops_are_reported_once_per_scope_and_reason() {
     let h = harness("m-drop-once", vec![summary("s-1")], |_| {}).await;
-    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let stranger = cadre_crypto::generate_symmetric_key();
     let input = serde_json::json!({ "type": "session.input", "sessionId": "s-gone", "text": "hi" })
         .to_string();
@@ -1359,8 +1674,10 @@ async fn repeated_inbound_drops_are_reported_once_per_scope_and_reason() {
     })
     .await;
     let lines = h.logs.lock().expect("log mutex").clone();
-    let missing: Vec<&String> =
-        lines.iter().filter(|line| line.contains("no-session-key")).collect();
+    let missing: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.contains("no-session-key"))
+        .collect();
     assert_eq!(
         missing.len(),
         1,
@@ -1425,18 +1742,29 @@ fn refusal(request_id: Option<&str>, message: &str) -> DaemonEvent {
 #[tokio::test]
 async fn a_spawns_lifecycle_is_posted_back_to_the_client_that_asked_for_it() {
     let h = harness("m-spawn", vec![summary("s-new")], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
     let before = recorded.frames().len();
 
-    deliver(&h, "m-spawn", &key, spawn_command(Some("spawn-abc")), Some("u-owner"));
+    deliver(
+        &h,
+        "m-spawn",
+        &key,
+        spawn_command(Some("spawn-abc")),
+        Some("u-owner"),
+    );
     wait_for_commands(&h.host, 1).await;
 
     h.host.broadcast(&created("s-new", Some("spawn-abc")));
 
     let recorded = h
         .relay
-        .wait_for("both copies of the lifecycle", |r| r.frames().len() >= before + 2)
+        .wait_for("both copies of the lifecycle", |r| {
+            r.frames().len() >= before + 2
+        })
         .await;
     let frames = recorded.frames();
     let mirrored = frames
@@ -1456,8 +1784,10 @@ async fn a_spawns_lifecycle_is_posted_back_to_the_client_that_asked_for_it() {
 
     // ...and the room still gets its broadcast, so every already-attached viewer is unaffected.
     assert!(
-        frames.iter().any(|frame| frame.target_user_id.is_none()
-            && frame.session_id.as_deref() == Some("s-new")),
+        frames
+            .iter()
+            .any(|frame| frame.target_user_id.is_none()
+                && frame.session_id.as_deref() == Some("s-new")),
         "the ordinary session broadcast must survive"
     );
 }
@@ -1469,24 +1799,41 @@ async fn a_spawns_lifecycle_is_posted_back_to_the_client_that_asked_for_it() {
 #[tokio::test]
 async fn a_refused_spawn_reaches_the_client_that_asked_even_though_no_session_exists() {
     let h = harness("m-refuse", vec![], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
     let before = recorded.frames().len();
 
-    deliver(&h, "m-refuse", &key, spawn_command(Some("spawn-bad")), Some("u-owner"));
+    deliver(
+        &h,
+        "m-refuse",
+        &key,
+        spawn_command(Some("spawn-bad")),
+        Some("u-owner"),
+    );
     wait_for_commands(&h.host, 1).await;
 
-    h.host.broadcast(&refusal(Some("spawn-bad"), "no adapter for vendor claude (id fake)"));
+    h.host.broadcast(&refusal(
+        Some("spawn-bad"),
+        "no adapter for vendor claude (id fake)",
+    ));
 
-    let recorded =
-        h.relay.wait_for("the refusal", |r| r.frames().len() > before).await;
+    let recorded = h
+        .relay
+        .wait_for("the refusal", |r| r.frames().len() > before)
+        .await;
     let frame = recorded.frames().into_iter().last().expect("a frame");
     assert_eq!(frame.target_user_id.as_deref(), Some("u-owner"));
     assert_eq!(frame.scope, FrameScope::Machine);
     let event = open_frame(&frame, &key);
     assert_eq!(event["type"], "session.event");
     assert_eq!(event["requestId"], "spawn-bad");
-    assert_eq!(event["event"]["data"]["message"], "no adapter for vendor claude (id fake)");
+    assert_eq!(
+        event["event"]["data"]["message"],
+        "no adapter for vendor claude (id fake)"
+    );
 }
 
 /// **Concurrent spawns.** Two clients, two requests, two lifecycles: each answer goes to the client
@@ -1494,12 +1841,27 @@ async fn a_refused_spawn_reaches_the_client_that_asked_even_though_no_session_ex
 #[tokio::test]
 async fn two_concurrent_spawns_are_answered_to_the_client_that_asked() {
     let h = harness("m-two", vec![summary("s-a"), summary("s-b")], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
     let before = recorded.frames().len();
 
-    deliver(&h, "m-two", &key, spawn_command(Some("spawn-a")), Some("u-owner"));
-    deliver(&h, "m-two", &key, spawn_command(Some("spawn-b")), Some("u-second"));
+    deliver(
+        &h,
+        "m-two",
+        &key,
+        spawn_command(Some("spawn-a")),
+        Some("u-owner"),
+    );
+    deliver(
+        &h,
+        "m-two",
+        &key,
+        spawn_command(Some("spawn-b")),
+        Some("u-second"),
+    );
     wait_for_commands(&h.host, 2).await;
 
     // Answered out of order on purpose: the correlation must be the id, not the arrival order.
@@ -1509,7 +1871,11 @@ async fn two_concurrent_spawns_are_answered_to_the_client_that_asked() {
     let recorded = h
         .relay
         .wait_for("both answers", |r| {
-            r.frames().iter().filter(|f| f.target_user_id.is_some()).count() >= 2
+            r.frames()
+                .iter()
+                .filter(|f| f.target_user_id.is_some())
+                .count()
+                >= 2
         })
         .await;
     let answers: Vec<(String, String)> = recorded
@@ -1541,12 +1907,27 @@ async fn two_concurrent_spawns_are_answered_to_the_client_that_asked() {
 #[tokio::test]
 async fn a_request_id_two_senders_claim_is_answered_to_neither() {
     let h = harness("m-collide", vec![summary("s-x")], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
     let before = recorded.frames().len();
 
-    deliver(&h, "m-collide", &key, spawn_command(Some("spawn-same")), Some("u-owner"));
-    deliver(&h, "m-collide", &key, spawn_command(Some("spawn-same")), Some("u-second"));
+    deliver(
+        &h,
+        "m-collide",
+        &key,
+        spawn_command(Some("spawn-same")),
+        Some("u-owner"),
+    );
+    deliver(
+        &h,
+        "m-collide",
+        &key,
+        spawn_command(Some("spawn-same")),
+        Some("u-second"),
+    );
     wait_for_commands(&h.host, 2).await;
     wait_for_log(&h, "the collision to be reported", |line| {
         line.contains("two clients spawned under one requestId")
@@ -1555,9 +1936,15 @@ async fn a_request_id_two_senders_claim_is_answered_to_neither() {
 
     h.host.broadcast(&created("s-x", Some("spawn-same")));
 
-    let recorded = h.relay.wait_for("the room broadcast", |r| r.frames().len() > before).await;
+    let recorded = h
+        .relay
+        .wait_for("the room broadcast", |r| r.frames().len() > before)
+        .await;
     assert!(
-        recorded.frames().iter().all(|frame| frame.target_user_id.is_none()),
+        recorded
+            .frames()
+            .iter()
+            .all(|frame| frame.target_user_id.is_none()),
         "no client may be told this session is theirs"
     );
 }
@@ -1570,12 +1957,27 @@ async fn a_request_id_two_senders_claim_is_answered_to_neither() {
 #[tokio::test]
 async fn a_collided_request_id_cannot_be_reclaimed_by_a_later_spawn() {
     let h = harness("m-reclaim", vec![summary("s-y")], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
     let before = recorded.frames().len();
 
-    deliver(&h, "m-reclaim", &key, spawn_command(Some("spawn-same")), Some("u-owner"));
-    deliver(&h, "m-reclaim", &key, spawn_command(Some("spawn-same")), Some("u-second"));
+    deliver(
+        &h,
+        "m-reclaim",
+        &key,
+        spawn_command(Some("spawn-same")),
+        Some("u-owner"),
+    );
+    deliver(
+        &h,
+        "m-reclaim",
+        &key,
+        spawn_command(Some("spawn-same")),
+        Some("u-second"),
+    );
     wait_for_commands(&h.host, 2).await;
     wait_for_log(&h, "the collision to be reported", |line| {
         line.contains("two clients spawned under one requestId")
@@ -1583,13 +1985,25 @@ async fn a_collided_request_id_cannot_be_reclaimed_by_a_later_spawn() {
     .await;
 
     // The third: same id again, from one of the two. It must not take the slot back.
-    deliver(&h, "m-reclaim", &key, spawn_command(Some("spawn-same")), Some("u-owner"));
+    deliver(
+        &h,
+        "m-reclaim",
+        &key,
+        spawn_command(Some("spawn-same")),
+        Some("u-owner"),
+    );
     wait_for_commands(&h.host, 3).await;
     h.host.broadcast(&created("s-y", Some("spawn-same")));
 
-    let recorded = h.relay.wait_for("the room broadcast", |r| r.frames().len() > before).await;
+    let recorded = h
+        .relay
+        .wait_for("the room broadcast", |r| r.frames().len() > before)
+        .await;
     assert!(
-        recorded.frames().iter().all(|frame| frame.target_user_id.is_none()),
+        recorded
+            .frames()
+            .iter()
+            .all(|frame| frame.target_user_id.is_none()),
         "a collided requestId must answer nobody, however many times it is re-sent"
     );
 }
@@ -1599,7 +2013,10 @@ async fn a_collided_request_id_cannot_be_reclaimed_by_a_later_spawn() {
 #[tokio::test]
 async fn a_spawn_with_no_request_id_is_not_answered_to_anyone_in_particular() {
     let h = harness("m-plain", vec![summary("s-p")], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
     let before = recorded.frames().len();
 
@@ -1607,8 +2024,14 @@ async fn a_spawn_with_no_request_id_is_not_answered_to_anyone_in_particular() {
     wait_for_commands(&h.host, 1).await;
     h.host.broadcast(&created("s-p", None));
 
-    let recorded = h.relay.wait_for("the room broadcast", |r| r.frames().len() > before).await;
-    assert!(recorded.frames().iter().all(|frame| frame.target_user_id.is_none()));
+    let recorded = h
+        .relay
+        .wait_for("the room broadcast", |r| r.frames().len() > before)
+        .await;
+    assert!(recorded
+        .frames()
+        .iter()
+        .all(|frame| frame.target_user_id.is_none()));
 }
 
 /// One answer retires one request. A later lifecycle for the same session — `ended`, or a
@@ -1616,10 +2039,19 @@ async fn a_spawn_with_no_request_id_is_not_answered_to_anyone_in_particular() {
 #[tokio::test]
 async fn the_correlation_is_spent_by_the_first_answer() {
     let h = harness("m-once", vec![summary("s-o")], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
-    deliver(&h, "m-once", &key, spawn_command(Some("spawn-once")), Some("u-owner"));
+    deliver(
+        &h,
+        "m-once",
+        &key,
+        spawn_command(Some("spawn-once")),
+        Some("u-owner"),
+    );
     wait_for_commands(&h.host, 1).await;
     h.host.broadcast(&created("s-o", Some("spawn-once")));
     let recorded = h
@@ -1628,15 +2060,25 @@ async fn the_correlation_is_spent_by_the_first_answer() {
             r.frames().iter().any(|f| f.target_user_id.is_some())
         })
         .await;
-    let answered = recorded.frames().iter().filter(|f| f.target_user_id.is_some()).count();
+    let answered = recorded
+        .frames()
+        .iter()
+        .filter(|f| f.target_user_id.is_some())
+        .count();
 
     h.host.broadcast(&created("s-o", Some("spawn-once")));
     let recorded = h
         .relay
-        .wait_for("the second broadcast", |r| r.frames().len() > recorded.frames().len())
+        .wait_for("the second broadcast", |r| {
+            r.frames().len() > recorded.frames().len()
+        })
         .await;
     assert_eq!(
-        recorded.frames().iter().filter(|f| f.target_user_id.is_some()).count(),
+        recorded
+            .frames()
+            .iter()
+            .filter(|f| f.target_user_id.is_some())
+            .count(),
         answered,
         "a second lifecycle for the same request must not be posted back again"
     );
@@ -1647,7 +2089,10 @@ async fn the_correlation_is_spent_by_the_first_answer() {
 // ---------------------------------------------------------------------------------------------
 
 async fn wait_for_commands(host: &std::sync::Arc<common::TestHost>, count: usize) {
-    wait_until("commands to be dispatched", || host.commands().len() >= count).await;
+    wait_until("commands to be dispatched", || {
+        host.commands().len() >= count
+    })
+    .await;
 }
 
 /// Poll a condition to a deadline, and fail loudly rather than hang.
@@ -1678,40 +2123,51 @@ async fn wait_until(what: &str, mut predicate: impl FnMut() -> bool) {
 #[tokio::test]
 async fn a_project_lifecycle_is_broadcast_even_though_it_names_no_session() {
     let h = harness("m-proj", vec![summary("s-1")], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
-    h.forwarder.on_daemon_event(&DaemonEvent::ProjectLifecycle(ProjectLifecycle {
-        change: ProjectLifecycleChange::Added,
-        project: ProjectInfo {
-            default_ref: None,
-            health: VcsHealth::Ok,
-            machine_id: "m-proj".to_owned(),
-            name: "cadre".to_owned(),
-            path: "/repos/cadre".to_owned(),
-            project_id: "p-1".to_owned(),
-            vcs: VcsDescriptor {
-                capabilities: VcsCapabilities {
-                    ahead_behind: true,
-                    branches: true,
-                    file_status: true,
-                    isolation: VcsIsolation::Worktree,
-                    merge: true,
-                    needs_connection: false,
-                    stage: true,
+    h.forwarder
+        .on_daemon_event(&DaemonEvent::ProjectLifecycle(ProjectLifecycle {
+            change: ProjectLifecycleChange::Added,
+            project: ProjectInfo {
+                default_ref: None,
+                health: VcsHealth::Ok,
+                machine_id: "m-proj".to_owned(),
+                name: "cadre".to_owned(),
+                path: "/repos/cadre".to_owned(),
+                project_id: "p-1".to_owned(),
+                vcs: VcsDescriptor {
+                    capabilities: VcsCapabilities {
+                        ahead_behind: true,
+                        branches: true,
+                        file_status: true,
+                        isolation: VcsIsolation::Worktree,
+                        merge: true,
+                        needs_connection: false,
+                        stage: true,
+                    },
+                    config: None,
+                    kind: "git".to_owned(),
+                    ref_kind: "branch".to_owned(),
                 },
-                config: None,
-                kind: "git".to_owned(),
-                ref_kind: "branch".to_owned(),
             },
-        },
-        request_id: Some("r-add".to_owned()),
-        r#type: ProjectLifecycle::TYPE.to_owned(),
-    }));
+            request_id: Some("r-add".to_owned()),
+            r#type: ProjectLifecycle::TYPE.to_owned(),
+        }));
 
-    let recorded = h.relay.wait_for("the lifecycle broadcast", |r| !r.frames().is_empty()).await;
+    let recorded = h
+        .relay
+        .wait_for("the lifecycle broadcast", |r| !r.frames().is_empty())
+        .await;
     let frame = &recorded.frames()[0];
-    assert_eq!(frame.scope, FrameScope::Machine, "no session id, so the machine key opens it");
+    assert_eq!(
+        frame.scope,
+        FrameScope::Machine,
+        "no session id, so the machine key opens it"
+    );
     assert_eq!(frame.session_id, None);
     assert_eq!(
         frame.target_user_id, None,
@@ -1719,7 +2175,10 @@ async fn a_project_lifecycle_is_broadcast_even_though_it_names_no_session() {
     );
     let opened = open_frame(frame, &key);
     assert_eq!(opened["type"], "project.lifecycle");
-    assert_eq!(opened["requestId"], "r-add", "the correlation the client is waiting on");
+    assert_eq!(
+        opened["requestId"], "r-add",
+        "the correlation the client is waiting on"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1753,24 +2212,34 @@ async fn a_project_lifecycle_is_broadcast_even_though_it_names_no_session() {
 #[tokio::test]
 async fn a_forwarded_session_list_names_this_uplinks_machine_not_the_daemons() {
     let h = harness("m-uplink", vec![], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     // `summary()` stamps `m-local` -- standing in for the daemon's global id, which here belongs to
     // a binding for an entirely different relay.
-    h.forwarder.on_daemon_event(&DaemonEvent::SessionListResult(SessionListResult {
-        r#type: SessionListResult::TYPE.to_owned(),
-        sessions: vec![summary("s-1"), summary("s-2")],
-    }));
+    h.forwarder
+        .on_daemon_event(&DaemonEvent::SessionListResult(SessionListResult {
+            r#type: SessionListResult::TYPE.to_owned(),
+            sessions: vec![summary("s-1"), summary("s-2")],
+        }));
 
-    let recorded = h.relay.wait_for("the forwarded list", |r| !r.frames().is_empty()).await;
+    let recorded = h
+        .relay
+        .wait_for("the forwarded list", |r| !r.frames().is_empty())
+        .await;
     let opened = open_frame(&recorded.frames()[0], &key);
     assert_eq!(opened["type"], "session.list.result");
     assert_eq!(
         opened["sessions"][0]["machineId"], "m-uplink",
         "the summary must name the uplink it crossed, not the daemon's own id",
     );
-    assert_eq!(opened["sessions"][1]["machineId"], "m-uplink", "every row, not just the first");
+    assert_eq!(
+        opened["sessions"][1]["machineId"], "m-uplink",
+        "every row, not just the first"
+    );
 }
 
 /// The same rule for the other carrier, which is the one a *live* session travels on.
@@ -1784,7 +2253,9 @@ async fn a_forwarded_lifecycle_names_this_uplinks_machine_too() {
     let recorded = h
         .relay
         .wait_for("the session grant", |r| {
-            r.grants().iter().any(|g| g.scope == cadre_protocol::generated::FrameScope::Session)
+            r.grants()
+                .iter()
+                .any(|g| g.scope == cadre_protocol::generated::FrameScope::Session)
         })
         .await;
     // Session-scoped, unlike the list: a lifecycle names a session, so it is sealed under that
@@ -1806,7 +2277,10 @@ async fn a_forwarded_lifecycle_names_this_uplinks_machine_too() {
         },
     ));
 
-    let recorded = h.relay.wait_for("the forwarded lifecycle", |r| !r.frames().is_empty()).await;
+    let recorded = h
+        .relay
+        .wait_for("the forwarded lifecycle", |r| !r.frames().is_empty())
+        .await;
     let opened = open_frame(&recorded.frames()[0], &key);
     assert_eq!(opened["type"], "session.lifecycle");
     assert_eq!(opened["summary"]["machineId"], "m-uplink");

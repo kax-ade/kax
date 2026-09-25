@@ -41,11 +41,11 @@ use super::normalize::normalize_sdk_message;
 use crate::availability::{AdapterAvailability, AvailabilityProbe};
 use crate::path_search::{PathSearchDeps, SpawnVia};
 use crate::queue::{self, EventSink, Events};
-use crate::version::VersionProbe;
 use crate::types::{
     AdapterCapabilities, AdapterError, AgentAdapter, AgentSession, ApprovalDecider, ApprovalScope,
     SpawnOptions,
 };
+use crate::version::VersionProbe;
 
 /// How long `stop()` lets its courtesy interrupt run before closing the child anyway.
 ///
@@ -101,7 +101,11 @@ impl ClaudeAdapter {
     /// Pin the executable, for a caller (or a test) that already knows it.
     #[must_use]
     pub fn with_executable(executable: impl Into<String>) -> Self {
-        Self { executable: Some(executable.into()), versions: None, models: None }
+        Self {
+            executable: Some(executable.into()),
+            versions: None,
+            models: None,
+        }
     }
 
     /// Report versions through `probe` rather than through the process-wide one.
@@ -156,7 +160,10 @@ impl AgentAdapter for ClaudeAdapter {
     }
 
     fn capabilities(&self) -> AdapterCapabilities {
-        AdapterCapabilities { interactive_approvals: true, mode: None }
+        AdapterCapabilities {
+            interactive_approvals: true,
+            mode: None,
+        }
     }
 
     fn probe(&self) -> Option<AdapterAvailability> {
@@ -214,18 +221,20 @@ impl AgentAdapter for ClaudeAdapter {
         use cadre_protocol::generated::ModelHarvestOutcome;
         let executable = match &self.executable {
             Some(path) => path.clone(),
-            None => match resolve_claude_executable(&PathSearchDeps::host(), SpawnVia::StdProcess) {
-                Ok(path) => path,
-                Err(err) => {
-                    let detail = format!("CADRE cannot find claude on this machine: {err}");
-                    self.catalog().record_outcome(
-                        Vendor::Claude,
-                        ModelHarvestOutcome::VendorError,
-                        Some(detail),
-                    );
-                    return ModelHarvestOutcome::VendorError;
+            None => {
+                match resolve_claude_executable(&PathSearchDeps::host(), SpawnVia::StdProcess) {
+                    Ok(path) => path,
+                    Err(err) => {
+                        let detail = format!("CADRE cannot find claude on this machine: {err}");
+                        self.catalog().record_outcome(
+                            Vendor::Claude,
+                            ModelHarvestOutcome::VendorError,
+                            Some(detail),
+                        );
+                        return ModelHarvestOutcome::VendorError;
+                    }
                 }
-            },
+            }
         };
         let catalog = self.catalog();
         let stamp = catalog.stamp_of(&executable);
@@ -252,11 +261,18 @@ impl AgentAdapter for ClaudeAdapter {
             Ok(started) => started,
             Err(err) => {
                 let detail = format!("claude could not be started to read its model list: {err}");
-                catalog.record_outcome(Vendor::Claude, ModelHarvestOutcome::VendorError, Some(detail));
+                catalog.record_outcome(
+                    Vendor::Claude,
+                    ModelHarvestOutcome::VendorError,
+                    Some(detail),
+                );
                 return ModelHarvestOutcome::VendorError;
             }
         };
-        let outcome = match session.initialize_result_within(MODEL_HARVEST_TIMEOUT).await {
+        let outcome = match session
+            .initialize_result_within(MODEL_HARVEST_TIMEOUT)
+            .await
+        {
             Some(response) => {
                 catalog.record(
                     Vendor::Claude,
@@ -323,7 +339,13 @@ impl AgentAdapter for ClaudeAdapter {
             } else {
                 std::env::current_dir().map_or_else(|_| cwd.to_path_buf(), |dir| dir.join(cwd))
             };
-            ambient_mcp::ambient_mcp_servers(&ambient_mcp::RealFiles, &home, &cwd, &child_env, cfg!(windows))
+            ambient_mcp::ambient_mcp_servers(
+                &ambient_mcp::RealFiles,
+                &home,
+                &cwd,
+                &child_env,
+                cfg!(windows),
+            )
         } else {
             ambient_mcp::AmbientMcp::default()
         };
@@ -378,7 +400,12 @@ impl AgentAdapter for ClaudeAdapter {
             tokio::spawn(async move {
                 harvest_handshake(
                     session.initialize_result_within(MODEL_HARVEST_TIMEOUT),
-                    |count| sink.emit(EventKind::Status, json!({ "phase": VENDOR_COMMANDS_PHASE, "count": count })),
+                    |count| {
+                        sink.emit(
+                            EventKind::Status,
+                            json!({ "phase": VENDOR_COMMANDS_PHASE, "count": count }),
+                        )
+                    },
                     &commands,
                     &catalog,
                     &executable,
@@ -390,9 +417,15 @@ impl AgentAdapter for ClaudeAdapter {
 
         // The pump. Owns the SDK event stream and the correlation table; the session object below
         // only ever *reads* the table, so there is one writer.
-        let pending = Arc::new(Mutex::new(std::collections::HashMap::<String, String>::new()));
-        let questions = Arc::new(Mutex::new(std::collections::HashMap::<String, AskedQuestions>::new()));
-        let session_mcp: Arc<BTreeSet<String>> = Arc::new(opts.mcp_servers.keys().cloned().collect());
+        let pending = Arc::new(Mutex::new(
+            std::collections::HashMap::<String, String>::new(),
+        ));
+        let questions = Arc::new(Mutex::new(std::collections::HashMap::<
+            String,
+            AskedQuestions,
+        >::new()));
+        let session_mcp: Arc<BTreeSet<String>> =
+            Arc::new(opts.mcp_servers.keys().cloned().collect());
         tokio::spawn(pump(
             sdk_events,
             sink.clone(),
@@ -402,7 +435,13 @@ impl AgentAdapter for ClaudeAdapter {
         ));
 
         Ok((
-            Box::new(ClaudeSdkSession { session, pending, questions, commands, _sink: sink }),
+            Box::new(ClaudeSdkSession {
+                session,
+                pending,
+                questions,
+                commands,
+                _sink: sink,
+            }),
             events,
         ))
     }
@@ -488,13 +527,23 @@ const VENDOR_COMMANDS_PHASE: &str = "vendor_commands";
 /// second `--mcp-config` — so the stamp is decided per row rather than assumed for the frame.
 ///
 /// Any event that is not a roster passes through untouched.
-fn stamp_mcp_origin(mut event: crate::types::NormalizedEvent, session_mcp: &BTreeSet<String>) -> crate::types::NormalizedEvent {
+fn stamp_mcp_origin(
+    mut event: crate::types::NormalizedEvent,
+    session_mcp: &BTreeSet<String>,
+) -> crate::types::NormalizedEvent {
     if event.kind != EventKind::McpStatus {
         return event;
     }
-    if let Some(servers) = event.data.get_mut("servers").and_then(serde_json::Value::as_array_mut) {
+    if let Some(servers) = event
+        .data
+        .get_mut("servers")
+        .and_then(serde_json::Value::as_array_mut)
+    {
         for server in servers {
-            let ours = server.get("name").and_then(serde_json::Value::as_str).is_some_and(|name| session_mcp.contains(name));
+            let ours = server
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|name| session_mcp.contains(name));
             server["origin"] = json!(if ours { "session" } else { "vendor" });
         }
     }
@@ -527,7 +576,10 @@ async fn pump(
                 // as `toolUseID` and what the daemon's `trackPendingRequest` already keys
                 // on. The *control-frame* id is the second half of the answer key and is
                 // remembered here so the caller never has to know there are two.
-                pump_pending.lock().await.insert(tool_use_id.clone(), ask.request_id.clone());
+                pump_pending
+                    .lock()
+                    .await
+                    .insert(tool_use_id.clone(), ask.request_id.clone());
                 // **A question, or a permission?** The one tool the vendor answers through this
                 // channel that is not asking for permission at all. Told apart by name rather
                 // than by `requires_user_interaction`, which is set on the ask but is a *hint*
@@ -567,7 +619,11 @@ async fn pump(
                     pump_sink.emit(EventKind::PermissionRequest, permission_request_data(&ask));
                 }
             }
-            cadre_claude_sdk::Event::PermissionCancelled { tool_use_id, reason, .. } => {
+            cadre_claude_sdk::Event::PermissionCancelled {
+                tool_use_id,
+                reason,
+                ..
+            } => {
                 pump_pending.lock().await.remove(&tool_use_id);
                 pump_questions.lock().await.remove(&tool_use_id);
                 // A `permission_withdrawn`, not a resolution: the audit log's value is that
@@ -600,7 +656,10 @@ async fn pump(
                     json!({ "phase": "wire_drift", "detail": reason }),
                 );
             }
-            cadre_claude_sdk::Event::Closed { status, stderr_tail } => {
+            cadre_claude_sdk::Event::Closed {
+                status,
+                stderr_tail,
+            } => {
                 let mut data = serde_json::Map::new();
                 data.insert("phase".into(), json!("exited"));
                 if let Some(status) = status {
@@ -695,7 +754,9 @@ fn asked_questions(input: &serde_json::Value) -> Result<AskedQuestions, String> 
         // is keyed by that text, so one would silently overwrite the other and no encoding recovers
         // it. Refusing is the only honest outcome.
         if !seen.insert(text) {
-            return Err(format!("two of its questions have the same text ({text:?})"));
+            return Err(format!(
+                "two of its questions have the same text ({text:?})"
+            ));
         }
         let options = question
             .get("options")
@@ -725,15 +786,25 @@ fn asked_questions(input: &serde_json::Value) -> Result<AskedQuestions, String> 
             // Optional with a documented default of `false`, so absence is read rather than
             // refused — unlike the fields above, a missing `multiSelect` has an unambiguous
             // meaning.
-            multi: question.get("multiSelect").and_then(serde_json::Value::as_bool).unwrap_or(false),
+            multi: question
+                .get("multiSelect")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
             options: parsed,
         });
     }
-    Ok(AskedQuestions { input: input.clone(), questions: out })
+    Ok(AskedQuestions {
+        input: input.clone(),
+        questions: out,
+    })
 }
 
 fn string_field(value: &serde_json::Value, key: &str) -> Option<String> {
-    value.get(key).and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
+    value
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 /// The `agent_question` payload for one parsed ask.
@@ -764,7 +835,14 @@ fn agent_question_data(request_id: &str, asked: &AskedQuestions) -> serde_json::
             if let Some(header) = &question.header {
                 out.insert("header".into(), json!(header));
             }
-            out.insert("kind".into(), json!(if question.multi { "multi_select" } else { "select" }));
+            out.insert(
+                "kind".into(),
+                json!(if question.multi {
+                    "multi_select"
+                } else {
+                    "select"
+                }),
+            );
             out.insert("options".into(), json!(options));
             // Always true for this vendor: the tool's own documentation states users can always
             // choose "Other" and supply custom text, so an adapter that reported otherwise would
@@ -823,8 +901,7 @@ fn answered_input(
 ) -> serde_json::Value {
     let mut answers = serde_json::Map::new();
     for item in answer.answers {
-        let Some(question) = asked.questions.iter().find(|q| q.id == item.question_id)
-        else {
+        let Some(question) = asked.questions.iter().find(|q| q.id == item.question_id) else {
             continue;
         };
         let mut labels: Vec<String> = item
@@ -1051,7 +1128,10 @@ pub const MCP_CONFIG_SKIPPED_PHASE: &str = "mcp_config_skipped";
 /// `args` key rather than a typed field, exactly as `cliArgs` is: it is this adapter's switch, not
 /// a protocol concept, and the daemon forwards `args` untouched.
 fn inherits_vendor_mcp(opts: &SpawnOptions) -> bool {
-    opts.args.get(INHERIT_VENDOR_MCP_ARG).and_then(serde_json::Value::as_bool).unwrap_or(true)
+    opts.args
+        .get(INHERIT_VENDOR_MCP_ARG)
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true)
 }
 
 /// The `SpawnArgs.args` key [`inherits_vendor_mcp`] reads.
@@ -1157,7 +1237,10 @@ mod tests {
                 opts.args.insert("persistSession".into(), json!(value));
             }
             let args = claude_options("claude".into(), &opts, &Default::default()).build_args();
-            assert_eq!(args.iter().any(|arg| arg == "--no-session-persistence"), persist == Some(false));
+            assert_eq!(
+                args.iter().any(|arg| arg == "--no-session-persistence"),
+                persist == Some(false)
+            );
         }
     }
 
@@ -1195,8 +1278,10 @@ mod tests {
     fn an_injected_credential_never_re_admits_the_settings_file() {
         let mut opts = SpawnOptions::new(".");
         // Exactly what `settings-file` mode injects, as `BridgedAdapter::start` would hand it over.
-        opts.env.insert("ANTHROPIC_BASE_URL".into(), "http://10.0.0.9:18789".into());
-        opts.env.insert("ANTHROPIC_AUTH_TOKEN".into(), "sk-not-a-real-token".into());
+        opts.env
+            .insert("ANTHROPIC_BASE_URL".into(), "http://10.0.0.9:18789".into());
+        opts.env
+            .insert("ANTHROPIC_AUTH_TOKEN".into(), "sk-not-a-real-token".into());
 
         let args = options_of("/nonexistent/claude".to_string(), &opts).build_args();
         assert!(
@@ -1204,11 +1289,18 @@ mod tests {
             "the empty setting-sources list is gone, so ~/.claude/settings.json is loaded again: {args:?}"
         );
         assert!(
-            args.iter().filter(|a| a.starts_with("--setting-sources")).count() == 1,
+            args.iter()
+                .filter(|a| a.starts_with("--setting-sources"))
+                .count()
+                == 1,
             "a second --setting-sources would win, and the CLI takes the last one: {args:?}"
         );
         // The approval gate is still asked for, so `can_use_tool` is still the path a tool takes.
-        assert!(args.windows(2).any(|w| w == ["--permission-prompt-tool", "stdio"]), "{args:?}");
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--permission-prompt-tool", "stdio"]),
+            "{args:?}"
+        );
         // And nothing about a credential became an argument — a token on an argv is visible in
         // every process listing on the machine.
         assert!(
@@ -1272,14 +1364,20 @@ mod tests {
             resumed.windows(2).any(|w| w == ["--resume", "abc-123"]),
             "an awakening must continue the conversation it names, not start a new one: {resumed:?}"
         );
-        assert!(!resumed.iter().any(|a| a == "--fork-session"), "{resumed:?}");
+        assert!(
+            !resumed.iter().any(|a| a == "--fork-session"),
+            "{resumed:?}"
+        );
 
         let forked = options_of(
             "/nonexistent/claude".to_string(),
             &opts_with(json!({ "resume": "s-new", "forkSession": true, "sessionId": "s-new" })),
         )
         .build_args();
-        assert!(forked.windows(2).any(|w| w == ["--resume", "s-new"]), "{forked:?}");
+        assert!(
+            forked.windows(2).any(|w| w == ["--resume", "s-new"]),
+            "{forked:?}"
+        );
         assert!(forked.iter().any(|a| a == "--fork-session"), "{forked:?}");
 
         let spawned = options_of(
@@ -1301,8 +1399,15 @@ mod tests {
             &opts_with(json!({ "sessionId": "s-1", "resume": "s-1" })),
         )
         .build_args();
-        assert_eq!(both.iter().filter(|a| *a == "--session-id").count(), 0, "{both:?}");
-        assert!(both.windows(2).any(|w| w == ["--resume", "s-1"]), "{both:?}");
+        assert_eq!(
+            both.iter().filter(|a| *a == "--session-id").count(),
+            0,
+            "{both:?}"
+        );
+        assert!(
+            both.windows(2).any(|w| w == ["--resume", "s-1"]),
+            "{both:?}"
+        );
     }
 
     /// Nothing is added when the daemon named nothing — the base argv is a vendor contract
@@ -1310,10 +1415,12 @@ mod tests {
     /// ordinary spawn would be a session the CLI refuses to start.
     #[test]
     fn a_spawn_that_names_no_conversation_carries_no_identity_flag() {
-        let args = options_of("/nonexistent/claude".to_string(), &SpawnOptions::new("."))
-            .build_args();
+        let args =
+            options_of("/nonexistent/claude".to_string(), &SpawnOptions::new(".")).build_args();
         assert!(
-            !args.iter().any(|a| a == "--resume" || a == "--session-id" || a == "--fork-session"),
+            !args
+                .iter()
+                .any(|a| a == "--resume" || a == "--session-id" || a == "--fork-session"),
             "{args:?}"
         );
     }
@@ -1357,11 +1464,15 @@ mod tests {
              server and a lost real one: {config}"
         );
         assert_eq!(servers["weather"]["command"], "npx", "{config}");
-        assert_eq!(servers["weather"]["args"], json!(["-y", "weather-mcp"]), "{config}");
+        assert_eq!(
+            servers["weather"]["args"],
+            json!(["-y", "weather-mcp"]),
+            "{config}"
+        );
 
         // And an empty map adds nothing: `--mcp-config` with no servers is noise on the argv.
-        let bare = options_of("/nonexistent/claude".to_string(), &SpawnOptions::new("."))
-            .build_args();
+        let bare =
+            options_of("/nonexistent/claude".to_string(), &SpawnOptions::new(".")).build_args();
         assert!(!bare.iter().any(|a| a == "--mcp-config"), "{bare:?}");
     }
 
@@ -1395,15 +1506,35 @@ mod tests {
         let servers = mcp_config_of(&args).expect("--mcp-config");
         let mut names: Vec<&String> = servers.keys().collect();
         names.sort();
-        assert_eq!(names, ["perforce", "plugin:playwright:playwright", "shared", "weather"]);
-        assert_eq!(servers["shared"]["command"], json!("cadres-copy"), "the session wins a name, whole");
+        assert_eq!(
+            names,
+            [
+                "perforce",
+                "plugin:playwright:playwright",
+                "shared",
+                "weather"
+            ]
+        );
+        assert_eq!(
+            servers["shared"]["command"],
+            json!("cadres-copy"),
+            "the session wins a name, whole"
+        );
         assert_eq!(servers["perforce"]["command"], json!("p4-mcp-server.exe"));
         // The fence: inheriting the CLI's *servers* must not have re-admitted its *settings*.
         assert!(args.contains(&"--setting-sources=".to_string()), "{args:?}");
-        assert!(!args.iter().any(|a| a == "--strict-mcp-config"), "connectors still load: {args:?}");
+        assert!(
+            !args.iter().any(|a| a == "--strict-mcp-config"),
+            "connectors still load: {args:?}"
+        );
 
         // Ambient alone, with nothing of CADRE's, is still a flag — the whole point.
-        let alone = claude_options("/nonexistent/claude".to_string(), &SpawnOptions::new("."), &ambient).build_args();
+        let alone = claude_options(
+            "/nonexistent/claude".to_string(),
+            &SpawnOptions::new("."),
+            &ambient,
+        )
+        .build_args();
         assert_eq!(mcp_config_of(&alone).unwrap().len(), 3);
     }
 
@@ -1411,10 +1542,16 @@ mod tests {
     #[test]
     fn inheritance_is_on_unless_the_spawn_says_otherwise() {
         assert!(inherits_vendor_mcp(&SpawnOptions::new(".")));
-        assert!(inherits_vendor_mcp(&opts_with(json!({ "inheritVendorMcp": true }))));
-        assert!(!inherits_vendor_mcp(&opts_with(json!({ "inheritVendorMcp": false }))));
+        assert!(inherits_vendor_mcp(&opts_with(
+            json!({ "inheritVendorMcp": true })
+        )));
+        assert!(!inherits_vendor_mcp(&opts_with(
+            json!({ "inheritVendorMcp": false })
+        )));
         // Not a boolean: the default, rather than a guess at what "yes" was meant to spell.
-        assert!(inherits_vendor_mcp(&opts_with(json!({ "inheritVendorMcp": "no" }))));
+        assert!(inherits_vendor_mcp(&opts_with(
+            json!({ "inheritVendorMcp": "no" })
+        )));
     }
 
     /// The plumbing between the catalog and the advertisement, which is what turns a filed outcome
@@ -1429,18 +1566,26 @@ mod tests {
     #[test]
     fn the_adapter_reports_whatever_the_catalog_last_recorded() {
         let catalog = Arc::new(crate::models::ModelCatalog::with_stamp(|_| None));
-        let adapter = ClaudeAdapter::with_executable("/usr/bin/claude")
-            .with_models(Arc::clone(&catalog));
-        assert!(adapter.harvest().is_none(), "nothing attempted is nothing to report");
+        let adapter =
+            ClaudeAdapter::with_executable("/usr/bin/claude").with_models(Arc::clone(&catalog));
+        assert!(
+            adapter.harvest().is_none(),
+            "nothing attempted is nothing to report"
+        );
 
         catalog.record_outcome(
             Vendor::Claude,
             cadre_protocol::generated::ModelHarvestOutcome::TimedOut,
             Some("no initialize inside 30s".to_string()),
         );
-        let harvest = adapter.harvest().expect("a filed outcome must reach the advertisement");
+        let harvest = adapter
+            .harvest()
+            .expect("a filed outcome must reach the advertisement");
         assert_eq!(harvest.vendor, Vendor::Claude);
-        assert_eq!(harvest.outcome, cadre_protocol::generated::ModelHarvestOutcome::TimedOut);
+        assert_eq!(
+            harvest.outcome,
+            cadre_protocol::generated::ModelHarvestOutcome::TimedOut
+        );
 
         // And it does not bleed across vendors: one catalog serves both, keyed by vendor.
         catalog.record_outcome(
@@ -1499,7 +1644,15 @@ mod tests {
         let commands = crate::commands::VendorCommands::new();
         let catalog = crate::models::ModelCatalog::with_stamp(|_| None);
         let announced = std::cell::Cell::new(false);
-        harvest_handshake(async { None }, |_| announced.set(true), &commands, &catalog, "/usr/bin/claude", None).await;
+        harvest_handshake(
+            async { None },
+            |_| announced.set(true),
+            &commands,
+            &catalog,
+            "/usr/bin/claude",
+            None,
+        )
+        .await;
         assert_eq!(commands.revision(), 0);
         assert!(!announced.get());
         assert_eq!(
@@ -1516,9 +1669,7 @@ mod tests {
         let mut opts = SpawnOptions::new(".");
         opts.args.insert(
             "pathToClaudeCodeExecutable".into(),
-            serde_json::Value::String(
-                "/definitely/not/here/claude".to_string(),
-            ),
+            serde_json::Value::String("/definitely/not/here/claude".to_string()),
         );
         let err = adapter.start(opts).await.unwrap_err();
         assert!(
@@ -1568,7 +1719,10 @@ mod tests {
         let frame = json!({ "type": "control_request", "request_id": "req-1", "request": body });
         {
             use tokio::io::AsyncWriteExt as _;
-            cli_writer.write_all(format!("{frame}\n").as_bytes()).await.unwrap();
+            cli_writer
+                .write_all(format!("{frame}\n").as_bytes())
+                .await
+                .unwrap();
             cli_writer.flush().await.unwrap();
         }
         (session, events)
@@ -1633,7 +1787,10 @@ mod tests {
         let questions = raised.data["questions"].as_array().expect("questions");
         assert_eq!(questions.len(), 2);
         assert_eq!(questions[0]["id"], json!("q0"));
-        assert_eq!(questions[0]["prompt"], json!("Which auth method should we use?"));
+        assert_eq!(
+            questions[0]["prompt"],
+            json!("Which auth method should we use?")
+        );
         assert_eq!(questions[0]["header"], json!("Auth method"));
         assert_eq!(questions[0]["kind"], json!("select"));
         // Always offered by this vendor: the tool documents that a user may always answer "Other".
@@ -1742,11 +1899,17 @@ mod tests {
         let out = answered_input(&asked.input, &asked, &answer);
 
         // Keyed by the vendor's question text. CADRE's synthetic ids never leave the adapter.
-        assert_eq!(out["answers"]["Which auth method should we use?"], json!("OAuth"));
+        assert_eq!(
+            out["answers"]["Which auth method should we use?"],
+            json!("OAuth")
+        );
         // **An array, not a joined string.** Measured: both are accepted, and the array is chosen
         // because a label containing a comma — the vendor's text, not CADRE's — is
         // indistinguishable from two selections once joined.
-        assert_eq!(out["answers"]["Which features should be enabled?"], json!(["SSO", "MFA"]));
+        assert_eq!(
+            out["answers"]["Which features should be enabled?"],
+            json!(["SSO", "MFA"])
+        );
         // Notes land on the first question, which is what the model is shown them beside.
         assert_eq!(
             out["annotations"]["Which auth method should we use?"]["notes"],
@@ -1772,8 +1935,11 @@ mod tests {
             option_ids: &["q0o0"],
             other: None,
         }];
-        let answer =
-            crate::contract::QuestionAnswer { answered: true, answers: &items, notes: None };
+        let answer = crate::contract::QuestionAnswer {
+            answered: true,
+            answers: &items,
+            notes: None,
+        };
         let out = answered_input(&asked.input, &asked, &answer);
         assert_eq!(out["answers"]["Which?"], json!(["OAuth, SAML"]));
     }
@@ -1791,10 +1957,16 @@ mod tests {
             option_ids: &["q0o0"],
             other: Some("and SCIM via Okta"),
         }];
-        let answer =
-            crate::contract::QuestionAnswer { answered: true, answers: &items, notes: None };
+        let answer = crate::contract::QuestionAnswer {
+            answered: true,
+            answers: &items,
+            notes: None,
+        };
         let out = answered_input(&asked.input, &asked, &answer);
-        assert_eq!(out["answers"]["Which?"], json!(["SSO", "and SCIM via Okta"]));
+        assert_eq!(
+            out["answers"]["Which?"],
+            json!(["SSO", "and SCIM via Okta"])
+        );
     }
 
     #[tokio::test]
@@ -1818,7 +1990,11 @@ mod tests {
         // Absent stays absent rather than becoming a `false` CADRE invented: an older CLI that
         // never sets the field would otherwise have every ask asserting something it never said.
         let raised = prompt_for(json!({})).await;
-        assert!(raised.data.get("requiresUserInteraction").is_none(), "{}", raised.data);
+        assert!(
+            raised.data.get("requiresUserInteraction").is_none(),
+            "{}",
+            raised.data
+        );
     }
 
     /*
@@ -1866,7 +2042,10 @@ mod tests {
         });
         {
             use tokio::io::AsyncWriteExt as _;
-            cli_writer.write_all(format!("{frame}\n").as_bytes()).await.unwrap();
+            cli_writer
+                .write_all(format!("{frame}\n").as_bytes())
+                .await
+                .unwrap();
             cli_writer.flush().await.unwrap();
         }
         let mut raised = Vec::new();

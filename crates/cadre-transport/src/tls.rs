@@ -234,13 +234,19 @@ impl TlsPolicy {
     /// [`Default::default`]; spelled out for call sites that want the choice visible.
     #[must_use]
     pub fn platform() -> Self {
-        Self { anchors: TrustAnchors::Platform, additional_roots: Vec::new() }
+        Self {
+            anchors: TrustAnchors::Platform,
+            additional_roots: Vec::new(),
+        }
     }
 
     /// The bundled Mozilla root program only. See [`TrustAnchors::BundledMozillaRoots`].
     #[must_use]
     pub fn bundled_roots_only() -> Self {
-        Self { anchors: TrustAnchors::BundledMozillaRoots, additional_roots: Vec::new() }
+        Self {
+            anchors: TrustAnchors::BundledMozillaRoots,
+            additional_roots: Vec::new(),
+        }
     }
 
     /// Trust `pem` **as well as** the configured anchors. The escape hatch for a self-signed
@@ -272,9 +278,10 @@ impl TlsPolicy {
     pub fn trusting_additional_root_pem(mut self, pem: &str) -> Result<Self, TlsError> {
         let mut added = 0usize;
         for block in rustls_pki_types::pem::PemObject::pem_slice_iter(pem.as_bytes()) {
-            let certificate: CertificateDer<'static> = block.map_err(|err| {
-                TlsError::BadAdditionalRoot { detail: format!("{err:?}") }
-            })?;
+            let certificate: CertificateDer<'static> =
+                block.map_err(|err| TlsError::BadAdditionalRoot {
+                    detail: format!("{err:?}"),
+                })?;
             // The PEM reader checks the label and the base64 envelope and **not** the DER inside
             // it, so `-----BEGIN CERTIFICATE-----` around any well-formed base64 parses happily.
             // Without this probe the failure would surface a connection later, as an
@@ -282,11 +289,13 @@ impl TlsPolicy {
             // certificate instead of at the one they supplied. Rejected alternative: leave it to
             // `resolve()`, which does catch it — but by then the caller has been told the policy
             // was built.
-            RootCertStore::empty().add(certificate.clone()).map_err(|err| {
-                TlsError::BadAdditionalRoot {
-                    detail: format!("the PEM decoded but is not a usable X.509 trust anchor: {err:?}"),
-                }
-            })?;
+            RootCertStore::empty()
+                .add(certificate.clone())
+                .map_err(|err| TlsError::BadAdditionalRoot {
+                    detail: format!(
+                        "the PEM decoded but is not a usable X.509 trust anchor: {err:?}"
+                    ),
+                })?;
             self.additional_roots.push(certificate);
             added += 1;
         }
@@ -363,9 +372,11 @@ impl TlsPolicy {
 
         let platform_anchor_count = store.len();
         for root in &self.additional_roots {
-            store.add(root.clone()).map_err(|err| TlsError::BadAdditionalRoot {
-                detail: format!("{err:?}"),
-            })?;
+            store
+                .add(root.clone())
+                .map_err(|err| TlsError::BadAdditionalRoot {
+                    detail: format!("{err:?}"),
+                })?;
         }
 
         if store.is_empty() {
@@ -381,13 +392,14 @@ impl TlsPolicy {
         // process-wide default that does not exist unless something installed one, and *panics*
         // when two providers are compiled in. Naming ring here makes the choice deterministic
         // regardless of what else the binary links.
-        let config = ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|err| TlsError::Configuration { detail: err.to_string() })?
-        .with_root_certificates(store)
-        .with_no_client_auth();
+        let config =
+            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .map_err(|err| TlsError::Configuration {
+                    detail: err.to_string(),
+                })?
+                .with_root_certificates(store)
+                .with_no_client_auth();
 
         Ok(TrustDecision {
             config: Arc::new(config),
@@ -578,7 +590,9 @@ impl TrustDecision {
     #[must_use]
     pub fn describe(&self) -> String {
         let source = match (self.anchors, self.fallback_reason.is_some()) {
-            _ if self.platform_refusal.is_some() => "no anchor source (the platform store was refused)",
+            _ if self.platform_refusal.is_some() => {
+                "no anchor source (the platform store was refused)"
+            }
             (TrustAnchors::Platform, false) => "the platform trust store",
             (TrustAnchors::Platform, true) => "the bundled Mozilla roots (platform store unusable)",
             (TrustAnchors::BundledMozillaRoots, _) => "the bundled Mozilla roots",
@@ -629,14 +643,13 @@ impl ProxyConfig for EnvProxyConfig {
 /// # Errors
 ///
 /// As [`refuse_unreachable_url`].
-pub fn refuse_unreachable_url_with(
-    url: &str,
-    proxies: &dyn ProxyConfig,
-) -> Result<(), TlsError> {
-    let (scheme, rest) = url.split_once("://").ok_or_else(|| TlsError::UnsupportedScheme {
-        url: url.to_owned(),
-        hint: String::new(),
-    })?;
+pub fn refuse_unreachable_url_with(url: &str, proxies: &dyn ProxyConfig) -> Result<(), TlsError> {
+    let (scheme, rest) = url
+        .split_once("://")
+        .ok_or_else(|| TlsError::UnsupportedScheme {
+            url: url.to_owned(),
+            hint: String::new(),
+        })?;
     // URI schemes are case-insensitive (RFC 3986 §3.1) and tungstenite treats them so. Comparing
     // case-sensitively would have refused `WSS://` as an unknown scheme — a refusal, so it fails
     // closed rather than open, but a wrong one.
@@ -650,7 +663,10 @@ pub fn refuse_unreachable_url_with(
                 "https" => " (did you mean wss://?)".to_owned(),
                 _other => String::new(),
             };
-            return Err(TlsError::UnsupportedScheme { url: url.to_owned(), hint });
+            return Err(TlsError::UnsupportedScheme {
+                url: url.to_owned(),
+                hint,
+            });
         }
     };
 
@@ -709,7 +725,9 @@ pub fn refuse_unreachable_url_with(
 fn host_of(rest: &str) -> String {
     let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
     // Userinfo can contain `@`; the *last* one separates it from the host.
-    let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
     // An IPv6 literal is bracketed and full of colons, so "contains `:`" is the wrong question —
     // the same trap `cadred/src/http.rs` documents on its own parser.
     let host = match authority.rfind(']') {
@@ -733,20 +751,24 @@ fn is_loopback_host(host: &str) -> bool {
     if host == "localhost" || host.ends_with(".localhost") {
         return true;
     }
-    host.parse::<std::net::IpAddr>().is_ok_and(|address| address.is_loopback())
+    host.parse::<std::net::IpAddr>()
+        .is_ok_and(|address| address.is_loopback())
 }
 
 /// The port from an authority, if it carries one.
 fn port_of(rest: &str) -> Option<u16> {
     let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
-    let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
     let tail = match authority.rfind(']') {
         Some(bracket) => &authority[bracket + 1..],
         // Unbracketed and more than one colon is an IPv6 literal with no port, not `host:port`.
         None if authority.matches(':').count() != 1 => return None,
         None => authority,
     };
-    tail.rsplit_once(':').and_then(|(_, port)| port.parse().ok())
+    tail.rsplit_once(':')
+        .and_then(|(_, port)| port.parse().ok())
 }
 
 /// `NO_PROXY` semantics as every other client implements them: `*` means everything, entries match
@@ -860,7 +882,12 @@ mod tests {
 
     impl FakeEnv {
         fn of(pairs: &[(&str, &str)]) -> Self {
-            Self(pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect())
+            Self(
+                pairs
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect(),
+            )
         }
     }
 
@@ -894,7 +921,10 @@ mod tests {
     /// The local seam must keep working on a machine whose environment proxies the internet.
     #[test]
     fn loopback_is_never_proxied() {
-        let env = FakeEnv::of(&[("ALL_PROXY", "socks5://127.0.0.1:1080"), ("HTTPS_PROXY", "http://proxy:3128")]);
+        let env = FakeEnv::of(&[
+            ("ALL_PROXY", "socks5://127.0.0.1:1080"),
+            ("HTTPS_PROXY", "http://proxy:3128"),
+        ]);
         assert!(refuse_unreachable_url_with("ws://127.0.0.1:8790", &env).is_ok());
         assert!(refuse_unreachable_url_with("ws://localhost:8790/x", &env).is_ok());
         assert!(refuse_unreachable_url_with("wss://localhost:8790", &env).is_ok());
@@ -938,7 +968,10 @@ mod tests {
     fn no_proxy_exempts_a_host_and_its_subdomains() {
         let env = FakeEnv::of(&[
             ("HTTPS_PROXY", "http://corp-proxy:3128"),
-            ("NO_PROXY", "example.com, .internal, ported.test:8790, [2001:db8::5]:443"),
+            (
+                "NO_PROXY",
+                "example.com, .internal, ported.test:8790, [2001:db8::5]:443",
+            ),
         ]);
         assert!(refuse_unreachable_url_with("wss://example.com", &env).is_ok());
         assert!(refuse_unreachable_url_with("wss://relay.example.com", &env).is_ok());
@@ -983,7 +1016,9 @@ mod tests {
     /// connection refuses and is worth failing on.
     #[test]
     fn the_default_policy_produces_anchors() {
-        let decision = TlsPolicy::default().resolve().expect("a default trust policy resolves");
+        let decision = TlsPolicy::default()
+            .resolve()
+            .expect("a default trust policy resolves");
         assert!(decision.anchor_count() > 0, "{}", decision.describe());
         assert_eq!(decision.additional_root_count(), 0);
         assert_eq!(TlsPolicy::default(), TlsPolicy::platform());
@@ -994,8 +1029,9 @@ mod tests {
     /// imaginary.
     #[test]
     fn the_bundled_root_program_is_a_usable_floor() {
-        let decision =
-            TlsPolicy::bundled_roots_only().resolve().expect("bundled roots resolve");
+        let decision = TlsPolicy::bundled_roots_only()
+            .resolve()
+            .expect("bundled roots resolve");
         assert!(decision.anchor_count() > 50, "{}", decision.describe());
         assert_eq!(decision.fallback_reason(), None);
     }
@@ -1011,15 +1047,20 @@ mod tests {
         assert_eq!(policy.additional_root_count(), 1);
         let decision = policy.resolve().expect("resolves");
         assert_eq!(decision.additional_root_count(), 1);
-        assert!(decision.describe().contains("1 root(s)"), "{}", decision.describe());
+        assert!(
+            decision.describe().contains("1 root(s)"),
+            "{}",
+            decision.describe()
+        );
 
         assert!(matches!(
             TlsPolicy::platform().trusting_additional_root_pem(""),
             Err(TlsError::BadAdditionalRoot { .. })
         ));
         assert!(matches!(
-            TlsPolicy::platform()
-                .trusting_additional_root_pem("-----BEGIN CERTIFICATE-----\nnot base64\n-----END CERTIFICATE-----\n"),
+            TlsPolicy::platform().trusting_additional_root_pem(
+                "-----BEGIN CERTIFICATE-----\nnot base64\n-----END CERTIFICATE-----\n"
+            ),
             Err(TlsError::BadAdditionalRoot { .. })
         ));
     }
@@ -1054,7 +1095,10 @@ mod tests {
             panic!("an explicit store override must not fall back")
         };
         assert!(why.contains("SSL_CERT_FILE"), "{why}");
-        assert!(matches!(platform_fallback(7, false, Some("SSL_CERT_DIR")), Fallback::Refuse(_)));
+        assert!(matches!(
+            platform_fallback(7, false, Some("SSL_CERT_DIR")),
+            Fallback::Refuse(_)
+        ));
     }
 
     /// Only certificate-shaped rustls errors are terminal.
@@ -1068,19 +1112,24 @@ mod tests {
         use tokio_tungstenite::tungstenite::error::TlsError;
         use tokio_tungstenite::tungstenite::Error;
 
-        let wrapped = |err: rustls::Error| {
-            Error::Io(io::Error::new(io::ErrorKind::InvalidData, err))
-        };
+        let wrapped =
+            |err: rustls::Error| Error::Io(io::Error::new(io::ErrorKind::InvalidData, err));
 
         // What tokio-rustls actually produces for an untrusted chain.
         let refusal = certificate_refusal(&wrapped(rustls::Error::InvalidCertificate(
             rustls::CertificateError::UnknownIssuer,
         )));
-        assert_eq!(refusal.as_deref(), Some("invalid peer certificate: UnknownIssuer"));
+        assert_eq!(
+            refusal.as_deref(),
+            Some("invalid peer certificate: UnknownIssuer")
+        );
         assert!(certificate_refusal(&wrapped(rustls::Error::NoCertificatesPresented)).is_some());
 
         // …and everything that is a transient TLS or transport problem is not.
-        assert_eq!(certificate_refusal(&wrapped(rustls::Error::DecryptError)), None);
+        assert_eq!(
+            certificate_refusal(&wrapped(rustls::Error::DecryptError)),
+            None
+        );
         assert_eq!(
             certificate_refusal(&wrapped(rustls::Error::AlertReceived(
                 rustls::AlertDescription::InternalError
@@ -1131,7 +1180,9 @@ mod tests {
         use base64::Engine as _;
         let body = base64::engine::general_purpose::STANDARD.encode(b"not a certificate at all");
         let pem = format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n");
-        let err = TlsPolicy::platform().trusting_additional_root_pem(&pem).unwrap_err();
+        let err = TlsPolicy::platform()
+            .trusting_additional_root_pem(&pem)
+            .unwrap_err();
         assert!(
             matches!(&err, TlsError::BadAdditionalRoot { detail } if detail.contains("X.509")),
             "{err}"

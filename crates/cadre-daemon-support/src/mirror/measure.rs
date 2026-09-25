@@ -224,7 +224,10 @@ async fn measure_sweep_read_phase() {
         "no vendor roots found; set CADRE_MEASURE_ROOTS"
     );
     let (paths, _) = enumerate(&roots).await;
-    println!("\nhead-read phase over {} paths ({HEAD_BUDGET} B each):", paths.len());
+    println!(
+        "\nhead-read phase over {} paths ({HEAD_BUDGET} B each):",
+        paths.len()
+    );
 
     // **Warm the page cache first.** Without this the sequential pass reads ~478 MB cold and every
     // shape after it reads the same bytes from RAM, which flatters concurrency by whatever the disk

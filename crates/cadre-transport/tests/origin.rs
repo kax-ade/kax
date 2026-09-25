@@ -42,18 +42,30 @@ async fn harness(policy: OriginPolicy) -> Harness {
     );
     server.start().await.expect("binds a free loopback port");
     let port = server.port();
-    Harness { server, host, port, errors }
+    Harness {
+        server,
+        host,
+        port,
+        errors,
+    }
 }
 
 fn release_policy() -> OriginPolicy {
-    OriginPolicy { allow_loopback_http: false, extra: Vec::new() }
+    OriginPolicy {
+        allow_loopback_http: false,
+        extra: Vec::new(),
+    }
 }
 
 /// Dial with the given `Origin` headers (none, one, or several), then send one command.
 async fn dial(port: u16, origins: &[&str]) -> Result<(), WsError> {
-    let mut request = format!("ws://127.0.0.1:{port}").into_client_request().expect("request");
+    let mut request = format!("ws://127.0.0.1:{port}")
+        .into_client_request()
+        .expect("request");
     for origin in origins {
-        request.headers_mut().append("origin", HeaderValue::from_str(origin).expect("header"));
+        request
+            .headers_mut()
+            .append("origin", HeaderValue::from_str(origin).expect("header"));
     }
     let (mut socket, _) = tokio::time::timeout(
         Duration::from_secs(5),
@@ -82,16 +94,30 @@ fn assert_forbidden(result: Result<(), WsError>, what: &str) {
 async fn a_foreign_origin_is_refused_at_the_upgrade_and_reaches_nothing() {
     let h = harness(release_policy()).await;
 
-    assert_forbidden(dial(h.port, &["https://attacker.example"]).await, "a foreign origin");
+    assert_forbidden(
+        dial(h.port, &["https://attacker.example"]).await,
+        "a foreign origin",
+    );
 
     // Nothing was dispatched and nothing subscribed: the page never held a socket.
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(h.host.received_len(), 0, "a refused upgrade reached the host");
+    assert_eq!(
+        h.host.received_len(),
+        0,
+        "a refused upgrade reached the host"
+    );
     assert_eq!(h.host.subscriber_count(), 0);
-    wait_for(|| !h.errors.lock().unwrap().is_empty(), 2000, "the refusal to be reported").await;
+    wait_for(
+        || !h.errors.lock().unwrap().is_empty(),
+        2000,
+        "the refusal to be reported",
+    )
+    .await;
     let errors = h.errors.lock().unwrap().clone();
     assert!(
-        errors.iter().any(|e| e.contains("origin") && e.contains("https://attacker.example")),
+        errors
+            .iter()
+            .any(|e| e.contains("origin") && e.contains("https://attacker.example")),
         "the log line does not name the refused origin: {errors:?}"
     );
     h.server.stop().await;
@@ -101,7 +127,10 @@ async fn a_foreign_origin_is_refused_at_the_upgrade_and_reaches_nothing() {
 async fn the_relay_served_browser_build_is_not_on_the_allowlist() {
     let h = harness(release_policy()).await;
     // Any https origin that is not a Tauri one — the browser build included — is a web page.
-    assert_forbidden(dial(h.port, &["https://relay.cadre.example"]).await, "the browser build");
+    assert_forbidden(
+        dial(h.port, &["https://relay.cadre.example"]).await,
+        "the browser build",
+    );
     assert_forbidden(dial(h.port, &["null"]).await, "an opaque origin");
     h.server.stop().await;
 }
@@ -119,7 +148,9 @@ async fn two_origin_headers_are_refused_rather_than_one_being_picked() {
 #[tokio::test]
 async fn a_native_client_with_no_origin_is_accepted() {
     let h = harness(release_policy()).await;
-    dial(h.port, &[]).await.expect("no Origin header is what the CLI sends");
+    dial(h.port, &[])
+        .await
+        .expect("no Origin header is what the CLI sends");
     wait_for(|| h.host.received_len() == 1, 2000, "the command").await;
     h.server.stop().await;
 }
@@ -128,7 +159,9 @@ async fn a_native_client_with_no_origin_is_accepted() {
 async fn this_platforms_tauri_origins_are_accepted_in_a_release_policy() {
     let h = harness(release_policy()).await;
     for (n, origin) in tauri_origins().iter().enumerate() {
-        dial(h.port, &[origin]).await.unwrap_or_else(|err| panic!("{origin} was refused: {err}"));
+        dial(h.port, &[origin])
+            .await
+            .unwrap_or_else(|err| panic!("{origin} was refused: {err}"));
         wait_for(|| h.host.received_len() == n + 1, 2000, origin).await;
     }
     h.server.stop().await;
@@ -139,7 +172,10 @@ async fn this_platforms_tauri_origins_are_accepted_in_a_release_policy() {
 #[tokio::test]
 async fn another_platforms_tauri_origin_is_refused() {
     let h = harness(release_policy()).await;
-    for origin in TAURI_ORIGINS.iter().filter(|origin| !tauri_origins().contains(origin)) {
+    for origin in TAURI_ORIGINS
+        .iter()
+        .filter(|origin| !tauri_origins().contains(origin))
+    {
         assert_forbidden(dial(h.port, &[origin]).await, origin);
     }
     h.server.stop().await;
@@ -148,11 +184,20 @@ async fn another_platforms_tauri_origin_is_refused() {
 #[tokio::test]
 async fn a_dev_server_origin_is_accepted_only_by_a_dev_policy() {
     let release = harness(release_policy()).await;
-    assert_forbidden(dial(release.port, &["http://localhost:3000"]).await, "vite in a release build");
+    assert_forbidden(
+        dial(release.port, &["http://localhost:3000"]).await,
+        "vite in a release build",
+    );
     release.server.stop().await;
 
-    let dev = harness(OriginPolicy { allow_loopback_http: true, extra: Vec::new() }).await;
-    dial(dev.port, &["http://localhost:3000"]).await.expect("vite in a dev build");
+    let dev = harness(OriginPolicy {
+        allow_loopback_http: true,
+        extra: Vec::new(),
+    })
+    .await;
+    dial(dev.port, &["http://localhost:3000"])
+        .await
+        .expect("vite in a dev build");
     wait_for(|| dev.host.received_len() == 1, 2000, "the command").await;
     dev.server.stop().await;
 }
@@ -164,7 +209,12 @@ async fn an_explicitly_configured_origin_is_accepted() {
         extra: vec!["https://staging.example".to_owned()],
     })
     .await;
-    dial(h.port, &["https://staging.example"]).await.expect("an operator-named origin");
-    assert_forbidden(dial(h.port, &["https://other.example"]).await, "an unnamed origin");
+    dial(h.port, &["https://staging.example"])
+        .await
+        .expect("an operator-named origin");
+    assert_forbidden(
+        dial(h.port, &["https://other.example"]).await,
+        "an unnamed origin",
+    );
     h.server.stop().await;
 }

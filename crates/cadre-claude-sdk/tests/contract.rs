@@ -37,12 +37,17 @@ fn recorded_frame_names(direction: Direction) -> BTreeSet<String> {
         if path.extension().is_none_or(|e| e != "jsonl") {
             continue;
         }
-        for raw in std::fs::read_to_string(&path).expect("read fixture").lines() {
+        for raw in std::fs::read_to_string(&path)
+            .expect("read fixture")
+            .lines()
+        {
             if raw.trim().is_empty() || !raw.starts_with(wanted_prefix) {
                 continue;
             }
             let value: Value = serde_json::from_str(&raw[3..]).expect("fixture line is JSON");
-            let Some(kind) = value.get("type").and_then(Value::as_str) else { continue };
+            let Some(kind) = value.get("type").and_then(Value::as_str) else {
+                continue;
+            };
             names.insert(kind.to_string());
             // Control frames are identified by their inner subtype; conversation frames by their
             // own. Both forms are inserted so the contract can name either.
@@ -65,14 +70,21 @@ fn expand_alternatives(name: &str) -> Vec<String> {
     let Some((prefix, first)) = name.split_once('/') else {
         return name.split('|').map(str::to_string).collect();
     };
-    first.split('|').map(|subtype| format!("{prefix}/{subtype}")).collect()
+    first
+        .split('|')
+        .map(|subtype| format!("{prefix}/{subtype}"))
+        .collect()
 }
 
 #[test]
 fn alternatives_expand_with_their_shared_prefix() {
     assert_eq!(
         expand_alternatives("control_request/a|b|c"),
-        vec!["control_request/a", "control_request/b", "control_request/c"]
+        vec![
+            "control_request/a",
+            "control_request/b",
+            "control_request/c"
+        ]
     );
     assert_eq!(expand_alternatives("keep_alive"), vec!["keep_alive"]);
 }
@@ -174,7 +186,10 @@ fn recorded_capabilities() -> BTreeSet<String> {
         if path.extension().is_none_or(|e| e != "jsonl") {
             continue;
         }
-        for raw in std::fs::read_to_string(&path).expect("read fixture").lines() {
+        for raw in std::fs::read_to_string(&path)
+            .expect("read fixture")
+            .lines()
+        {
             // Inbound only: `capabilities` is something the CLI states about itself.
             if raw.trim().is_empty() || !raw.starts_with("<< ") {
                 continue;
@@ -186,7 +201,12 @@ fn recorded_capabilities() -> BTreeSet<String> {
             let Some(advertised) = value.get("capabilities").and_then(Value::as_array) else {
                 continue;
             };
-            names.extend(advertised.iter().filter_map(Value::as_str).map(str::to_string));
+            names.extend(
+                advertised
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string),
+            );
         }
     }
     names
@@ -216,8 +236,10 @@ fn the_recorded_corpus_advertises_capabilities_at_all() {
 #[test]
 fn every_capability_in_the_recorded_corpus_is_recorded() {
     let recorded: BTreeSet<&str> = CAPABILITIES.iter().map(|c| c.name).collect();
-    let unrecorded: Vec<String> =
-        recorded_capabilities().into_iter().filter(|name| !recorded.contains(name.as_str())).collect();
+    let unrecorded: Vec<String> = recorded_capabilities()
+        .into_iter()
+        .filter(|name| !recorded.contains(name.as_str()))
+        .collect();
     assert!(
         unrecorded.is_empty(),
         "the recorded fixtures advertise capabilities `wire::CAPABILITIES` does not list: \
@@ -252,7 +274,10 @@ fn a_capability_first_seen_by_the_recorded_build_appears_in_the_corpus() {
     let mut missing = Vec::new();
     for spec in CAPABILITIES {
         let first_seen = version_tuple(spec.observed_on).unwrap_or_else(|| {
-            panic!("{}'s observed_on must be a bare x.y.z; got {:?}", spec.name, spec.observed_on)
+            panic!(
+                "{}'s observed_on must be a bare x.y.z; got {:?}",
+                spec.name, spec.observed_on
+            )
         });
         if first_seen > recorded_build {
             continue;
@@ -294,7 +319,8 @@ fn the_capability_record_is_dated_and_says_what_each_capability_gates() {
          something here should name them"
     );
     assert!(
-        CAPABILITIES_MEASURED_AGAINST.contains("claude") && CAPABILITIES_MEASURED_AGAINST.contains('.'),
+        CAPABILITIES_MEASURED_AGAINST.contains("claude")
+            && CAPABILITIES_MEASURED_AGAINST.contains('.'),
         "CAPABILITIES_MEASURED_AGAINST must name the build the list was measured against, not \
          {CAPABILITIES_MEASURED_AGAINST:?}"
     );
@@ -306,7 +332,10 @@ fn the_capability_record_is_dated_and_says_what_each_capability_gates() {
     );
     let mut seen = BTreeSet::new();
     for spec in CAPABILITIES {
-        assert!(!spec.name.trim().is_empty(), "a capability entry has no name");
+        assert!(
+            !spec.name.trim().is_empty(),
+            "a capability entry has no name"
+        );
         assert!(seen.insert(spec.name), "{} is listed twice", spec.name);
         assert!(
             spec.note.len() > 40,
@@ -320,7 +349,10 @@ fn the_capability_record_is_dated_and_says_what_each_capability_gates() {
         // quietly retire the older-build allowance this field exists to provide.
         let parts: Vec<&str> = spec.observed_on.split('.').collect();
         assert!(
-            parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())),
+            parts.len() == 3
+                && parts
+                    .iter()
+                    .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())),
             "{}'s observed_on must be a bare x.y.z so the live check can compare it numerically; \
              got {:?}",
             spec.name,
@@ -343,7 +375,13 @@ fn the_base_argv_matches_the_vendor_sdk() {
         .build_args();
     assert_eq!(
         args,
-        vec!["--output-format", "stream-json", "--verbose", "--input-format", "stream-json"],
+        vec![
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--input-format",
+            "stream-json"
+        ],
         "the base argv drifted from the vendor SDK's"
     );
     assert!(
@@ -359,10 +397,15 @@ fn the_base_argv_matches_the_vendor_sdk() {
 #[test]
 fn gating_tools_adds_the_stdio_permission_prompt_tool() {
     let gated = ClaudeOptions::new("/nonexistent/claude").build_args();
-    let position = gated.iter().position(|a| a == "--permission-prompt-tool").expect("flag present");
+    let position = gated
+        .iter()
+        .position(|a| a == "--permission-prompt-tool")
+        .expect("flag present");
     assert_eq!(gated[position + 1], "stdio");
 
-    let ungated = ClaudeOptions::new("/nonexistent/claude").gate_tools(false).build_args();
+    let ungated = ClaudeOptions::new("/nonexistent/claude")
+        .gate_tools(false)
+        .build_args();
     assert!(!ungated.iter().any(|a| a == "--permission-prompt-tool"));
 }
 
@@ -378,8 +421,15 @@ fn withheld_tools_go_out_as_one_variadic_flag() {
     let args = ClaudeOptions::new("/nonexistent/claude")
         .disallowed_tools(["CronCreate", "ScheduleWakeup"])
         .build_args();
-    let at = args.iter().position(|a| a == "--disallowedTools").expect("flag present");
-    assert_eq!(&args[at + 1..at + 3], ["CronCreate", "ScheduleWakeup"], "got {args:?}");
+    let at = args
+        .iter()
+        .position(|a| a == "--disallowedTools")
+        .expect("flag present");
+    assert_eq!(
+        &args[at + 1..at + 3],
+        ["CronCreate", "ScheduleWakeup"],
+        "got {args:?}"
+    );
     assert!(
         !args.iter().any(|a| a.contains(',')),
         "must not be comma-joined: the CLI would read one tool with a comma in its name: {args:?}"
@@ -394,7 +444,10 @@ fn withheld_tools_go_out_as_one_variadic_flag() {
 #[test]
 fn no_withheld_tools_means_no_flag_at_all() {
     let args = ClaudeOptions::new("/nonexistent/claude").build_args();
-    assert!(!args.iter().any(|a| a.starts_with("--disallowedTools")), "got {args:?}");
+    assert!(
+        !args.iter().any(|a| a.starts_with("--disallowedTools")),
+        "got {args:?}"
+    );
 }
 
 /// The empty setting-source list has to be expressible, because it is the only way to keep a
@@ -406,14 +459,25 @@ fn no_withheld_tools_means_no_flag_at_all() {
 /// CLI's argument parser reads the *next* flag as the value.
 #[test]
 fn the_empty_setting_source_list_is_one_argv_entry() {
-    let args = ClaudeOptions::new("/nonexistent/claude").setting_sources(vec![]).build_args();
-    assert!(args.iter().any(|a| a == "--setting-sources="), "got {args:?}");
-    assert!(!args.iter().any(|a| a == "--setting-sources"), "must not be split in two: {args:?}");
+    let args = ClaudeOptions::new("/nonexistent/claude")
+        .setting_sources(vec![])
+        .build_args();
+    assert!(
+        args.iter().any(|a| a == "--setting-sources="),
+        "got {args:?}"
+    );
+    assert!(
+        !args.iter().any(|a| a == "--setting-sources"),
+        "must not be split in two: {args:?}"
+    );
 
     let with = ClaudeOptions::new("/nonexistent/claude")
         .setting_sources(vec!["user".into(), "project".into()])
         .build_args();
-    assert!(with.iter().any(|a| a == "--setting-sources=user,project"), "got {with:?}");
+    assert!(
+        with.iter().any(|a| a == "--setting-sources=user,project"),
+        "got {with:?}"
+    );
 }
 
 /// The **default** keeps the machine's settings out of the session, rather than leaving that to a
@@ -443,7 +507,9 @@ fn the_default_options_keep_machine_settings_out_of_the_session() {
 /// the machine's settings can now disable the gate.
 #[test]
 fn ambient_settings_are_available_but_have_to_be_asked_for() {
-    let args = ClaudeOptions::new("/nonexistent/claude").load_ambient_settings().build_args();
+    let args = ClaudeOptions::new("/nonexistent/claude")
+        .load_ambient_settings()
+        .build_args();
     assert!(
         !args.iter().any(|a| a.starts_with("--setting-sources")),
         "opting in must omit the flag entirely, which is what makes the CLI load its usual \
@@ -461,10 +527,18 @@ fn extra_args_come_last_so_a_caller_can_override() {
         .extra_arg("--model")
         .extra_arg("claude-haiku-4-5")
         .build_args();
-    let positions: Vec<usize> =
-        args.iter().enumerate().filter(|(_, a)| *a == "--model").map(|(i, _)| i).collect();
+    let positions: Vec<usize> = args
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| *a == "--model")
+        .map(|(i, _)| i)
+        .collect();
     assert_eq!(positions.len(), 2, "both models present: {args:?}");
-    assert_eq!(args[positions[1] + 1], "claude-haiku-4-5", "the caller's copy must be last");
+    assert_eq!(
+        args[positions[1] + 1],
+        "claude-haiku-4-5",
+        "the caller's copy must be last"
+    );
 }
 
 /// **Resuming is what makes a stopped conversation continuable, and this crate could not do it.**
@@ -476,8 +550,13 @@ fn extra_args_come_last_so_a_caller_can_override() {
 /// The PTY adapter has always spelled it (`claude_pty_argv`); the SDK path is the one that ships.
 #[test]
 fn resuming_names_the_conversation_on_the_command_line() {
-    let args = ClaudeOptions::new("/nonexistent/claude").resume("abc-123").build_args();
-    let at = args.iter().position(|a| a == "--resume").expect("--resume present: {args:?}");
+    let args = ClaudeOptions::new("/nonexistent/claude")
+        .resume("abc-123")
+        .build_args();
+    let at = args
+        .iter()
+        .position(|a| a == "--resume")
+        .expect("--resume present: {args:?}");
     assert_eq!(args[at + 1], "abc-123");
     // A resume is not a fork unless it is asked to be: §3.3 makes an awakening continue the same
     // conversation, and a stray `--fork-session` would branch the transcript instead.
@@ -488,8 +567,14 @@ fn resuming_names_the_conversation_on_the_command_line() {
 /// `session.fork` restores an archive and then resumes it *as a new conversation*.
 #[test]
 fn forking_is_a_resume_that_says_so() {
-    let args = ClaudeOptions::new("/nonexistent/claude").resume("abc-123").fork_session(true).build_args();
-    assert!(args.windows(2).any(|w| w == ["--resume", "abc-123"]), "{args:?}");
+    let args = ClaudeOptions::new("/nonexistent/claude")
+        .resume("abc-123")
+        .fork_session(true)
+        .build_args();
+    assert!(
+        args.windows(2).any(|w| w == ["--resume", "abc-123"]),
+        "{args:?}"
+    );
     assert!(args.iter().any(|a| a == "--fork-session"), "{args:?}");
 }
 
@@ -503,9 +588,13 @@ fn forking_is_a_resume_that_says_so() {
 /// conversation that already exists is what makes the CLI refuse rather than continue.
 #[test]
 fn a_pinned_session_id_reaches_the_command_line_and_yields_to_a_resume() {
-    let pinned = ClaudeOptions::new("/nonexistent/claude").session_id("11111111-2222-3333-4444-555555555555").build_args();
+    let pinned = ClaudeOptions::new("/nonexistent/claude")
+        .session_id("11111111-2222-3333-4444-555555555555")
+        .build_args();
     assert!(
-        pinned.windows(2).any(|w| w == ["--session-id", "11111111-2222-3333-4444-555555555555"]),
+        pinned
+            .windows(2)
+            .any(|w| w == ["--session-id", "11111111-2222-3333-4444-555555555555"]),
         "{pinned:?}"
     );
 
@@ -513,7 +602,10 @@ fn a_pinned_session_id_reaches_the_command_line_and_yields_to_a_resume() {
         .session_id("11111111-2222-3333-4444-555555555555")
         .resume("abc-123")
         .build_args();
-    assert!(both.windows(2).any(|w| w == ["--resume", "abc-123"]), "{both:?}");
+    assert!(
+        both.windows(2).any(|w| w == ["--resume", "abc-123"]),
+        "{both:?}"
+    );
     assert!(
         !both.iter().any(|a| a == "--session-id"),
         "naming a conversation that already exists is refused by the CLI: {both:?}"
@@ -541,7 +633,9 @@ fn an_empty_cwd_inherits_rather_than_failing_the_spawn() {
     // And a real one is still carried, or the fix would have taken every session's working
     // directory with it — which is the mutation this half exists to catch.
     assert_eq!(
-        ClaudeOptions::new("/nonexistent/claude").cwd("/work/repo").cwd,
+        ClaudeOptions::new("/nonexistent/claude")
+            .cwd("/work/repo")
+            .cwd,
         Some(std::path::PathBuf::from("/work/repo")),
     );
 }
