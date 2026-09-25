@@ -103,8 +103,12 @@ export default defineConfig({
    * **The two sets do not intersect**, which is what says contention rather than product: no
    * change can break eleven specs in one run and a disjoint six in the next. It is not starvation
    * inside the container either -- both report 126,422 MiB total and 16+ processors, so the
-   * `workers` arithmetic above is reading its machine correctly. The likeliest cause is co-located
-   * runners oversubscribing one host, which nothing in this repository can see or fix.
+   * `workers` arithmetic above is reading its machine correctly. The cause is co-located runners
+   * oversubscribing one host: the four `desktopshanda` agents share one, each reads all of its
+   * processors, and on 2026-09-25 that host was measured to carry every hard e2e failure of two
+   * days while the other runners carried none. The arithmetic cannot see the other agents, so
+   * `ci.yml` pins `CADRE_E2E_WORKERS` to four, the count the healthy runners compute for
+   * themselves; see the comment on its e2e `Test` step.
    *
    * Retries do not hide any of it. Playwright reports a test that needed one as **flaky**, so the
    * count stays in the run's own output, and a genuinely broken test fails all three attempts --
