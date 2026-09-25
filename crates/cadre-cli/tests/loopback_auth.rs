@@ -357,3 +357,49 @@ fn cadre_spawn_presents_the_token_it_reads_from_the_lock() {
         "the refusal is not the daemon's answer to this spawn: {stderr}"
     );
 }
+
+/// Issue #799, against the real daemon: a `cadre spawn` that reads a **different** state directory
+/// than the daemon it dials finds no `daemon.lock`, presents no token, and is refused — which the
+/// daemon does by closing the socket without a word. The run has to end on that close, promptly and
+/// non-zero, rather than wait forever with the terminal still open.
+#[test]
+fn cadre_spawn_reading_another_state_dir_fails_fast_instead_of_hanging() {
+    let dir = StateDir::new("spawn-other-dir");
+    let elsewhere = StateDir::new("spawn-other-dir-cli");
+    let daemon = up(dir.path(), None);
+    let url = format!("ws://127.0.0.1:{}", daemon.port);
+    let cwd = dir.path().to_string_lossy().to_string();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cadre"))
+        .args(["spawn", "--vendor", "claude", "--url", &url, "--adapter", "no-such-adapter-0799", "--cwd", &cwd])
+        // Not the daemon's directory: no lock here, so no token.
+        .env("CADRE_CONFIG_DIR", elsewhere.path())
+        .env_remove("CADRE_STARTED_BY")
+        // Held open, as a terminal is — the case that used to hang.
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn cadre spawn");
+    let _stdin = child.stdin.take().expect("stdin");
+    // Far inside the 60s spawn deadline, so passing cannot mean the deadline rescued it.
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("wait") {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("`cadre spawn` kept waiting after the daemon refused it and closed the socket (#799)");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let mut stderr = String::new();
+    std::io::Read::read_to_string(&mut child.stderr.take().expect("stderr"), &mut stderr).expect("read");
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("connection closed") && stderr.contains("state directory"),
+        "the refusal must say the connection closed and name the likely cause: {stderr}"
+    );
+    drop(daemon);
+}

@@ -65,7 +65,7 @@ use cadre_protocol::generated::{
     PermissionDecisionDecision, PermissionDecisionScope, SessionAttach, SessionInput,
     SessionLifecycleChange, SessionSpawn, SpawnArgs, TurnAcquire, TurnRelease, Vendor,
 };
-use cadre_transport::session_transport::SessionTransport;
+use cadre_transport::session_transport::{SessionTransport, TransportCloseInfo, TransportMode};
 use cadre_transport::ClientError;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -125,13 +125,23 @@ pub enum RunSessionError {
     /// variants apart even where `Display` cannot, and filing an attach's failure under `Spawn` puts
     /// a wrong answer in front of whoever matches on it next. (Raised by an independent review.)
     Attach(String),
+    /// The connection went away **on its own** after it opened — the daemon hung up (a refused
+    /// loopback token closes the socket without a word), or the relay ended it for good. Issue
+    /// #799: before this the run never listened for a close, so a daemon that refused the token
+    /// left `cadre spawn` waiting forever on a socket that could no longer answer.
+    ///
+    /// `info` is what the transport reported; `message` is the whole sentence for the user,
+    /// rendered once where the transport's mode (and so the right hint) is known.
+    Closed { info: TransportCloseInfo, message: String },
 }
 
 impl std::fmt::Display for RunSessionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Transport(err) => write!(f, "{err}"),
-            Self::Spawn(message) | Self::Attach(message) => write!(f, "{message}"),
+            Self::Spawn(message) | Self::Attach(message) | Self::Closed { message, .. } => {
+                write!(f, "{message}")
+            }
         }
     }
 }
@@ -140,7 +150,7 @@ impl std::error::Error for RunSessionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Transport(err) => Some(err),
-            Self::Spawn(_) | Self::Attach(_) => None,
+            Self::Spawn(_) | Self::Attach(_) | Self::Closed { .. } => None,
         }
     }
 }
@@ -213,6 +223,10 @@ struct State {
     /// `created` that names someone else's request is positively not ours, so it must not fall
     /// through to the heuristic". (Raised by an independent review.)
     daemon_correlates: bool,
+    /// Set when the transport reported that the connection went away on its own (#799). Once set,
+    /// nothing this run sends can arrive and nothing it waits for can come, so every wait below
+    /// treats it as an answer.
+    closed: Option<TransportCloseInfo>,
 }
 
 /// Everything both tasks share.
@@ -234,7 +248,8 @@ struct Session {
     /// Whether adopting a session must be followed by a `session.attach` — see
     /// [`SessionTransport::session_events_require_attach`] and issue #181.
     attach_on_adopt: bool,
-    /// Woken when the run has an answer it cannot wait for: a correlated spawn refusal.
+    /// Woken when the run has an answer it cannot wait for: a correlated spawn refusal, or the
+    /// connection closing under it.
     failed: tokio::sync::Notify,
     /// Woken when the spawn has an answer of *either* kind — the session was adopted, or it was
     /// refused. Separate from [`Self::failed`] rather than folded into it, because the two are read
@@ -346,6 +361,29 @@ impl Session {
         // then returns, so a notification sent while the buffer was still full would race the very
         // delivery it is announcing.
         self.settled.notify_one();
+    }
+
+    /// The transport's connection went away on its own. First report wins; both waits are woken,
+    /// because the run may be in the input loop (`failed`) or past a closed pipe (`settled`).
+    fn on_closed(&self, info: &TransportCloseInfo) {
+        {
+            let mut state = self.state.lock().expect("session state");
+            if state.closed.is_some() {
+                return;
+            }
+            state.closed = Some(info.clone());
+        }
+        self.failed.notify_one();
+        self.settled.notify_one();
+    }
+
+    /// The error a closed connection ends the run with. `None` while the connection is up.
+    fn closed_error(&self) -> Option<RunSessionError> {
+        let state = self.state.lock().expect("session state");
+        let info = state.closed.clone()?;
+        let unsent = if Self::ready(&state).is_none() { state.buffered.len() } else { 0 };
+        drop(state);
+        Some(closed_error(info, self.client.transport_info().mode, unsent))
     }
 
     /// `respond` — always `scope: "once"`. A CLI answering for a session it may share must not
@@ -597,6 +635,13 @@ pub async fn run_session(options: RunSessionOptions) -> Result<(), RunSessionErr
     let handler = Arc::clone(&session);
     let subscription =
         client.on_event(Arc::new(move |event: &DaemonEvent| handler.on_event(event)));
+    // Registered before `connect()`, as `run_wrapper` does: a daemon that hangs up straight after
+    // the upgrade — which is how it refuses a loopback token — is the case that must end the run
+    // rather than leave it waiting (#799). A close this run asks for (`client.close()` below) is
+    // never reported, so the ordinary end of a run does not trip it.
+    let closes = Arc::clone(&session);
+    let close_subscription =
+        client.on_close(Arc::new(move |info: &TransportCloseInfo| closes.on_closed(info)));
 
     let outcome = drive(
         &session, &client, &start, &user_id, &name, token, &mut input,
@@ -616,6 +661,7 @@ pub async fn run_session(options: RunSessionOptions) -> Result<(), RunSessionErr
         }
     }
     drop(subscription);
+    drop(close_subscription);
     client.close().await;
     outcome
 }
@@ -687,6 +733,9 @@ async fn drive(
             // immediately, so the loopback path does not wait at all.
             let deadline = tokio::time::Instant::now() + ATTACH_KEY_DEADLINE;
             while !client.session_scope_ready(session_id) {
+                if let Some(err) = session.closed_error() {
+                    return Err(err);
+                }
                 if tokio::time::Instant::now() >= deadline {
                     return Err(RunSessionError::Attach(format!(
                         "session {session_id} is in the relay's registry, but no key for it \
@@ -726,22 +775,19 @@ async fn drive(
         // survive its future being dropped when another `select!` arm wins, and tokio's does — but
         // the cost of not relying on that is one uncontended lock per line, and the cost of being
         // wrong is a terminal that waits forever with its own refusal already printed above it.
-        if session
-            .state
-            .lock()
-            .expect("session state")
-            .spawn_refusal
-            .is_some()
         {
-            break;
+            let state = session.state.lock().expect("session state");
+            if state.spawn_refusal.is_some() || state.closed.is_some() {
+                break;
+            }
         }
         let line = tokio::select! {
             line = input.recv() => match line {
                 Some(line) => line,
                 None => break,
             },
-            // A refusal the daemon stamped with this run's spawn id. There is nothing left to wait
-            // for: no session was created and none will be.
+            // A refusal the daemon stamped with this run's spawn id, or the connection closing
+            // under this run. Either way there is nothing left to wait for.
             () = session.failed.notified() => break,
             () = &mut deadline, if session.attach_on_adopt && !session.adopted() => {
                 // **Asked again after waking**, because the guard above was evaluated before this
@@ -818,7 +864,9 @@ async fn drive(
     if session.spawning {
         let unresolved = {
             let state = session.state.lock().expect("session state");
-            Session::ready(&state).is_none() && state.spawn_refusal.is_none()
+            Session::ready(&state).is_none()
+                && state.spawn_refusal.is_none()
+                && state.closed.is_none()
         };
         if unresolved {
             // A permit `notify_one` stored before this future existed is still consumed by it, so an
@@ -854,6 +902,17 @@ async fn drive(
     // `Ok(())` whatever the answer, so `echo hi | cadre spawn --machine other` exited 0 having put
     // the line in a buffer nothing ever flushed. A spawn that adopted nothing delivered nothing,
     // and that is a failure however the run ended.
+    //
+    // A refusal outranks a close: a daemon that said why and then hung up has already given the
+    // better sentence. Anything else that saw the connection close ends in failure (#799) — an
+    // attach or an adopted session included, because a run whose connection died mid-session did
+    // not end the way its user asked it to.
+    let refused = session.state.lock().expect("session state").spawn_refusal.is_some();
+    if !refused {
+        if let Some(err) = session.closed_error() {
+            return Err(err);
+        }
+    }
     let state = session.state.lock().expect("session state");
     if !session.spawning || Session::ready(&state).is_some() {
         return Ok(());
@@ -872,6 +931,36 @@ async fn drive(
             }
         ),
     }))
+}
+
+/// The sentence a run ends with when its connection closed under it (#799).
+///
+/// Says the close code and reason when the transport has them, because those are what tell a
+/// protocol refusal from a daemon exit. A **direct** connection also gets the likeliest cause of a
+/// silent close named: the daemon refuses a `client.hello` whose loopback token it does not
+/// recognise by closing without a reason, and the usual way a CLI ends up with the wrong token is
+/// reading `daemon.lock` from a different state directory than the daemon it dialled.
+fn closed_error(info: TransportCloseInfo, mode: TransportMode, unsent: usize) -> RunSessionError {
+    let reason = info
+        .reason
+        .as_deref()
+        .filter(|reason| !reason.is_empty())
+        .unwrap_or("the connection closed");
+    let code = info.code.map(|code| format!(" (close code {code})")).unwrap_or_default();
+    let hint = if mode == TransportMode::Direct {
+        ". If the daemon refused this CLI's loopback token, check that `cadre` reads the same state \
+         directory as the daemon it dialled (CADRE_CONFIG_DIR, `daemon.lock`), or restart it with \
+         `cadre up`"
+    } else {
+        ""
+    };
+    let discarded = match unsent {
+        0 => String::new(),
+        1 => " (1 line was not delivered)".to_string(),
+        many => format!(" ({many} lines were not delivered)"),
+    };
+    let message = format!("connection closed: {reason}{code}{hint}{discarded}");
+    RunSessionError::Closed { info, message }
 }
 
 /// What a spawn is told when nothing ever answered it.
@@ -927,7 +1016,7 @@ mod tests {
         SessionEvent, SessionEventEvent, SessionLifecycle, Turn, Viewer,
     };
     use cadre_transport::host::{EventHandler, Subscription};
-    use cadre_transport::session_transport::BoxFuture;
+    use cadre_transport::session_transport::{BoxFuture, CloseHandler};
     use serde_json::{json, Value};
     use tokio::sync::mpsc;
 
@@ -949,9 +1038,21 @@ mod tests {
         /// predates the attach wait is unaffected. A `Mutex` rather than a plain `bool` so a test can
         /// let the key arrive mid-run, which is the case the poll exists for.
         no_session_key: Mutex<bool>,
+        /// `on_close` subscribers. Keyed for the same reason as [`Self::handlers`].
+        close_handlers: Arc<Mutex<Vec<(u64, CloseHandler)>>>,
     }
 
     impl FakeTransport {
+        /// The connection going away on its own — the daemon hanging up, as it does on a refused
+        /// loopback token (#799).
+        fn hang_up(&self, code: Option<u16>, reason: &str) {
+            let info = TransportCloseInfo { code, reason: Some(reason.to_string()) };
+            let handlers = self.close_handlers.lock().expect("close handlers").clone();
+            for (_, handler) in handlers {
+                handler(&info);
+            }
+        }
+
         /// A transport that behaves like the relay: a session's events reach this client only once
         /// it has attached.
         fn relay() -> Self {
@@ -1050,6 +1151,30 @@ mod tests {
             Box::pin(async move {
                 *self.closed.lock().expect("closed") = true;
             })
+        }
+
+        fn on_close(&self, handler: CloseHandler) -> Subscription {
+            let mut next = self.next_handler.lock().expect("next handler");
+            let id = *next;
+            *next += 1;
+            self.close_handlers.lock().expect("close handlers").push((id, handler));
+            let handlers = Arc::clone(&self.close_handlers);
+            Subscription::new(move || {
+                handlers.lock().expect("close handlers").retain(|(found, _)| *found != id);
+            })
+        }
+
+        /// Reported truthfully, because the close sentence (#799) reads it: a relay close must not
+        /// be answered with "check your loopback token".
+        fn transport_info(&self) -> cadre_transport::session_transport::TransportInfo {
+            cadre_transport::session_transport::TransportInfo {
+                mode: if self.room_scoped {
+                    TransportMode::Relay
+                } else {
+                    TransportMode::Direct
+                },
+                relay_only: false,
+            }
         }
 
         fn session_events_require_attach(&self) -> bool {
@@ -1269,6 +1394,87 @@ mod tests {
     /// wait rather than a scheduling artefact.
     async fn flush() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    /// Issue #799: a daemon that hangs up before the spawn is answered — how it refuses a loopback
+    /// token — ends the run with the close, rather than leaving a terminal that waits forever. The
+    /// input stream stays **open**, which is what an interactive `cadre spawn` looks like and the
+    /// case that used to hang.
+    #[tokio::test]
+    async fn a_daemon_that_hangs_up_before_the_spawn_is_answered_ends_the_run() {
+        let client = Arc::new(FakeTransport::default());
+        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        flush().await;
+        harness.line("hello");
+        flush().await;
+        client.hang_up(Some(4001), "go away");
+        let err = tokio::time::timeout(Duration::from_secs(5), harness.await_error())
+            .await
+            .expect("the run must end promptly once the connection closed");
+        let RunSessionError::Closed { info, message } = &err else {
+            panic!("expected a close, got {err:?}");
+        };
+        assert_eq!(info.code, Some(4001));
+        assert!(message.contains("go away") && message.contains("close code 4001"), "{message}");
+        // The fake reports `Direct`, so the likeliest cause of a silent close is named.
+        assert!(message.contains("state directory"), "{message}");
+        assert!(message.contains("1 line was not delivered"), "{message}");
+    }
+
+    /// The same close, with stdin already at EOF (`echo hi | cadre spawn`): the post-loop wait for
+    /// the spawn's answer must wake on it rather than sit out its whole deadline.
+    #[tokio::test]
+    async fn a_close_after_stdin_ended_does_not_wait_out_the_spawn_deadline() {
+        let client = Arc::new(FakeTransport::default());
+        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        flush().await;
+        harness.input = None;
+        flush().await;
+        client.hang_up(None, "the daemon connection closed");
+        let err = tokio::time::timeout(Duration::from_secs(5), harness.await_error())
+            .await
+            .expect("the run must end promptly once the connection closed");
+        assert!(matches!(err, RunSessionError::Closed { .. }), "{err:?}");
+        assert!(!err.to_string().contains("close code"), "no code was given: {err}");
+    }
+
+    /// A close mid-session ends an attach too, including one still waiting for its session key.
+    #[tokio::test]
+    async fn a_close_ends_an_attach_that_is_waiting_for_its_key() {
+        let client = Arc::new(FakeTransport::relay_without_the_session_key());
+        let mut harness = start(
+            Arc::clone(&client),
+            RunSessionStart::Attach { session_id: "s-1".to_string() },
+            PermissionPolicy::Allow,
+            false,
+        );
+        flush().await;
+        client.hang_up(None, "the relay closed this connection");
+        let err = tokio::time::timeout(Duration::from_secs(5), harness.await_error())
+            .await
+            .expect("well inside the ten-second key deadline");
+        assert!(matches!(err, RunSessionError::Closed { .. }), "{err:?}");
+        let message = err.to_string();
+        assert!(message.contains("the relay closed this connection"), "{message}");
+        // Not a direct connection, so the loopback-token hint would be a wrong answer.
+        assert!(!message.contains("state directory"), "{message}");
+    }
+
+    /// A session already running when the daemon goes away is a failure too: the run did not end
+    /// the way its user asked it to, and exiting 0 would say it had.
+    #[tokio::test]
+    async fn a_close_mid_session_ends_the_run_as_a_failure() {
+        let client = Arc::new(FakeTransport::default());
+        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        flush().await;
+        client.emit(&spawned("s-1"));
+        flush().await;
+        client.hang_up(None, "the daemon connection closed");
+        let err = tokio::time::timeout(Duration::from_secs(5), harness.await_error())
+            .await
+            .expect("the run must end promptly once the connection closed");
+        assert!(matches!(err, RunSessionError::Closed { .. }), "{err:?}");
+        assert!(*client.closed.lock().expect("closed"), "the finally still closes the transport");
     }
 
     /// `session-client.test.ts`: "sends spawn, captures sessionId, renders text, routes input".
