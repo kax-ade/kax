@@ -163,7 +163,7 @@ func TestUpsertRootWrapPairsACodeWrapToTheLegacyColumn(t *testing.T) {
 	provisionedUser(t, dsn, "u-1")
 
 	if _, err := inOneWrite(ctx, writer, func(ctx context.Context, s *Session) (bool, error) {
-		return true, s.UpsertRootWrap(ctx, "u-1", RootWrapCode, "ROTATED")
+		return true, s.UpsertRootWrap(ctx, "u-1", RootWrapCode, "ROTATED", false)
 	}); err != nil {
 		t.Fatalf("UpsertRootWrap: %v", err)
 	}
@@ -186,7 +186,7 @@ func TestUpsertRootWrapLeavesTheLegacyColumnAloneForAPasswordWrap(t *testing.T) 
 	provisionedUser(t, dsn, "u-1")
 
 	if _, err := inOneWrite(ctx, writer, func(ctx context.Context, s *Session) (bool, error) {
-		return true, s.UpsertRootWrap(ctx, "u-1", RootWrapPassword, "PW-WRAP")
+		return true, s.UpsertRootWrap(ctx, "u-1", RootWrapPassword, "PW-WRAP", false)
 	}); err != nil {
 		t.Fatalf("UpsertRootWrap: %v", err)
 	}
@@ -211,7 +211,7 @@ func TestUpsertRootWrapNeverTouchesTheRecoveryPublicKey(t *testing.T) {
 
 	for _, kind := range []RootWrapKind{RootWrapPassword, RootWrapCode} {
 		if _, err := inOneWrite(ctx, writer, func(ctx context.Context, s *Session) (bool, error) {
-			return true, s.UpsertRootWrap(ctx, "u-1", kind, "W-"+string(kind))
+			return true, s.UpsertRootWrap(ctx, "u-1", kind, "W-"+string(kind), false)
 		}); err != nil {
 			t.Fatalf("UpsertRootWrap(%s): %v", kind, err)
 		}
@@ -234,7 +234,7 @@ func TestUpsertRootWrapRefusesAnUnprovisionedAccount(t *testing.T) {
 	dbtest.SeedUser(t, dsn, "u-1", "One", "")
 
 	_, err := inOneWrite(ctx, writer, func(ctx context.Context, s *Session) (bool, error) {
-		return true, s.UpsertRootWrap(ctx, "u-1", RootWrapPassword, "PW")
+		return true, s.UpsertRootWrap(ctx, "u-1", RootWrapPassword, "PW", false)
 	})
 	if !errors.Is(err, ErrNotFound) {
 		t.Errorf("err %v, want ErrNotFound", err)
@@ -366,7 +366,7 @@ func TestUpsertRootWrapRefusesAnUnknownKind(t *testing.T) {
 	provisionedUser(t, dsn, "u-1")
 
 	_, err := inOneWrite(ctx, writer, func(ctx context.Context, s *Session) (bool, error) {
-		return true, s.UpsertRootWrap(ctx, "u-1", RootWrapKind("hardware"), "W")
+		return true, s.UpsertRootWrap(ctx, "u-1", RootWrapKind("hardware"), "W", false)
 	})
 	if err == nil {
 		t.Fatal("an unknown kind was stored; UserRootWrap_kind_check should have refused it")

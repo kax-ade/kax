@@ -132,11 +132,12 @@ var columnsAddedAfterBaseline = map[string]string{
 	// is this" stops being a question only the relay answers. Nullable together and with no
 	// backfill possible: only a device holding the account root can sign one, and the server does
 	// not hold it -- so absent means uncertified rather than invalid.
-	"Device.cert":        "migration 00014; the canonical body the account root signed over this device key",
-	"Device.certSig":     "migration 00014; the detached signature over that body",
-	"User.avatarData":    "migration 00010; the profile picture bytes",
-	"User.avatarMime":    "migration 00010; the Content-Type the picture is served under",
-	"User.avatarVersion": "migration 00010; hex SHA-256 of avatarData, the cache key clients fetch by",
+	"Device.cert":             "migration 00014; the canonical body the account root signed over this device key",
+	"Device.certSig":          "migration 00014; the detached signature over that body",
+	"User.avatarData":         "migration 00010; the profile picture bytes",
+	"User.avatarMime":         "migration 00010; the Content-Type the picture is served under",
+	"User.avatarVersion":      "migration 00010; hex SHA-256 of avatarData, the cache key clients fetch by",
+	"User.secureTierChosenAt": "migration 00018; when the user switched to secure tier on purpose, so a password sign-in cannot undo it (#872)",
 	// Migration 00011. The sharing switch: whether a machine is on offer to anybody but its owner.
 	// Prisma had no equivalent because there was no such question there -- a machine in a workspace
 	// was reachable by its members the moment it enrolled, and the only instrument for taking that

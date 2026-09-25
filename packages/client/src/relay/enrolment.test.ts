@@ -264,6 +264,28 @@ describe("enrolDevice", () => {
     expect(d.adoptPasswordWrap).toHaveBeenCalled();
   });
 
+  // #872: an account that *chose* secure tier looks exactly like one that never adopted normal
+  // tier -- no password wrap -- and must stay secure across a password sign-in on any machine.
+  it("keeps a secure-tier account secure across a password sign-in", async () => {
+    const d = deps({
+      getRecoveryStatus: vi.fn(async () => ({
+        provisioned: true,
+        recoveryPublicKey: UPK,
+        devicesMissingWrap: [] as string[],
+        rootWrapKinds: ["code" as const],
+        secure: true,
+        secureTierChosen: true,
+      })),
+    });
+
+    await enrolDevice(
+      { ...BASE, password: "pw", existing: { usk: USK, recoverySecretKey: USK } },
+      d,
+    );
+
+    expect(d.adoptPasswordWrap).not.toHaveBeenCalled();
+  });
+
   it("does not re-seal a password wrap the current password already opens", async () => {
     const d = deps({
       getRecoveryStatus: vi.fn(async () => ({

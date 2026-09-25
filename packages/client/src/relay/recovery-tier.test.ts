@@ -162,6 +162,19 @@ describe("switchToNormal", () => {
     expect(calls).toEqual(["PUT /auth/recovery/root-wrap/password"]);
   });
 
+  // #872: the Settings switch is the one write an account that chose secure tier accepts, so it
+  // has to say it is the explicit choice -- an automatic adoption never does.
+  it("marks the password wrap as the user's explicit choice of normal tier", async () => {
+    const { impl } = recordingFetch();
+
+    await switchToNormal({ ...BASE, password: "pw" }, impl);
+
+    const put = (impl as unknown as ReturnType<typeof vi.fn>).mock.calls.find(
+      ([url, init]) => String(url).endsWith("/root-wrap/password") && (init as RequestInit)?.method === "PUT",
+    );
+    expect(JSON.parse(String((put?.[1] as RequestInit).body)).chooseNormalTier).toBe(true);
+  });
+
   it("refuses a root that is not the account's, making no request", async () => {
     const { impl, calls } = recordingFetch();
     const other = generateSigningKeyPair();
