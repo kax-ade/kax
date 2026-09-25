@@ -18,25 +18,33 @@ function memoryStorage(): Storage {
 describe("localMachineKeyPins", () => {
   it("keeps the first key it is given, across stores over the same storage", () => {
     const storage = memoryStorage();
-    localMachineKeyPins("https://relay.a", storage).set("m-1", "key-first");
+    expect(localMachineKeyPins("https://relay.a", storage).trust("m-1", "key-first")).toBe("key-first");
     const later = localMachineKeyPins("https://relay.a", storage);
     expect(later.get("m-1")).toBe("key-first");
-    // First use only: a second `set` never replaces a pin, which is what a substitution would try.
-    later.set("m-1", "key-second");
+    // First use only: a later `trust` never replaces a pin, and answers the one that holds.
+    expect(later.trust("m-1", "key-second")).toBe("key-first");
     expect(localMachineKeyPins("https://relay.a", storage).get("m-1")).toBe("key-first");
   });
 
   it("keeps each relay's pins apart", () => {
     const storage = memoryStorage();
-    localMachineKeyPins("https://relay.a", storage).set("m-1", "key-a");
+    localMachineKeyPins("https://relay.a", storage).trust("m-1", "key-a");
     expect(localMachineKeyPins("https://relay.b", storage).get("m-1")).toBeUndefined();
   });
 
   it("survives a storage that throws, keeping the pin for the session", () => {
     const broken = { ...memoryStorage(), getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("full"); } } as Storage;
     const pins = localMachineKeyPins("https://relay.a", broken);
-    pins.set("m-1", "key-first");
+    expect(pins.trust("m-1", "key-first")).toBe("key-first");
     expect(pins.get("m-1")).toBe("key-first");
+  });
+
+  it("answers the pin another tab wrote between this one's read and its write", () => {
+    const storage = memoryStorage();
+    const mine = localMachineKeyPins("https://relay.a", storage);
+    expect(mine.get("m-1")).toBeUndefined();
+    localMachineKeyPins("https://relay.a", storage).trust("m-1", "key-other-tab");
+    expect(mine.trust("m-1", "key-mine")).toBe("key-other-tab");
   });
 
   it("shortens a key for a sentence", () => {

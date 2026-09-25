@@ -122,7 +122,7 @@ describe("controller", () => {
     activateRelayServer(store);
     const engine = fakeEngine();
     const problems: Array<[string, string]> = [];
-    const pinStore = { get: () => undefined, set: () => undefined };
+    const pinStore = { get: () => undefined, trust: (_id: string, key: string) => key };
     const pinsAskedFor: string[] = [];
     const controller = createController(store, engine, {
       onProblem: (what, detail) => problems.push([what, detail]),

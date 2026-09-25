@@ -288,8 +288,11 @@ impl RelayTransportClientOptions {
 pub trait MachineKeyPinStore: Send + Sync {
     /// The key first trusted for this machine, if any.
     fn get(&self, machine_id: &str) -> Option<String>;
-    /// Remember the key first trusted for this machine. Never replaces an existing pin.
-    fn set(&self, machine_id: &str, public_key: &str);
+    /// Trust `public_key` for this machine unless a key is already trusted, and answer the key that
+    /// is trusted now -- the one just stored, or the one that was already there. One step, so two
+    /// processes establishing a pin at once agree on one winner and the loser is refused rather than
+    /// installed. Never replaces an existing pin.
+    fn trust(&self, machine_id: &str, public_key: &str) -> String;
 }
 
 /// A [`MachineKeyPinStore`] in one JSON file, `{ relayUrl: { machineId: publicKey } }` -- the CLI's
@@ -342,7 +345,10 @@ impl MachineKeyPinStore for FileMachineKeyPins {
             })
     }
 
-    fn set(&self, machine_id: &str, public_key: &str) {
+    fn trust(&self, machine_id: &str, public_key: &str) -> String {
+        if let Some(existing) = self.get(machine_id) {
+            return existing;
+        }
         self.memory
             .lock()
             .expect("pin memory mutex poisoned")
@@ -352,21 +358,36 @@ impl MachineKeyPinStore for FileMachineKeyPins {
             .entry(self.relay_url.clone())
             .or_insert_with(|| Value::Object(serde_json::Map::new()));
         let Some(pins) = entry.as_object_mut() else {
-            return;
+            return public_key.to_owned();
         };
-        if pins.contains_key(machine_id) {
-            return;
+        // Read again right before the write: another process may have pinned since `get` above.
+        if let Some(raced) = pins.get(machine_id).and_then(Value::as_str) {
+            let raced = raced.to_owned();
+            self.memory
+                .lock()
+                .expect("pin memory mutex poisoned")
+                .insert(machine_id.to_owned(), raced.clone());
+            return raced;
         }
         pins.insert(machine_id.to_owned(), Value::String(public_key.to_owned()));
-        let Ok(text) = serde_json::to_string_pretty(&Value::Object(all)) else {
-            return;
-        };
-        // Written beside and renamed over, so a crash mid-write cannot leave half a file that would
-        // read as "no pins" and quietly re-open trust on first use for every machine.
-        let temp = self.path.with_extension("json.tmp");
-        if std::fs::write(&temp, text).is_ok() {
-            let _ = std::fs::rename(&temp, &self.path);
+        if let Ok(text) = serde_json::to_string_pretty(&Value::Object(all)) {
+            // Written to a file of its own and renamed over, so a crash mid-write cannot leave half
+            // a file that would read as "no pins", and two writers never share one temporary file.
+            // Two processes adding *different* machines at the same instant can still lose one of
+            // the two additions; that pin is simply established again on its next connect.
+            let unique = format!(
+                "json.{}.{}.tmp",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_nanos())
+            );
+            let temp = self.path.with_extension(unique);
+            if std::fs::write(&temp, text).is_ok() && std::fs::rename(&temp, &self.path).is_err() {
+                let _ = std::fs::remove_file(&temp);
+            }
         }
+        public_key.to_owned()
     }
 }
 
@@ -1271,6 +1292,15 @@ impl RelayTransportClient {
     /// *other* machine's box in every batch, and it will never open. Which box is which is only
     /// decidable over the whole batch: see [`Self::fetch_grants`].
     fn accept_grant(&self, grant: &KeyGrant) -> bool {
+        // Another machine's grant, or one for somebody else: never this client's to open, pin or
+        // install. `key.grant` is pushed to the grantee's user room, which every one of their machine
+        // transports shares, so this is the ordinary case for a fan-out rather than a hostile one --
+        // and without it one machine's key would be pinned, and its keys filed, under another.
+        if grant.machine_id != self.inner.machine_id
+            || grant.grantee_user_id != self.inner.identity.user_id
+        {
+            return false;
+        }
         let pinned = self.inner.pinned.clone().or_else(|| {
             self.inner
                 .pins
@@ -1322,10 +1352,15 @@ impl RelayTransportClient {
             // reader to ignore the line that matters.
             return false;
         };
-        // Trust on first use (issue #876): the first sender whose grant opens is the machine's key.
+        // Trust on first use (issue #876): the first sender whose grant opens is the machine's key --
+        // unless another process established a different one first, which then wins.
         if pinned.is_none() {
             if let Some(pins) = &self.inner.pins {
-                pins.set(&self.inner.machine_id, &grant.sender_public_key);
+                let trusted = pins.trust(&self.inner.machine_id, &grant.sender_public_key);
+                if trusted != grant.sender_public_key {
+                    self.report_pin_mismatch(grant, &trusted);
+                    return false;
+                }
             }
         }
         match grant.scope {

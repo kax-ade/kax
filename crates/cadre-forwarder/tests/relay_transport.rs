@@ -973,12 +973,13 @@ impl cadre_forwarder::MachineKeyPinStore for MemoryPins {
     fn get(&self, machine_id: &str) -> Option<String> {
         self.0.lock().expect("pins").get(machine_id).cloned()
     }
-    fn set(&self, machine_id: &str, public_key: &str) {
+    fn trust(&self, machine_id: &str, public_key: &str) -> String {
         self.0
             .lock()
             .expect("pins")
             .entry(machine_id.to_owned())
-            .or_insert_with(|| public_key.to_owned());
+            .or_insert_with(|| public_key.to_owned())
+            .clone()
     }
 }
 
@@ -1082,6 +1083,83 @@ async fn a_grant_from_a_key_other_than_the_pinned_one_is_refused_and_warned_abou
     assert_eq!(harness.events.lock().expect("events mutex").len(), 1);
 }
 
+/// Independent review of #876: `key.grant` reaches every one of a user's machine transports, so
+/// another machine's grant must be neither pinned nor installed here. Red before the check: the
+/// foreign sender wins this machine's pin.
+#[tokio::test]
+async fn another_machines_grant_is_neither_pinned_nor_installed() {
+    let pins = Arc::new(MemoryPins::default());
+    let store = Arc::clone(&pins);
+    let harness = built(move |options| {
+        options.machine_key_pins = Some(store as Arc<dyn cadre_forwarder::MachineKeyPinStore>);
+    })
+    .await;
+    let other = generate_signing_key_pair();
+    let mut foreign = harness.grant_from(
+        &other,
+        FrameScope::Session,
+        &generate_symmetric_key(),
+        Some("s-1"),
+    );
+    foreign.machine_id = "m-other".to_owned();
+    let rows = harness.rest.grants.lock().expect("grants mutex").clone();
+    harness.rest.grants.lock().expect("grants mutex").clear();
+    harness.rest.grant(&foreign);
+    for row in rows {
+        harness.rest.grant_row(row);
+    }
+    harness.client.connect().await.expect("the client connects");
+    assert_eq!(
+        pins.0.lock().expect("pins").get(MACHINE_ID),
+        Some(&harness.machine.public_key)
+    );
+}
+
+/// Independent review of #876: when another process pinned a different key first, the key this
+/// client was offered lost, and nothing it sealed is installed.
+#[tokio::test]
+async fn a_key_that_lost_the_race_for_the_pin_is_not_installed() {
+    let pins = Arc::new(MemoryPins::default());
+    let store = Arc::new(RacedPins {
+        inner: Arc::clone(&pins),
+        winner: generate_signing_key_pair().public_key,
+    });
+    let harness = built(move |options| {
+        options.machine_key_pins = Some(store as Arc<dyn cadre_forwarder::MachineKeyPinStore>);
+    })
+    .await;
+    harness.client.connect().await.expect("the client connects");
+    until("the warning", || {
+        harness.logged().contains("WARNING: machine m-1")
+    })
+    .await;
+    let sent_before = harness.frames().len();
+    harness
+        .client
+        .send(&session_input("s-1", "after losing the pin"));
+    settle().await;
+    assert_eq!(
+        harness.frames().len(),
+        sent_before,
+        "a key that lost the pin was installed"
+    );
+}
+
+/// A store whose `get` says "no pin" and whose `trust` finds somebody else got there first.
+struct RacedPins {
+    inner: Arc<MemoryPins>,
+    winner: String,
+}
+
+impl cadre_forwarder::MachineKeyPinStore for RacedPins {
+    fn get(&self, _machine_id: &str) -> Option<String> {
+        None
+    }
+    fn trust(&self, machine_id: &str, _public_key: &str) -> String {
+        self.inner.trust(machine_id, &self.winner)
+    }
+}
+
 /// The file store keeps the first pin per relay and never replaces it.
 #[test]
 fn the_file_pin_store_keeps_the_first_key_per_relay() {
@@ -1091,8 +1169,8 @@ fn the_file_pin_store_keeps_the_first_key_per_relay() {
     let _ = std::fs::remove_file(&path);
     use cadre_forwarder::MachineKeyPinStore as _;
     let a = cadre_forwarder::FileMachineKeyPins::new(&path, "https://relay.a");
-    a.set("m-1", "key-first");
-    a.set("m-1", "key-second");
+    assert_eq!(a.trust("m-1", "key-first"), "key-first");
+    assert_eq!(a.trust("m-1", "key-second"), "key-first");
     let again = cadre_forwarder::FileMachineKeyPins::new(&path, "https://relay.a");
     assert_eq!(again.get("m-1").as_deref(), Some("key-first"));
     let other = cadre_forwarder::FileMachineKeyPins::new(&path, "https://relay.b");

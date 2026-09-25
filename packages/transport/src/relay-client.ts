@@ -138,8 +138,13 @@ export interface RelayTransportClientOptions {
 export interface MachineKeyPinStore {
   /** The key first trusted for this machine, if any. */
   get(machineId: string): string | undefined;
-  /** Remember the key first trusted for this machine. Called at most once per machine per client. */
-  set(machineId: string, publicKey: string): void;
+  /**
+   * Trust `publicKey` for this machine unless a key is already trusted, and answer the key that is
+   * trusted now -- the one just stored, or the one that was already there. One step, so two tabs
+   * or processes establishing a pin at once agree on a single winner: a caller whose key lost is
+   * refused rather than installing it.
+   */
+  trust(machineId: string, publicKey: string): string;
 }
 
 /** See {@link RelayTransportClientOptions.onMachineKeyChanged}. */
@@ -832,6 +837,11 @@ export class RelayTransportClient implements SessionTransport {
    * and is ignored (issue #870).
    */
   private acceptGrant(grant: KeyGrant, fetched = false): boolean {
+    // Another machine's grant, or one for somebody else: never this client's to open, pin or
+    // install. `key.grant` is pushed to the grantee's user room, which every one of their machine
+    // transports shares, so this is the ordinary case for a fan-out rather than a hostile one --
+    // and without it one machine's key would be pinned, and its session keys filed, under another.
+    if (grant.machineId !== this.options.machineId || grant.granteeUserId !== this.options.identity.userId) return false;
     const explicit = this.options.pinnedMachinePublicKey;
     const pinned = explicit ?? this.options.machineKeyPins?.get(this.options.machineId);
     const senderCurve = convertPublicKey(grant.senderPublicKey);
@@ -848,8 +858,15 @@ export class RelayTransportClient implements SessionTransport {
       return false;
     }
     if (key === null) return false;
-    // Trust on first use (issue #876): the first sender whose grant opens is the machine's key.
-    if (pinned === undefined) this.options.machineKeyPins?.set(this.options.machineId, grant.senderPublicKey);
+    // Trust on first use (issue #876): the first sender whose grant opens is the machine's key --
+    // unless another tab or process established a different one first, which then wins.
+    if (pinned === undefined && this.options.machineKeyPins !== undefined) {
+      const trusted = this.options.machineKeyPins.trust(this.options.machineId, grant.senderPublicKey);
+      if (trusted !== grant.senderPublicKey) {
+        this.reportPinMismatch(grant, trusted);
+        return false;
+      }
+    }
     if (fetched) {
       const previous = grant.scope === "machine" ? this.previousMachineKey : this.previousSessionKeys.get(grant.sessionId ?? "");
       if (previous !== undefined && key === previous) return false;

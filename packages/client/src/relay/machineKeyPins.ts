@@ -32,24 +32,34 @@ function read(storage: Storage): Pins {
 export function localMachineKeyPins(relayUrl: string, storage?: Storage): MachineKeyPinStore {
   const backing = storage ?? (typeof localStorage === "undefined" ? undefined : localStorage);
   const memory = new Map<string, string>();
-  return {
+  const store: MachineKeyPinStore = {
     get(machineId) {
       const stored = backing === undefined ? undefined : read(backing)[relayUrl]?.[machineId];
       return typeof stored === "string" ? stored : memory.get(machineId);
     },
-    set(machineId, publicKey) {
+    trust(machineId, publicKey) {
+      const existing = store.get(machineId);
+      if (existing !== undefined) return existing;
       memory.set(machineId, publicKey);
-      if (backing === undefined) return;
+      if (backing === undefined) return publicKey;
       try {
+        // Read again right before the write: another tab may have pinned since `get` above. The
+        // webview's storage is synchronous and single-threaded per origin, so nothing lands between
+        // this read and the write below.
         const pins = read(backing);
         const forRelay = pins[relayUrl] ?? {};
-        // First use only: an existing pin is never overwritten from here.
-        if (typeof forRelay[machineId] === "string") return;
+        const raced = forRelay[machineId];
+        if (typeof raced === "string") {
+          memory.set(machineId, raced);
+          return raced;
+        }
         pins[relayUrl] = { ...forRelay, [machineId]: publicKey };
         backing.setItem(STORAGE_KEY, JSON.stringify(pins));
       } catch { /* a full or unavailable storage keeps the in-memory pin for this session */ }
+      return publicKey;
     },
   };
+  return store;
 }
 
 /** Shorten a base64 key for a sentence a person reads. */

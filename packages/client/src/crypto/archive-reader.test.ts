@@ -134,6 +134,34 @@ describe("ArchiveReader", () => {
     expect(result.events).toEqual([{ kind: "assistant_text", data: { text: "grant hello" } }]);
   });
 
+  /**
+   * Issue #876: a `grant` unwrap is the machine's box to this user, so with the machine's key pinned
+   * one sealed by any other key -- a relay's own, alongside chunks it sealed to match -- is refused.
+   */
+  it("refuses a grant unwrap sealed by a key other than the machine's pinned one", async () => {
+    const device = generateSigningKeyPair();
+    const sessionKey = generateSymmetricKey();
+    const rawBytes = new TextEncoder().encode(codexJsonl);
+    const chunk = sealChunk({ bytes: rawBytes, sessionKey, index: 0, getUrl: "https://minio.test/grant-0" });
+    const wrap = grantWrap(sessionKey, device.publicKey);
+    const contents: ArchiveContentsResponse = {
+      archive: { ...archiveBase("codex"), totalBytes: rawBytes.byteLength },
+      chunks: [chunk.entry],
+      unwraps: [wrap],
+      urlTtlSeconds: 60,
+    };
+    const inputs = {
+      deviceSecretKeyB64: device.secretKey,
+      fetchImpl: fakeFetch({ "https://minio.test/grant-0": chunk.cipherBytes }),
+    };
+
+    await expect(readArchive(contents, { ...inputs, pinnedMachineKey: generateSigningKeyPair().publicKey }))
+      .rejects.toMatchObject({ reason: "decrypt-failed" });
+    // The same archive, pinned to the key that really sealed it, still reads.
+    const result = await readArchive(contents, { ...inputs, pinnedMachineKey: wrap.senderPublicKey });
+    expect(result.rawJsonl).toBe(codexJsonl);
+  });
+
   it("throws no-key when relay allowed read but returned no unwrap material", async () => {
     const contents: ArchiveContentsResponse = {
       archive: archiveBase("claude"),
