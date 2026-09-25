@@ -45,7 +45,7 @@ export function MoveFolderConfirm({
     >
       <DialogContent showCloseButton={false} className="max-w-md">
         <DialogHeader>
-          <DialogTitle className="text-sm">{t("project.moveFolder.title")}</DialogTitle>
+          <DialogTitle>{t("project.moveFolder.title")}</DialogTitle>
         </DialogHeader>
         <div className="flex flex-col gap-2 text-sm text-muted-foreground">
           <p className="break-all text-foreground">{t("project.moveFolder.lead", { path, project })}</p>

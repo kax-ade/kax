@@ -62,7 +62,7 @@ function Group({
             data-cadre-search-facet
             aria-label={t("search.facets.applyAria", { label: facet.label })}
             onClick={() => onApply(tokenKey, facet.value)}
-            className="inline-flex max-w-[18ch] items-center gap-1 rounded-full bg-secondary px-2 py-0.5 text-2xs text-secondary-foreground hover:bg-accent"
+            className="inline-flex max-w-[18ch] items-center gap-1 rounded-full bg-secondary px-2 py-0.5 text-xs text-secondary-foreground hover:bg-accent"
           >
             <span className="truncate">{facet.label}</span>
             <span className="text-muted-foreground">{facet.count}</span>
@@ -84,7 +84,7 @@ export function SearchFacets({ facets, onApply }: SearchFacetsProps) {
       <Group heading={t("search.facets.machines")} facets={facets.machines} tokenKey="machine" onApply={onApply} />
       <Group heading={t("search.facets.sessions")} facets={facets.sessions} tokenKey="in" onApply={onApply} />
       <Group heading={t("search.facets.authors")} facets={facets.authors} tokenKey="from" onApply={onApply} />
-      <span className="text-2xs text-muted-foreground">{t("search.facets.scopeNote")}</span>
+      <span className="text-xs text-muted-foreground">{t("search.facets.scopeNote")}</span>
     </section>
   );
 }

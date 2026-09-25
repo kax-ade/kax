@@ -266,7 +266,7 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
               <li key={project.projectId} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-medium">{project.name}</span>
-                  <span className="block break-all text-2xs text-muted-foreground">{project.path}</span>
+                  <span className="block break-all font-mono text-xs text-muted-foreground">{project.path}</span>
                 </span>
                 <Button
                   variant="ghost"

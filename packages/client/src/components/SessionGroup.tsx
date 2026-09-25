@@ -291,7 +291,7 @@ export function SessionGroup({
           type="button"
           aria-label={t("session.chatList.loadMoreAria", { count: remaining, name: group.name })}
           className={cn(
-            "flex w-full items-center gap-1.5 rounded-md py-1.5 pl-2 pr-2 text-left text-2xs text-muted-foreground hover:bg-accent hover:text-foreground",
+            "flex w-full items-center gap-1.5 rounded-md py-1.5 pl-2 pr-2 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground",
             FOCUS_RING,
           )}
           onClick={() => {
@@ -380,7 +380,7 @@ function ProjectCard({
           {group.folders.map((folder) => (
             <p key={folder.path} className="flex items-center gap-2 py-0.5 text-muted-foreground">
               <Folder className="h-3.5 w-3.5 shrink-0" aria-hidden />
-              <span dir="rtl" className="min-w-0 flex-1 truncate text-left" title={folder.path}>{folder.path}</span>
+              <span dir="rtl" className="min-w-0 flex-1 truncate text-left font-mono text-xs" title={folder.path}>{folder.path}</span>
             </p>
           ))}
         </div>

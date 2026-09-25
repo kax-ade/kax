@@ -43,7 +43,7 @@ export function NewWorkspaceDialog({ onClose }: { onClose: () => void }) {
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent showCloseButton={false} className="max-w-sm">
-        <DialogHeader><DialogTitle className="text-sm">{t("project.orgDialogs.newWorkspaceTitle")}</DialogTitle></DialogHeader>
+        <DialogHeader><DialogTitle>{t("project.orgDialogs.newWorkspaceTitle")}</DialogTitle></DialogHeader>
         {/* A form, so Enter in the name field creates - as it does in `WorkspaceDialog`. */}
         <form className="flex flex-col gap-2" onSubmit={(event) => { event.preventDefault(); if (!busy) void submit(); }}>
           <Label className="text-xs" htmlFor="new-workspace-name">{t("project.orgDialogs.nameLabel")}</Label>

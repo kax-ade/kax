@@ -200,7 +200,7 @@ export function MachineSwitcherView({
                   ]}
                   onChange={(next) => view.setGroupBy(next as "project" | "folder")}
                 />
-                <p className="px-2 pb-1 text-2xs text-muted-foreground">
+                <p className="px-2 pb-1 text-xs text-muted-foreground">
                   {t("project.machineSwitcher.groupByHint")}
                 </p>
                 <DropdownMenuLabel id={`${scopeId}-sortby`} className={EYEBROW}>

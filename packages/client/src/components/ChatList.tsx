@@ -217,7 +217,7 @@ export function ChatList({
           help. Says nothing once anything is on screen.
         */}
         {shown === 0 && naming ? (
-          <p role="status" className="flex items-center gap-1.5 px-2 py-1.5 text-2xs text-muted-foreground">
+          <p role="status" className="flex items-center gap-1.5 px-2 py-1.5 text-xs text-muted-foreground">
             <span aria-hidden className="animate-pulse motion-reduce:animate-none">{"✻"}</span>
             <span className="min-w-0 truncate">{t("session.chatList.naming")}</span>
           </p>
@@ -230,7 +230,7 @@ export function ChatList({
           worse than doing it.
         */}
         {shown === 0 && !naming && heldCount > 0 && view.window !== "all" ? (
-          <p className="flex items-center gap-1.5 px-2 py-1.5 text-2xs text-muted-foreground">
+          <p className="flex items-center gap-1.5 px-2 py-1.5 text-xs text-muted-foreground">
             <span className="min-w-0 truncate">
               {t(view.window === "7d" ? "session.chatList.windowEmpty7d" : "session.chatList.windowEmpty1m")}
             </span>
@@ -265,7 +265,7 @@ export function ChatList({
           <button
             type="button"
             className={cn(
-              "mt-1 flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-2xs text-muted-foreground hover:bg-accent hover:text-foreground",
+              "mt-1 flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground",
               FOCUS_RING,
             )}
             onClick={() => openWorkspacePage("archived")}
