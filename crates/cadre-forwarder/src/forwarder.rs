@@ -1918,11 +1918,24 @@ impl RelayForwarder {
     /// Must run inside a tokio runtime (every caller is on the uplink's event loop): closing a
     /// channel is async, so it is a spawned task rather than a wait.
     fn cut_off(&self, users: &[String], rotate: bool) {
-        self.inner
-            .revoked_users
-            .lock()
-            .expect("revoked users mutex poisoned")
-            .extend(users.iter().cloned());
+        {
+            // Marked only while they hold nothing, decided under the grantees lock: a live re-grant
+            // that has already put them back is newer than the revocation that got here second,
+            // and marking it would leave an entitled user refused and sealed nothing. A re-grant
+            // that lands after this clears the mark itself (`admit_sharee` re-admits *after*
+            // inserting the grantee, so the two cannot interleave the other way).
+            let grantees = self.inner.grantees.lock().expect("grantees mutex poisoned");
+            let mut revoked = self
+                .inner
+                .revoked_users
+                .lock()
+                .expect("revoked users mutex poisoned");
+            for user in users {
+                if !grantees.holds(user) {
+                    revoked.insert(user.clone());
+                }
+            }
+        }
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             for user in users {
                 let forwarder = self.clone();
@@ -2078,13 +2091,14 @@ impl RelayForwarder {
     /// machine they signed into first and nothing else — issue #180.
     fn admit_sharee(&self, share: &MachineShareInfo) {
         self.inner.host.set_default_role(&share.user_id, share.role);
-        self.readmit(&share.user_id);
         let is_new = self
             .inner
             .grantees
             .lock()
             .expect("grantees mutex poisoned")
             .admit(share);
+        // After the insert, never before: see `cut_off`, which marks only users who hold nothing.
+        self.readmit(&share.user_id);
         if !is_new {
             return;
         }

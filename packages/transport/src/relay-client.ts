@@ -171,14 +171,15 @@ export class RelayTransportClient implements SessionTransport {
    */
   private readonly unopenableRefetched = new Set<string>();
   /**
-   * Orders pushed grants against REST fetches (issue #870). A fetch that was already in flight when
-   * a rotated grant was pushed returns the rows as they stood before it, and applying them would put
-   * the old key back -- the one a revoked user holds -- with the new one demoted to the fallback,
-   * where it keeps inbound frames opening and so hides the rollback. A fetched row is skipped for a
-   * scope that has had a push since the fetch began.
+   * Orders every grant application (issue #870). A fetch returns the rows as they stood when it was
+   * answered, so one that was overtaken -- by a pushed rotation, or by a later fetch that already
+   * applied the rotated rows -- would put the old key back, the one a revoked user holds, with the
+   * new one demoted to the fallback, where it keeps inbound frames opening and so hides the rollback.
+   * Each scope records the clock of the last grant applied to it: a push takes a fresh tick, a fetch
+   * the tick it started at, and a fetched row older than the scope's record is skipped.
    */
   private grantClock = 0;
-  private readonly pushedAt = new Map<string, number>();
+  private readonly appliedAt = new Map<string, number>();
   private readonly handlers = new Set<(event: DaemonEventMsg) => void>();
   private readonly binaryHandlers = new Set<(frame: BinaryFrameMessage) => void>();
   private readonly closeHandlers = new Set<(info: TransportCloseInfo) => void>();
@@ -340,7 +341,7 @@ export class RelayTransportClient implements SessionTransport {
     socket.on("key.grant", (raw: unknown) => {
       const parsed = KeyGrant.safeParse((raw as { grant?: unknown })?.grant);
       if (parsed.success && this.acceptGrant(parsed.data)) {
-        this.pushedAt.set(scopeOf(parsed.data), ++this.grantClock);
+        this.appliedAt.set(scopeOf(parsed.data), ++this.grantClock);
       }
     });
 
@@ -904,9 +905,10 @@ export class RelayTransportClient implements SessionTransport {
     for (const raw of grants) {
       const parsed = KeyGrant.safeParse(raw);
       if (!parsed.success) continue;
-      // A push for this scope landed after this fetch began: the push is newer. See pushedAt.
-      if ((this.pushedAt.get(scopeOf(parsed.data)) ?? 0) > started) continue;
-      this.acceptGrant(parsed.data);
+      // Something newer than this fetch has already been applied to the scope. See appliedAt.
+      const scope = scopeOf(parsed.data);
+      if ((this.appliedAt.get(scope) ?? 0) > started) continue;
+      if (this.acceptGrant(parsed.data)) this.appliedAt.set(scope, started);
     }
     /*
      * A 200 is not the same thing as a key.

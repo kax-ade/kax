@@ -333,13 +333,16 @@ struct Inner {
     /// channel under the old key can arrive after the new grant. Nothing is sealed under these.
     previous_machine_key: Mutex<Option<String>>,
     previous_session_keys: Mutex<HashMap<String, String>>,
-    /// Orders pushed grants against REST fetches (issue #870): a fetch already in flight when a
-    /// rotated grant was pushed returns the rows as they stood before it, and applying them would
-    /// put back the old key -- the one a revoked user holds -- with the new one demoted to the
-    /// inbound fallback, where it would keep frames opening and so hide the rollback. A fetched row
-    /// is skipped for a scope pushed since the fetch began. Keyed by [`Self::miss_key`].
+    /// Orders every grant application (issue #870). A fetch returns the rows as they stood when it
+    /// was answered, so one that was overtaken -- by a pushed rotation, or by a later fetch that
+    /// already applied the rotated rows -- would put back the old key, the one a revoked user holds,
+    /// and demote the new one to the inbound fallback, where it keeps frames opening and so hides
+    /// the rollback. Each scope records the clock of the last grant applied to it: a push takes a
+    /// fresh tick, a fetch the tick it started at, and a fetched row older than the scope's record
+    /// is skipped. The mutex is held across the check *and* the install, so the two cannot be
+    /// interleaved. Keyed by [`Self::miss_key`].
     grant_clock: AtomicU64,
-    pushed_at: Mutex<HashMap<String, u64>>,
+    applied_at: Mutex<HashMap<String, u64>>,
     handlers: Arc<Mutex<Handlers>>,
     next_handler_id: AtomicU64,
     close_announced: AtomicBool,
@@ -439,7 +442,7 @@ impl RelayTransportClient {
                 previous_machine_key: Mutex::new(None),
                 previous_session_keys: Mutex::new(HashMap::new()),
                 grant_clock: AtomicU64::new(0),
-                pushed_at: Mutex::new(HashMap::new()),
+                applied_at: Mutex::new(HashMap::new()),
                 handlers: Arc::new(Mutex::new(Handlers::default())),
                 next_handler_id: AtomicU64::new(0),
                 close_announced: AtomicBool::new(false),
@@ -1347,6 +1350,13 @@ impl RelayTransportClient {
                 // the request did not happen at all — which is worth a line, because the connection
                 // it was made beside is up.
                 self.log(&format!("[cadre:relay] could not fetch key grants: {err}"));
+                // A recovery fetch that never happened recovered nothing, so every scope that spent
+                // its one attempt on it may ask again on its next unopenable frame (issue #870).
+                self.inner
+                    .reported_unopenable
+                    .lock()
+                    .expect("reported unopenable mutex poisoned")
+                    .clear();
                 return;
             }
         };
@@ -1363,19 +1373,23 @@ impl RelayTransportClient {
         let mut failed: Vec<&KeyGrant> = Vec::new();
         for grant in &grants {
             let scope_key = Self::miss_key(grant.scope, grant.session_id.as_deref());
-            // Pushed since this fetch began: the push is newer. See `Inner::pushed_at`.
-            let pushed_since = self
+            // Checked and installed under one lock. See `Inner::applied_at`.
+            let mut applied = self
                 .inner
-                .pushed_at
+                .applied_at
                 .lock()
-                .expect("pushed-at mutex poisoned")
-                .get(&scope_key)
-                .is_some_and(|at| *at > started);
-            if pushed_since {
+                .expect("applied-at mutex poisoned");
+            if applied.get(&scope_key).is_some_and(|at| *at > started) {
+                drop(applied);
                 opened.insert(scope_key);
                 continue;
             }
-            if self.accept_grant(grant) {
+            let accepted = self.accept_grant(grant);
+            if accepted {
+                applied.insert(scope_key.clone(), started);
+            }
+            drop(applied);
+            if accepted {
                 opened.insert(scope_key);
             } else {
                 failed.push(grant);
@@ -1540,14 +1554,21 @@ impl RelayTransportClient {
                 // against. A stamped one is one of a set, and the set does not arrive together --
                 // the relay pushes each grant as the machine publishes it -- so it is left to the
                 // batch fetch, which the miss on the next frame or command provokes.
-                if self.accept_grant(&grant) {
-                    let at = self.inner.grant_clock.fetch_add(1, Ordering::SeqCst) + 1;
-                    self.inner
-                        .pushed_at
+                let accepted = {
+                    let mut applied = self
+                        .inner
+                        .applied_at
                         .lock()
-                        .expect("pushed-at mutex poisoned")
-                        .insert(Self::miss_key(grant.scope, grant.session_id.as_deref()), at);
-                } else if grant.grantee_device_id.is_none() {
+                        .expect("applied-at mutex poisoned");
+                    let accepted = self.accept_grant(&grant);
+                    if accepted {
+                        let at = self.inner.grant_clock.fetch_add(1, Ordering::SeqCst) + 1;
+                        applied
+                            .insert(Self::miss_key(grant.scope, grant.session_id.as_deref()), at);
+                    }
+                    accepted
+                };
+                if !accepted && grant.grantee_device_id.is_none() {
                     self.report_unopenable(&grant);
                 }
             }
