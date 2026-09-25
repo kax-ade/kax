@@ -78,7 +78,7 @@ const SECRET_NAME =
  * 1. **UUIDs are set aside first** and put back last. Session and machine ids are what make a log
  *    line useful, and they look like the random runs rule 8 masks.
  * 2. **The known home directory** — in every separator style, including the doubled backslashes of
- *    a Windows path written into JSON — becomes `~`, bounded so `/Users/al` does not eat `alice`.
+ *    a Windows path written into JSON — becomes `~`, bounded so `/srv/al` does not eat `/srv/alice`.
  * 3. **Any other home-shaped path** — `/Users/<name>`, `/home/<name>`, `/root`, `C:\Users\<name>`
  *    (single or JSON-doubled backslashes, any case), a UNC share — becomes `~`. A name with a space
  *    is caught when a separator follows it.

@@ -8817,10 +8817,10 @@ export const SCENARIOS: Scenario[] = [
         daemonLog: [
           "2026-09-25T04:00:00.120Z INFO cadred === start === {\"port\":7878}",
           "2026-09-25T04:00:01.004Z INFO cadred loopback token=scenario_fixture_0123456789abcdefABCDEF accepted",
-          "2026-09-25T04:00:02.511Z WARN relay reconnecting in 2000ms (/Users/dee/.cadre/logs/daemon.log)",
+          "2026-09-25T04:00:02.511Z WARN relay reconnecting in 2000ms (/Users/you/.cadre/logs/daemon.log)",
         ],
         lastServerRequestId: undefined,
-        homeDir: "/Users/dee",
+        homeDir: "/Users/you",
         now: new Date("2026-09-25T04:10:00Z"),
       });
       return renderComponent(store, controller, <div className="p-6"><CopyDiagnostics defaultOpen build={() => text} /></div>);
