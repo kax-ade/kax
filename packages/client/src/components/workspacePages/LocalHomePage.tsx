@@ -65,7 +65,8 @@ import {
 } from "../home/setupSteps.js";
 import { openMachineSettings, type MachineSettingsSection } from "./route.js";
 import { EXPERIMENTAL_VENDORS } from "../machine/sections.js";
-import { EYEBROW } from "../ui/typography.js";
+import { EYEBROW, PAGE_TITLE } from "../ui/typography.js";
+import { HIT_TARGET_24 } from "../ui/hit-target.js";
 
 /** Product names, untranslated — the table `ProvidersSection` and `SessionPanel` both keep. */
 const VENDOR_LABELS: Record<Vendor, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
@@ -306,7 +307,7 @@ function AgentWarning({
         <button
           type="button"
           aria-label={t("workspace.home.warnDismissAria")}
-          className={`rounded p-0.5 text-muted-foreground hover:text-foreground ${FOCUS_RING}`}
+          className={`rounded p-0.5 text-muted-foreground hover:text-foreground ${HIT_TARGET_24} ${FOCUS_RING}`}
           onClick={() => setDismissed(true)}
         >
           <X className="h-3.5 w-3.5" aria-hidden />
@@ -609,7 +610,7 @@ export function LocalHomePage({
     <div className="scrollbar-monaco h-full overflow-y-auto">
       <div className="mx-auto flex max-w-xl flex-col gap-4 p-6">
         <div className="flex flex-col gap-1">
-          <h2 className="font-display text-lg font-semibold tracking-tight">
+          <h2 className={PAGE_TITLE}>
             {t(ready ? "workspace.home.readyTitle" : "workspace.home.setupTitle")}
           </h2>
           <p className="text-xs text-muted-foreground">

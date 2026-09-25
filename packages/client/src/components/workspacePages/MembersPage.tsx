@@ -54,6 +54,7 @@ import { UserCard } from "../UserCard.js";
 import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "../relayOffline.js";
 import { describeWorkspaceWriteError } from "../workspace/errors.js";
 import { workspaceRoleCapabilities } from "../workspace/roleCapabilities.js";
+import { PAGE_TITLE } from "../ui/typography.js";
 
 /**
  * The roles a member row may be *set* to.
@@ -247,10 +248,10 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
   const addable = directory.filter((user) => !known.has(user.userId));
 
   return (
-    <div className="scrollbar-monaco h-full overflow-y-auto px-4 py-3">
+    <div className="scrollbar-monaco h-full overflow-y-auto p-6">
       <div className="mx-auto grid max-w-2xl gap-4">
         <div className="grid gap-1">
-          <h2 className="text-sm font-medium">
+          <h2 className={PAGE_TITLE}>
             {t("workspace.members.title", { workspace: workspace.name })}
           </h2>
           {canManage ? null : (

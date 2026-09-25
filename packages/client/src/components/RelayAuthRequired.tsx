@@ -38,7 +38,7 @@ export function RelayAuthRequired({ relayUrl }: { relayUrl?: string }) {
   return (
     <section
       aria-label={t("connection.relayAuthRequired.sectionAria")}
-      className="mx-auto flex h-full max-w-md flex-col justify-center px-6 py-10 text-center"
+      className="mx-auto flex h-full max-w-md flex-col overflow-y-auto px-6 py-10 [&>*:first-child]:mt-auto [&>*:last-child]:mb-auto text-center"
     >
       <h1 className="font-display text-xl font-semibold tracking-tight">{t("connection.relayAuthRequired.title")}</h1>
       <p className="mt-2 text-sm text-muted-foreground">

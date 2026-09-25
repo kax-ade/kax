@@ -28,3 +28,11 @@ export const EYEBROW = "text-2xs font-medium uppercase tracking-wide text-muted-
  * same answer rather than a second, slightly quieter one.
  */
 export const SECTION_LABEL = "text-xs font-bold uppercase tracking-wide text-muted-foreground";
+
+/**
+ * The title of a workspace page: Plugins, Archived, Members, the local home. They had four sizes
+ * between them - `text-4xl` on the store, `text-sm` on members - so moving from one page to the next
+ * changed the page's voice. One recipe, the one the local home already used: the display face, one
+ * step above body text, which is also what a dialog title is.
+ */
+export const PAGE_TITLE = "font-display text-lg font-semibold tracking-tight";

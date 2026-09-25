@@ -125,6 +125,8 @@ export const signin = {
       "Save this recovery code. It's the only way to recover your sessions if you lose all devices.",
     copyAria: "copy recovery code",
     copyCta: "Copy",
+    saveAria: "save recovery code to a file",
+    saveCta: "Save to file",
     acknowledgeCta: "I saved it",
     copyUnavailable: "copy unavailable",
     copied: "copied",

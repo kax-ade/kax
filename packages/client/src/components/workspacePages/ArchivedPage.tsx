@@ -11,6 +11,7 @@ import { lastActivityAt, relativeTime, sessionTitle } from "../session-list.js";
 import { folderName } from "../machine-overview.js";
 import { setDoneReason, useIsSessionObserver } from "../session-done.js";
 import { useClock } from "../../hooks/useClock.js";
+import { PAGE_TITLE } from "../ui/typography.js";
 
 /**
  * **Where archived conversations went.**
@@ -65,7 +66,7 @@ export function ArchivedPage() {
   return (
     <div className="mx-auto flex h-full w-full max-w-3xl flex-col gap-4 overflow-y-auto p-6">
       <header className="flex min-w-0 items-baseline gap-2">
-        <h1 className="text-lg font-semibold">{t("workspace.nav.archived")}</h1>
+        <h1 className={PAGE_TITLE}>{t("workspace.nav.archived")}</h1>
         {machine ? (
           <span className="min-w-0 truncate text-sm text-muted-foreground">{machine.name}</span>
         ) : null}
@@ -132,7 +133,7 @@ function ArchivedRow({ session, project }: { session: SessionSummary; project: s
               and the project card both follow, because a column of full paths says the same thing
               on every row and buries what differs. */}
           <span className="min-w-0 truncate" title={session.cwd}>{folderName(session.cwd)}</span>
-          {project ? <span className="shrink-0">{t("session.chatList.inProject", { name: project })}</span> : null}
+          {project ? <span className="min-w-0 truncate" title={project}>{t("session.chatList.inProject", { name: project })}</span> : null}
         </span>
       </div>
       <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{when}</span>

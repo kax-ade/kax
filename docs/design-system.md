@@ -11,7 +11,7 @@ be checked mechanically.
 | first-paint values | `packages/client/src/styles.css` (`:root`, `.dark`) | every CSS custom property, written out for the default palette |
 | runtime themes | `packages/client/src/theme/` (`resolve.ts`, `apply.ts`, `builtins/*.json`) | rewrites the same properties from the chosen theme, including plugin themes |
 | Tailwind bridge | `packages/client/tailwind.config.js` | maps utilities (`bg-primary`, `text-muted-foreground`, `rounded-md`, `text-2xs`) onto the properties |
-| shared recipes | `packages/client/src/components/ui/` | `button`, `input`, `select`, `dialog`, `dropdown-menu`, `popover`, `switch`, `label`, plus the class constants `FOCUS_RING*` (`focus.ts`), `HIT_TARGET_*` (`hit-target.ts`), and `EYEBROW` / `SECTION_LABEL` (`typography.ts`) |
+| shared recipes | `packages/client/src/components/ui/` | `button`, `input`, `select`, `dialog`, `dropdown-menu`, `popover`, `switch`, `label`, plus the class constants `FOCUS_RING*` (`focus.ts`), `HIT_TARGET_*` (`hit-target.ts`), and `EYEBROW` / `SECTION_LABEL` / `PAGE_TITLE` (`typography.ts`) |
 
 Change a value at the token, never at the call site. A theme can only restyle what reads a token.
 
@@ -69,6 +69,9 @@ The rules:
     a menu, list or dialog.
   - `SECTION_LABEL` (`xs`, bold, uppercase, `tracking-wide`, muted) goes over a section of a
     page, such as a settings section or a project in the chat list.
+- **Page titles** use `PAGE_TITLE` from the same file (`font-display text-lg font-semibold
+  tracking-tight`), on every workspace page: Plugins, Archived, Members and the local home. It is
+  the same step as a dialog title.
 
 ## Shape and density
 
