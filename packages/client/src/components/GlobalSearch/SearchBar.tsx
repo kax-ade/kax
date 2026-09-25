@@ -51,6 +51,7 @@ import {
 import { Button } from "../ui/button.js";
 import { describeTokenProblem } from "./tokenProblem.js";
 import { EYEBROW } from "../ui/typography.js";
+import { Input } from "../ui/input.js";
 
 /** One completion offer. `insert` is what replaces the token's value; `label` is what the row reads. */
 interface Suggestion {
@@ -523,7 +524,9 @@ export function SearchBar({
           An inline list moved the results by its own height the moment the box took focus, which
           is the one thing the reader was looking at. */}
       <div className="relative flex items-center gap-2">
-        <input
+        {/* The shared field, so the query box is the same slot, radius and focus ring as every other
+            input; it was a bordered box that took its outline away for a hairline ring. */}
+        <Input
           ref={input}
           data-cadre-search-input
           aria-label={t("search.panel.inputAria")}
@@ -531,7 +534,7 @@ export function SearchBar({
           aria-expanded={rows.length > 0}
           aria-controls="cadre-search-suggestions"
           aria-activedescendant={rows.length > 0 ? `cadre-search-suggestion-${highlight}` : undefined}
-          className="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-sm outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          className="h-8 min-w-0 flex-1 px-2"
           placeholder={t("search.panel.placeholder")}
           value={value}
           onChange={(event) => {

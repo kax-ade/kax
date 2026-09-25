@@ -57,7 +57,7 @@ export function DaemonUnavailable({
   return (
     <section
       aria-label={t("connection.daemonUnavailable.sectionAria")}
-      className="mx-auto flex h-full max-w-xl flex-col justify-center px-6 py-10"
+      className="mx-auto flex h-full max-w-xl flex-col overflow-y-auto px-6 py-10 [&>*:first-child]:mt-auto [&>*:last-child]:mb-auto"
     >
       <div className="surface-pop rounded-md bg-card p-6 shadow-lg">
         <h1 className="font-display text-xl font-semibold tracking-tight">
@@ -80,7 +80,7 @@ export function DaemonUnavailable({
           <p className="mt-2 text-sm text-muted-foreground">{t("connection.daemonUnavailable.failedLead")}</p>
         )}
 
-        <p className="mt-2 select-all rounded-md bg-background px-3 py-2 font-mono text-sm">
+        <p className="mt-2 select-all rounded-md bg-background px-3 py-2 font-mono text-sm [overflow-wrap:anywhere]">
           {url}
         </p>
 
@@ -93,7 +93,7 @@ export function DaemonUnavailable({
         {noDaemon && canManageDaemon !== true ? (
           <div className="mt-4">
             <p className="text-sm text-muted-foreground">{t("connection.daemonUnavailable.terminalHint")}</p>
-            <p className="mt-2 select-all rounded-md bg-background px-3 py-2 font-mono text-sm">
+            <p className="mt-2 select-all rounded-md bg-background px-3 py-2 font-mono text-sm [overflow-wrap:anywhere]">
               cadre up
             </p>
           </div>

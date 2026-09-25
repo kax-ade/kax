@@ -89,6 +89,8 @@ export const signin = {
     saveBody: "请保存这个恢复码。如果你丢失了所有设备，它是恢复会话的唯一途径。",
     copyAria: "复制恢复码",
     copyCta: "复制",
+    saveAria: "将恢复码保存到文件",
+    saveCta: "保存到文件",
     acknowledgeCta: "我已保存",
     copyUnavailable: "无法复制",
     copied: "已复制",

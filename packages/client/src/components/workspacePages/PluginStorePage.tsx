@@ -49,6 +49,7 @@ import {
   DialogTitle,
 } from "../ui/dialog.js";
 import { closeWorkspacePage, getWorkspaceRoute, openMachineSettings } from "./route.js";
+import { PAGE_TITLE } from "../ui/typography.js";
 
 type PluginState = MachinePluginStateMsg;
 const appOnly = (plugin: PluginState) => plugin.manifest.contributions.every((item) => item.kind === "theme" || contributionScope(plugin.manifest, item.id)?.min === "app");
@@ -217,7 +218,7 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
               setValues((current) => ({ ...current, [field.key]: valueForItem(next) }))
             }
           >
-            <SelectTrigger id={id} size="sm" className="w-full bg-background">
+            <SelectTrigger id={id} size="sm" className="w-full">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -850,7 +851,7 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
       <div className="mx-auto grid max-w-4xl">
         <header className="grid gap-4">
           <div className="flex flex-wrap items-center gap-3">
-            <h2 className="text-4xl font-semibold tracking-tight">{t("workspace.page.pluginsTitle")}</h2>
+            <h2 className={PAGE_TITLE}>{t("workspace.page.pluginsTitle")}</h2>
             {offline ? (
               <span className="rounded-full bg-accent px-2 py-0.5 text-xs text-muted-foreground">
                 {t("workspace.pluginStore.offlineBadge")}

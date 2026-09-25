@@ -80,9 +80,9 @@ export function ShowRecoveryCode({
           {t("signin.recoveryStep.copyCta")}
         </Button>
         {onSave ? (
-          <Button type="button" variant="outline" onClick={onSave} aria-label="save recovery code to a file">
+          <Button type="button" variant="outline" onClick={onSave} aria-label={t("signin.recoveryStep.saveAria")}>
             <Download aria-hidden />
-            Save to file
+            {t("signin.recoveryStep.saveCta")}
           </Button>
         ) : null}
         <Button type="button" onClick={onAcknowledged}>
