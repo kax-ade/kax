@@ -446,6 +446,7 @@ describe("markdown heading levels", () => {
     ]);
     // The type ladder is untouched: h1 is still the biggest and boldest thing in the bubble.
     expect(container.querySelector("h3")?.className).toContain("font-bold");
+
   });
 
   it("leaves a document's own outline alone", () => {
@@ -541,4 +542,13 @@ describe("markdown plugin edge cases", () => {
     expect(mount("").container.querySelector("[data-markdown]")).not.toBeNull();
     expect(mount("   \n  ").container.querySelector("[data-markdown]")).not.toBeNull();
   });
+});
+
+
+// A muted h6 is unreadable on the reader's own primary-filled bubble; there it takes the bubble's ink.
+it("lets an h6 take the bubble's ink inside a primary bubble", async () => {
+  const { render } = await import("@testing-library/react");
+  const { Markdown } = await import("./Markdown.js");
+  const { container } = render(<Markdown>{"###### Aside"}</Markdown>);
+  expect(container.querySelector("h6")?.className).toContain("[.bg-primary_&]:text-inherit");
 });

@@ -594,7 +594,9 @@ function componentsFor(variant: MarkdownVariant): Components {
     h3: heading(3, "text-sm", compact ? "font-bold" : "font-semibold"),
     h4: heading(4, "text-sm"),
     h5: heading(5, "text-sm", "font-medium"),
-    h6: heading(6, cn("text-sm", "text-muted-foreground"), "font-medium"),
+    // Muted on a page; the bubble's own ink inside the reader's `bg-primary` bubble, where muted
+    // grey on the primary fill was unreadable.
+    h6: heading(6, cn("text-sm", "text-muted-foreground [.bg-primary_&]:text-inherit"), "font-medium"),
     p: (props) => {
       const { className, ...stamp } = sourceLineProps(props);
       return (

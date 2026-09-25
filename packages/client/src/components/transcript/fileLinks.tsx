@@ -281,7 +281,7 @@ export function FileLink({ target, children }: { target: FileRef; children: Reac
       className={cn(
         "-my-0.5 rounded py-0.5 text-left underline decoration-dotted underline-offset-2 hover:decoration-solid",
         FOCUS_RING,
-        missing || failure ? "text-muted-foreground" : "text-inherit",
+        missing || failure ? "text-muted-foreground [.bg-primary_&]:text-inherit" : "text-inherit",
         failure ? "decoration-destructive" : "",
       )}
     >

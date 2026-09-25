@@ -102,7 +102,7 @@ function LoopLine({
       {/* Model or user text. Rendered as text, and truncated by the derivation, never as markup. */}
       <span className="min-w-0 flex-1 truncate text-muted-foreground">— {row.prompt}</span>
       {row.setBy === undefined ? null : (
-        <span className="shrink-0 text-muted-foreground">
+        <span className="min-w-0 max-w-full text-muted-foreground [overflow-wrap:anywhere]">
           {t("session.automation.setBy", { who: row.setBy })}
         </span>
       )}
