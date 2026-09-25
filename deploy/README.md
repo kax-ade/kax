@@ -1206,7 +1206,15 @@ Two things it cannot check for you:
 > covered MinIO was **2026-08-14**, against the TypeScript relay image this stack no longer
 > builds. That half is unverified against the Go images.
 
+**MinIO out of the default stack, 2026-09-25 (#782).** Run [36098017074] on `fuji-runner-03`
+ran the base file's own default: no minio, and no `depends_on` override in the drill file. It
+passed `archive-guard.test.sh` (33 cases), brought seven services up `(healthy)`, and both
+`/ready` endpoints answered 200. `backup.sh` logged
+`no minio service in this project and no S3_* set - skipping object store (archives are off)`,
+and the backup and restore legs passed as before.
+
 [36047613222]: https://github.com/AlayaGear/gear-cadre/actions/runs/36047613222
+[36098017074]: https://github.com/AlayaGear/gear-cadre/actions/runs/36098017074
 [36053610948]: https://github.com/AlayaGear/gear-cadre/actions/runs/36053610948
 
 **The whole stack and the off-host round trip, 2026-09-24 (#748).** Runs [36057319621] on
