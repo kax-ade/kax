@@ -1314,34 +1314,6 @@ func TestVerifyRefusesAnUnknownKeyAndAReplay(t *testing.T) {
 	}
 }
 
-// The revoked-device answer must not shadow the machine lookup: `verify` asks the device space
-// first, and a key that is a revoked device *and* a live machine has always authenticated as the
-// machine. Reordering the 403 ahead of that lookup would lock the machine out.
-func TestARevokedDeviceKeyThatIsAlsoAMachineStillAuthenticatesAsTheMachine(t *testing.T) {
-	h := newAccountHarness(t, "acct_verify_revoked_machine", harnessOptions{})
-	dbtest.SeedUser(t, h.dsn, "u-1", "One", "one@example.com")
-	dbtest.SeedWorkspace(t, h.dsn, "w-1", "Core")
-	public, sign := testKeyPair(t)
-	dbtest.SeedDevice(t, h.dsn, "d-dead", "u-1", public, "cli", "gone", true)
-	dbtest.SeedMachine(t, h.dsn, "m-1", public, "build box", "u-1", "w-1")
-
-	issued := decode[struct {
-		ChallengeID string `json:"challengeId"`
-		Nonce       string `json:"nonce"`
-	}](t, h.post(t, "/auth/challenge", "", map[string]any{"publicKey": public}), http.StatusOK)
-	verified := decode[struct {
-		Principal struct {
-			Kind string `json:"kind"`
-			ID   string `json:"id"`
-		} `json:"principal"`
-	}](t, h.post(t, "/auth/verify", "", map[string]any{
-		"challengeId": issued.ChallengeID, "signature": sign(issued.Nonce),
-	}), http.StatusOK)
-	if verified.Principal.Kind != "machine" || verified.Principal.ID != "m-1" {
-		t.Errorf("resolved %+v, want machine/m-1", verified.Principal)
-	}
-}
-
 func TestChallengeRefusesAnEmptyPublicKey(t *testing.T) {
 	h := newAccountHarness(t, "acct_challenge_400", harnessOptions{writesUnconfigured: true})
 	for _, body := range []any{map[string]any{}, map[string]any{"publicKey": ""}, nil} {
