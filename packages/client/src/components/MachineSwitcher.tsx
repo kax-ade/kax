@@ -140,7 +140,7 @@ export function MachineSwitcherView({
             <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
             <span id={scopeId} className="sr-only">{scopeTooltip}</span>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="max-h-[min(32rem,var(--radix-dropdown-menu-content-available-height))] w-72 overflow-y-auto">
+          <DropdownMenuContent align="start" className="max-h-[min(32rem,var(--radix-dropdown-menu-content-available-height,32rem))] w-72 overflow-y-auto">
             {entries.map((host) => (
               <DropdownMenuItem
                 key={host.machineId}

@@ -8,7 +8,7 @@ import { useT } from "../i18n/index.js";
 import { selectRailServer, type ContextId, type PinnedWorkspace, type RelayContext } from "../store/context.js";
 import { ServerMenu } from "./ServerMenu.js";
 import { WorkspaceDialog } from "./WorkspaceDialog.js";
-import { FOCUS_RING } from "./ui/focus.js";
+import { FOCUS_RING, FOCUS_RING_ROW } from "./ui/focus.js";
 
 /**
  * Required, not optional: the settings button is rendered unconditionally, so a rail mounted
@@ -205,8 +205,9 @@ function RailButton({
         className={cn(
           "flex h-10 w-10 items-center justify-center rounded-full bg-background text-muted-foreground hover:bg-accent hover:text-foreground",
           // A keyboard ring, unlike the selection: that is marked by the bar and the fill, but the
-          // rail had no focus indicator at all, so tabbing through it showed nothing.
-          FOCUS_RING,
+          // rail had no focus indicator at all, so tabbing through it showed nothing. Inset, because
+          // the workspace stack scrolls and clips a ring drawn outside its first and last buttons.
+          FOCUS_RING_ROW,
           // No ring: the selected workspace is already marked twice over - the primary bar to its
           // left, drawn above, and the fill - and a third marker was the one outline left on a
           // shell that separates by fill everywhere else. The heavier hover is for the same reason

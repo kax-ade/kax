@@ -112,11 +112,14 @@ export function ProjectHealthAction({ entry }: { entry: ProjectEntry }) {
             key={checkoutKey(checkout)}
             type="button"
             size="xs"
-            variant="outline"
+            variant="ghost"
             aria-label={t("project.projectActions.reconnectAria", vars)}
-            // The shared compact action, in the destructive ink: a broken checkout is a problem to fix,
-            // which the tinted 20px chip it replaces said with no focus ring and no disabled state.
-            className="text-destructive hover:text-destructive"
+            // The shared compact action, keeping the destructive *tint* the chip had (a broken checkout
+            // is a problem to fix, and `e2e/palette-alpha.spec.ts` holds that tint at 10%), but now with
+            // the primitive's focus ring and disabled state, which the hand-rolled 20px chip lacked.
+            // `h-auto whitespace-normal`: several broken checkouts put a machine name in each label, and
+            // a long one has to wrap inside the card rather than push the button past its edge.
+            className="h-auto min-h-7 max-w-full whitespace-normal break-words bg-destructive/10 py-1 text-left text-destructive hover:bg-destructive/15 hover:text-destructive"
             onClick={() => controller.reconnectProject(checkout.project.projectId)}
           >
             {checkout.project.health === "unauthenticated"

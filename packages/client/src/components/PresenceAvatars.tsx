@@ -162,7 +162,7 @@ function OverflowViewers({ sessionId, viewers, fetchImpl }: {
       <PopoverTrigger
         type="button"
         aria-label={label}
-        className={`rounded px-0.5 text-2xs text-muted-foreground hover:text-foreground ${HIT_TARGET_24} ${FOCUS_RING}`}
+        className={`inline-flex min-w-6 justify-center rounded px-0.5 text-2xs text-muted-foreground hover:text-foreground ${HIT_TARGET_24} ${FOCUS_RING}`}
         onClick={(event) => event.stopPropagation()}
       >
         +{viewers.length}
