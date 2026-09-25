@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { expect, it } from "vitest";
-import { Dialog, DialogContent, DialogFooter, DialogTitle } from "./dialog.js";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "./dialog.js";
 
 /*
   The dialog is `fixed` and centred, so content taller than the window pushed its own buttons past
@@ -44,8 +44,25 @@ it("spaces footer buttons in both orientations", () => {
 
 // The close control is absolute in the corner, so the header reserves its width: a long or
 // translated title used to run underneath it.
-it("keeps a dialog title clear of the close control", async () => {
-  const { DialogHeader } = await import("./dialog.js");
-  render(<DialogHeader data-testid="header" />);
-  expect(screen.getByTestId("header").className).toContain("pr-6");
+it("keeps a dialog title clear of the close control, only when there is one", () => {
+  render(
+    <Dialog open>
+      <DialogContent aria-describedby={undefined}>
+        <DialogHeader data-testid="with"><DialogTitle>Title</DialogTitle></DialogHeader>
+      </DialogContent>
+    </Dialog>,
+  );
+  expect(screen.getByRole("dialog").getAttribute("data-close")).toBe("true");
+  expect(screen.getByTestId("with").className).toContain("[[data-close=true]_&]:px-6");
+});
+
+it("does not mark a dialog without a close control", () => {
+  render(
+    <Dialog open>
+      <DialogContent aria-describedby={undefined} showCloseButton={false}>
+        <DialogTitle>Title</DialogTitle>
+      </DialogContent>
+    </Dialog>,
+  );
+  expect(screen.getByRole("dialog").hasAttribute("data-close")).toBe(false);
 });

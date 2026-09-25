@@ -92,6 +92,7 @@ const DialogContent = React.forwardRef<
     <DialogOverlay />
     <DialogPrimitive.Content
       ref={ref}
+      data-close={showCloseButton ? "true" : undefined}
       /*
         Capture runs **first and unconditionally**, ahead of any handler the caller passed. Noting
         where focus came from is not a "default action" a caller could sensibly cancel, and a caller
@@ -161,8 +162,10 @@ const DialogHeader = ({
 }: React.HTMLAttributes<HTMLDivElement>) => (
   <div
     className={cn(
-      // `pr-6`: the close control is absolute in the corner, and a long title ran underneath it.
-      "flex flex-col space-y-1.5 pr-6 text-center sm:text-left",
+      // Clear of the close control, which is absolute in the corner: a long title ran underneath it.
+      // Only when the dialog has one (`data-close` on the content), and symmetric while the header is
+      // centred on narrow screens, so a centred title stays centred.
+      "flex flex-col space-y-1.5 text-center sm:text-left [[data-close=true]_&]:px-6 sm:[[data-close=true]_&]:pl-0",
       className
     )}
     {...props}

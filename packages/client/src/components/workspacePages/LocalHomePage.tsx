@@ -65,7 +65,7 @@ import {
 } from "../home/setupSteps.js";
 import { openMachineSettings, type MachineSettingsSection } from "./route.js";
 import { EXPERIMENTAL_VENDORS } from "../machine/sections.js";
-import { EYEBROW, PAGE_TITLE, SECTION_LABEL } from "../ui/typography.js";
+import { PAGE_TITLE, SECTION_LABEL } from "../ui/typography.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
 
 /** Product names, untranslated — the table `ProvidersSection` and `SessionPanel` both keep. */

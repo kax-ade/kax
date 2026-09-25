@@ -102,7 +102,7 @@ export function QueueStrip({
         className={`mt-1 flex max-h-40 flex-col gap-0.5 overflow-y-auto rounded-sm scrollbar-monaco ${FOCUS_RING}`}
       >
         {entries.map((entry) => (
-          <li key={entry.id} className="flex items-baseline gap-2 text-xs">
+          <li key={entry.id} className="flex min-h-6 items-center gap-2 text-xs">
             <span className="shrink-0 font-medium text-muted-foreground">{entry.name}</span>
             {/* Untrusted: somebody typed it. Rendered as text, collapsed and clipped. */}
             <span className="min-w-0 flex-1 truncate text-foreground">{clip(entry.text, PREVIEW_LIMIT)}</span>
@@ -110,7 +110,7 @@ export function QueueStrip({
               <button
                 type="button"
                 aria-label={t("session.queue.removeAria")}
-                className={`-my-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
+                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
                 onClick={() => onRemove(entry.id)}
               >
                 <X className="h-3 w-3" aria-hidden />
