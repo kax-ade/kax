@@ -38,21 +38,17 @@ _Written by hand when 0.3.0 is cut._
 you share a machine with other people.
 
 - **Machine sharing.** The daemon now enforces each person's share role on everything that arrives
-  over the relay. Only the machine's owner and collaborators can start, resume or restart an agent.
-  Environment variables, MCP servers, a custom endpoint and extra command-line arguments on a new
-  session are for the owner only. Someone the machine is no longer shared with can change nothing.
-  People you share with can browse only the projects and worktrees registered on the machine, and
-  never the home folder or the root of the disk. See "Sharing a machine" in the user guide. Share
-  collaborator only with people you would let run commands on the machine.
-- **Local daemon socket.** A local connection receives nothing from the daemon until it has
-  authenticated. A connection that does not authenticate in time is closed, and a slow reader can
-  no longer make the daemon buffer without limit.
+  over the relay: who may start and resume agents, which launch settings are the owner's alone, and
+  which folders people you share with may browse. See "Sharing a machine" in the user guide, and
+  share collaborator only with people you would let run commands on the machine.
+- **Local daemon socket.** Session traffic is sent only to connections that have authenticated,
+  and the socket enforces an authentication deadline and bounds what it buffers.
 - **Projects.** Adding the root of a disk, the home folder or a top-level system folder as a
   project is refused.
 
-Relay-side security fixes are in the source too: revoking a device now ends its sessions and
-tokens, and the relay checks who owns a session before routing traffic to it. They apply to a
-relay once it is rebuilt from this release's source and redeployed.
+Relay-side security fixes are in the source too: revoking a device now revokes its tokens and
+disconnects it, and the relay tightens how it routes session traffic. They apply to a relay once
+it is rebuilt from this release's source and redeployed.
 
 Also in this build:
 
