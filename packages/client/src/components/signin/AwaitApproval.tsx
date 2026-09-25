@@ -126,8 +126,8 @@ export function AwaitApproval({
           {deviceSas(server.userId, server.publicKey)}
         </span>
       </div>
-      <p className="text-xs text-muted-foreground">{t("signin.awaitApproval.waiting")}</p>
-      {problem !== "" && <p className="text-xs text-destructive">{problem}</p>}
+      <p role="status" className="text-xs text-muted-foreground">{t("signin.awaitApproval.waiting")}</p>
+      {problem !== "" && <p role="alert" className="text-xs text-destructive">{problem}</p>}
     </div>
   );
 }

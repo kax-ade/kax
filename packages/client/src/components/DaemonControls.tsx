@@ -109,7 +109,7 @@ function FailureDetails({ error, lines }: { error: NonNullable<DaemonStatus["err
   const tr = useT();
   return (
     <div aria-label={tr("connection.daemonControls.failureAria")} className="w-full">
-      <p className="text-sm text-foreground">{error.message}</p>
+      <p className="break-words text-sm text-destructive">{error.message}</p>
       {error.hint !== undefined && error.hint.length > 0 ? (
         <p className="mt-1 text-xs text-muted-foreground">{error.hint}</p>
       ) : null}

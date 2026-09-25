@@ -287,7 +287,9 @@ export function Register({ navigate }: { navigate: (path: string) => void }): JS
             * Live, because it changes while the user is typing elsewhere and it is the reason the
             * button is disabled.
             */}
-          <p className="hint" aria-live="polite" data-testid="altcha-status">
+          {/* The same always-mounted region either way, so the change is still announced; a failed
+              check is drawn as an error, while an expired proof (renewable) stays a hint. */}
+          <p className={altcha.status === "failed" ? "error" : "hint"} aria-live="polite" data-testid="altcha-status">
             {proofPending ? t("register.proofPending") : proofBroken ? t("register.proofFailed") : ""}
           </p>
           {/*

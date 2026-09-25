@@ -39,7 +39,7 @@ export function EngineStarting({ url }: { url: string }): ReactElement {
           <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" aria-hidden />
           {t("connection.engineStarting.title")}
         </h1>
-        <p className="mt-2 text-sm text-muted-foreground">{t("connection.engineStarting.body")}</p>
+        <p role="status" className="mt-2 text-sm text-muted-foreground">{t("connection.engineStarting.body")}</p>
         <p className="mt-2 select-all rounded-md bg-background px-3 py-2 font-mono text-sm [overflow-wrap:anywhere]">{url}</p>
       </div>
     </section>

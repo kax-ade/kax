@@ -564,7 +564,11 @@ function AltchaNotice({
   if (state.status === "stale" || state.status === "failed") {
     return (
       <div className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-sm">
-        <span className="text-muted-foreground">
+        {/* A failed check blocks registration, so it reads as one; a stale proof only needs renewing. */}
+        <span
+          role={state.status === "failed" ? "alert" : "status"}
+          className={state.status === "failed" ? "text-destructive" : "text-warn"}
+        >
           {state.status === "stale"
             ? t("signin.credentialsStep.proofStale")
             : t("signin.credentialsStep.proofFailed")}

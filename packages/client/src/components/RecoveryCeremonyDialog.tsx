@@ -94,7 +94,7 @@ export function RecoveryCeremonyDialog({
             </Button>
           </div>
 
-          {error ? <p className="text-xs text-destructive">{error}</p> : null}
+          {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
         </div>
       </DialogContent>
     </Dialog>

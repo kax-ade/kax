@@ -747,7 +747,7 @@ export function LocalHomePage({
                   what is being waited for.
                 */
                 <div className="flex flex-col items-start gap-2">
-                  <p role={readFailed ? "alert" : "status"} className="text-xs text-muted-foreground">
+                  <p role={readFailed ? "alert" : "status"} className={`text-xs ${readFailed ? "text-destructive" : "text-muted-foreground"}`}>
                     {t(readFailed ? "workspace.home.agentReadFailed" : "workspace.home.agentChecking")}
                   </p>
                   {readFailed ? (
