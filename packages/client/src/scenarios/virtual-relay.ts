@@ -58,13 +58,28 @@ interface RegisteredAccount {
 
 let installed = false;
 
+declare global {
+  interface Window {
+    /** How many times `/auth/verify` was asked, for the e2e that proves a refusal is final. */
+    __virtualRelayVerifyCalls?: number;
+  }
+}
+
+/**
+ * What `/auth/verify` refuses with, when a scenario poses a relay that no longer accepts the stored
+ * key: the relay's own 403 `error` strings (#203 §F, #747). Undefined answers with a token.
+ */
+export type VerifyRefusal = "device revoked" | "account suspended";
+let verifyRefusal: VerifyRefusal | undefined;
+
 /**
  * Swap `window.fetch` for one that answers a relay. Idempotent, and a no-op outside a browser.
  *
  * The original is captured rather than restored: a scenario page renders one scenario and is then
  * navigated away from, so the swap lives exactly as long as the page does.
  */
-export function installVirtualRelay(): void {
+export function installVirtualRelay(options: { refuseVerify?: VerifyRefusal } = {}): void {
+  verifyRefusal = options.refuseVerify;
   if (installed || typeof window === "undefined") return;
   installed = true;
 
@@ -134,7 +149,13 @@ function answer(
     case "POST /auth/challenge":
       return json({ challengeId: "virtual-challenge", nonce: NONCE });
     case "POST /auth/verify":
-      return json({ token: TOKEN });
+      // Counted, so an e2e can prove a refusal is not retried: these calls never reach the network,
+      // where Playwright could have seen them.
+      window.__virtualRelayVerifyCalls = (window.__virtualRelayVerifyCalls ?? 0) + 1;
+      // 403 with the relay's fixed sentence, exactly as `services/api` answers a revoked device's
+      // own key or a suspended account - what the machine-list registry has to tell apart from an
+      // outage.
+      return verifyRefusal ? json({ error: verifyRefusal }, 403) : json({ token: TOKEN });
 
     case "POST /auth/devices":
       return json({ deviceId: `device-virtual-${nextDevice()}`, publicKey: stringOf(body.publicKey) });
