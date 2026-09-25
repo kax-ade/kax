@@ -244,10 +244,12 @@ describe("LocalHomePage", () => {
     await waitFor(() => expect(offered()).toBe("folder"));
     // The checklist keeps its one live control; the import is beside it.
     expect(stepButtons()).toEqual(["Choose a folder"]);
-    expect(screen.getByLabelText("import every folder with local sessions as a project").textContent).toBe("Import 2 folders");
+    expect(screen.getByTestId("start-import-local-button").textContent).toBe("Import 2 folders");
+    // Named by what it says: the count is part of the name a screen reader hears.
+    expect(screen.getByRole("button", { name: "Import 2 folders" })).toBe(screen.getByTestId("start-import-local-button"));
     expect(screen.getByText(/If this machine is shared with a workspace/)).toBeDefined();
 
-    await userEvent.setup().click(screen.getByLabelText("import every folder with local sessions as a project"));
+    await userEvent.setup().click(screen.getByTestId("start-import-local-button"));
     await waitFor(() => expect(addDaemonProject).toHaveBeenCalledTimes(2));
     // The worktree's session is in its repository's folder, so the repository is imported once.
     expect(addDaemonProject.mock.calls.map(([, path]) => path)).toEqual(["C:/work/api", "C:/scratch/notes"]);
@@ -264,14 +266,14 @@ describe("LocalHomePage", () => {
     store.getState().applyEvent({ type: "session.list.result", sessions });
     mount({ store, providers: [signedOut("claude")] });
     await waitFor(() => expect(offered()).toBe("agent"));
-    expect(screen.getByLabelText("import every folder with local sessions as a project").textContent).toBe("Import 1 folder");
+    expect(screen.getByTestId("start-import-local-button").textContent).toBe("Import 1 folder");
     cleanup();
 
     const down = localStore({ connected: false });
     down.getState().applyEvent({ type: "session.list.result", sessions });
     mount({ daemon: daemonAt("stopped"), store: down });
     await waitFor(() => expect(offered()).toBe("engine"));
-    expect(screen.queryByLabelText("import every folder with local sessions as a project")).toBeNull();
+    expect(screen.queryByTestId("start-import-local-button")).toBeNull();
   });
 
   it("offers one agent even when two are in trouble", async () => {
@@ -331,7 +333,7 @@ describe("LocalHomePage", () => {
     expect(projects.textContent).toContain("Import all local sessions");
     // Nothing to import: said, rather than a button that would import nothing.
     expect(projects.textContent).toContain("No local sessions outside a project.");
-    expect(screen.queryByLabelText("import every folder with local sessions as a project")).toBeNull();
+    expect(screen.queryByTestId("start-import-local-button")).toBeNull();
 
     await userEvent.setup().click(screen.getByLabelText("create a project on this machine"));
     // The switcher's own local dialog: pick the machine, pick the directory.

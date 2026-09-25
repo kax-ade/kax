@@ -185,7 +185,7 @@ export function ChatList({
             needs the advice most is the one where entries exist anyway: a machine whose sessions
             were all discovered on disk shows an inferred directory per cwd. */}
         {connection !== "connected" && entries.length === 0 ? (
-          <p aria-label={t("session.chatList.unavailableAria")} className="px-2 py-3 text-xs text-muted-foreground">
+          <p role="status" aria-label={t("session.chatList.unavailableAria")} className="px-2 py-3 text-xs text-muted-foreground">
             {connection === "connecting" || connection === "reconnecting"
               ? t("session.chatList.connecting")
               : t("session.chatList.disconnected")}
