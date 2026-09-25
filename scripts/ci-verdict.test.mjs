@@ -24,6 +24,16 @@ test("a head younger than the settle window is left alone, since its push run ma
   assert.equal(decide({ runs: [], headAgeMs: SETTLE_MS - 1 }).dispatch, false);
 });
 
+test("a young head whose push run already ended without a verdict is dispatched at once", () => {
+  // The settle window waits for a push run to appear; this one has appeared and been cancelled.
+  assert.equal(decide({ runs: [run(1, "completed", "cancelled")], headAgeMs: 2 * 60 * 1000 }).dispatch, true);
+});
+
+test("a young head with only a manual run still waits, since its push run may yet appear", () => {
+  const runs = [run(1, "completed", "cancelled", "workflow_dispatch")];
+  assert.equal(decide({ runs, headAgeMs: SETTLE_MS - 1 }).dispatch, false);
+});
+
 test("a head with a verdict, green or red, is left alone", () => {
   for (const conclusion of ["success", "failure", "timed_out"]) {
     const runs = [run(1, "completed", "cancelled"), run(2, "completed", conclusion)];

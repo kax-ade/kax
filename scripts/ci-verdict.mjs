@@ -19,6 +19,11 @@ export const VERDICTS = new Set(["success", "failure", "timed_out"]);
  * How old the head must be before its missing run counts as missing. GitHub creates a push's run
  * seconds after the push, and minutes after it when Actions is degraded; dispatching inside that
  * window would start a second full gate beside the push run that was about to appear.
+ *
+ * So it applies only while the head has **no push run**: once one exists and has ended without a
+ * verdict, there is nothing left to wait for. That matters since this also runs when a `CI` run
+ * ends (`workflow_run`) rather than only on a schedule -- a push run cancelled two minutes after
+ * its merge would otherwise be declined for being young, and nothing would come back to it.
  */
 export const SETTLE_MS = 15 * 60 * 1000;
 
@@ -48,7 +53,7 @@ export function decide({ runs: all, headAgeMs }) {
         + `that needs a person, not another run (runs: ${seen})`,
     };
   }
-  if (headAgeMs < SETTLE_MS) {
+  if (headAgeMs < SETTLE_MS && !runs.some((run) => run.event === "push")) {
     return { dispatch: false, why: `the head is ${Math.round(headAgeMs / 60000)} min old, so its push run may not exist yet` };
   }
   return { dispatch: true, why: `no run on the head reached a verdict (runs: ${seen})` };
