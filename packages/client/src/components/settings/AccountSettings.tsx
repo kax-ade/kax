@@ -409,6 +409,9 @@ function AvatarControl({ server, injected }: { server: JoinedServer; injected: A
           <input
             ref={picker}
             type="file"
+            // Out of the tab order: the visible Button below is the picker, and this one was an
+            // invisible stop just before it.
+            tabIndex={-1}
             className="sr-only"
             // The declared list is a hint to the file dialog, not a check: the server sniffs the
             // leading bytes, and `toAvatarPng` re-encodes anything the browser can decode. Both of

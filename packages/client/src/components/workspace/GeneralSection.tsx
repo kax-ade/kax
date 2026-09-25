@@ -92,7 +92,7 @@ export function GeneralSection({
           </Button>
         </div>
         {error ? (
-          <p aria-label="rename error" className="text-xs text-destructive">
+          <p role="alert" aria-label="rename error" className="text-xs text-destructive">
             {error}
           </p>
         ) : null}

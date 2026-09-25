@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import type { RoundStub } from "./rounds.js";
+import { FOCUS_RING_ROW } from "../ui/focus.js";
 
 /**
  * A column of dots down the left of the transcript, one per prompt.
@@ -182,7 +183,7 @@ export function RoundNav({
               trackpad and unreachable with a finger, so the button is the full 28px of the rail and
               the visible mark is the span.
             */
-            className="flex h-4 w-full items-center justify-center"
+            className={`flex h-4 w-full items-center justify-center rounded-sm ${FOCUS_RING_ROW}`}
           >
             <span
               aria-hidden

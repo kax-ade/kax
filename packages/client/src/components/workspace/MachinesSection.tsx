@@ -54,7 +54,8 @@ export function MachinesSection() {
   return (
     <div className="grid gap-3">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="text-sm font-medium">Machines</h3>
+        {/* The page's own section heading already says "Machines"; kept for the outline, not drawn twice. */}
+        <h3 className="sr-only">Machines</h3>
         <div className="flex items-center gap-2">
           {/* Only when there is something to add: a box already bound to this relay must not be
               offered a second enrolment, which would give one machine two rows. The hook decides -

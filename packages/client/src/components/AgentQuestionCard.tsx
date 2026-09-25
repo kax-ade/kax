@@ -234,7 +234,7 @@ export function AgentQuestionCard({ state, onAnswer, readOnlyReason }: AgentQues
               question.options.map((option) => {
                 const chosen = draft.picks.get(question.id)?.has(option.id) === true;
                 return (
-                  <label key={option.id} className="flex items-start gap-2">
+                  <label key={option.id} className="flex min-w-0 items-start gap-2">
                     <input
                       type={question.kind === "multi_select" ? "checkbox" : "radio"}
                       name={`${idBase}-${question.id}`}
@@ -243,7 +243,7 @@ export function AgentQuestionCard({ state, onAnswer, readOnlyReason }: AgentQues
                       disabled={!answerable || dispatched}
                       onChange={() => toggle(question, option.id)}
                     />
-                    <span className="flex flex-col">
+                    <span className="flex min-w-0 flex-1 flex-col">
                       <span>{option.label}</span>
                       {option.description === undefined ? null : (
                         <span className="text-xs text-muted-foreground">{option.description}</span>

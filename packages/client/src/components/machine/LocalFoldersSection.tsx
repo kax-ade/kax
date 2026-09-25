@@ -263,7 +263,7 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
         ) : (
           <ul className="flex flex-col gap-1">
             {registered.map((project) => (
-              <li key={project.projectId} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
+              <li key={project.projectId} className="flex items-center gap-2 rounded-md bg-accent px-2 py-1">
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-medium">{project.name}</span>
                   <span className="block break-all font-mono text-xs text-muted-foreground">{project.path}</span>

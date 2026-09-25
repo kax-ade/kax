@@ -148,11 +148,11 @@ export function ProjectGeneralSection({ entry }: { entry: ProjectEntry }) {
           </Button>
         </div>
         {error ? (
-          <p aria-label={t("project.settings.renameErrorAria")} className="text-xs text-destructive">
+          <p role="alert" aria-label={t("project.settings.renameErrorAria")} className="text-xs text-destructive">
             {error}
           </p>
         ) : null}
-        {saved && !error ? <p className="text-xs text-muted-foreground">{t("project.settings.renamed")}</p> : null}
+        <p role="status" className="text-xs text-muted-foreground empty:hidden">{saved && !error ? t("project.settings.renamed") : ""}</p>
       </form>
 
       {orgProject === undefined ? (

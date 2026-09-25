@@ -12,6 +12,7 @@ import { normalize } from "../fs/sandbox.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { EYEBROW } from "./ui/typography.js";
 import { cn } from "../lib/utils.js";
+import { Button } from "./ui/button.js";
 
 /** Every checkout of the active project on a machine the roster knows: where a project plugin may open. */
 export function pluginProjectTargets(model: ChatListModel): PluginProjectCandidate[] {
@@ -84,10 +85,13 @@ export function PluginSidebar() {
       </button>; })}
       {loading && <p role="status" className="px-2 py-1 text-xs text-muted-foreground">{t("workspace.pluginSidebar.loading")}</p>}
       {outdated && <p className="px-2 py-1 text-xs text-muted-foreground">{t("workspace.pluginSidebar.upgrade")}</p>}
-      {failed.length > 0 && <button type="button" className="px-2 py-1 text-left text-xs text-destructive"
-        onClick={() => { void Promise.all(failed.map((id) => controller.readMachinePlugins(id))).catch(() => setError(t("workspace.pluginSidebar.readFailed"))); }}>
-        {t("workspace.pluginSidebar.readFailed")}
-      </button>}
+      {failed.length > 0 && <div className="flex flex-wrap items-center gap-2 px-2 py-1">
+        <p role="alert" className="text-xs text-destructive">{t("workspace.pluginSidebar.readFailed")}</p>
+        <Button type="button" size="xs" variant="ghost"
+          onClick={() => { void Promise.all(failed.map((id) => controller.readMachinePlugins(id))).catch(() => setError(t("workspace.pluginSidebar.readFailed"))); }}>
+          {t("workspace.pluginSidebar.retry")}
+        </Button>
+      </div>}
       {!loading && !failed.length && !actions.length && targets.length > 0 && online.length > 0 && <p className="px-2 py-1 text-xs text-muted-foreground">{t("workspace.pluginSidebar.empty")}</p>}
       {!actions.length && <a href="#plugins" className={cn("px-2 py-1 text-xs text-muted-foreground hover:text-foreground", FOCUS_RING)} onClick={(event) => { event.preventDefault(); openPluginStore(); }}>{t("workspace.pluginSidebar.browse")}</a>}
       {error && <p role="alert" className="px-2 py-1 text-xs text-destructive">{error}</p>}

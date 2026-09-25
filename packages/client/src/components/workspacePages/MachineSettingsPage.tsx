@@ -140,6 +140,7 @@ export function MachineSettingsPage({
                       // so the structure can be spatial rather than a disclosure.
                       className={cn(
                         "flex w-full items-center gap-1.5 rounded-md py-1 pl-5 pr-2 text-left text-xs",
+                        FOCUS_RING_ROW,
                         here ? "bg-background font-medium" : "hover:bg-background/60",
                       )}
                       onClick={() => {
