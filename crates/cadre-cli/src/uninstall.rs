@@ -58,10 +58,6 @@ use crate::errors::Failure;
 /// What a person types to confirm `--purge`. A word rather than `y`, because the step destroys keys.
 pub const CONFIRM_WORD: &str = "delete";
 
-/// The first line of the notice every daemon start writes into its state directory
-/// (`cadred::paths::ensure_state_dir`). The most CADRE-specific marker a directory can carry.
-const NOTICE_HEADER: &str = "# CADRE's state directory";
-
 /// Set in a **debug** build to skip the auto-start step, so the integration tests never query or
 /// touch the login entry of the machine running them. Ignored in release builds.
 pub const TEST_SKIP_AUTOSTART_ENV: &str = "CADRE_TEST_SKIP_AUTOSTART";
@@ -307,12 +303,6 @@ pub async fn remove_autostart_for<H: AutostartHost>(
 
 // --------------------------------------------------------------------------------- step: purge
 
-fn has_notice(dir: &Path) -> bool {
-    ["README.md", "CLAUDE.md", "AGENTS.md"].iter().any(|name| {
-        std::fs::read_to_string(dir.join(name)).is_ok_and(|text| text.starts_with(NOTICE_HEADER))
-    })
-}
-
 /// Why `dir` must not be deleted, or `None` when it is recognisably a CADRE state directory.
 ///
 /// `CADRE_CONFIG_DIR` and `--state-dir` are caller-supplied, so a typo could point a recursive
@@ -343,7 +333,7 @@ pub fn purge_refusal(dir: &Path, home: &Path) -> Option<String> {
     }
     let marked = dir.join("daemon.lock").is_file()
         || dir.join("cadre.db").is_file()
-        || has_notice(dir)
+        || cadred::paths::has_state_dir_marker(dir)
         || !cadred::paths::read_accounts(dir).is_empty()
         || !cadred::paths::read_bindings(dir).is_empty();
     if !marked {
@@ -709,7 +699,7 @@ mod tests {
         let noticed = temp_dir("notice");
         std::fs::write(
             noticed.join("README.md"),
-            format!("{NOTICE_HEADER}\n\nbody"),
+            format!("{}\n\nbody", cadred::paths::AGENT_NOTICE_HEADER),
         )
         .expect("write");
         assert_eq!(purge_refusal(&noticed, &home), None);

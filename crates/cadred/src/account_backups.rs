@@ -20,12 +20,12 @@
 //!
 //! - **Newest kept, older ones only when nothing is lost.** One named backup is what the user asked
 //!   for by making it, so the newest intact one is always kept. An older one is removed only when
-//!   **every account record in it is covered** by the kept backup, the live `accounts/`, or an
-//!   older backup already kept: covered means the same root is held there, or a newer copy of the
-//!   same account (relay + user) is — after a root reset the older copy is a superseded generation,
-//!   a wrong answer rather than a unique one. A backup is a whole store, and an older one can hold
-//!   an account the user has since removed everywhere else; that backup is kept and the log says
-//!   why. So is one holding any file this code cannot read as an account record (OS debris like
+//!   **every root in it is covered** by the kept backup, the live `accounts/`, or an older backup
+//!   already kept: covered means *the same root* is held there. A newer copy of the same account
+//!   holding a *different* root does not cover it (#882): archives sealed before a root
+//!   replacement open only with the older root, so "this account has a newer key" is not evidence
+//!   the older one is worthless. A backup is a whole store, and an older one can hold an account
+//!   the user has since removed everywhere else; that backup is kept and the log says why. So is one holding any file this code cannot read as an account record (OS debris like
 //!   `.DS_Store` aside): it might hold a root in a form this does not parse.
 //! - **Only a bare `accounts.bak-*` directory**, and only directly inside the config dir. The
 //!   pattern is anchored and matches one path segment, so `accounts.bak-x` inside a project checkout, a file
@@ -95,9 +95,8 @@ pub fn prune_old_account_backups(config_dir: &Path) -> PruneReport {
     let mut ordered = found;
     ordered.sort_by(|a, b| (b.stamp.len(), &b.stamp).cmp(&(a.stamp.len(), &a.stamp)));
     // What is safe somewhere other than an older backup -- the live store, then each backup as it is
-    // kept -- as two sets: the roots themselves, and the accounts they belong to. The second is what
-    // lets a superseded generation go: after a root reset the newer copy holds root B for the same
-    // account an older backup holds root A for, and A is then a wrong answer rather than a unique one.
+    // kept: the roots themselves. Only an identical root covers another; see the module docs for
+    // why a newer root for the same account does not.
     let mut covered = Covered::default();
     covered.absorb(&scan(&config_dir.join("accounts")));
     for candidate in ordered {
@@ -158,7 +157,7 @@ pub fn log_lines(report: &PruneReport) -> Vec<crate::harden::HardenLogLine> {
     }
     for path in &report.retained {
         lines.push(info(format!(
-            "kept the older account backup {}: it holds an account found in no newer backup and not \
+            "kept the older account backup {}: it holds a root key found in no newer backup and not \
              in accounts/, or a file that could not be read as an account record",
             path.display()
         )));
@@ -219,12 +218,10 @@ fn backup_candidates(config_dir: &Path) -> std::io::Result<Vec<Candidate>> {
     Ok(found)
 }
 
-/// One account record's root and the account it belongs to.
+/// One account record's root.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct RootRecord {
     root: String,
-    /// `relayUrl|userId`, or `None` for a record that names neither.
-    account: Option<String>,
 }
 
 /// What [`scan`] found in one directory.
@@ -237,30 +234,22 @@ struct Scan {
     unaccounted: bool,
 }
 
-/// Roots and accounts already safe elsewhere.
+/// Roots already safe elsewhere.
 #[derive(Debug, Default)]
 struct Covered {
     roots: std::collections::BTreeSet<String>,
-    accounts: std::collections::BTreeSet<String>,
 }
 
 impl Covered {
     fn absorb(&mut self, scan: &Scan) {
         for record in &scan.records {
             self.roots.insert(record.root.clone());
-            if let Some(account) = &record.account {
-                self.accounts.insert(account.clone());
-            }
         }
     }
 
-    /// The same root is held elsewhere, or a newer copy of the same account is.
+    /// The same root is held elsewhere. Not "the same account holds some root": see the module docs.
     fn covers(&self, record: &RootRecord) -> bool {
         self.roots.contains(&record.root)
-            || record
-                .account
-                .as_ref()
-                .is_some_and(|account| self.accounts.contains(account))
     }
 }
 
@@ -305,16 +294,9 @@ fn scan(dir: &Path) -> Scan {
                 .filter(|v| !v.is_empty())
                 .map(str::to_string)
         };
-        let account = match (text("relayUrl"), text("userId")) {
-            (Some(relay), Some(user)) => Some(format!("{}|{user}", relay.trim_end_matches('/'))),
-            _ => None,
-        };
         for field in ["usk", "recoverySecretKey"] {
             if let Some(root) = text(field) {
-                let record = RootRecord {
-                    root,
-                    account: account.clone(),
-                };
+                let record = RootRecord { root };
                 if !found.records.contains(&record) {
                     found.records.push(record);
                 }
@@ -489,11 +471,11 @@ mod tests {
         );
     }
 
-    /// A root reset: the newest copy holds root B for the same account an older backup holds root A
-    /// for. A is a superseded generation, not a unique root, so the older backup goes -- otherwise
-    /// every backup taken before a reset would be kept forever.
+    /// A root replacement: the newest copy holds root B for the same account an older backup holds
+    /// root A for. Archives sealed before the replacement open only with A, and a root can be
+    /// replaced on a relay's say-so, so A is kept and logged rather than pruned as superseded (#882).
     #[test]
-    fn a_superseded_root_for_the_same_account_is_not_kept() {
+    fn an_older_root_for_the_same_account_is_kept() {
         let dir = tempdir("prune-rotated");
         let root = dir.path();
         let before_reset = backup_for(root, "accounts.bak-20260101", "root-A", "u-dee");
@@ -501,8 +483,24 @@ mod tests {
 
         let report = prune_old_account_backups(root);
         assert_eq!(report.kept.as_deref(), Some(newest.as_path()));
-        assert!(report.retained.is_empty(), "retained {:?}", report.retained);
-        assert!(!before_reset.exists());
+        assert_eq!(report.retained, vec![before_reset.clone()]);
+        assert!(report.removed.is_empty(), "removed {:?}", report.removed);
+        assert!(before_reset.exists(), "the only copy of root A was deleted");
+    }
+
+    /// The live store holding a different root for the account does not cover an older one either.
+    #[test]
+    fn a_different_live_root_does_not_cover_an_older_backup() {
+        let dir = tempdir("prune-live-rotated");
+        let root = dir.path();
+        backup_for(root, "accounts", "root-C", "u-dee");
+        let older = backup_for(root, "accounts.bak-20260101", "root-A", "u-dee");
+        let newest = backup_for(root, "accounts.bak-20260901", "root-B", "u-dee");
+
+        let report = prune_old_account_backups(root);
+        assert_eq!(report.kept.as_deref(), Some(newest.as_path()));
+        assert!(older.exists());
+        assert!(report.removed.is_empty(), "removed {:?}", report.removed);
     }
 
     /// A file that does not read as an account record might be one this code cannot parse -- a

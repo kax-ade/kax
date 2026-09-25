@@ -341,12 +341,15 @@ fn write_private_file(path: &Path, contents: &[u8], force: bool) -> Result<(), S
         file_name.to_string_lossy(),
         &uuid::Uuid::new_v4().simple().to_string()[..8]
     ));
+    // `write_new` removes its own file when the write fails, and a `create_new` that failed created
+    // nothing -- the name then belongs to someone else and must not be deleted here. Only a failed
+    // rename leaves this call's temp file behind.
     write_new(&temp, contents)
-        .and_then(|()| std::fs::rename(&temp, path))
-        .map_err(|err| {
-            let _ = std::fs::remove_file(&temp);
-            format!("error: could not write {} ({err})", path.display())
-        })?;
+        .map_err(|err| format!("error: could not write {} ({err})", path.display()))?;
+    std::fs::rename(&temp, path).map_err(|err| {
+        let _ = std::fs::remove_file(&temp);
+        format!("error: could not write {} ({err})", path.display())
+    })?;
     // Best effort: make the rename itself durable, so a power cut does not bring back the file this
     // replaced. Directories cannot be opened for sync on Windows, where the rename is already
     // journalled.

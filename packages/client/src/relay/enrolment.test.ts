@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { generateSigningKeyPair } from "@cadre/crypto";
-import { approveDevice, enrolDevice, type EnrolmentDeps } from "./enrolment.js";
+import { approveDevice, enrolDevice, ROOT_ALREADY_HELD, type EnrolmentDeps } from "./enrolment.js";
 import type { JoinedServer } from "../store/context.js";
 
 /**
@@ -109,6 +109,18 @@ describe("enrolDevice", () => {
 
     expect(d.buildProvisioning).not.toHaveBeenCalled();
     expect(result.kind).toBe("complete");
+  });
+
+  it("refuses to mint a new root when this device already holds one (#882)", async () => {
+    // The relay says "never provisioned", but the root here says otherwise. Minting would replace
+    // the root that older archives are sealed to, on nothing but the relay's word.
+    const d = deps();
+
+    await expect(
+      enrolDevice({ ...BASE, existing: { usk: USK, recoverySecretKey: USK } }, d),
+    ).rejects.toThrow(ROOT_ALREADY_HELD);
+    expect(d.buildProvisioning).not.toHaveBeenCalled();
+    expect(d.provisionRecovery).not.toHaveBeenCalled();
   });
 
   it("asks for the recovery code when this device has no key material", async () => {

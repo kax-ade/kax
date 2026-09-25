@@ -361,6 +361,13 @@ export async function approveDevice(
   await deps.certifyDevice(server, device, fetchImpl);
 }
 
+/** What a sign-in says when the relay would have it replace a root this device already holds. */
+export const ROOT_ALREADY_HELD =
+  "This server reports that your account has no recovery key yet, but this device already holds one " +
+  "for it. CADRE will not replace it with a new key, because anything sealed to the existing key " +
+  "would become unreadable. Export your recovery key from Account settings before changing anything, " +
+  "and ask the server's operator why its recovery record is missing.";
+
 export async function enrolDevice(
   input: EnrolmentInput,
   deps: EnrolmentDeps = defaultDeps(),
@@ -389,6 +396,13 @@ export async function enrolDevice(
   const status = await deps.getRecoveryStatus(input.relayUrl, identity, fetchImpl);
 
   if (!status.provisioned) {
+    /*
+     * A relay that reports "no recovery yet" to a device that already holds this account's root is
+     * not describing a first join. Minting here would replace the local root with a new one, and
+     * every archive sealed to the old root would stop opening once the old copy is gone (#882). The
+     * relay's answer is not proof the old root is worthless, so this refuses rather than choosing.
+     */
+    if (server.usk || server.recoverySecretKey) throw new Error(ROOT_ALREADY_HELD);
     // First join of this server anywhere. Mint the material and hand back the code, which
     // exists in memory exactly once and is never retrievable again.
     const material = await deps.buildProvisioning({
