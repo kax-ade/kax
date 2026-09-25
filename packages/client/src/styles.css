@@ -304,6 +304,15 @@
   outline: 2px var(--ring-style, solid) var(--ring, currentColor);
   outline-offset: 2px;
 }
+/* (4) The same restoration for our own controls in the other panes the vendor rule reaches: the
+   markdown mode switch (which carries `FOCUS_RING_ALWAYS`) and the preview pane's actions (which
+   carry `FOCUS_RING` / `FOCUS_RING_ROW`). The vendor's `button:focus` outranks both and drew its
+   thin inset line in their place. */
+.monaco-workbench-part [data-markdown-mode-button]:focus,
+.monaco-workbench-part [data-cadre-preview-empty] button:focus-visible {
+  outline: 2px var(--ring-style, solid) var(--ring, currentColor);
+  outline-offset: 2px;
+}
 
 /* ---------------------------------------------------------------------------
    Restyle: rounded chrome (buddy-mode spec §3).

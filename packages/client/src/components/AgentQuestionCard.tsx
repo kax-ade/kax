@@ -306,9 +306,9 @@ export function AgentQuestionCard({ state, onAnswer, readOnlyReason }: AgentQues
         ) : null}
       </div>
 
-      <div className="flex shrink-0 items-center justify-end gap-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
         {resolution ? (
-          <span className="text-muted-foreground">
+          <span className="min-w-0 max-w-full text-muted-foreground [overflow-wrap:anywhere]">
             {resolution.outcome === "skipped" ? (
               <>
                 <SkipForward className="inline h-3 w-3" aria-hidden />{" "}
@@ -324,12 +324,12 @@ export function AgentQuestionCard({ state, onAnswer, readOnlyReason }: AgentQues
         ) : withdrawal ? (
           // Never phrased as an answer: the reason travels verbatim from whoever withdrew it, and
           // no name goes on a line nobody signed.
-          <span className="text-muted-foreground">
+          <span className="min-w-0 max-w-full text-muted-foreground [overflow-wrap:anywhere]">
             <Ban className="inline h-3 w-3" aria-hidden />{" "}
             {t("session.question.withdrawn", { reason: withdrawal.reason })}
           </span>
         ) : readOnlyReason !== undefined ? (
-          <span className="text-muted-foreground">{readOnlyReason}</span>
+          <span className="min-w-0 max-w-full text-muted-foreground [overflow-wrap:anywhere]">{readOnlyReason}</span>
         ) : (
           <>
             <Button

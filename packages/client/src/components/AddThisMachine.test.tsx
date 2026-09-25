@@ -223,6 +223,16 @@ describe("the add-this-machine callout", () => {
     in a different part of the window now, so containment would be true by construction and would
     fence nothing.
   */
+  // A disabled Button takes neither pointer nor focus, so the reason it is off is said on screen.
+  it("says why it cannot add while the relay is unreachable", () => {
+    const store = relayStore();
+    store.getState().setRelayReachability("offline", SERVER_ID);
+    renderChats(controls(), store);
+    const button = screen.getByLabelText("add this machine to the workspace");
+    const why = (button.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent ?? "").join(" ");
+    expect(why.trim().length).toBeGreaterThan(0);
+  });
+
   it("keeps the callout outside a populated machine roster", async () => {
     const user = userEvent.setup();
     renderChats(controls(), relayStore({ machineIds: ["m-other"] }));
