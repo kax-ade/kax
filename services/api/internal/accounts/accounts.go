@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -67,41 +68,215 @@ type LoginUser struct {
 	EmailVerifiedAt sql.NullTime
 }
 
+// NormalizeEmail is the one spelling an address is stored and compared under (#880): lower case.
+//
+// The addresses this service accepts are ASCII (validEmail is zod's pattern), so ASCII lower-casing
+// is the whole of it. Local parts are case-sensitive in principle and case-insensitive in every
+// mail system that matters, and treating `CEO@x` and `ceo@x` as two accounts was a look-alike
+// vector rather than a feature.
+func NormalizeEmail(address string) string { return strings.ToLower(address) }
+
+// EmailCaseInsensitiveKey is the unique index migration 00019 adds over `lower(email)`.
+const EmailCaseInsensitiveKey = "User_email_lower_key"
+
+// byEmailOrder matches an address case-insensitively, preferring an exact match. Two rows can only
+// match together for accounts migration 00019 found sharing an address up to case and left alone;
+// the caller then refuses to choose unless one of them is spelled exactly as asked.
+const byEmailOrder = ` ORDER BY ("email" = $1) DESC, "id" LIMIT 2`
+
 // UserForLogin reads one user by email address, password hash included.
 //
-// Case-sensitive, matching the relay: `User_email_key` is a plain unique index, so the relay's
-// own lookup is case-sensitive. Lower-casing here would let `cadre-api` log somebody in through
-// an address the relay does not recognise.
+// Case-insensitive since #880: addresses are stored lower-cased (NormalizeEmail) and compared the
+// same way. Of a pre-00019 pair that differs only in case, an exact spelling still finds its own
+// account; any other spelling finds neither, rather than one of them.
 //
 // No row lock: nothing about a login mutates the user row, and locking it would make two
 // concurrent logins of one account serialise behind an argon2 verification.
 func (s *Session) UserForLogin(ctx context.Context, email string) (LoginUser, error) {
-	var user LoginUser
-	err := s.tx.QueryRowContext(ctx,
-		`SELECT "id", "displayName", "passwordHash", "emailVerifiedAt"
-		   FROM public."User" WHERE "email" = $1`, email,
-	).Scan(&user.ID, &user.DisplayName, &user.PasswordHash, &user.EmailVerifiedAt)
-	if errors.Is(err, sql.ErrNoRows) {
+	rows, err := s.tx.QueryContext(ctx,
+		`SELECT "id", "displayName", "passwordHash", "emailVerifiedAt", "email" = $1
+		   FROM public."User" WHERE lower("email") = lower($1)`+byEmailOrder, email)
+	if err != nil {
+		return LoginUser{}, fmt.Errorf("accounts: reading a user by email: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var found []LoginUser
+	var exact []bool
+	for rows.Next() {
+		var user LoginUser
+		var isExact bool
+		if err := rows.Scan(&user.ID, &user.DisplayName, &user.PasswordHash, &user.EmailVerifiedAt, &isExact); err != nil {
+			return LoginUser{}, fmt.Errorf("accounts: reading a user by email: %w", err)
+		}
+		found, exact = append(found, user), append(exact, isExact)
+	}
+	if err := rows.Err(); err != nil {
+		return LoginUser{}, fmt.Errorf("accounts: reading a user by email: %w", err)
+	}
+	if len(found) == 0 || (len(found) > 1 && !exact[0]) {
 		// The address is not quoted into the error: it is personal data and this string may
 		// reach a log.
 		return LoginUser{}, fmt.Errorf("%w: no user with that email", ErrNotFound)
 	}
-	if err != nil {
-		return LoginUser{}, fmt.Errorf("accounts: reading a user by email: %w", err)
-	}
-	return user, nil
+	return found[0], nil
 }
 
-// EmailRegistered is `findUserByEmail(...) !== null`, which is the 409 on `POST /auth/register`.
+// EmailRegistered is whether any account holds this address, compared case-insensitively (#880).
 func (s *Session) EmailRegistered(ctx context.Context, email string) (bool, error) {
 	var one int
 	err := s.tx.QueryRowContext(ctx,
-		`SELECT 1 FROM public."User" WHERE "email" = $1`, email).Scan(&one)
+		`SELECT 1 FROM public."User" WHERE lower("email") = lower($1) LIMIT 1`, email).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("accounts: checking whether an email is registered: %w", err)
+	}
+	return true, nil
+}
+
+// unverifiedExpired is "this unconfirmed sign-up can be let go", for a `User` aliased `u`, with the
+// TTL in seconds at $ttl and the current instant (UTC) at $now. All four conditions, because each
+// one alone is wrong somewhere:
+//
+//   - unconfirmed, and past the TTL by `createdAt` -- on the database's clock and in its own zone,
+//     since `createdAt` is a zone-less column its default writes in the session zone;
+//   - no confirmation link still redeemable, compared exactly as ConsumeEmailVerification compares
+//     one. This is the authoritative bound: a link that can still be followed is never cut short,
+//     even where a daylight-saving change makes 24 local hours 23 elapsed ones;
+//   - no recovery key and no root wrap. Those cascade on delete, so the savepoint in
+//     deleteUnverifiedUser would not catch them; an account that can sign in could hold them, one
+//     that never could should not, and if it somehow does it is kept.
+func unverifiedExpired(ttl, now int) string {
+	return fmt.Sprintf(`u."emailVerifiedAt" IS NULL AND u."recoveryPublicKey" IS NULL
+	   AND u."createdAt" <= LOCALTIMESTAMP - make_interval(secs => $%d)
+	   AND NOT EXISTS (SELECT 1 FROM public."EmailVerification" v
+	                    WHERE v."userId" = u."id" AND v."consumedAt" IS NULL AND v."expiresAt" > $%d)
+	   AND NOT EXISTS (SELECT 1 FROM public."UserRootWrap" w WHERE w."userId" = u."id")`, ttl, now)
+}
+
+// ReleaseExpiredUnverified deletes the account holding this address if it never confirmed it and
+// its confirmation has expired, so the address can be registered again (#880). It reports whether
+// it released one.
+//
+// # Why only once expired, and never a pending one
+//
+// Until now an unverified sign-up held its address forever: nothing resent, reclaimed or expired
+// it, so anybody could register somebody else's address and keep its owner out. Releasing it once
+// its link has expired bounds that to the verification TTL.
+//
+// Releasing a *pending* one would be worse, not better. An attacker's registration replacing the
+// owner's pending one mails the owner a link at the very moment they are waiting for one -- and
+// following it would confirm the attacker's account, password and all. So a pending registration
+// keeps its address until its link expires, exactly as long as it could have been confirmed.
+//
+// # "Owns nothing" is the database's call
+//
+// The delete runs under a savepoint, and the tables that can hold something of an account's
+// reference `User` with ON DELETE RESTRICT. An unverified account cannot sign in, so it should own
+// nothing; if it does -- an operator added it to a workspace, say -- the delete fails, is rolled
+// back to the savepoint, and the address stays taken. That holds for RESTRICT tables added later
+// too. The two that cascade instead, the recovery key and root wraps, are excluded by
+// unverifiedExpired.
+func (s *Session) ReleaseExpiredUnverified(ctx context.Context, email string, now time.Time) (bool, error) {
+	rows, err := s.tx.QueryContext(ctx,
+		`SELECT u."id", `+unverifiedExpired(2, 3)+`
+		   FROM public."User" u WHERE lower(u."email") = lower($1) LIMIT 2 FOR UPDATE`,
+		email, EmailVerificationTTL.Seconds(), now.UTC())
+	if err != nil {
+		return false, fmt.Errorf("accounts: reading the holder of an address: %w", err)
+	}
+	var ids []string
+	var expired []bool
+	for rows.Next() {
+		var id string
+		var isExpired bool
+		if err := rows.Scan(&id, &isExpired); err != nil {
+			_ = rows.Close()
+			return false, fmt.Errorf("accounts: reading the holder of an address: %w", err)
+		}
+		ids, expired = append(ids, id), append(expired, isExpired)
+	}
+	if err := rows.Close(); err != nil {
+		return false, fmt.Errorf("accounts: reading the holder of an address: %w", err)
+	}
+	// Exactly one holder, and it expired unconfirmed. Two holders is a pre-00019 case pair, which
+	// is an operator's to resolve.
+	if len(ids) != 1 || !expired[0] {
+		return false, nil
+	}
+	return s.deleteUnverifiedUser(ctx, ids[0])
+}
+
+// DeleteExpiredUnverified is the sweep's half of ReleaseExpiredUnverified: it deletes one account
+// if -- re-checked under a row lock -- it is still unconfirmed and expired and owns nothing.
+func (s *Session) DeleteExpiredUnverified(ctx context.Context, userID string, now time.Time) (bool, error) {
+	var expired bool
+	err := s.tx.QueryRowContext(ctx,
+		`SELECT `+unverifiedExpired(2, 3)+` FROM public."User" u WHERE u."id" = $1 FOR UPDATE`,
+		userID, EmailVerificationTTL.Seconds(), now.UTC()).Scan(&expired)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !expired) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("accounts: reading an unverified account: %w", err)
+	}
+	return s.deleteUnverifiedUser(ctx, userID)
+}
+
+// UnverifiedCursor is where a sweep pass has got to, so a run of accounts that cannot be deleted
+// is stepped past rather than re-read on every pass. The zero value starts at the beginning.
+type UnverifiedCursor struct {
+	CreatedAt time.Time
+	ID        string
+}
+
+// ExpiredUnverifiedUserIDs lists up to limit accounts whose confirmation expired unused, after the
+// cursor in (createdAt, id) order, and returns the cursor to continue from.
+func (s *Session) ExpiredUnverifiedUserIDs(ctx context.Context, after UnverifiedCursor, now time.Time, limit int) ([]string, UnverifiedCursor, error) {
+	rows, err := s.tx.QueryContext(ctx,
+		`SELECT u."id", u."createdAt" FROM public."User" u
+		  WHERE u."email" IS NOT NULL AND `+unverifiedExpired(1, 2)+`
+		    AND (u."createdAt", u."id") > ($3, $4)
+		  ORDER BY u."createdAt", u."id" LIMIT $5`,
+		EmailVerificationTTL.Seconds(), now.UTC(), after.CreatedAt, after.ID, limit)
+	if err != nil {
+		return nil, after, fmt.Errorf("accounts: listing expired unverified accounts: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	next := after
+	for rows.Next() {
+		if err := rows.Scan(&next.ID, &next.CreatedAt); err != nil {
+			return nil, after, fmt.Errorf("accounts: listing expired unverified accounts: %w", err)
+		}
+		ids = append(ids, next.ID)
+	}
+	return ids, next, rows.Err()
+}
+
+// deleteUnverifiedUser removes an account and its confirmation tokens under a savepoint, and
+// reports false -- with the transaction still usable -- when a RESTRICT foreign key refuses it.
+func (s *Session) deleteUnverifiedUser(ctx context.Context, userID string) (bool, error) {
+	if _, err := s.tx.ExecContext(ctx, `SAVEPOINT release_unverified`); err != nil {
+		return false, fmt.Errorf("accounts: releasing an unverified account: %w", err)
+	}
+	_, err := s.tx.ExecContext(ctx, `DELETE FROM public."EmailVerification" WHERE "userId" = $1`, userID)
+	if err == nil {
+		_, err = s.tx.ExecContext(ctx, `DELETE FROM public."User" WHERE "id" = $1`, userID)
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+		if _, rollbackErr := s.tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT release_unverified`); rollbackErr != nil {
+			return false, fmt.Errorf("accounts: keeping an unverified account that owns something: %w", rollbackErr)
+		}
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("accounts: releasing an unverified account: %w", err)
+	}
+	if _, err := s.tx.ExecContext(ctx, `RELEASE SAVEPOINT release_unverified`); err != nil {
+		return false, fmt.Errorf("accounts: releasing an unverified account: %w", err)
 	}
 	return true, nil
 }
@@ -134,8 +309,8 @@ func (s *Session) CreateUser(ctx context.Context, user NewUser) (string, error) 
 	if _, err := s.tx.ExecContext(ctx,
 		`INSERT INTO public."User" ("id", "email", "passwordHash", "displayName", "isAdmin", "emailVerifiedAt")
 		 VALUES ($1, $2, $3, $4, false, $5)`,
-		id, user.Email, user.PasswordHash, user.DisplayName, verifiedAt); err != nil {
-		if isUniqueViolation(err, "User_email_key") {
+		id, NormalizeEmail(user.Email), user.PasswordHash, user.DisplayName, verifiedAt); err != nil {
+		if isUniqueViolation(err, "User_email_key") || isUniqueViolation(err, EmailCaseInsensitiveKey) {
 			return "", fmt.Errorf("%w", ErrEmailTaken)
 		}
 		return "", fmt.Errorf("accounts: creating a user: %w", err)

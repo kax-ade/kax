@@ -190,6 +190,10 @@ var constraintsAddedAfterBaseline = map[string]string{
 // says which migration adds it and what it enforces, and an index here that no migration creates
 // fails too.
 var indexesAddedAfterBaseline = map[string]string{
+	// Migration 00019 (#880): one account per address whatever its case, and the lookups that
+	// compare case-insensitively.
+	"User.User_email_lower_key": "migration 00019; one account per email address up to case (#880)",
+	"User.User_email_lower_idx": "migration 00019; the case-insensitive email lookups (#880)",
 	// Migration 00008, narrowing 00006. Prisma gave `ProjectCheckout` a primary key and two
 	// non-unique indexes, so one folder could be filed under two projects; 00006 made the rule an
 	// invariant (#368) and 00008 scoped it to a workspace, so one directory can serve two workspaces

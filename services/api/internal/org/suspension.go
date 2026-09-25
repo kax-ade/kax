@@ -173,14 +173,20 @@ func RecentSignups(ctx context.Context, q lifecycle.Querier, store *lifecycle.St
 }
 
 // ResolveAccount turns what an operator typed -- an account id or an email address -- into the
-// account id. An address is matched exactly, as login matches it (`User_email_key` is a plain
-// unique index): a case-insensitive match could pick one of two accounts whose addresses differ
-// only in case, and the operator would suspend or delete the wrong one.
+// account id. An address is matched case-insensitively (#880), as login matches it, with an exact
+// spelling preferred: of two accounts that differ only in case (left by migration 00019 for an
+// operator to resolve), any other spelling is refused as ambiguous rather than resolved to one of
+// them, so the operator cannot suspend or delete the wrong one.
 func ResolveAccount(ctx context.Context, q lifecycle.Querier, idOrEmail string) (string, error) {
 	var id string
 	query := `SELECT "id" FROM public."User" WHERE "id" = $1`
 	if strings.Contains(idOrEmail, "@") {
-		query = `SELECT "id" FROM public."User" WHERE "email" = $1`
+		// One statement, so the ambiguity check and the answer read the same snapshot. A case pair
+		// matched by neither spelling exactly yields no row, which is reported below as not found.
+		query = `WITH candidates AS (
+		           SELECT "id", "email" = $1 AS exact, count(*) OVER () AS matches
+		             FROM public."User" WHERE lower("email") = lower($1))
+		         SELECT "id" FROM candidates WHERE matches = 1 OR exact ORDER BY exact DESC LIMIT 1`
 	}
 	err := q.QueryRowContext(ctx, query, idOrEmail).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {

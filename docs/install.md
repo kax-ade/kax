@@ -445,7 +445,9 @@ People then choose **Use a custom relay** in the app's sign-in dialog and enter 
 ## 13. Adding people and machines
 
 People register themselves, at `/register` or in the app, and follow the verification link they
-are mailed (on a public deployment). To bring them into a workspace, the
+are mailed (on a public deployment). The link is valid for 24 hours; a sign-up that is not confirmed
+by then is removed, and its address can be registered again. Addresses are not case-sensitive:
+`Ana@example.com` and `ana@example.com` are one account. To bring them into a workspace, the
 desktop app's workspace **Settings → Invite** creates an invite link at a role (admin, member or
 viewer).
 
