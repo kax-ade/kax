@@ -9,7 +9,9 @@ export function MachineBadge({ machineId }: { machineId: string }) {
   return (
     <span className="inline-flex items-center gap-1 text-2xs text-muted-foreground">
       <span
+        role="img"
         aria-label={onlineState}
+        title={onlineState}
         className={cn(
           "h-1.5 w-1.5 rounded-full",
           onlineState === "online" && "bg-ok",

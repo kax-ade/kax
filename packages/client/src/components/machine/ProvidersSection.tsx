@@ -1819,7 +1819,7 @@ function AuthGroup({
                   variant="ghost"
                   size="sm"
                   disabled={readOnly || asking !== undefined || profile.baseUrl === undefined}
-                  title={profile.baseUrl === undefined ? t("machine.providers.auth.discoverNeedsUrl") : undefined}
+                  aria-describedby={profile.baseUrl === undefined ? `discover-why-${profile.id}` : undefined}
                   aria-label={t("machine.providers.auth.discoverAria", { name: profile.name })}
                   onClick={() => askEndpoint(profile)}
                 >
@@ -1827,6 +1827,8 @@ function AuthGroup({
                     ? t("machine.providers.auth.discovering")
                     : t("machine.providers.auth.discover")}
                 </Button>
+                {/* Said, not only hovered: a disabled Button takes neither pointer nor focus. */}
+                {profile.baseUrl === undefined ? <p id={`discover-why-${profile.id}`} className="basis-full text-xs text-muted-foreground">{t("machine.providers.auth.discoverNeedsUrl")}</p> : null}
                 <Button
                   variant="ghost"
                   size="sm"

@@ -136,3 +136,17 @@ describe("what a chip says", () => {
     })).toEqual([{ machineId: "m-1", path: "C:/work/notes", label: "notes" }]);
   });
 });
+
+// Two checkouts of one repository used to be two chips reading `cadre`; each takes as many parent
+// segments as it needs to be told apart, and a label nobody shares stays a basename.
+describe("recent chip labels", () => {
+  it("tells checkouts with the same basename apart", () => {
+    const chips = recentChips({
+      groups: [{ machineId: "m-1", name: "Studio", online: true, folders: [{ path: "C:/work/cadre" }, { path: "D:/scratch/cadre" }, { path: "D:/scratch/api" }] }],
+      recent: [{ machineId: "m-1", cwd: "C:/work/cadre" }, { machineId: "m-1", cwd: "D:/scratch/cadre" }, { machineId: "m-1", cwd: "D:/scratch/api" }],
+      machineId: "m-1",
+      selected: undefined,
+    });
+    expect(chips.map((chip) => chip.label)).toEqual(["work/cadre", "scratch/cadre", "api"]);
+  });
+});

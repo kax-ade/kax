@@ -67,7 +67,7 @@ export function RecentFolders({
               FOCUS_RING,
             )}
           >
-            <span className="truncate text-foreground">{chip.label}</span>
+            <span className="truncate font-mono text-foreground">{chip.label}</span>
           </button>
         </li>
       ))}
@@ -151,7 +151,34 @@ export function recentChips(input: {
     taken.add(key);
     chips.push(chip);
   }
-  return chips;
+  return disambiguate(chips);
+}
+
+/**
+ * Two checkouts of one repository are two chips reading `cadre`. Where labels collide, each takes
+ * as many parent segments as it needs to be told apart (`work/cadre`, `scratch/cadre`); the rest
+ * keep their basename.
+ */
+function disambiguate(chips: RecentChip[]): RecentChip[] {
+  const segments = chips.map((chip) => chip.path.split(/[\\/]+/).filter((part) => part !== ""));
+  const depth = chips.map(() => 1);
+  const label = (index: number) => segments[index]!.slice(-depth[index]!).join("/");
+  for (let round = 0; round < 8; round += 1) {
+    const seen = new Map<string, number[]>();
+    chips.forEach((_, index) => {
+      const key = label(index);
+      seen.set(key, [...(seen.get(key) ?? []), index]);
+    });
+    let changed = false;
+    for (const indices of seen.values()) {
+      if (indices.length < 2) continue;
+      for (const index of indices) {
+        if (depth[index]! < segments[index]!.length) { depth[index]! += 1; changed = true; }
+      }
+    }
+    if (!changed) break;
+  }
+  return chips.map((chip, index) => (depth[index] === 1 ? chip : { ...chip, label: label(index) }));
 }
 
 /** The last non-empty segment of a path, in either spelling. */
