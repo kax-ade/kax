@@ -70,6 +70,16 @@ jobs:
       CARGO_INCREMENTAL: '0'
       CARGO_TERM_COLOR: always
     steps:
+      # A sparse checkout another job left in this runner's shared working copy makes every later
+      # checkout here sparse too, so this job would find half a tree (rule 3 of
+      # `scripts/check-workflow-shared-state.mjs`, and `fuji-runner-01` on 2026-09-25). Rule 3
+      # stops this repository's workflows doing that on `main`, but a pull request's own edited
+      # workflow runs before any check can refuse it, so the recovery stays. `--file`, because
+      # before the checkout there may be no repository here, and `git -C` would search upwards.
+      - name: Undo a sparse checkout an earlier job left in this workspace
+        working-directory: ${{ github.workspace }}
+        run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
@@ -112,6 +122,11 @@ jobs:
     runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 10
     steps:
+      # Undo a sparse checkout left in this runner's working copy: see the first job in this file.
+      - name: Undo a sparse checkout an earlier job left in this workspace
+        working-directory: ${{ github.workspace }}
+        run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -181,6 +196,11 @@ jobs:
     # would buy a duplicate service and a longer wait for the first signal and nothing else.
     # See issue #127.
     steps:
+      # Undo a sparse checkout left in this runner's working copy: see the first job in this file.
+      - name: Undo a sparse checkout an earlier job left in this workspace
+        working-directory: ${{ github.workspace }}
+        run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # pnpm must be installed *before* setup-node: setup-node's `cache: pnpm`
@@ -565,6 +585,11 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 12
 
     steps:
+      # Undo a sparse checkout left in this runner's working copy: see the first job in this file.
+      - name: Undo a sparse checkout an earlier job left in this workspace
+        working-directory: ${{ github.workspace }}
+        run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The host ports the runner published for the two services above, which are now whatever
@@ -789,6 +814,11 @@ jobs:
     runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 20
     steps:
+      # Undo a sparse checkout left in this runner's working copy: see the first job in this file.
+      - name: Undo a sparse checkout an earlier job left in this workspace
+        working-directory: ${{ github.workspace }}
+        run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
@@ -903,6 +933,11 @@ jobs:
       CARGO_INCREMENTAL: '0'
       CARGO_TERM_COLOR: always
     steps:
+      # Undo a sparse checkout left in this runner's working copy: see the first job in this file.
+      - name: Undo a sparse checkout an earlier job left in this workspace
+        working-directory: ${{ github.workspace }}
+        run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
@@ -1060,6 +1095,11 @@ jobs:
           --health-cmd "pg_isready -h 127.0.0.1 -U cadre -d cadre_web_e2e_ci"
           --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
+      # Undo a sparse checkout left in this runner's working copy: see the first job in this file.
+      - name: Undo a sparse checkout an earlier job left in this workspace
+        working-directory: ${{ github.workspace }}
+        run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The host port Docker picked for the service above. Empty is a failure here, not a fallback to

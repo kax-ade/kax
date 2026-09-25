@@ -63,10 +63,11 @@ jobs:
       # it is one of the two documented exceptions to the no-recursion rule.
       actions: write
     steps:
+      # The whole tree, not a sparse checkout of the one script. This runner keeps one working
+      # copy for every workflow of the repository, and a sparse checkout outlives its job: it left
+      # `fuji-runner-01` checking out nothing but `scripts/ci-verdict.mjs` for every later job
+      # (2026-09-25). See rule 3 of `scripts/check-workflow-shared-state.mjs`.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: scripts/ci-verdict.mjs
-          sparse-checkout-cone-mode: false
 
       - name: Look up main's head and its CI runs
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
