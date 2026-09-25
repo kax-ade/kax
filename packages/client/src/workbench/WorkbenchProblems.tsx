@@ -26,7 +26,8 @@ export function WorkbenchProblems() {
       // `aria-live` on the container as well as `role="alert"` per card: the container is what
       // exists before the first problem does, and a live region has to be in the DOM to announce.
       aria-live="assertive"
-      className="pointer-events-none fixed inset-x-0 bottom-0 z-50 flex justify-center p-4"
+      // Below dialogs (z-50) and below the transient sync toast (z-[45]) that shares this corner.
+      className="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center p-4"
       data-workbench-problems
     >
       {/* Bounded and scrolling: several failures at once used to stack the earliest cards, and their
