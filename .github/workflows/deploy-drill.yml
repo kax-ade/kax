@@ -15,8 +15,10 @@
 # ## What it proves, since #748
 #
 # It is also the job that brings the **whole** stack up, which nothing else in CI does: every
-# service in `docker-compose.yml` except minio (unpullable, #782) - caddy, web and coturn
-# included - built and started, and each required to report healthy. Then a smoke sign-up and
+# service in `docker-compose.yml`'s default - caddy, web and coturn included - built and started,
+# and each required to report healthy. minio is not in the default since #782 (its image cannot
+# be pulled), so the drill also proves the default stack starts and passes `/ready` without an
+# object store. Then a smoke sign-up and
 # sign-in through caddy's TLS gateway, a token used against the relay, and the backup shipped
 # **off-host** (`backup-offsite.sh`, encrypted, to a drill-only S3 endpoint - `offsite-s3` in
 # docker-compose.drill.yml) and fetched back (`backup-fetch.sh`), so every restore below
@@ -182,9 +184,9 @@ jobs:
           CADRE_TURN_DOMAIN=turn.drill.localhost
           CADRE_TURN_TLS_UPSTREAM=coturn:5349
           ENV
-          # No S3_* at all: archive storage is off in the drill, because the MinIO image the
-          # compose file pins can no longer be pulled (see docker-compose.drill.yml). A partial
-          # S3 set is refused by both services, so it is all three or none.
+          # No S3_* at all: archive storage is off in the drill, as it is in the compose file's
+          # default since #782 (the MinIO image cannot be pulled; see docker-compose.drill.yml).
+          # A partial S3 set is refused by both services, so it is all three or none.
           {
             echo "CADRE_DRILL_DIR=$CADRE_DRILL_DIR"
             echo "CADRE_ENV_FILE=$CADRE_DRILL_DIR/env"
@@ -206,6 +208,14 @@ jobs:
             docker network ls -q --filter "label=com.docker.compose.project=$project" | xargs -r docker network rm
             docker image ls -q "$project-*" | xargs -r docker image rm -f
           done
+
+      # docker-compose.yml's archive switch (#782): MinIO is opt-in, and S3_* set without
+      # CADRE_MINIO, or CADRE_MINIO=true without the profile, must refuse to start. Config-only,
+      # so it pulls nothing. Here rather than in `pnpm test:deploy` because this job is the one
+      # with a compose CLI.
+      - name: The archive switch refuses a half-enabled object store
+        working-directory: deploy
+        run: bash archive-guard.test.sh
 
       - name: Build and start the stack
         working-directory: deploy
@@ -229,7 +239,8 @@ jobs:
           docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES ps --format '{{.Service}}: {{.Status}}'
           # Every service the drill runs from docker-compose.yml must report *healthy*, not
           # merely up - `--wait` alone would accept a service whose healthcheck was deleted.
-          # (minio is off in the drill; offsite-s3 is the drill's own and has no healthcheck.)
+          # (minio is off by default since #782; offsite-s3 is the drill's own and has no
+          # healthcheck.)
           for svc in caddy web cadre-api cadre-relay postgres redis coturn; do
             # shellcheck disable=SC2086
             status="$(docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES ps --format '{{.Status}}' "$svc")"

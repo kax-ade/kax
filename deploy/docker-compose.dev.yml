@@ -55,6 +55,9 @@ services:
   postgres:
     ports: ["127.0.0.1:15433:5432"]
 
+  # Only when minio is enabled: it is behind the `minio` profile in the base file (#782), and
+  # this block adds ports to it without putting it back in the default. See `x-archive-guard`
+  # in docker-compose.yml for the two .env lines that enable it.
   minio:
     ports:
       - "127.0.0.1:9000:9000"   # S3 API

@@ -155,6 +155,15 @@ for writer in $postgres_writers; do
     || die "'$writer' is not a service in this compose project ('docker compose config --services' lists: $(printf '%s' "$services" | tr '\n' ' ')). It writes to Postgres, so restoring without stopping it is exactly what this check exists to prevent. If it was renamed, update postgres_writers in restore.sh; otherwise check CADRE_COMPOSE_FILES."
 done
 
+# A backup that holds objects needs a project that can take them back. MinIO sits behind the
+# `minio` profile since #782, so a backup taken on an archiving stack and restored onto a
+# stack with the profile off would otherwise die later, on compose's bare "no such service"
+# from `up -d minio`. Checked here, with the writers, so it fails before the prompt and before
+# anything is dropped.
+if [ "$have_minio_tar" -eq 1 ] && ! printf '%s\n' "$services" | grep -qx minio; then
+  die "the backup has objects (minio-data.tar.gz) but this compose project has no minio service. MinIO is opt-in since #782: set COMPOSE_PROFILES=minio and CADRE_MINIO=true in $ENV_FILE to restore them, or remove minio-data.tar.gz from the backup (and its manifest entry) to restore the database alone."
+fi
+
 if [ "$ASSUME_YES" -ne 1 ]; then
   echo
   echo "About to DESTROY the current database and object store of this compose project"
