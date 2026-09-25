@@ -640,7 +640,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
             note carries on a live session: nothing here has gone wrong.
           */}
           {reason !== undefined ? (
-            <p id={reasonId} className="text-2xs text-muted-foreground">
+            <p id={reasonId} className="text-xs text-muted-foreground">
               {reason}
             </p>
           ) : null}
@@ -651,7 +651,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
             alone is not announced to a reader who is already focused there.
           */}
           {overflow ? (
-            <p id={overflowId} role="status" className="text-2xs text-muted-foreground">
+            <p id={overflowId} role="status" className="text-xs text-muted-foreground">
               {t("spawn.draft.overflowNote", { limit: MAX_DRAFT_TEXT })}
             </p>
           ) : null}

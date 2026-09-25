@@ -59,7 +59,7 @@ export function EngineSettings() {
       <div className="flex flex-col gap-1">
         <Label htmlFor="settings-daemon-url" className="text-xs font-medium text-muted-foreground">{t("settings.connection.daemonUrl")}</Label>
         <Input id="settings-daemon-url" aria-label={t("settings.connection.daemonUrlAria")} value={daemonUrl} onChange={(e) => setDaemonUrl(e.target.value)} />
-        {connection === "connected" ? <span className="text-2xs text-muted-foreground">{t("settings.connection.applyOnNextConnect")}</span> : null}
+        {connection === "connected" ? <span className="text-xs text-muted-foreground">{t("settings.connection.applyOnNextConnect")}</span> : null}
       </div>
 
       {/* The bundled-daemon spec's running-daemon surface: origin, versions and the Stop it only

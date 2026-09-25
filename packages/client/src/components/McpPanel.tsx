@@ -277,7 +277,7 @@ function RestartConfirm({
     >
       <DialogContent showCloseButton={false} className="max-w-md">
         <DialogHeader>
-          <DialogTitle className="text-sm">{t("session.mcp.restartTitle")}</DialogTitle>
+          <DialogTitle>{t("session.mcp.restartTitle")}</DialogTitle>
         </DialogHeader>
         <p className="text-sm text-muted-foreground">{t("session.mcp.restartBody", { name })}</p>
         <div className="flex justify-end gap-2">

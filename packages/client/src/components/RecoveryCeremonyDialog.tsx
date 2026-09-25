@@ -57,7 +57,7 @@ export function RecoveryCeremonyDialog({
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent showCloseButton={false} className="max-w-lg">
         <DialogHeader className="flex-row items-center justify-between space-y-0 text-left">
-          <DialogTitle className="text-sm">
+          <DialogTitle>
             {flow === "org-key"
               ? t("signin.recoveryCeremony.titleOrgKey")
               : t("signin.recoveryCeremony.titleGuardians")}

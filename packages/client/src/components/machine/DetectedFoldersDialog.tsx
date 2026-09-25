@@ -100,7 +100,7 @@ export function DetectedFoldersDialog({
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent showCloseButton={false} className="max-w-2xl">
         <DialogHeader className="space-y-1 text-left">
-          <DialogTitle className="text-sm">{title ?? t("machine.folders.detectedTitle", { machine: machineName })}</DialogTitle>
+          <DialogTitle>{title ?? t("machine.folders.detectedTitle", { machine: machineName })}</DialogTitle>
           <DialogDescription className="text-xs">{lead ?? t("machine.folders.detectedLead")}</DialogDescription>
         </DialogHeader>
 
@@ -164,7 +164,8 @@ export function DetectedFoldersDialog({
                     // `h3`: the dialog's own title is Radix's `h2`, and a heading two levels down
                     // from it would read as a skipped level in the outline.
                     <h3 className={`${EYEBROW} flex items-baseline gap-2 px-1 pt-1`}>
-                      <span className="break-all">{rows.key}</span>
+                      {/* A path: its own case and spacing, in the path face, not the eyebrow's caps. */}
+                      <span className="break-all font-mono text-xs normal-case tracking-normal">{rows.key}</span>
                       <span className="shrink-0 font-normal normal-case tabular-nums">
                         {t("machine.folders.folderCount", { count: rows.folders.length })}
                       </span>
@@ -181,7 +182,7 @@ export function DetectedFoldersDialog({
                           {/* `name`, which is also what the Name sort and the filter read, so the
                               three cannot disagree about what a row is called. */}
                           <span className="block truncate font-medium">{folder.name}</span>
-                          <span className="block break-all text-xs text-muted-foreground">{folder.path}</span>
+                          <span className="block break-all font-mono text-xs text-muted-foreground">{folder.path}</span>
                         </span>
                         <span className="shrink-0 text-right text-2xs tabular-nums text-muted-foreground">
                           <span className="block">{t("machine.folders.sessionCount", { count: folder.sessionCount })}</span>

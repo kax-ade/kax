@@ -65,7 +65,7 @@ export function SearchEmpty({
               type="button"
               aria-label={t("search.empty.recentClearAria")}
               onClick={onClearRecent}
-              className="text-2xs text-muted-foreground hover:text-foreground"
+              className="text-xs text-muted-foreground hover:text-foreground"
             >
               {t("search.empty.recentClear")}
             </button>
@@ -78,7 +78,7 @@ export function SearchEmpty({
                   data-cadre-search-recent
                   aria-label={t("search.empty.recentApplyAria", { query })}
                   onClick={() => onPick(query)}
-                  className="w-full truncate rounded px-1 py-0.5 text-left font-mono text-2xs hover:bg-accent"
+                  className="w-full truncate rounded px-1 py-0.5 text-left font-mono text-xs hover:bg-accent"
                 >
                   {query}
                 </button>
@@ -97,7 +97,7 @@ export function SearchEmpty({
         <span className={EYEBROW}>
           {t("search.tokens.heading")}
         </span>
-        <ul className="flex flex-col gap-0.5 text-2xs text-muted-foreground">
+        <ul className="flex flex-col gap-0.5 text-xs text-muted-foreground">
           <li>{t("search.tokens.machine")}</li>
           <li>{t("search.tokens.session")}</li>
           <li>{t("search.tokens.from")}</li>

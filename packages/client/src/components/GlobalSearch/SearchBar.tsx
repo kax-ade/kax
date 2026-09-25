@@ -664,13 +664,13 @@ export function SearchBar({
                   {row.kind === "option" ? (
                     <>
                       <span className="font-mono text-xs">{row.label}</span>
-                      <span className="truncate text-2xs text-muted-foreground">{row.hint}</span>
+                      <span className="truncate text-xs text-muted-foreground">{row.hint}</span>
                     </>
                   ) : (
                     <>
                       <span>{row.label}</span>
                       {row.hint && row.hint !== row.label ? (
-                        <span className="truncate text-2xs text-muted-foreground">
+                        <span className="truncate font-mono text-xs text-muted-foreground">
                           {row.hint}
                         </span>
                       ) : null}

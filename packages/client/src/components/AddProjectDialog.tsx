@@ -122,7 +122,7 @@ export function NewOrgProjectDialog({ workspace, onClose }: { workspace: OrgWork
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent showCloseButton={false} className="max-w-sm">
-        <DialogHeader><DialogTitle className="text-sm">{t("project.addProjectDialog.newProjectTitle")}</DialogTitle></DialogHeader>
+        <DialogHeader><DialogTitle>{t("project.addProjectDialog.newProjectTitle")}</DialogTitle></DialogHeader>
         <form className="flex flex-col gap-2" onSubmit={(event) => { event.preventDefault(); if (!busy) void submit(); }}>
           <Label className="text-xs" htmlFor="new-org-project-name">{t("project.addProjectDialog.nameLabel")}</Label>
           <Input
@@ -289,7 +289,7 @@ export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
     <>
       <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
         <DialogContent showCloseButton={false} className="max-w-sm">
-          <DialogHeader><DialogTitle className="text-sm">{t("project.addProjectDialog.addProjectTitle")}</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>{t("project.addProjectDialog.addProjectTitle")}</DialogTitle></DialogHeader>
           <form className="flex flex-col gap-2" onSubmit={(event) => { event.preventDefault(); if (!blocked) void submit(); }}>
             <Label className="text-xs" htmlFor="new-project-machine">{t("project.addProjectDialog.machineLabel")}</Label>
             <Select
@@ -313,7 +313,7 @@ export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
                 id="new-project-path"
                 aria-label={t("project.addProjectDialog.pathAria")}
                 autoComplete="off"
-                className="min-w-0 flex-1"
+                className="min-w-0 flex-1 font-mono md:text-xs"
                 // Not a key: a path shape, not a sentence, and it reads the same in every language.
                 placeholder="/absolute/path"
                 value={path}
@@ -340,7 +340,7 @@ export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
             ) : null}
             {error ? <p role="alert" aria-label={t("project.addProjectDialog.errorAria")} className="text-xs text-destructive">{error}</p> : null}
             {notice ? (
-              <p role="status" aria-label={t("project.addProjectDialog.noticeAria")} className="text-2xs text-muted-foreground">
+              <p role="status" aria-label={t("project.addProjectDialog.noticeAria")} className="break-all text-xs text-muted-foreground">
                 {notice}
               </p>
             ) : null}

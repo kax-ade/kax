@@ -418,7 +418,7 @@ export function SessionModeBadge({ session }: { session: SessionSummary }) {
                would have stopped matching the moment the panel left that subtree. */
             data-testid="session-mode-badge-panel"
             aria-label={t("session.sessionPanel.modeBadgePanelAria", { mode: modeName })}
-            className="fixed z-50 w-80 space-y-1.5 rounded-md border border-border bg-popover p-2.5 text-left text-2xs leading-snug text-popover-foreground shadow-md"
+            className="fixed z-50 w-80 space-y-1.5 rounded-md border border-border bg-popover p-2.5 text-left text-xs text-popover-foreground shadow-md"
             style={{ top: placement.top, right: placement.right, maxWidth: placement.maxWidth }}
           >
             <p className="text-xs font-medium text-foreground">{modeName}</p>

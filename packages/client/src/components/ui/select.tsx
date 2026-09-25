@@ -5,6 +5,7 @@ import { Check, ChevronDown, ChevronUp } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 import { FOCUS_RING_ALWAYS, FOCUS_RING_INSET } from "./focus.js"
+import { EYEBROW } from "./typography.js"
 
 /**
  * Where the menu is, relative to its trigger.
@@ -330,7 +331,7 @@ const SelectLabel = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <SelectPrimitive.Label
     ref={ref}
-    className={cn("px-2 py-1.5 text-sm font-semibold", className)}
+    className={cn(`px-2 py-1.5 ${EYEBROW}`, className)}
     {...props}
   />
 ))

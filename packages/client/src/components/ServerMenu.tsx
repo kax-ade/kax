@@ -129,12 +129,12 @@ export function ServerMenu() {
           {servers.length === 0 ? (
             // A label, not a disabled row: nothing here is unavailable - there is simply nothing
             // joined yet, and the one thing to press is right below the separator.
-            <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+            <DropdownMenuLabel className="text-xs font-normal normal-case tracking-normal">
               {t("connection.serverMenu.noServers")}
             </DropdownMenuLabel>
           ) : (
             <>
-              <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+              <DropdownMenuLabel>
                 {t("connection.serverMenu.serversLabel")}
               </DropdownMenuLabel>
               {/* The shown server, not the active context: on Local the latter matches no row and

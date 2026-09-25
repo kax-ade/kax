@@ -98,7 +98,7 @@ function LogTail({ lines }: { lines: string[] }): ReactElement {
     // tail longer than the box scrolls without ever ending on a half-clipped line.
     <pre
       aria-label={tr("connection.daemonControls.logTailAria")}
-      className="mt-2 max-h-[152px] overflow-auto whitespace-pre-wrap break-all rounded-md bg-accent px-3 py-2 font-mono text-2xs leading-4 text-muted-foreground"
+      className="mt-2 max-h-[152px] overflow-auto whitespace-pre-wrap break-all rounded-md bg-accent px-3 py-2 font-mono text-xs leading-4 text-muted-foreground"
     >
       {lines.join("\n")}
     </pre>

@@ -1785,7 +1785,7 @@ function AuthGroup({
                     <span className="truncate font-medium">{profile.name}</span>
                     <span className="truncate text-xs text-muted-foreground">{profile.baseUrl}</span>
                   </span>
-                  <span className="block truncate text-2xs text-muted-foreground">
+                  <span className="block truncate text-xs text-muted-foreground">
                     {/* Whether a token is stored, which is the whole of what a client is told: the
                         secret itself has no field on the read shape at all. Its own element rather
                         than a sibling text node, so it is addressable on its own. */}
@@ -2468,7 +2468,7 @@ function ModelsGroup({
                     </span>
                   </span>
                   {row.description ? (
-                    <span className="block truncate text-2xs text-muted-foreground">{row.description}</span>
+                    <span className="block truncate text-xs text-muted-foreground">{row.description}</span>
                   ) : null}
                 </span>
                 {/* One badge per provenance, because a model really can be both. */}

@@ -191,7 +191,8 @@ const DialogTitle = React.forwardRef<
   <DialogPrimitive.Title
     ref={ref}
     className={cn(
-      "text-lg font-semibold leading-none tracking-tight",
+      // The display face, as every page title is (`PAGE_TITLE`): a dialog title heads a surface.
+      "font-display text-lg font-semibold leading-none tracking-tight",
       className
     )}
     {...props}

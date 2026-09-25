@@ -21,7 +21,7 @@ export function WorktreeHeader({ session }: { session: SessionSummary }) {
     return (
       <div className="flex items-baseline gap-2 px-2 py-1" title={session.cwd}>
         <span className="min-w-0 max-w-[50%] shrink-0 truncate text-xs font-medium text-foreground">{folderName(session.cwd)}</span>
-        <span className="truncate text-2xs text-muted-foreground">{session.cwd}</span>
+        <span className="truncate font-mono text-xs text-muted-foreground">{session.cwd}</span>
       </div>
     );
   }
@@ -52,7 +52,7 @@ export function WorktreeHeader({ session }: { session: SessionSummary }) {
       </div>
       <div className="flex items-baseline gap-2 text-2xs text-muted-foreground">
         <span className="truncate">{project.name}</span>
-        <span className="truncate">{session.cwd}</span>
+        <span className="truncate font-mono text-xs" title={session.cwd}>{session.cwd}</span>
       </div>
     </div>
   );
