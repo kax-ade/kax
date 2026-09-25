@@ -1479,6 +1479,60 @@ describe("superseded connection attempts", () => {
       }
     });
 
+    /*
+     * #203 §F, review finding: a revoked device's org fetch is refused for good. It must not spend
+     * the retry budget and then add "The workspace list could not be loaded" beside the notice the
+     * machine-list registry raises for the same refusal.
+     */
+    it("neither retries nor reports a revoked device's refused org fetch", async () => {
+      vi.useFakeTimers();
+      try {
+        const store = createSessionStore();
+        activateRelayServer(store);
+        const problems: string[] = [];
+        let verifies = 0;
+        let orgs = 0;
+        const fetchImpl = vi.fn(async (url: string) => {
+          if (url.endsWith("/auth/challenge")) {
+            return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) }) };
+          }
+          if (url.endsWith("/auth/verify")) {
+            verifies += 1;
+            // The first sign-in works, so the tree is there; from then on this device is revoked.
+            if (verifies === 1) return { ok: true, status: 200, json: async () => ({ token: "tok-1" }) };
+            return { ok: false, status: 403, json: async () => ({ error: "device revoked" }) };
+          }
+          if (url.endsWith("/workspaces")) return { ok: true, status: 200, json: async () => workspace };
+          if (url.endsWith("/org")) {
+            orgs += 1;
+            return { ok: true, status: 200, json: async () => ({ workspaces: [{ ...workspace, projects: [] }] }) };
+          }
+          throw new Error(`unexpected fetch ${url}`);
+        }) as unknown as typeof fetch;
+        const controller = createController(store, fakeEngine(), {
+          fetchImpl,
+          reconnect: { enabled: false },
+          onProblem: (what) => problems.push(what),
+        });
+
+        // The create signs in once; the org refresh it triggers signs in again and is refused (and
+        // so does the one-shot machine-access fetch that follows it, which never retries anyway).
+        await controller.createWorkspace("Core");
+        await vi.advanceTimersByTimeAsync(0);
+        const afterRefusal = verifies;
+        expect(afterRefusal).toBeGreaterThanOrEqual(2);
+        expect(orgs).toBe(0);
+        await vi.advanceTimersByTimeAsync(60_000); // far past the whole 1s + 2s + 4s backoff
+
+        expect(verifies).toBe(afterRefusal); // nothing asked again
+        expect(problems).not.toContain(ORG_TREE_UNAVAILABLE);
+
+        controller.dispose?.();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("says so out loud once the retries are spent", async () => {
       vi.useFakeTimers();
       try {

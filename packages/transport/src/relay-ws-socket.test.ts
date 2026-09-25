@@ -15,6 +15,7 @@ import {
   type RelaySocket, type RelayWebSocketLike,
 } from "./relay-ws-socket.js";
 import { attachFakeRelay, type FakeRelay, type FakeRelayConnection } from "./testing/fake-relay-ws.js";
+import { RelayCredentialRefusedError } from "./credential-refusal.js";
 
 describe("relayWsUrl", () => {
   it("derives the ws scheme and the versioned path from the relay origin", () => {
@@ -301,6 +302,33 @@ describe("createRelayWsSocket", () => {
 
       await vi.waitFor(() => expect(calls).toBeGreaterThan(1), { timeout: 5_000 });
       expect(errors.length).toBeGreaterThan(0);
+    });
+
+    /**
+     * #203 §F: a device revoked while this socket was down. The reconnect's token mint is refused
+     * for good, so the socket stops, and says so with the typed error rather than a string.
+     */
+    it("stops redialling when a reconnect's token is refused for good, and emits the refusal", async () => {
+      let calls = 0;
+      const socket = createRelayWsSocket({
+        relayUrl: url,
+        getToken: async () => {
+          calls += 1;
+          throw new RelayCredentialRefusedError("device-revoked", url);
+        },
+        log: (line) => logs.push(line),
+        retry: { baseMs: 5, maxMs: 20 },
+        heartbeat: false,
+      });
+      sockets.push(socket);
+      const errors: unknown[] = [];
+      socket.on("connect_error", ((err: unknown) => errors.push(err)) as never);
+
+      await vi.waitFor(() => expect(errors).toHaveLength(1));
+      await new Promise((resolve) => setTimeout(resolve, 150)); // many retry intervals
+      expect(calls).toBe(1);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toBeInstanceOf(RelayCredentialRefusedError);
     });
 
     it("does not redial a connection this process closed", async () => {

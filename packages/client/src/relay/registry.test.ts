@@ -58,12 +58,14 @@ function harness(overrides: {
   const machineBatches: MachineInfo[][] = [];
   const registryEvents: RegistryEvent[] = [];
   const reachability: string[] = [];
+  const refused: RelayCredentialRefusedError[] = [];
   const registry = createRelayRegistry({
     relayUrl: "http://relay.test",
     identity,
     onMachines: (machines) => machineBatches.push(machines),
     onRegistryEvent: (event) => registryEvents.push(event),
     onReachability: (state) => reachability.push(state),
+    onRefused: (error) => refused.push(error),
     fetchImpl: fetchImpl as unknown as typeof fetch,
     socketFactory: socketFactory as unknown as RelayRegistryOptions["socketFactory"],
     signImpl,
@@ -72,7 +74,7 @@ function harness(overrides: {
   });
   const requestTo = (suffix: string) => requests.find((entry) => entry.url.endsWith(suffix));
   const countOf = (suffix: string) => requests.filter((entry) => entry.url.endsWith(suffix)).length;
-  return { registry, requests, requestTo, countOf, socket, socketFactory, signImpl, machineBatches, registryEvents, sleeps, reachability };
+  return { registry, requests, requestTo, countOf, socket, socketFactory, signImpl, machineBatches, registryEvents, sleeps, reachability, refused };
 }
 
 describe("relay registry client", () => {
@@ -193,8 +195,46 @@ describe("relay registry client", () => {
     expect((failure as RelayCredentialRefusedError).reason).toBe("device-revoked");
     expect(h.countOf("/auth/challenge")).toBe(1);
     expect(h.sleeps).toEqual([]);
-    expect(h.reachability).toEqual([]);
+    // Reachable, and said so: the relay answered.
+    expect(h.reachability).toEqual(["online"]);
     expect(h.socketFactory).not.toHaveBeenCalled();
+  });
+
+  /*
+   * Review finding: a refusal that follows an exhausted outage must take the "offline" it left
+   * behind down with it, or "Relay network disconnected" stays up over a relay that just answered.
+   */
+  it("clears an offline left by an earlier outage when the relay then refuses the key", async () => {
+    let verifyAnswer: () => { ok: boolean; status: number; json: () => Promise<unknown> } = () => {
+      throw new Error("relay unreachable");
+    };
+    const h = harness({ verify: () => verifyAnswer(), retry: { attempts: 1 } });
+
+    await expect(h.registry.start()).rejects.toThrow(/relay unreachable/);
+    expect(h.reachability).toEqual(["offline"]);
+
+    verifyAnswer = () => ({ ok: false, status: 403, json: async () => ({ error: "device revoked" }) });
+    await expect(h.registry.start()).rejects.toBeInstanceOf(RelayCredentialRefusedError);
+    expect(h.reachability).toEqual(["offline", "online"]);
+  });
+
+  /*
+   * Review finding: revoked while the live socket was down. The socket stops and emits the typed
+   * refusal; the registry must hand it up rather than calling the relay offline.
+   */
+  it("hands a refused reconnect up, and does not call the relay offline for it", async () => {
+    const h = harness();
+    await h.registry.start();
+
+    const refusal = new RelayCredentialRefusedError("device-revoked", "http://relay.test");
+    h.socket.emit("connect_error", refusal);
+
+    expect(h.refused).toEqual([refusal]);
+    expect(h.reachability).toEqual(["online", "online"]);
+    // An ordinary failure is still an outage, and is not handed up as a refusal.
+    h.socket.emit("connect_error", new Error("refused"));
+    expect(h.refused).toHaveLength(1);
+    expect(h.reachability.at(-1)).toBe("offline");
   });
 
   /*

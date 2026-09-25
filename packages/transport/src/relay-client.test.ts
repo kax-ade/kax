@@ -1364,13 +1364,14 @@ describe("relayAuthenticate refusals", () => {
   const RELAY = "https://relay.example:8443";
   const keys = generateSigningKeyPair();
 
-  function relay(verify: { status: number; body: unknown }): typeof fetch {
+  /** `raw` sends the body as written, so a test can hand the parser something that is not JSON. */
+  function relay(verify: { status: number; body: unknown; raw?: boolean }): typeof fetch {
     return (async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.endsWith("/auth/challenge")) {
         return new Response(JSON.stringify({ challengeId: "c-1", nonce: "bm9uY2U=" }), { status: 200 });
       }
-      return new Response(JSON.stringify(verify.body), { status: verify.status });
+      return new Response(verify.raw ? String(verify.body) : JSON.stringify(verify.body), { status: verify.status });
     }) as typeof fetch;
   }
 
@@ -1389,10 +1390,14 @@ describe("relayAuthenticate refusals", () => {
   it.each([
     [401, { error: "unauthorized" }],
     [403, { error: "forbidden" }],
-    [403, "not json"],
+    [403, "not json", true],
+    [403, null],
+    // Inherited names on a plain object: a bare lookup would find them and call this a refusal.
+    [403, { error: "constructor" }],
+    [403, { error: "toString" }],
     [500, {}],
-  ])("keeps the old message for anything else (%i)", async (status, body) => {
-    const failure = await relayAuthenticate(RELAY, keys.publicKey, keys.secretKey, relay({ status, body }))
+  ])("keeps the old message for anything else (%i %j)", async (status, body, raw = false) => {
+    const failure = await relayAuthenticate(RELAY, keys.publicKey, keys.secretKey, relay({ status, body, raw }))
       .then(() => undefined, (err: unknown) => err);
     expect(failure).not.toBeInstanceOf(RelayCredentialRefusedError);
     expect((failure as Error).message).toBe(`relay auth failed: ${status}`);

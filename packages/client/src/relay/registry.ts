@@ -24,6 +24,12 @@ export interface RelayRegistryOptions {
    * Optional, so every existing caller and every fixture compiles unchanged.
    */
   onReachability?(state: RelayReachability): void;
+  /**
+   * The live socket's reconnect was refused for good (#203 §F): this device was revoked, or the
+   * account suspended, while the socket was down. The socket has stopped redialling; this is the
+   * only place that hears why, since `start` has long since resolved.
+   */
+  onRefused?(error: RelayCredentialRefusedError): void;
   fetchImpl?: typeof fetch;
   /**
    * Test seam. Default: {@link createRelayWsSocket}, the relay's raw-WebSocket protocol.
@@ -341,7 +347,15 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
       })();
     });
     socket.on("disconnect", () => reachable("offline", mine));
-    socket.on("connect_error", () => reachable("offline", mine));
+    socket.on("connect_error", (error: unknown) => {
+      // A refusal is an answer, not an outage: the relay is up, and the socket has stopped.
+      if (error instanceof RelayCredentialRefusedError) {
+        reachable("online", mine);
+        if (mine === generation) options.onRefused?.(error);
+        return;
+      }
+      reachable("offline", mine);
+    });
   }
 
   return {
@@ -377,7 +391,12 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
            * nothing, and marking the relay offline would put up "Relay network disconnected" over a
            * relay that is fine. Thrown straight away so the caller can say what actually happened.
            */
-          if (error instanceof RelayCredentialRefusedError) throw error;
+          if (error instanceof RelayCredentialRefusedError) {
+            // Said as reachable, not merely left alone: an earlier start that exhausted its retries
+            // may have marked this relay offline, and that bar must not outlive the relay's answer.
+            reachable("online", mine);
+            throw error;
+          }
           // On the *last* attempt only. A retry in progress is not yet an outage, and reporting one
           // per attempt would put the bar up during the ordinary LAN blip these retries exist for.
           if (attempt >= attempts) {

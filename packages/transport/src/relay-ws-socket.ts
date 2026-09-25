@@ -53,6 +53,7 @@
  * the one this file uses.
  */
 import { MAX_RELAY_SOCKET_MESSAGE_BYTES } from "@cadre/protocol";
+import { RelayCredentialRefusedError } from "./credential-refusal.js";
 
 /** The path the raw ingress is served on (§1). Versioned in the path, not negotiated. */
 export const RELAY_WS_PATH = "/relay/v1";
@@ -457,6 +458,21 @@ class RelayWsSocket implements RelaySocket {
       token = await this.options.getToken();
     } catch (err) {
       if (generation !== this.generation) return;
+      if (err instanceof RelayCredentialRefusedError) {
+        /*
+         * Terminal, like a failed proof (4403): the relay answered and said this key will never mint
+         * a token (#203 §F), so a redial every interval would only ask again. Emitted as the typed
+         * error itself so a subscriber can say "revoked" rather than "connect failed". An explicit
+         * `connect()` clears the mark, as for every terminal stop.
+         */
+        this.terminal = true;
+        this.connecting = false;
+        if (this.connectDeadline !== undefined) clearTimeout(this.connectDeadline);
+        this.connectDeadline = undefined;
+        this.log(`[cadre:relay-ws] ${err.message}. Not retrying: the relay refused this key for good.`);
+        this.emitLocal("connect_error", err);
+        return;
+      }
       this.onAttemptFailed(generation, `relay auth failed: ${err instanceof Error ? err.message : String(err)}`);
       return;
     }

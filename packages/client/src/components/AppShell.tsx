@@ -521,6 +521,14 @@ export function AppShell() {
       // belong to the membership it was built for, not to whichever context happens to be active
       // when a socket event lands.
       onReachability: (state) => setRelayReachability(state, server.serverId),
+      // Revoked or suspended while the live socket was down: told the same way as at start, and
+      // nothing is left armed to ask again.
+      onRefused: (error) => {
+        if (cancelledStart) return;
+        if (retryTimer !== undefined) clearTimeout(retryTimer);
+        retryTimer = undefined;
+        reportRegistryFailure(error, server, attempt);
+      },
     });
     /*
      * Reported, not swallowed. `.catch(() => undefined)` meant a relay that refused the handshake or
@@ -610,8 +618,13 @@ export function AppShell() {
           retryDelay = 4_000;
         },
         (error: unknown) => {
-          // A device revoked mid-session is refused here first, and is told the same way.
-          if (!cancelledStart) reportRegistryFailure(error, server, attempt);
+          // A device revoked mid-session is refused here first, and is told the same way - and a
+          // retry an earlier failed start armed goes with it, or it would ask again anyway.
+          if (cancelledStart) return;
+          if (reportRegistryFailure(error, server, attempt) === "final" && retryTimer !== undefined) {
+            clearTimeout(retryTimer);
+            retryTimer = undefined;
+          }
         },
       );
     });
