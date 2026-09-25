@@ -99,6 +99,9 @@ describe("SessionModeBadge", () => {
 
     const panel = open();
     expect(badge.getAttribute("aria-controls")).toBe(panel.id);
+    // The panel scrolls when its explanation is long and nothing inside it takes focus, so focus goes
+    // into it on open - rather than to a tab stop at the end of the document, where it is portaled.
+    expect(document.activeElement).toBe(panel);
   });
 
   it("closes again on Escape, and hands focus back to the badge", () => {
