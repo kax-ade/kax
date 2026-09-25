@@ -130,13 +130,18 @@ has_service() {
 # set there and otherwise the env file's line. Parsed, not sourced, for the reason
 # offsite-lib.sh gives: sourcing `.env` would execute whatever a value contains. The same
 # reading as offsite_load_env: one pair of surrounding quotes is taken literally, and an
-# unquoted value loses a trailing ` # comment`, trailing whitespace and a CRLF's `\r`. Only
-# *emptiness* matters to the caller, so nothing subtler is needed.
+# unquoted value loses a trailing ` # comment`, trailing whitespace and a CRLF's `\r`. Like
+# compose's dotenv, leading whitespace and an `export ` prefix are accepted: missing either
+# would read `export S3_BUCKET=...` as unset, which is the silent case this exists for. Only
+# *emptiness* matters to the caller. The remaining differences (no interpolation, a comment
+# after a quoted value) all read a value as set, so they refuse, never skip.
 env_setting() {
   local key="$1" line value found=""
   if [ -n "${!key+x}" ]; then printf '%s' "${!key}"; return; fi
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line%$'\r'}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    case "$line" in export[[:space:]]*) line="${line#export}"; line="${line#"${line%%[![:space:]]*}"}";; esac
     case "$line" in "$key="*) ;; *) continue;; esac
     value="${line#*=}"
     case "$value" in

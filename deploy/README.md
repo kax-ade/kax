@@ -603,6 +603,14 @@ CADRE_RELAY_ARCHIVE_GC=true
 `COMPOSE_PROFILES` belongs in `.env`, not on the command line as `--profile minio`, because
 `backup.sh`, `restore.sh` and every `docker compose` you type read the project from `.env`.
 A profile given on the command line to `up` only is missing from the next `ps` or backup.
+**Join profiles with a comma** (`COMPOSE_PROFILES=proxy,minio`). A second
+`COMPOSE_PROFILES=` line replaces the first. So does any `--profile` on the command line,
+which *replaces* `COMPOSE_PROFILES`. With `CADRE_MINIO=true`, that replacement fails as the
+missing-dependency error below; it does not silently drop minio.
+
+Set `CADRE_MINIO=true` whenever any `S3_*` is set. With the profile on and `CADRE_MINIO`
+anything else, the relay's wait on minio is soft: compose only warns if minio fails to start,
+and the relay comes up without it.
 
 **A half-enabled object store refuses to start.** A stack that looks healthy but fails
 every archive upload is the failure this is built to prevent:
@@ -616,10 +624,13 @@ every archive upload is the failure this is built to prevent:
 `deploy/archive-guard.test.sh` pins each row, and `deploy-drill.yml` runs it.
 
 **Upgrading a `.env` written before #782.** If it sets the `S3_*` (the old example shipped
-them set), the first `docker compose` after the upgrade stops with the message above. Choose
-one:
+them set), the first `docker compose` after the upgrade stops with the message above. So
+does every later one until `.env` is fixed: `down`, `logs`, `ps`, and the scheduled
+`backup.sh`, whose own error then reads "pg_dump failed (is the stack running?)" with
+compose's message above it. Choose one:
 
-- **Keep archives.** Add `COMPOSE_PROFILES=minio` and `CADRE_MINIO=true`. This works only
+- **Keep archives.** Add `CADRE_MINIO=true`, and add `minio` to `COMPOSE_PROFILES`
+  (comma-joined if the line already exists). This works only
   on a host that still has `minio/minio:RELEASE.2025-09-07T16-13-09Z` cached (check with
   `docker image inspect`). Until a replacement image is chosen, do not `docker image prune -a`
   on it.
@@ -1465,9 +1476,10 @@ docker compose --env-file .env -f docker-compose.yml -f docker-compose.dev.yml l
 ```
 
 The dev stack has no minio either, since it follows the base file's default
-([Archive storage](#archive-storage)). With the image available, add `COMPOSE_PROFILES=minio`,
-`CADRE_MINIO=true` and the `S3_*` to `.env`. The override then publishes the S3 API and
-console on `127.0.0.1:9000/9001`.
+([Archive storage](#archive-storage)). With the image available, add `CADRE_MINIO=true`, the
+`S3_*`, and `COMPOSE_PROFILES=minio` to `.env`. The override then publishes the S3 API and
+console on `127.0.0.1:9000/9001`. For the `proxy` variant below, use
+`COMPOSE_PROFILES=proxy,minio` rather than `--profile proxy`, which would replace it.
 
 **There is no source-mounted watching container any more, and its absence is the point
 rather than a gap.** The old override bind-mounted `packages/relay/src` into a nodemon

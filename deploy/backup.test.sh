@@ -125,10 +125,21 @@ check "and names S3_BUCKET" out_has "S3_BUCKET is set"
 # CRLF line endings, as an .env edited on Windows has.
 run_backup crlf "$no_minio" "postgres" "$(printf 'S3_SECRET_ACCESS_KEY=a-long-enough-secret\r')"
 check "refuses on a CRLF .env too" status_is -ne
+check "naming the variable from the CRLF line" out_has "S3_SECRET_ACCESS_KEY is set"
+
+# compose's dotenv accepts an `export ` prefix and leading whitespace; so must backup.sh, or
+# `export S3_BUCKET=...` would read as "archives are off".
+run_backup export-prefix "$no_minio" "postgres" 'export S3_BUCKET=cadre-archives'
+check "refuses on an export-prefixed S3_BUCKET" status_is -ne
+check "naming it" out_has "S3_BUCKET is set"
+run_backup leading-space "$no_minio" "postgres" '   S3_ACCESS_KEY_ID=cadre-access'
+check "refuses on an indented S3_ACCESS_KEY_ID" status_is -ne
+check "naming it too" out_has "S3_ACCESS_KEY_ID is set"
 
 # Compose lets the shell environment override the file, and so does backup.sh.
 run_backup shell-env "$no_minio" "postgres" "" S3_BUCKET=cadre-archives
 check "refuses when S3_* comes from the shell environment rather than the file" status_is -ne
+check "naming the shell's S3_BUCKET" out_has "S3_BUCKET is set"
 run_backup shell-overrides-file "$no_minio" "postgres" 'S3_BUCKET=cadre-archives' S3_BUCKET=
 check "a shell S3_BUCKET= overrides the file, as it does for compose" status_is -eq
 
