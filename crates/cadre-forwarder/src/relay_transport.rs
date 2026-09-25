@@ -223,6 +223,13 @@ pub struct RelayTransportClientOptions {
     /// no out-of-band copy of the key has nothing to check against and refusing to work at all
     /// would be worse than the boundary it documents.
     pub pinned_machine_public_key: Option<String>,
+    /// Trust-on-first-use pins for a machine with no out-of-band key (issue #876): the first grant
+    /// that opens pins its sender, and every later grant must come from that key. A machine's key
+    /// never changes under the same id -- enrolment refuses a key that is already enrolled, and a
+    /// re-enrolled host is a new machine -- so a different sender is a substitution. An explicit
+    /// [`Self::pinned_machine_public_key`] wins and is never written here. `relay-client.ts`'s
+    /// `machineKeyPins`.
+    pub machine_key_pins: Option<Arc<dyn MachineKeyPinStore>>,
     /// Whether this client is pinned to the relay for IP privacy. Reported by
     /// [`SessionTransport::transport_info`]; with no data path here, nothing branches on it.
     pub relay_only: bool,
@@ -269,9 +276,174 @@ impl RelayTransportClientOptions {
             identity,
             http,
             pinned_machine_public_key: None,
+            machine_key_pins: None,
             relay_only: false,
             log: None,
             relay_client: None,
+        }
+    }
+}
+
+/// Where [`RelayTransportClientOptions::machine_key_pins`] keeps what it has trusted.
+pub trait MachineKeyPinStore: Send + Sync {
+    /// The key first trusted for this machine, if any.
+    fn get(&self, machine_id: &str) -> Option<String>;
+    /// Trust `public_key` for this machine unless a key is already trusted, and answer the key that
+    /// is trusted now -- the one just stored, or the one that was already there. One step, so two
+    /// processes establishing a pin at once agree on one winner and the loser is refused rather than
+    /// installed. Never replaces an existing pin.
+    ///
+    /// `None` is "cannot decide right now" -- another process holds the pin file -- and the grant
+    /// that asked is refused; the next one asks again.
+    fn trust(&self, machine_id: &str, public_key: &str) -> Option<String>;
+}
+
+/// A [`MachineKeyPinStore`] in one JSON file, `{ relayUrl: { machineId: publicKey } }` -- the CLI's
+/// `known_machines.json`, which is to machines what `known_hosts` is to SSH servers.
+///
+/// Every read and write tolerates a file that is missing, unreadable or corrupt: pinning is a
+/// defence, not a precondition for connecting, and a lost file costs the pins and nothing else --
+/// the next connect trusts on first use again, which is where a fresh install starts. A pin set in
+/// a session whose write failed is still held in memory for that session.
+#[derive(Debug)]
+pub struct FileMachineKeyPins {
+    path: std::path::PathBuf,
+    relay_url: String,
+    memory: Mutex<HashMap<String, String>>,
+}
+
+impl FileMachineKeyPins {
+    /// Pins for machines behind `relay_url`, kept in `path`.
+    #[must_use]
+    pub fn new(path: impl Into<std::path::PathBuf>, relay_url: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            relay_url: relay_url.into(),
+            memory: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn read(&self) -> serde_json::Map<String, Value> {
+        std::fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|value| value.as_object().cloned())
+            .unwrap_or_default()
+    }
+}
+
+impl MachineKeyPinStore for FileMachineKeyPins {
+    fn get(&self, machine_id: &str) -> Option<String> {
+        self.read()
+            .get(&self.relay_url)
+            .and_then(|pins| pins.get(machine_id))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| {
+                self.memory
+                    .lock()
+                    .expect("pin memory mutex poisoned")
+                    .get(machine_id)
+                    .cloned()
+            })
+    }
+
+    fn trust(&self, machine_id: &str, public_key: &str) -> Option<String> {
+        if let Some(existing) = self.get(machine_id) {
+            return Some(existing);
+        }
+        // Read, decide and write under an OS advisory lock on a sibling file, so two processes
+        // pinning at once agree on one winner: the second finds the first's pin on its re-read. The
+        // kernel releases the lock when its holder exits, so nothing is ever left stale.
+        let lock = match std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(self.path.with_extension("json.lock"))
+        {
+            Ok(file) => file,
+            // No usable state directory: the pin file lives in the same one, so nothing can be
+            // recorded there by anybody, and refusing every grant for it would leave the CLI unable
+            // to read any machine at all. This session's memory is the only store there is, first
+            // write wins within it, and the downgrade is said.
+            Err(err) => {
+                eprintln!(
+                    "[cadre:relay] cannot open {}.lock ({err}); machine key pins hold for this \
+                     session only",
+                    self.path.display()
+                );
+                return Some(self.remember_first(machine_id, public_key));
+            }
+        };
+        let deadline = std::time::Instant::now() + PIN_LOCK_BUDGET;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                // Somebody else is deciding and has not finished: this grant is refused rather than
+                // trusted on a guess, and the next one asks again.
+                Err(_) => return None,
+            }
+        }
+        let mut all = self.read();
+        let entry = all
+            .entry(self.relay_url.clone())
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        let trusted = match entry.as_object_mut() {
+            None => public_key.to_owned(),
+            Some(pins) => {
+                if let Some(raced) = pins.get(machine_id).and_then(Value::as_str) {
+                    raced.to_owned()
+                } else {
+                    pins.insert(machine_id.to_owned(), Value::String(public_key.to_owned()));
+                    self.write(&Value::Object(all));
+                    public_key.to_owned()
+                }
+            }
+        };
+        let _ = lock.unlock();
+        self.memory
+            .lock()
+            .expect("pin memory mutex poisoned")
+            .insert(machine_id.to_owned(), trusted.clone());
+        Some(trusted)
+    }
+}
+
+/// How long [`FileMachineKeyPins::trust`] waits for another process to finish recording a pin.
+const PIN_LOCK_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl FileMachineKeyPins {
+    /// Insert-if-absent in memory, answering whichever key is held after it.
+    fn remember_first(&self, machine_id: &str, public_key: &str) -> String {
+        self.memory
+            .lock()
+            .expect("pin memory mutex poisoned")
+            .entry(machine_id.to_owned())
+            .or_insert_with(|| public_key.to_owned())
+            .clone()
+    }
+
+    /// Written to a file of its own and renamed over, so a crash mid-write cannot leave half a file
+    /// that would read as "no pins", and no two writes ever share a temporary file.
+    fn write(&self, all: &Value) {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let Ok(text) = serde_json::to_string_pretty(all) else {
+            return;
+        };
+        let temp = self.path.with_extension(format!(
+            "json.{}.{}.tmp",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
+        if std::fs::write(&temp, text).is_err() || std::fs::rename(&temp, &self.path).is_err() {
+            let _ = std::fs::remove_file(&temp);
+            eprintln!(
+                "[cadre:relay] could not record a machine key pin in {}; it holds for this session only",
+                self.path.display()
+            );
         }
     }
 }
@@ -318,6 +490,10 @@ struct Inner {
     machine_id: String,
     identity: RelayIdentity,
     pinned: Option<String>,
+    /// See [`RelayTransportClientOptions::machine_key_pins`].
+    pins: Option<Arc<dyn MachineKeyPinStore>>,
+    /// Offered keys whose mismatch has been announced, so a substituted batch warns once per key.
+    reported_key_changes: Mutex<std::collections::HashSet<String>>,
     relay_only: bool,
     log: LogSink,
     rest: RelayRest,
@@ -434,6 +610,8 @@ impl RelayTransportClient {
                 machine_id: options.machine_id,
                 identity: options.identity,
                 pinned: options.pinned_machine_public_key,
+                pins: options.machine_key_pins,
+                reported_key_changes: Mutex::new(std::collections::HashSet::new()),
                 relay_only: options.relay_only,
                 log,
                 rest,
@@ -1171,27 +1349,21 @@ impl RelayTransportClient {
     /// *other* machine's box in every batch, and it will never open. Which box is which is only
     /// decidable over the whole batch: see [`Self::fetch_grants`].
     fn accept_grant(&self, grant: &KeyGrant) -> bool {
-        if let Some(pinned) = &self.inner.pinned {
-            if grant.sender_public_key != *pinned {
-                // Loud, not silent. Every other drop in this file is an ordinary race — a grant
-                // still in flight, a frame that arrived before its key. This one is not recoverable
-                // by retrying and means either a misconfigured pin or a relay attempting to
-                // interpose, and a session that simply never renders with no line anywhere is
-                // indistinguishable from a bug in the transport.
-                self.log(&format!(
-                    "[cadre:relay] refused a {scope} key grant for machine={machine}{session}: it \
-                     is sealed by a key this client has not pinned. Either the pinned machine key \
-                     is stale (re-pair) or the relay substituted its own.",
-                    scope = describe_scope(grant.scope),
-                    machine = grant.machine_id,
-                    session = grant
-                        .session_id
-                        .as_deref()
-                        .map_or_else(String::new, |id| format!(" session={id}")),
-                ));
-                return false;
-            }
+        // Another machine's grant, or one for somebody else: never this client's to open, pin or
+        // install. `key.grant` is pushed to the grantee's user room, which every one of their machine
+        // transports shares, so this is the ordinary case for a fan-out rather than a hostile one --
+        // and without it one machine's key would be pinned, and its keys filed, under another.
+        if grant.machine_id != self.inner.machine_id
+            || grant.grantee_user_id != self.inner.identity.user_id
+        {
+            return false;
         }
+        let pinned = self.inner.pinned.clone().or_else(|| {
+            self.inner
+                .pins
+                .as_ref()
+                .and_then(|pins| pins.get(&self.inner.machine_id))
+        });
         let Some(sender_curve) = convert_public_key(&grant.sender_public_key) else {
             self.log(&format!(
                 "[cadre:relay] refused a {} key grant from machine={}: its senderPublicKey is not \
@@ -1212,7 +1384,22 @@ impl RelayTransportClient {
             nonce: grant.nonce.clone(),
             ciphertext: grant.boxed_key.clone(),
         };
-        let Some(key) = box_open(&sealed, &sender_curve, &recipient_curve) else {
+        let opened = box_open(&sealed, &sender_curve, &recipient_curve);
+        if let Some(pinned) = &pinned {
+            if grant.sender_public_key != *pinned {
+                // A row that does not open was never addressed to this identity -- a fork's own
+                // deposit, sealed *to* the machine, or another device's box (#180) -- and is dropped
+                // as quietly as any other. One that opens is a key sealed to us by somebody other
+                // than the machine we trust: a substitution, or a wrong pin. Loud, because it is not
+                // recoverable by retrying and a session that simply never renders is
+                // indistinguishable from a transport bug.
+                if opened.is_some() {
+                    self.report_pin_mismatch(grant, pinned);
+                }
+                return false;
+            }
+        }
+        let Some(key) = opened else {
             // Not reported here, and that is the change issue #180 forced. The caller decides:
             // [`Self::fetch_grants`] reports a scope only when *nothing* in the batch opened it,
             // and a live push reports only an unstamped grant, which is the one-box-per-user case
@@ -1222,6 +1409,22 @@ impl RelayTransportClient {
             // reader to ignore the line that matters.
             return false;
         };
+        // Trust on first use (issue #876): the first sender whose grant opens is the machine's key --
+        // unless another process established a different one first, which then wins.
+        if pinned.is_none() {
+            if let Some(pins) = &self.inner.pins {
+                match pins.trust(&self.inner.machine_id, &grant.sender_public_key) {
+                    Some(trusted) if trusted == grant.sender_public_key => {}
+                    Some(trusted) => {
+                        self.report_pin_mismatch(grant, &trusted);
+                        return false;
+                    }
+                    // Undecided: another process is recording this machine's pin. Refused for now;
+                    // the next grant or re-fetch asks again.
+                    None => return false,
+                }
+            }
+        }
         match grant.scope {
             FrameScope::Machine => {
                 let mut held = self
@@ -1278,6 +1481,37 @@ impl RelayTransportClient {
             }
         }
         true
+    }
+
+    /// A grant this identity could open, from a key other than the pinned one (issue #876).
+    fn report_pin_mismatch(&self, grant: &KeyGrant, pinned: &str) {
+        let first = self
+            .inner
+            .reported_key_changes
+            .lock()
+            .expect("reported key change mutex poisoned")
+            .insert(grant.sender_public_key.clone());
+        self.log(&format!(
+            "[cadre:relay] refused a {scope} key grant for machine={machine}{session}: it is sealed \
+             by a key this client has not pinned. Either the pinned machine key is wrong or the \
+             relay substituted its own.",
+            scope = describe_scope(grant.scope),
+            machine = grant.machine_id,
+            session = grant
+                .session_id
+                .as_deref()
+                .map_or_else(String::new, |id| format!(" session={id}")),
+        ));
+        if first {
+            self.log(&format!(
+                "[cadre:relay] WARNING: machine {machine} is using a different key than this client \
+                 trusted (pinned {pinned}, offered {offered}). A machine's key never changes, so the \
+                 relay may be substituting its own; nothing sealed by the new key was accepted. If \
+                 the machine was set up again it appears as a new machine.",
+                machine = grant.machine_id,
+                offered = grant.sender_public_key,
+            ));
+        }
     }
 
     /// The **#177 line**: this grant will not open, and nothing else in its batch did either.

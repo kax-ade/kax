@@ -121,6 +121,7 @@ pub async fn run_spawn(args: &SpawnArgs) -> u8 {
             // same reason.
             RelayTransportClient::new(RelayTransportClientOptions {
                 relay_only: args.relay_only,
+                machine_key_pins: Some(super::machine_key_pins(&user.relay_url)),
                 ..RelayTransportClientOptions::new(
                     user.relay_url.clone(),
                     machine_id,

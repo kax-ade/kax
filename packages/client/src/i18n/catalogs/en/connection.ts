@@ -327,4 +327,16 @@ export const connection = {
     localStillWorks: "This machine is still reachable directly.",
     localUnreachable: "This machine's daemon is not reachable either.",
   },
+  /**
+   * A grant this client could open came from a key other than the one it trusts for the machine
+   * (issue #876). A machine's key never changes under the same id, so this is a substitution, or a
+   * corrupted pin -- never a routine event.
+   */
+  machineKeyChanged: {
+    what: "{{machine}} is using a different key than before",
+    detail:
+      "A key for {{machine}} was sealed by {{offered}}, but this app first trusted {{pinned}}. " +
+      "A machine's key never changes, so the relay may be substituting its own. Nothing sealed by " +
+      "the new key was accepted. If {{machine}} was set up again, it will appear as a new machine.",
+  },
 };

@@ -59,7 +59,7 @@ import {
   resolveLoopbackToken,
   type LoopbackTokenSource,
 } from "../daemon/loopbackToken.js";
-import type { KeyAccessFailure } from "@cadre/transport/client";
+import type { KeyAccessFailure, MachineKeyChange, MachineKeyPinStore } from "@cadre/transport/client";
 import {
   SNAPSHOT_MAX_SESSIONS,
   SNAPSHOT_VERSION,
@@ -85,6 +85,7 @@ import {
  * constructed once and outlives every locale switch the reader makes.
  */
 import { t as translate } from "../i18n/index.js";
+import { keyFingerprint, localMachineKeyPins } from "../relay/machineKeyPins.js";
 import { draftPaneMachineId } from "../workbench/draftPane.js";
 import {
   clearAllMachinePlugins as clearAllMirroredMachinePlugins,
@@ -1064,6 +1065,11 @@ export interface ControllerOptions {
    */
   onKeyAccessLog?: (line: string) => void;
   /**
+   * Where machine key pins are kept, per relay (issue #876). Test hook: absent means
+   * `localStorage`, see `relay/machineKeyPins.ts`.
+   */
+  machineKeyPins?: (relayUrl: string) => MachineKeyPinStore;
+  /**
    * The relay transport's own telemetry lines (#750) -- chunk drops, refused frames, data-path
    * changes. Handed to every `RelayTransportClient` as its `log` sink, which otherwise defaults to
    * `console.error`: a place nobody can look in a packaged build. Absent keeps that default.
@@ -1738,6 +1744,29 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   );
   /** Every relay client's telemetry sink. See {@link ControllerOptions.onRelayLog}. */
   const relayLog = options.onRelayLog ? { log: options.onRelayLog } : {};
+
+  /**
+   * Machine key pinning for every relay client (issue #876): trust on first use, and a problem
+   * notice the moment a grant this app could open comes from a key other than the one it trusts.
+   * The transport refuses that grant either way; this is what makes the refusal visible.
+   */
+  function machineKeyPinning(relayUrl: string): {
+    machineKeyPins: MachineKeyPinStore;
+    onMachineKeyChanged: (change: MachineKeyChange) => void;
+  } {
+    return {
+      machineKeyPins: options.machineKeyPins?.(relayUrl) ?? localMachineKeyPins(relayUrl),
+      onMachineKeyChanged: (change) => {
+        const machine = machineName(change.machineId);
+        reportProblem(
+          translate("connection.machineKeyChanged.what", { machine }),
+          translate("connection.machineKeyChanged.detail", {
+            machine, pinned: keyFingerprint(change.pinned), offered: keyFingerprint(change.offered),
+          }),
+        );
+      },
+    };
+  }
 
   /**
    * Why a command addressed to this machine cannot arrive, in the reader's language, or nothing.
@@ -4411,6 +4440,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
         relayOnly: server.relayOnly,
         ...keyAccess,
+        ...machineKeyPinning(server.relayUrl),
         ...relayLog,
       }));
       if (!isCurrent()) return;
@@ -4500,6 +4530,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           });
         },
         ...keyAccess,
+        ...machineKeyPinning(server.relayUrl),
         ...relayLog,
       });
       fanoutTransport = pool;

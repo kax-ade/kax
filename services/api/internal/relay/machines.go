@@ -684,30 +684,32 @@ func (m *MachineRoutes) listKeyGrants(w http.ResponseWriter, r *http.Request, pr
 
 // ---- POST /machines/{id}/key-grants ----
 
-// putKeyGrant deposits one boxed scope key.
+// putKeyGrant deposits one boxed scope key -- a **user's own**.
 //
-// # Two independent conditions, and the second is the one a port loses
+// # Who may write what (issue #876)
 //
-//  1. `CanWrite` on **the machine's workspace** -- not on the machine. A machine-level `observer`
-//     share therefore does not restrict this, and a machine in no workspace is unusable here even
-//     for its owner.
-//  2. The caller is the grantee, **or** holds `owner`/`admin` in that workspace. Without it any
-//     workspace `member` could deposit a grant on anybody's behalf.
+//  1. **The caller is the grantee.** A grant row is keyed by its grantee, and a client reads its
+//     own rows back as the keys it trusts, so a write for somebody else replaces *their* key. This
+//     route used to let a workspace owner or admin write for any grantee, which let an admin the
+//     machine's owner had explicitly denied overwrite the owner's own grant: a denial of service at
+//     best, a substituted key at worst. The machine's daemon never needs this route -- it publishes
+//     every grant through its uplink (`uplink.key.grant`) -- and the one user write in production,
+//     the fork dialog's, is sealed for the caller themselves.
+//  2. **`CanWrite` on the machine** -- its role grid, its sharing switch and its explicit `denied`
+//     overrides -- not on the machine's workspace. The same scope a fork is authorized at (#875),
+//     which is what the fork dialog's deposit is for.
 //
 // # Containment
 //
 // `grant.machineId` must equal the path's id, and it is a **400** rather than a concealed 401
 // because it is a statement about the body the caller sent. The store re-checks it (see
-// UpsertKeyGrant): the authorization matrix §B.3 names this as one of three store methods whose only
-// guard used to live in a handler, and the capability it protects is real -- the payload names its
-// own subject, so without the check any enrolled machine could write rows into another machine's
-// `KeyGrant`.
+// UpsertKeyGrant): the payload names its own subject, so without the check any enrolled machine
+// could write rows into another machine's `KeyGrant`.
 //
-// # Every authorization refusal is 401, and that is a change from what the matrix records
+// # Every authorization refusal is 401
 //
-// This route used to answer 404 for an unknown machine and 403 for the rest, which made it a
-// machine-enumeration oracle among nine siblings that conceal precisely to prevent one (issue #104
-// item 2). The 400s stay 400.
+// Uniform with the sibling `/machines/{id}/*` routes, so this route is not a machine-enumeration
+// oracle (issue #104 item 2). The 400s stay 400.
 func (m *MachineRoutes) putKeyGrant(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
 	ctx := r.Context()
 	machineID := r.PathValue("id")
@@ -724,46 +726,17 @@ func (m *MachineRoutes) putKeyGrant(w http.ResponseWriter, r *http.Request, prin
 		refuseBody(w)
 		return
 	}
-	machine, err := m.deps.Store.FindMachine(ctx, machineID)
-	if errors.Is(err, ErrNotFound) {
+	// Before any read: whatever the caller's roles, a grant for somebody else is refused.
+	if principal.ID != grant.GranteeUserID {
 		conceal(w)
 		return
 	}
+	role, err := EffectiveRole(ctx, m.deps.Store, principal.ID, RoleScope{MachineID: machineID})
 	if err != nil {
-		m.storeFailure(w, err, "the machine behind a key grant")
-		return
-	}
-	if machine.WorkspaceID == "" {
-		conceal(w)
-		return
-	}
-	/*
-	   The sharing switch, checked by hand here and nowhere else on this plane.
-
-	   Every other route's admission runs through `EffectiveRole` on a **machine** scope, which gates
-	   itself (see rolelattice's machine layer). This one deliberately asks about the machine's
-	   *workspace* instead -- condition 1 above -- so the lattice never sees the machine id and the
-	   gate does not reach it. Without this, a workspace member could keep depositing scope keys on a
-	   host whose owner had switched sharing off, which is the one write this plane has.
-
-	   Both halves of the pair must be the owner, not just the caller: an owner sealing a grant *to*
-	   somebody else on an unshared machine is asking the relay to hold a credential for a person who
-	   may not read it back, and the daemon's roster is empty for them anyway.
-	*/
-	if !machine.Shared && (principal.ID != machine.OwnerUserID || grant.GranteeUserID != machine.OwnerUserID) {
-		conceal(w)
-		return
-	}
-	role, err := EffectiveRole(ctx, m.deps.Store, principal.ID, RoleScope{WorkspaceID: machine.WorkspaceID})
-	if err != nil {
-		m.storeFailure(w, err, "the workspace role behind a key grant")
+		m.storeFailure(w, err, "the machine role behind a key grant")
 		return
 	}
 	if !CanWrite(role) {
-		conceal(w)
-		return
-	}
-	if principal.ID != grant.GranteeUserID && !CanManage(role) {
 		conceal(w)
 		return
 	}

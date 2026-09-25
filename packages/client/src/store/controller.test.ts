@@ -114,6 +114,36 @@ describe("controller", () => {
   });
 
   /**
+   * Issue #876: every relay client is handed the app's machine key pins, and a key change is said
+   * out loud as a problem rather than left to a log line nobody can see.
+   */
+  it("pins machine keys on relay clients and reports a key change as a problem", async () => {
+    const store = createSessionStore();
+    activateRelayServer(store);
+    const engine = fakeEngine();
+    const problems: Array<[string, string]> = [];
+    const pinStore = { get: () => undefined, trust: (_id: string, key: string) => key };
+    const pinsAskedFor: string[] = [];
+    const controller = createController(store, engine, {
+      onProblem: (what, detail) => problems.push([what, detail]),
+      machineKeyPins: (relayUrl) => { pinsAskedFor.push(relayUrl); return pinStore; },
+    });
+
+    await controller.connectRelay("m-1");
+    const transport = engine.connectWithCalls[0] as unknown as {
+      options: { machineKeyPins?: unknown; onMachineKeyChanged?: (change: unknown) => void };
+    };
+    expect(pinsAskedFor).toEqual(["http://relay.test"]);
+    expect(transport.options.machineKeyPins).toBe(pinStore);
+    transport.options.onMachineKeyChanged?.({ machineId: "m-1", pinned: "PINNEDKEY-ABCDEFGH", offered: "OFFEREDKEY-12345678" });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]![0]).toContain("different key");
+    expect(problems[0]![1]).toContain("PINNEDKEY-AB");
+    expect(problems[0]![1]).toContain("OFFEREDKEY-1");
+    controller.dispose?.();
+  });
+
+  /**
    * §7.2 of the local-mode UX spec: the Connect button dialled the *local* daemon from every
    * context. `connectActive` is what it calls instead - the dial the active context connects with.
    */
