@@ -439,6 +439,74 @@ async fn an_authenticated_connection_outlives_the_deadline() {
     server.stop().await;
 }
 
+/// #893: only so many connections may sit unauthenticated at once, each able to send a large frame
+/// inside the deadline. Over the limit the **oldest** is dropped to admit the newcomer, so idle
+/// sockets cannot lock the owner's clients out.
+#[tokio::test]
+async fn evicts_the_oldest_unauthenticated_connection_rather_than_refusing_a_new_one() {
+    let host = FakeSessionHost::text_only();
+    let options = TransportServerOptions {
+        max_unauthenticated_connections: Some(1),
+        ..with_token("sekrit")
+    };
+    let (server, port) = started(Arc::clone(&host), options).await;
+    let mut idle = open(port).await;
+
+    // A second connection is admitted, and it is the idle first one that goes.
+    let mut owner = open(port).await;
+    assert!(
+        is_closed(&mut idle, 1000).await,
+        "the oldest waiting connection was kept"
+    );
+    send(&mut owner, &hello("U", Some("sekrit"), None)).await;
+    send(&mut owner, &input()).await;
+    wait_for(
+        || host.received_len() == 1,
+        2000,
+        "the newcomer authenticated",
+    )
+    .await;
+
+    // An authenticated connection holds no slot, so it is never evicted.
+    let _waiting = open(port).await;
+    let _another = open(port).await;
+    send(&mut owner, &input()).await;
+    wait_for(
+        || host.received_len() == 2,
+        2000,
+        "the authenticated connection survived",
+    )
+    .await;
+    server.stop().await;
+}
+
+/// A slot comes back when its holder goes away without authenticating, too — a wrong token or a
+/// disconnect — so nothing leaks a place.
+#[tokio::test]
+async fn a_connection_that_leaves_unauthenticated_gives_its_slot_back() {
+    let host = FakeSessionHost::text_only();
+    let options = TransportServerOptions {
+        max_unauthenticated_connections: Some(1),
+        ..with_token("sekrit")
+    };
+    let (server, port) = started(Arc::clone(&host), options).await;
+    let mut wrong = open(port).await;
+    send(&mut wrong, &hello("U", Some("nope"), None)).await;
+    assert!(is_closed(&mut wrong, 2000).await);
+    drop(open(port).await);
+
+    let mut owner = open(port).await;
+    send(&mut owner, &hello("U", Some("sekrit"), None)).await;
+    send(&mut owner, &input()).await;
+    wait_for(
+        || host.received_len() == 1,
+        2000,
+        "a later connection authenticated",
+    )
+    .await;
+    server.stop().await;
+}
+
 /* ------------------------------------------------------------------ *
  * ReplyContext.local
  * ------------------------------------------------------------------ */
