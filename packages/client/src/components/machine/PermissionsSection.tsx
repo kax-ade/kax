@@ -122,7 +122,7 @@ export function PermissionsSection({
   if (error !== undefined && !permissions) {
     return (
       <div className="flex flex-col items-start gap-2 text-sm">
-        <p className="text-destructive">{t("machine.permissions.loadFailed", { message: error })}</p>
+        <p role="alert" className="text-xs text-destructive">{t("machine.permissions.loadFailed", { message: error })}</p>
         <Button
           type="button"
           size="xs"
@@ -138,7 +138,7 @@ export function PermissionsSection({
     );
   }
   if (!permissions) {
-    return <p className="text-sm text-muted-foreground">{t("machine.permissions.loading")}</p>;
+    return <p role="status" className="text-xs text-muted-foreground">{t("machine.permissions.loading")}</p>;
   }
 
   const inWorkspace = permissions.workspaceId !== null;

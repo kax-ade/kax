@@ -855,5 +855,7 @@
    chosen, since a directory picker drops files from the listing entirely. Shown,
    because a folder is how you reach the file, but plainly not a candidate itself. */
 .cadre-path-row--inert {
-  opacity: 0.45;
+  /* Muted, not faded: the folder is still how you reach the file, and at 0.45 opacity it read
+     as disabled. */
+  color: var(--muted-foreground);
 }

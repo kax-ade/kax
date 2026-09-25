@@ -17,7 +17,8 @@ import { useSessionState } from "../react/context.js";
 import { LOCAL_CONTEXT_ID } from "../store/store.js";
 import { useLocalMachineId } from "../store/localMachine.js";
 import { EYEBROW } from "./ui/typography.js";
-import { FOCUS_RING_ROW } from "./ui/focus.js";
+import { NAV_ROW, navRowState } from "./ui/nav.js";
+import { X } from "lucide-react";
 
 /**
  * Which page of app settings a caller asks for.
@@ -85,13 +86,8 @@ const LABELS: Record<Exclude<SettingsPage, "machine">, MessageKey> = {
 };
 
 /** A rail row, in the dialog's own chrome: `bg-accent` selected, `hover:bg-accent` otherwise. */
-const ROW = `w-full rounded-md py-1 pr-2 text-left text-xs ${FOCUS_RING_ROW}`;
 const row = (here: boolean, indent: "none" | "group" | "nested") =>
-  cn(
-    ROW,
-    indent === "none" ? "px-2" : indent === "group" ? "pl-5" : "pl-8",
-    here ? "bg-accent font-medium" : "hover:bg-accent",
-  );
+  cn(NAV_ROW, indent === "none" ? "px-2" : indent === "group" ? "pl-5" : "pl-8", navRowState(here));
 
 export function SettingsModal({
   open,
@@ -281,7 +277,7 @@ export function SettingsModal({
                 the same. */}
             <span className="min-w-0 truncate text-sm font-medium">{crumb}</span>
             <Button variant="ghost" size="icon" aria-label={t("settings.modal.closeAria")} onClick={onClose}>
-              <span aria-hidden>&times;</span>
+              <X aria-hidden />
             </Button>
           </div>
           <div className="scrollbar-monaco flex-1 overflow-y-auto p-4">

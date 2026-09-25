@@ -350,7 +350,7 @@ export const session = {
     connecting: "Connecting to the daemon - your projects and conversations will appear here.",
     disconnected:
       "Not connected to the daemon, so this list is empty for that reason rather than because there is nothing to show.",
-    noProjects: "No projects yet. Open the project menu at the top of the sidebar and choose \"Add project…\".",
+    noProjects: "No projects yet. Open the machine menu at the top of the sidebar and choose \"Add project…\".",
     noSessions: "No sessions in this project",
     /**
      * Shown in place of a machine's rows while the daemon is still working out what its
