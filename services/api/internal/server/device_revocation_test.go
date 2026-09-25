@@ -2,13 +2,13 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/AlayaGear/gear-cadre/services/api/internal/accounts"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
 )
 
 // #869: revoking a device must end what that device holds -- its refresh tokens stop rotating,
@@ -110,65 +110,46 @@ func TestADeviceSignsInAgainAfterItsAccountIsUnsuspended(t *testing.T) {
 
 // Review finding on #869: a rotation in flight when a device revocation starts must not leave
 // its successor alive. The revocation's UPDATE is READ COMMITTED, so without a common first lock
-// it skips a successor the rotation inserts before committing. This drives the locking protocol
-// the two routes follow, in two real transactions, with the rotation paused mid-flight.
+// it skips a successor the rotation inserts before committing. This drives the routes' own
+// transaction bodies (rotate, revokeOwnDevice) with the rotation held open after it has inserted
+// its successor, and releases it only once the revocation is waiting on a lock.
 func TestADeviceRevocationWaitsForARotationInFlightAndRevokesItsSuccessor(t *testing.T) {
 	h := newAccountHarness(t, "acct_device_revoke_race", harnessOptions{})
 	dbtest.SeedUser(t, h.dsn, "u-1", "One", "one@example.com")
 	dbtest.SeedDevice(t, h.dsn, "d-1", "u-1", "pk-1", "desktop", "laptop", false)
-	old := hashBearerToken("unbound-refresh-token-being-rotated")
-	dbtest.SeedRefreshToken(t, h.dsn, old, "u-1", "", time.Now().Add(time.Hour), false)
-	successor := hashBearerToken("its-successor")
+	raw := "unbound-refresh-token-being-rotated"
+	dbtest.SeedRefreshToken(t, h.dsn, hashBearerToken(raw), "u-1", "", time.Now().Add(time.Hour), false)
 
+	handlers := &accountWriteHandlers{routes: h.routes, log: h.routes.Logger}
 	writer := accounts.NewWriter(h.database.Writer)
-	store := lifecycle.NewStore(apiSchema)
-	rotating := make(chan struct{})
+	rotating := make(chan refreshResponse, 1)
 	release := make(chan struct{})
 	rotated := make(chan error, 1)
 	go func() {
 		rotated <- writer.Do(h.ctx, func(ctx context.Context, s *accounts.Session) error {
-			owner, err := s.RefreshTokenOwner(ctx, old)
+			response, err := handlers.rotate(ctx, s, raw)
 			if err != nil {
 				return err
 			}
-			if err := s.LockAccountForRefresh(ctx, owner); err != nil {
-				return err
-			}
-			if _, err := s.RefreshTokenByHash(ctx, old); err != nil {
-				return err
-			}
-			if _, err := s.RevokeRefreshTokenOnce(ctx, old, time.Now()); err != nil {
-				return err
-			}
-			if err := s.CreateRefreshToken(ctx, accounts.NewRefreshToken{
-				TokenHash: successor, UserID: owner, ExpiresAt: time.Now().Add(time.Hour),
-			}); err != nil {
-				return err
-			}
-			close(rotating)
+			rotating <- response
 			<-release
 			return nil
 		})
 	}()
-	<-rotating
+	var successor refreshResponse
+	select {
+	case successor = <-rotating:
+	case err := <-rotated:
+		t.Fatalf("the rotation failed before it could be held open: %v", err)
+	}
 
 	revoked := make(chan error, 1)
 	go func() {
 		revoked <- writer.Do(h.ctx, func(ctx context.Context, s *accounts.Session) error {
-			if err := s.LockAccountForRevocation(ctx, "u-1"); err != nil {
-				return err
-			}
-			if err := s.OwnDevice(ctx, "d-1", "u-1"); err != nil {
-				return err
-			}
-			if err := s.RevokeDevice(ctx, "d-1", time.Now()); err != nil {
-				return err
-			}
-			return s.RevokeDeviceCredentials(ctx, store, "u-1", "d-1", time.Now())
+			return handlers.revokeOwnDevice(ctx, s, "u-1", "d-1")
 		})
 	}()
-	// Let the revocation reach whatever it blocks on, then let the rotation commit.
-	time.Sleep(300 * time.Millisecond)
+	h.waitForALockWaiter(t)
 	close(release)
 	if err := <-rotated; err != nil {
 		t.Fatalf("rotation: %v", err)
@@ -176,7 +157,80 @@ func TestADeviceRevocationWaitsForARotationInFlightAndRevokesItsSuccessor(t *tes
 	if err := <-revoked; err != nil {
 		t.Fatalf("revocation: %v", err)
 	}
-	if n := h.rowsWhere(t, `SELECT count(*) FROM public."RefreshToken" WHERE "tokenHash" = '`+successor+`' AND "revokedAt" IS NULL`); n != 0 {
-		t.Errorf("the successor of a rotation in flight survived the device revocation")
+	if code := h.post(t, "/auth/refresh", "", map[string]any{"refreshToken": successor.RefreshToken}).Code; code != http.StatusUnauthorized {
+		t.Errorf("the successor of a rotation in flight survived the device revocation (%d)", code)
 	}
+}
+
+// Second review finding on #869: the revocation's account lock must not deadlock against a
+// device-flow poll that re-authorises the same device. The poll holds the device row and then
+// inserts a refresh token, whose foreign key takes FOR KEY SHARE on the account -- which an
+// account lock taken FOR UPDATE would conflict with.
+func TestADeviceRevocationDoesNotDeadlockAgainstAPollForTheSameDevice(t *testing.T) {
+	h := newAccountHarness(t, "acct_device_revoke_poll", harnessOptions{})
+	dbtest.SeedUser(t, h.dsn, "u-1", "One", "one@example.com")
+	dbtest.SeedDevice(t, h.dsn, "d-1", "u-1", "pk-1", "desktop", "laptop", false)
+
+	handlers := &accountWriteHandlers{routes: h.routes, log: h.routes.Logger}
+	writer := accounts.NewWriter(h.database.Writer)
+	holding := make(chan struct{})
+	release := make(chan struct{})
+	polled := make(chan error, 1)
+	go func() {
+		polled <- writer.Do(h.ctx, func(ctx context.Context, s *accounts.Session) error {
+			// What enrolPolledDevice does for a key its approver already holds: lock the device row.
+			if _, err := s.LiveDeviceByPublicKey(ctx, "pk-1"); err != nil {
+				return err
+			}
+			close(holding)
+			<-release
+			return s.CreateRefreshToken(ctx, accounts.NewRefreshToken{
+				TokenHash: hashBearerToken("polled"), UserID: "u-1",
+				DeviceID:  sql.NullString{String: "d-1", Valid: true},
+				ExpiresAt: time.Now().Add(time.Hour),
+			})
+		})
+	}()
+	select {
+	case <-holding:
+	case err := <-polled:
+		t.Fatalf("the poll failed before it held the device: %v", err)
+	}
+	revoked := make(chan error, 1)
+	go func() {
+		revoked <- writer.Do(h.ctx, func(ctx context.Context, s *accounts.Session) error {
+			return handlers.revokeOwnDevice(ctx, s, "u-1", "d-1")
+		})
+	}()
+	h.waitForALockWaiter(t)
+	close(release)
+	if err := <-polled; err != nil {
+		t.Errorf("the poll failed: %v", err)
+	}
+	if err := <-revoked; err != nil {
+		t.Errorf("the revocation failed: %v", err)
+	}
+	if n := h.rowsWhere(t, `SELECT count(*) FROM public."RefreshToken" WHERE "deviceId" = 'd-1' AND "revokedAt" IS NULL`); n != 0 {
+		t.Errorf("%d refresh token(s) of the revoked device are still live", n)
+	}
+}
+
+// waitForALockWaiter returns once some backend on this test's database is waiting on a lock, so a
+// test knows the transaction it just started has reached the lock it is meant to queue on.
+func (h *accountHarness) waitForALockWaiter(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		var waiting int
+		if err := h.database.Reader.QueryRowContext(h.ctx,
+			`SELECT count(*) FROM pg_stat_activity
+			  WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+			t.Fatalf("pg_stat_activity: %v", err)
+		}
+		if waiting > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("no transaction ever waited on a lock; the test is not exercising the interleaving it names")
 }

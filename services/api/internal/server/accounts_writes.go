@@ -763,91 +763,109 @@ func (h *accountWriteHandlers) refresh(w http.ResponseWriter, r *http.Request) {
 		if parseErr != nil || !body.valid() {
 			return errRouteBadRequest
 		}
-		presentedHash := hashBearerToken(body.RefreshToken)
-		// #869: the account lock first, shared, so a device revocation cannot run beside this
-		// rotation and miss the successor it inserts. See accounts.Session.LockAccountForRevocation.
-		owner, err := session.RefreshTokenOwner(ctx, presentedHash)
-		if errors.Is(err, accounts.ErrNotFound) {
-			return errRouteUnauthorized
-		}
-		if err != nil {
-			return err
-		}
-		if err := session.LockAccountForRefresh(ctx, owner); errors.Is(err, accounts.ErrNotFound) {
-			return errRouteUnauthorized
-		} else if err != nil {
-			return err
-		}
-		existing, err := session.RefreshTokenByHash(ctx, presentedHash)
-		if errors.Is(err, accounts.ErrNotFound) {
-			return errRouteUnauthorized
-		}
-		if err != nil {
-			return err
-		}
-		now := time.Now()
-		if existing.RevokedAt.Valid {
-			// A token that exists and is already revoked is a reuse -- a replay of a rotated
-			// token, or one presented after logout. Checked before expiry so an expired *and*
-			// revoked token still counts: it was spent once already. Issue #95.
-			h.logRefreshReuse(existing)
-			return errRouteUnauthorized
-		}
-		if !existing.ExpiresAt.After(now) {
-			// `expiresAt <= now` is expired, matching the relay's condition exactly. Not a
-			// reuse, so no log line: an idle client whose token lapsed is ordinary.
-			return errRouteUnauthorized
-		}
-
-		if existing.DeviceID.Valid {
-			// #869, defence in depth: revoking a device revokes its refresh tokens, but a token
-			// bound to a device that is revoked or gone must not rotate even if a row escaped
-			// that -- one written before the fix, or by a path that forgot. Not logged as a reuse:
-			// the token was never spent.
-			live, err := session.DeviceLive(ctx, existing.DeviceID.String)
-			if err != nil {
-				return err
-			}
-			if !live {
-				return errRouteUnauthorized
-			}
-		}
-
-		revoked, err := session.RevokeRefreshTokenOnce(ctx, presentedHash, now)
-		if err != nil {
-			return err
-		}
-		if !revoked {
-			// Issue #93. Unreachable through the read above *within* this transaction, because
-			// the row is locked -- so reaching it means a concurrent redemption committed first,
-			// which is precisely the replay this checks for. The relay drops this fact.
-			//
-			// The log line here is defensive and **no test reaches it**: with the row lock in
-			// place a concurrent loser re-reads the committed revocation and is logged by the
-			// RevokedAt branch above instead. It is the copy that still holds if that lock goes.
-			h.logRefreshReuse(existing)
-			return errRouteUnauthorized
-		}
-
-		successor, err := newBearerToken()
-		if err != nil {
-			return err
-		}
-		if err := session.CreateRefreshToken(ctx, accounts.NewRefreshToken{
-			TokenHash: hashBearerToken(successor),
-			UserID:    existing.UserID,
-			DeviceID:  existing.DeviceID,
-			ExpiresAt: now.Add(h.routes.RefreshTokenTTL),
-		}); err != nil {
-			return err
-		}
-		token, err := h.mint(ctx, session, existing.UserID, existing.DeviceID.String)
-		if err != nil {
-			return err
-		}
-		response = refreshResponse{Token: token, RefreshToken: successor}
-		return nil
+		var err error
+		response, err = h.rotate(ctx, session, body.RefreshToken)
+		return err
 	}, func() { writeJSON(w, http.StatusOK, response) })
+}
+
+// rotate is the whole of `/auth/refresh` inside its transaction: see refresh. A method of its own
+// so the #869 concurrency test can drive the route's real rotation and hold its transaction open.
+func (h *accountWriteHandlers) rotate(ctx context.Context, session *accounts.Session, presented string) (refreshResponse, error) {
+	presentedHash := hashBearerToken(presented)
+	// #869: the account lock first, shared, so a device revocation cannot run beside this
+	// rotation and miss the successor it inserts. See accounts.Session.LockAccountForRevocation.
+	//
+	// A token that is already dead is refused *before* that lock, from an unlocked read: a dead
+	// token never comes back to life, so the answer is exact, and replaying an old token must not
+	// be a way to hold the account row share-locked against a revocation or a suspension.
+	peeked, err := session.PeekRefreshToken(ctx, presentedHash)
+	if errors.Is(err, accounts.ErrNotFound) {
+		return refreshResponse{}, errRouteUnauthorized
+	}
+	if err != nil {
+		return refreshResponse{}, err
+	}
+	if peeked.RevokedAt.Valid {
+		h.logRefreshReuse(peeked)
+		return refreshResponse{}, errRouteUnauthorized
+	}
+	if !peeked.ExpiresAt.After(time.Now()) {
+		return refreshResponse{}, errRouteUnauthorized
+	}
+	if err := session.LockAccountForRefresh(ctx, peeked.UserID); errors.Is(err, accounts.ErrNotFound) {
+		return refreshResponse{}, errRouteUnauthorized
+	} else if err != nil {
+		return refreshResponse{}, err
+	}
+	existing, err := session.RefreshTokenByHash(ctx, presentedHash)
+	if errors.Is(err, accounts.ErrNotFound) {
+		return refreshResponse{}, errRouteUnauthorized
+	}
+	if err != nil {
+		return refreshResponse{}, err
+	}
+	now := time.Now()
+	if existing.RevokedAt.Valid {
+		// A token that exists and is already revoked is a reuse -- a replay of a rotated
+		// token, or one presented after logout. Checked before expiry so an expired *and*
+		// revoked token still counts: it was spent once already. Issue #95.
+		h.logRefreshReuse(existing)
+		return refreshResponse{}, errRouteUnauthorized
+	}
+	if !existing.ExpiresAt.After(now) {
+		// `expiresAt <= now` is expired, matching the relay's condition exactly. Not a
+		// reuse, so no log line: an idle client whose token lapsed is ordinary.
+		return refreshResponse{}, errRouteUnauthorized
+	}
+
+	if existing.DeviceID.Valid {
+		// #869, defence in depth: revoking a device revokes its refresh tokens, but a token
+		// bound to a device that is revoked or gone must not rotate even if a row escaped
+		// that -- one written before the fix, or by a path that forgot. Not logged as a reuse:
+		// the token was never spent.
+		live, err := session.DeviceLive(ctx, existing.DeviceID.String)
+		if err != nil {
+			return refreshResponse{}, err
+		}
+		if !live {
+			return refreshResponse{}, errRouteUnauthorized
+		}
+	}
+
+	revoked, err := session.RevokeRefreshTokenOnce(ctx, presentedHash, now)
+	if err != nil {
+		return refreshResponse{}, err
+	}
+	if !revoked {
+		// Issue #93. Unreachable through the read above *within* this transaction, because
+		// the row is locked -- so reaching it means a concurrent redemption committed first,
+		// which is precisely the replay this checks for. The relay drops this fact.
+		//
+		// The log line here is defensive and **no test reaches it**: with the row lock in
+		// place a concurrent loser re-reads the committed revocation and is logged by the
+		// RevokedAt branch above instead. It is the copy that still holds if that lock goes.
+		h.logRefreshReuse(existing)
+		return refreshResponse{}, errRouteUnauthorized
+	}
+
+	successor, err := newBearerToken()
+	if err != nil {
+		return refreshResponse{}, err
+	}
+	if err := session.CreateRefreshToken(ctx, accounts.NewRefreshToken{
+		TokenHash: hashBearerToken(successor),
+		UserID:    existing.UserID,
+		DeviceID:  existing.DeviceID,
+		ExpiresAt: now.Add(h.routes.RefreshTokenTTL),
+	}); err != nil {
+		return refreshResponse{}, err
+	}
+	token, err := h.mint(ctx, session, existing.UserID, existing.DeviceID.String)
+	if err != nil {
+		return refreshResponse{}, err
+	}
+	return refreshResponse{Token: token, RefreshToken: successor}, nil
 }
 
 // logRefreshReuse is issue #95's audit line: a detected refresh-token reuse is *refused* by the
@@ -1391,25 +1409,30 @@ func (h *accountWriteHandlers) revokeDevice(w http.ResponseWriter, r *http.Reque
 	deviceID := r.PathValue("id")
 
 	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
-		// #869: the account lock before anything else; see accounts.Session.LockAccountForRevocation.
-		if err := session.LockAccountForRevocation(ctx, principal.ID); errors.Is(err, accounts.ErrNotFound) {
-			return errRouteUnauthorized
-		} else if err != nil {
-			return err
-		}
-		if err := session.OwnDevice(ctx, deviceID, principal.ID); errors.Is(err, accounts.ErrNotFound) {
-			return errRouteUnauthorized
-		} else if err != nil {
-			return err
-		}
-		now := time.Now()
-		if err := session.RevokeDevice(ctx, deviceID, now); err != nil {
-			return err
-		}
-		// #869: without this the revocation only relabels the row -- the device keeps rotating
-		// its refresh token and keeps its access token and socket.
-		return session.RevokeDeviceCredentials(ctx, h.routes.Lifecycle, principal.ID, deviceID, now)
+		return h.revokeOwnDevice(ctx, session, principal.ID, deviceID)
 	}, func() { writeOK(w) })
+}
+
+// revokeOwnDevice is revokeDevice inside its transaction; a method of its own for rotate's reason.
+func (h *accountWriteHandlers) revokeOwnDevice(ctx context.Context, session *accounts.Session, userID, deviceID string) error {
+	// #869: the account lock before anything else; see accounts.Session.LockAccountForRevocation.
+	if err := session.LockAccountForRevocation(ctx, userID); errors.Is(err, accounts.ErrNotFound) {
+		return errRouteUnauthorized
+	} else if err != nil {
+		return err
+	}
+	if err := session.OwnDevice(ctx, deviceID, userID); errors.Is(err, accounts.ErrNotFound) {
+		return errRouteUnauthorized
+	} else if err != nil {
+		return err
+	}
+	now := time.Now()
+	if err := session.RevokeDevice(ctx, deviceID, now); err != nil {
+		return err
+	}
+	// #869: without this the revocation only relabels the row -- the device keeps rotating its
+	// refresh token and keeps its access token and socket.
+	return session.RevokeDeviceCredentials(ctx, h.routes.Lifecycle, userID, deviceID, now)
 }
 
 // setDeviceCert serves `PUT /auth/devices/{id}/cert`: the account root's signature over a device
