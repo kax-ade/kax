@@ -268,6 +268,11 @@ async fn main() {
             on_session_key_rotated: None,
             transcript: transcript.clone(),
             now: Arc::new(|| 0),
+            // The fixture relay names the key this binary generated, so it is the trusted one.
+            trusted_recovery_keys: cadre_archive::TrustedRecoveryKeys {
+                owner: Some(owner.public_key.clone()),
+                org: None,
+            },
         },
     );
 

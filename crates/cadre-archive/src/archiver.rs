@@ -171,6 +171,49 @@ pub trait KeyRotationSink: Send + Sync {
 /// `() => number` — injected so tests can pin the resume `operationId`.
 pub type NowFn = Arc<dyn Fn() -> i64 + Send + Sync>;
 
+/// The recovery keys this machine trusts **independently of the relay** (#881).
+///
+/// The relay's `ArchiveInfo` names the owner and org recovery keys each session key is sealed to,
+/// and a relay that could substitute its own would be handed every archived session key. So the
+/// archiver seals only to a relay-named key that **equals** the one here, and skips (and logs)
+/// anything else. `None` trusts nothing for that recipient, which is the default: an archive with
+/// no trusted recipient fails the durability precondition in `post_key_wraps` and is not started,
+/// rather than written under a key the relay chose.
+///
+/// - `owner` is the owner root this machine pinned at pairing — the same pin the forwarder checks
+///   device certificates against (`Binding::owner_recovery_public_key`).
+/// - `org` has **no trust anchor yet**: nothing signs an org recovery key, and nothing pins one. It
+///   stays `None` until one exists (signed by a trusted party, or pinned on first use with an
+///   alert on change) — a precondition for server-side archives returning (#169).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrustedRecoveryKeys {
+    /// The pinned owner recovery root, base64 ed25519 public key.
+    pub owner: Option<String>,
+    /// A trusted org recovery key, base64 ed25519 public key. See the type docs.
+    pub org: Option<String>,
+}
+
+impl TrustedRecoveryKeys {
+    /// Whether `named` — the key the relay's manifest names for `recipient` — is the trusted one:
+    /// the same text, or the same decoded bytes (so two encodings of one key agree). Admission is
+    /// only about *which* key; whether it can be sealed to is still `post_key_wrap`'s question.
+    fn admits(&self, recipient: ArchiveKeyWrapRecipientSchema, named: &str) -> bool {
+        let pinned = match recipient {
+            ArchiveKeyWrapRecipientSchema::Owner => self.owner.as_deref(),
+            ArchiveKeyWrapRecipientSchema::Org => self.org.as_deref(),
+        };
+        let Some(pinned) = pinned.map(str::trim).filter(|pinned| !pinned.is_empty()) else {
+            return false;
+        };
+        let named = named.trim();
+        pinned == named
+            || matches!(
+                (cadre_crypto::b64_decode(pinned), cadre_crypto::b64_decode(named)),
+                (Ok(pinned), Ok(named)) if !pinned.is_empty() && pinned == named
+            )
+    }
+}
+
 /// Everything the archiver needs from its environment.
 pub struct ArchiverDeps {
     /// The relay.
@@ -187,6 +230,8 @@ pub struct ArchiverDeps {
     pub transcript: Arc<dyn TranscriptSource>,
     /// Clock, in epoch milliseconds.
     pub now: NowFn,
+    /// The only recovery keys a session key may be sealed to. See [`TrustedRecoveryKeys`].
+    pub trusted_recovery_keys: TrustedRecoveryKeys,
 }
 
 /// Immutable identity of the session being archived.
@@ -695,7 +740,15 @@ impl SessionArchiver {
         key_id: i64,
     ) -> Result<()> {
         let mut posted = 0_usize;
-        if let Some(owner) = archive.owner_recovery_public_key.as_deref() {
+        let owner = archive
+            .owner_recovery_public_key
+            .as_deref()
+            .filter(|key| self.trusts(archive, ArchiveKeyWrapRecipientSchema::Owner, key));
+        let org = archive
+            .org_recovery_public_key
+            .as_deref()
+            .filter(|key| self.trusts(archive, ArchiveKeyWrapRecipientSchema::Org, key));
+        if let Some(owner) = owner {
             posted += usize::from(
                 self.post_key_wrap(
                     owner,
@@ -706,7 +759,7 @@ impl SessionArchiver {
                 .await?,
             );
         }
-        if let Some(org) = archive.org_recovery_public_key.as_deref() {
+        if let Some(org) = org {
             posted += usize::from(
                 self.post_key_wrap(org, ArchiveKeyWrapRecipientSchema::Org, session_key, key_id)
                     .await?,
@@ -718,12 +771,35 @@ impl SessionArchiver {
             // configuration or for malformed key material.
             return Err(ArchiveError::message(format!(
                 "archive {} epoch {key_id} has no usable recovery key to wrap K_s to (none \
-                 configured, or none that can be sealed to); refusing to store ciphertext nothing \
-                 can open",
+                 configured, none this machine trusts, or none that can be sealed to); refusing to \
+                 store ciphertext nothing can open",
                 archive.id
             )));
         }
         Ok(())
+    }
+
+    /// Whether the relay-named `key` for `recipient` is one [`TrustedRecoveryKeys`] admits, logging
+    /// the refusal when it is not. Never seals: that is the caller's, for an admitted key only.
+    fn trusts(
+        &self,
+        archive: &ArchiveInfo,
+        recipient: ArchiveKeyWrapRecipientSchema,
+        key: &str,
+    ) -> bool {
+        if self.deps.trusted_recovery_keys.admits(recipient, key) {
+            return true;
+        }
+        let who = match recipient {
+            ArchiveKeyWrapRecipientSchema::Owner => "owner",
+            ArchiveKeyWrapRecipientSchema::Org => "org",
+        };
+        eprintln!(
+            "[archiver] archive {}: not sealing the session key to the {who} recovery key the relay \
+             named, because it is not the one this machine trusts (#881)",
+            archive.id
+        );
+        false
     }
 
     /// Seal K_s to one recipient's ed25519 recovery key and post the wrap.
