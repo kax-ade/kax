@@ -12,6 +12,7 @@ import {
   resetConfigLocationForTests,
   resetCredentialLocationForTests,
   resolveSettings,
+  bootWritesSettings,
   settingsFromDocument,
 } from "./store.js";
 
@@ -774,6 +775,29 @@ describe("the local workspace's kept folders", () => {
     session.getState().upsertContext(emptyContext("relay", "wss://relay.test#u-1"));
     session.getState().applyEvent({ type: "session.list.result", sessions: [mirrored("a", "C:/work/api", OLD)] }, "wss://relay.test#u-1");
     expect(session.getState().localKeptFolders).toEqual([]);
+  });
+
+  it("keeps an unparseable document's folders in memory without writing over the document", () => {
+    localStorage.setItem("cadre.settings", "{ \"themeId\": \"quiet-editorial\", }");
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "session.list.result", sessions: [mirrored("a", "C:/work/api", OLD)] });
+    expect(store.getState().localKeptFolders).toEqual(["cwd:c:/work/api"]);
+    // Left as it was, so it can still be recovered by hand.
+    expect(localStorage.getItem("cadre.settings")).toBe("{ \"themeId\": \"quiet-editorial\", }");
+  });
+
+  it("treats an empty document as an upgrade, and writes its moment", () => {
+    localStorage.setItem("cadre.settings", "");
+    const before = createSessionStore().getState().localKeptBefore;
+    expect(before).toBeDefined();
+    expect(JSON.parse(localStorage.getItem("cadre.settings")!).localKeptBefore).toBe(before);
+  });
+
+  it("has boot write the document once when the upgrade moment was taken, and not otherwise", () => {
+    expect(bootWritesSettings({ external: false }, { migrated: false, persist: true })).toBe(true);
+    expect(bootWritesSettings({ external: false }, { migrated: false })).toBe(false);
+    expect(bootWritesSettings({ external: true }, { migrated: false })).toBe(true);
+    expect(bootWritesSettings({ external: false }, { migrated: true })).toBe(true);
   });
 
   it("treats a document that cannot be parsed as an upgrade, never as a fresh install", () => {

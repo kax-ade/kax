@@ -13,7 +13,7 @@ import { loopbackTokenSource } from "./daemon/loopbackToken.js";
 import { PlatformProvider } from "./platform/context.js";
 import { LocalDaemonProvider } from "./daemon/context.js";
 import { createEngine } from "./engine/engine.js";
-import { adoptConfig, adoptCredentials, configWritesSettled, createSessionStore, forgetLocalSettings, persistSettingsNow, resolveSettings, type SessionState } from "./store/store.js";
+import { adoptConfig, adoptCredentials, bootWritesSettings, configWritesSettled, createSessionStore, forgetLocalSettings, persistSettingsNow, resolveSettings, type SessionState } from "./store/store.js";
 import { resolveCredentials } from "./store/credentials.js";
 import { selectLocalMachineId, type MachineRow } from "./store/context.js";
 import { createController } from "./store/controller.js";
@@ -151,7 +151,7 @@ async function main(): Promise<void> {
    * windows from ordinary last-writer-wins into "whichever started later silently reverts the
    * other", from a snapshot it had just read, with no user change involved.
    */
-  if (resolvedCredentials.external || resolvedSettings.migrated || resolvedSettings.persist === true) persistSettingsNow(store);
+  if (bootWritesSettings(resolvedCredentials, resolvedSettings)) persistSettingsNow(store);
   /*
    * And the clearing waits for that write to *land*. `saveSettings` is synchronous and only queues
    * the write, so clearing on the next line meant a rejected `invoke` - or a process that exited

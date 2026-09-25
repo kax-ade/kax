@@ -393,6 +393,13 @@ export interface SessionState {
    * may hold settings from before #944, and treating it as fresh would hide every folder it listed.
    */
   localKeptBefore: string | undefined;
+  /**
+   * Keep promoted folders in memory only, never writing them: this launch's settings came from a
+   * document that could not be parsed, and boot leaves such a document on disk so it can be
+   * recovered by hand. A promotion is not something the user did, so it must not be the write that
+   * replaces it. A setting the user changes still writes, exactly as before #944.
+   */
+  localKeptVolatile: boolean;
   /** Unsent chats, one per machine. See `drafts.ts`. */
   drafts: DraftMap;
   connection: ConnectionState;
@@ -1127,6 +1134,11 @@ interface PersistedSettings {
    * predates #944, and reading one sets it.
    */
   localKeptBefore: string | undefined;
+  /**
+   * Set only on the fallback for a document that could not be parsed, and never written: see
+   * {@link SessionState.localKeptVolatile}.
+   */
+  settingsUnreadable?: true;
   drafts: DraftMap;
   /** Past search queries, newest first. See {@link SessionState.recentSearches}. */
   recentSearches: string[];
@@ -1372,7 +1384,15 @@ function parseSettings(raw: string | null | undefined): {
   keptBeforeSet: boolean;
 } {
   const fallback = defaultSettings();
-  if (!raw) return { settings: fallback, upgraded: false, keptBeforeSet: false };
+  if (raw === null || raw === undefined) return { settings: fallback, upgraded: false, keptBeforeSet: false };
+  /*
+    A document that exists and is empty -- a truncated file -- is not a fresh install: it may be what
+    is left of settings from before #944, and treating it as fresh would hide every folder it listed.
+    It has nothing in it to recover, so the moment is written like any upgrade's.
+  */
+  if (raw.trim() === "") {
+    return { settings: { ...fallback, localKeptBefore: new Date().toISOString() }, upgraded: false, keptBeforeSet: true };
+  }
   try {
     const parsed = JSON.parse(raw) as Partial<Omit<PersistedSettings, "servers" | "pinnedWorkspaces">> & {
       pinnedWorkspaces?: unknown;
@@ -1659,7 +1679,11 @@ function parseSettings(raw: string | null | undefined): {
     console.warn("[cadre] stored settings could not be read and were ignored", error);
     // An upgrade as far as #944 is concerned: the document exists and may predate it, so its
     // folders are kept rather than hidden. Not written, for the reason above.
-    return { settings: { ...fallback, localKeptBefore: new Date().toISOString() }, upgraded: false, keptBeforeSet: false };
+    return {
+      settings: { ...fallback, localKeptBefore: new Date().toISOString(), settingsUnreadable: true },
+      upgraded: false,
+      keptBeforeSet: false,
+    };
   }
 }
 
@@ -2026,6 +2050,22 @@ export function adoptCredentials(resolved: ResolvedCredentials): JoinedServer[] 
  * launch that migrated and then closed left the whole secret-bearing blob behind - the one thing the
  * migration exists to remove. Raised by an independent review.
  */
+/**
+ * Whether boot writes the settings document once, before anything else could.
+ *
+ * Only when there is something to finish: credentials that moved out, a `localStorage` copy being
+ * migrated to the machine, or the #944 upgrade moment this launch took (`ResolvedSettings.persist`),
+ * which would otherwise be re-taken as a later "now" on every launch until some setting happened to
+ * be written. Writing on **every** launch turned two open windows from ordinary last-writer-wins
+ * into "whichever started later silently reverts the other".
+ */
+export function bootWritesSettings(
+  credentials: { external: boolean },
+  settings: Pick<ResolvedSettings, "migrated" | "persist">,
+): boolean {
+  return credentials.external || settings.migrated || settings.persist === true;
+}
+
 export function persistSettingsNow(store: StoreApi<SessionState>): void {
   saveSettings(currentSettings(() => store.getState()));
 }
@@ -2452,6 +2492,7 @@ export function createSessionStore(options: {
     lastFolders: initial.lastFolders,
     localKeptFolders: initial.localKeptFolders,
     localKeptBefore: initial.localKeptBefore,
+    localKeptVolatile: initial.settingsUnreadable === true,
     drafts: initial.drafts,
     // Projected, not stored. The store is always constructed on the local context - `boot.ts`
     // switches to the restored one afterwards, which restores that scope's own entry - so this is
@@ -3557,7 +3598,7 @@ export function createSessionStore(options: {
       const next = [...new Set([...get().localKeptFolders, ...entryKeys])];
       if (next.length === get().localKeptFolders.length) return;
       set({ localKeptFolders: next });
-      saveSettings(currentSettings(get));
+      if (!get().localKeptVolatile) saveSettings(currentSettings(get));
     },
     setPluginPinned: (machineId, contributionRef, pinned) => {
       const key = pluginPinKey(machineId, contributionRef);

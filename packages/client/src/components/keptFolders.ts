@@ -27,10 +27,14 @@ export function folderEntryKey(session: Pick<SessionSummary, "cwd" | "repoRoot">
 /**
  * The entry keys to add to `kept` for these sessions, or `undefined` when there are none.
  *
- * A session counts when the daemon's `modifiedAt` (its transcript's mtime), or `startedAt` from a
- * daemon that sends none, is at or before `before`. A session that names a project is counted too:
- * keeping its folder changes nothing while the project holds it, and keeps the folder listed if the
- * project is later removed, which is what the install did before #944.
+ * A session counts when the earlier of the daemon's `modifiedAt` (its transcript's mtime) and
+ * `startedAt` is at or before `before`. **The one folder this cannot keep**: its only conversation
+ * predates the upgrade, was continued after it, and was first reported by a daemon started after
+ * it, so both stamps are late. The folder's sessions are then one import away, not lost.
+ *
+ * A session that names a project is counted too: keeping its folder changes nothing while the
+ * project holds it, and keeps the folder listed if the project is later removed, which is what the
+ * install did before #944.
  */
 export function keptFolderAdditions(
   sessions: Iterable<Pick<SessionSummary, "cwd" | "repoRoot" | "modifiedAt" | "startedAt">>,
@@ -42,7 +46,10 @@ export function keptFolderAdditions(
   const held = new Set(kept);
   const added: string[] = [];
   for (const session of sessions) {
-    const at = Date.parse(session.modifiedAt ?? session.startedAt);
+    // The earlier of the two. For a discovered conversation `startedAt` is when the daemon first saw
+    // it, so a conversation the daemon knew before the upgrade counts even when it was continued
+    // after the upgrade but before this client first heard of it, which moves its `modifiedAt` on.
+    const at = Math.min(Date.parse(session.modifiedAt ?? session.startedAt), Date.parse(session.startedAt));
     if (Number.isNaN(at) || at > cutoff) continue;
     const key = folderEntryKey(session);
     if (key === undefined || held.has(key)) continue;

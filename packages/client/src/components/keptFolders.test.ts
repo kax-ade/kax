@@ -29,6 +29,11 @@ describe("keptFolderAdditions (#944)", () => {
     expect(keptFolderAdditions([session("b", "/b", "2026-09-25T12:00:00.001Z")], BEFORE, [])).toBeUndefined();
   });
 
+  it("counts a conversation the daemon saw before the upgrade even when it was continued after it", () => {
+    const continued = { ...session("a", "/a", "2026-09-26T00:00:00.000Z"), startedAt: "2026-09-20T00:00:00.000Z" };
+    expect(keptFolderAdditions([continued], BEFORE, [])).toEqual(["cwd:/a"]);
+  });
+
   it("adds nothing already kept, nothing without a folder, and nothing against a cutoff it cannot read", () => {
     const old = "2026-09-01T00:00:00.000Z";
     expect(keptFolderAdditions([session("a", "/a", old), session("b", "/a", old)], BEFORE, ["cwd:/a"])).toBeUndefined();
