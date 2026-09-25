@@ -10,6 +10,7 @@ import { useT } from "../../i18n/index.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
+import { FOCUS_RING } from "../ui/focus.js";
 
 /**
  * Step two of sign-in: email and password, against a relay step one has already vouched for.
@@ -291,10 +292,10 @@ export function CredentialsStep({
       </p>
 
       <div className="flex gap-1 rounded-md bg-muted p-1" role="tablist" aria-label={t("signin.credentialsStep.tabsAria")}>
-        <TabButton selected={mode === "signin"} onClick={() => setMode("signin")}>
+        <TabButton selected={mode === "signin"} disabled={busy && mode !== "signin"} onClick={() => setMode("signin")}>
           {t("signin.credentialsStep.signInTab")}
         </TabButton>
-        <TabButton selected={mode === "register"} onClick={() => setMode("register")}>
+        <TabButton selected={mode === "register"} disabled={busy && mode !== "register"} onClick={() => setMode("register")}>
           {t("signin.credentialsStep.registerTab")}
         </TabButton>
       </div>
@@ -600,10 +601,13 @@ function AltchaNotice({
 function TabButton({
   selected,
   onClick,
+  disabled,
   children,
 }: {
   selected: boolean;
   onClick: () => void;
+  /** While a sign-in or registration is in flight: switching flows under it would show one flow's result on the other. */
+  disabled?: boolean;
   children: React.ReactNode;
 }) {
   return (
@@ -611,8 +615,9 @@ function TabButton({
       type="button"
       role="tab"
       aria-selected={selected}
+      disabled={disabled}
       onClick={onClick}
-      className={`flex-1 rounded px-3 py-1.5 text-sm font-medium transition-colors ${
+      className={`flex-1 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${FOCUS_RING} disabled:cursor-not-allowed disabled:opacity-50 ${
         selected ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
       }`}
     >

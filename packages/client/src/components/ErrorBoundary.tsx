@@ -113,7 +113,9 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       <div
         role="alert"
         aria-label={t("misc.errorBoundary.failedAria", { label })}
-        className="flex h-full min-h-0 min-w-0 flex-col items-center justify-center gap-3 bg-background px-6 py-8 text-center"
+        // Scrolls and centres only what fits, like the other empty and failed panes: opening the
+        // diagnostics preview below adds a 256px editor, which used to be clipped in a short pane.
+        className="flex h-full min-h-0 min-w-0 flex-col items-center gap-3 overflow-y-auto bg-background px-6 py-8 text-center scrollbar-monaco [&>*:first-child]:mt-auto [&>*:last-child]:mb-auto"
       >
         <p className="text-sm font-medium text-foreground">{t("misc.errorBoundary.failed", { label })}</p>
         {/*
@@ -121,7 +123,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           costs a bug report its one piece of evidence.
         */}
         <p className="max-w-xl break-words font-mono text-xs text-destructive">{describeError(error)}</p>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-start justify-center gap-2">
           <Button
             type="button"
             variant="ghost" className="h-control px-3"

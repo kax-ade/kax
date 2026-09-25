@@ -407,7 +407,7 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
         <div
           data-cadre-search-coverage
           aria-label={t("search.coverage.partialAria")}
-          className={`flex flex-col gap-0.5 rounded border px-2 py-1 text-2xs ${
+          className={`flex flex-col gap-0.5 rounded-md border px-2 py-1 text-xs ${
             coverage.partial
               ? "border-destructive/40 bg-destructive/10 text-destructive"
               : "border-border text-muted-foreground"
