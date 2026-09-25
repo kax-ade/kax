@@ -292,7 +292,7 @@ export function PathPicker({ machineId, machineName, select, initialPath, onSele
           <div className="flex items-center gap-2">
             <Input
               data-testid="path-input"
-              className="h-8 text-xs"
+              className="h-8 text-xs md:text-xs"
               spellCheck={false}
               autoComplete="off"
               aria-label={t("project.pathPicker.pathAria")}

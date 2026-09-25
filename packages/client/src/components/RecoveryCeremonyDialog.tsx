@@ -5,7 +5,7 @@ import { useT } from "../i18n/index.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Label } from "./ui/label.js";
-import { FOCUS_RING } from "./ui/focus.js";
+import { Textarea } from "./ui/textarea.js";
 
 export interface RecoveryCeremonyDialogProps {
   flow: "guardians" | "org-key";
@@ -71,10 +71,10 @@ export function RecoveryCeremonyDialog({
           {shares.map((share, index) => (
             <div key={index} className="flex flex-col gap-1.5">
               <Label htmlFor={`recovery-share-${index}`} className="text-xs">{t("signin.recoveryCeremony.shareLabel", { n: index + 1 })}</Label>
-              <textarea
+              <Textarea
                 id={`recovery-share-${index}`}
                 aria-label={t("signin.recoveryCeremony.shareAria", { n: index + 1 })}
-                className={`min-h-16 resize-y rounded-md bg-accent px-3 py-2 font-mono text-xs ${FOCUS_RING}`}
+                className="resize-y font-mono text-xs"
                 value={share}
                 onChange={(event) => updateShare(index, event.target.value)}
               />
