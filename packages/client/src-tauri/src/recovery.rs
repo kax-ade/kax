@@ -154,10 +154,12 @@ pub fn write_private_replacing(path: &Path, contents: &[u8]) -> std::io::Result<
         use std::os::unix::fs::OpenOptionsExt as _;
         options.mode(0o600);
     }
-    let written = options.open(&temp).and_then(|mut file| {
-        file.write_all(contents)?;
-        file.sync_all()
-    });
+    // Opened first and on its own: if `create_new` fails, the name belongs to something this call
+    // did not create, and cleaning up must not delete it.
+    let mut file = options.open(&temp)?;
+    let written = file.write_all(contents).and_then(|()| file.sync_all());
+    // Closed before the rename and before any cleanup: Windows refuses both on an open file.
+    drop(file);
     let result = written.and_then(|()| std::fs::rename(&temp, path));
     if result.is_err() {
         let _ = std::fs::remove_file(&temp);

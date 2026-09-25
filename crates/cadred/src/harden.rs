@@ -144,15 +144,18 @@ pub fn harden_state_dir_with(dir: &Path, is_alive: &dyn Fn(i64) -> bool) -> Hard
 /// - **a filesystem root, the home directory, or any folder containing it** (`/Users`, `/home`),
 ///   which is every checkout and document the user has;
 /// - **a non-empty directory that carries no CADRE marker** — `CADRE_CONFIG_DIR=~/src` is not
-///   CADRE's state however it was typed. The marker is the agent notice
-///   [`crate::paths::ensure_state_dir`] writes, and that function only writes it into a directory
-///   this same rule admits, so a foreign folder never acquires one by being started in. The default
-///   `~/.cadre` is admitted unmarked, because an install older than the notice has none.
+///   CADRE's state however it was typed. A marker is the agent notice
+///   [`crate::paths::ensure_state_dir`] writes (and that function only writes it into a directory
+///   this same rule admits, so a foreign folder never acquires one by being started in), or an
+///   account or machine binding that parses — a directory holding those is where CADRE's keys are,
+///   which is what hardening exists to protect. The default `~/.cadre` is admitted unmarked,
+///   because an install older than the notice has none.
 ///
 /// Deliberately *not* a marker: `daemon.lock` and `cadre.db`. The daemon creates both in whatever
 /// directory it was pointed at, so the second start in a mistyped folder would find them and walk
 /// it.
 pub(crate) fn refused(dir: &Path, home: &Path) -> Option<String> {
+    let raw_home = home;
     let resolved = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let home = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
     if resolved.parent().is_none() || home.starts_with(&resolved) {
@@ -162,8 +165,14 @@ pub(crate) fn refused(dir: &Path, home: &Path) -> Option<String> {
             dir.display()
         ));
     }
-    let is_default = resolved == home.join(".cadre");
-    if !is_default && !is_empty_dir(&resolved) && !crate::paths::has_state_dir_marker(&resolved) {
+    // Raw as well as resolved: a `~/.cadre` that is a symlink to elsewhere resolves to its target.
+    let is_default = resolved == home.join(".cadre") || dir == raw_home.join(".cadre");
+    if !is_default
+        && !is_empty_dir(&resolved)
+        && !crate::paths::has_state_dir_marker(&resolved)
+        && crate::paths::read_accounts(&resolved).is_empty()
+        && crate::paths::read_bindings(&resolved).is_empty()
+    {
         return Some(format!(
             "refused to harden {}: it already holds files and carries no CADRE state-directory \
              notice, so it is not treated as CADRE's to tighten or sweep. Point CADRE at an empty \
@@ -525,6 +534,31 @@ mod tests {
 
         mark(&src);
         assert!(refused(&src, home.path()).is_none());
+
+        // A config dir `cadre accounts upsert` populated before any daemon start holds keys, and
+        // is admitted on them.
+        let accounts_only = home.path().join("custom");
+        let account = crate::paths::Account {
+            account_id: crate::paths::account_id_for("https://relay.test", "dee"),
+            relay_url: "https://relay.test".into(),
+            user_id: "dee".into(),
+            public_key: "pk".into(),
+            secret_key: "sk".into(),
+            ..Default::default()
+        };
+        crate::paths::append_account(&accounts_only, &account).expect("account");
+        assert!(refused(&accounts_only, home.path()).is_none());
+    }
+
+    /// A `~/.cadre` that is a link to a folder elsewhere is still the default state dir.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_default_state_dir_is_admitted() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let target = tempfile::tempdir().expect("tempdir");
+        std::fs::write(target.path().join("cadre.db"), "").expect("db");
+        std::os::unix::fs::symlink(target.path(), home.path().join(".cadre")).expect("symlink");
+        assert!(refused(&home.path().join(".cadre"), home.path()).is_none());
     }
 
     /// A notice whose first line is not CADRE's, or one that is a link, is not a marker.
