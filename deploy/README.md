@@ -352,6 +352,58 @@ host over a fresh database built from the goose baseline:
 - **TURN over TLS** from a real UDP-blocked network - see
   [TURN over TLS on 443](#turn-over-tls-on-443) for what is verified.
 
+## Behind an nginx the host already runs
+
+On a host where nginx already serves other sites on :80 and :443, caddy cannot bind those
+ports. `docker-compose.host-edge.yml` keeps caddy as the TLS terminator anyway, with its own
+certificate and the Caddyfile unchanged. The host nginx becomes a TCP multiplexer on :443 and
+never decrypts the relay's traffic:
+
+```
+:443/tcp -> host nginx stream (ssl_preread: routes on the TLS server name)
+              SNI = CADRE_RELAY_DOMAIN -> caddy:443 on the hostedge network, PROXY protocol
+              anything else           -> the host's own https vhosts, 127.0.0.1:10443
+:80/tcp  -> host nginx http: CADRE_RELAY_DOMAIN -> caddy:80 (ACME HTTP-01, redirect)
+:443/udp -> caddy directly (HTTP/3)
+```
+
+This replaces `nginx/relay.example.com.conf`, the vhost that terminated TLS in nginx and
+proxied plain HTTP to caddy. That shape needed a second certificate for the same name, and it
+put CORS into nginx. CORS now lives in the Caddyfile, so every shape gets it.
+
+Steps:
+
+1. `nginx -V 2>&1 | tr ' ' '\n' | grep -E 'stream|realip'` should list `--with-stream`,
+   `--with-stream_ssl_preread_module` and `--with-http_realip_module`.
+2. Back up `/etc/nginx` first (`tar czf /root/nginx-before-cadre.tgz /etc/nginx`). The next
+   step changes every https site on the host at once.
+3. Move each of the host's own :443 vhosts to `listen 127.0.0.1:10443 ssl proxy_protocol;`,
+   as `nginx/host-edge.http.conf` describes, keeping `default_server` on the one vhost that
+   had it. Delete any vhost for the relay's own name.
+4. Install `nginx/host-edge.stream.conf` inside `stream { }`, and `nginx/host-edge.http.conf`
+   inside `http { }`, with `relay.example.com` replaced by `CADRE_RELAY_DOMAIN` in both.
+5. `docker compose -f docker-compose.yml -f docker-compose.host-edge.yml up -d`. Use the same
+   `-f` pair (`CADRE_COMPOSE_FILES`) for `backup.sh` and `restore.sh`.
+6. `nginx -t && systemctl reload nginx`, then `docker compose restart caddy` so it retries
+   ACME right away rather than after its backoff.
+
+`hostedge` is `198.18.254.0/29` unless `CADRE_HOST_EDGE_SUBNET`, `CADRE_HOST_EDGE_GATEWAY`,
+`CADRE_HOST_EDGE_IP_RANGE` and `CADRE_HOST_EDGE_CADDY_IP` say otherwise. If you change them,
+change the addresses in both nginx files too.
+
+Two things to know:
+
+- **The PROXY header is believed from the host.** caddy accepts one only from the hostedge
+  gateway, and that gateway is the host. So any process on the host can connect to caddy
+  and claim any client address. On a host you run yourself, that is fine. If other people run
+  processes there, use `docker-compose.turn-tls.yml`, whose edge is a container with an
+  address of its own.
+- **It does not combine with `docker-compose.turn-tls.yml`.** Both install caddy's :443
+  PROXY protocol wrapper, and caddy refuses two `servers :443` blocks. TURN over TLS on
+  such a host is not covered yet. Adding the TURN name to the host nginx's `map` is not
+  enough on its own, because the stream server sends a PROXY header to every upstream and
+  coturn does not read one.
+
 ## TURN over TLS on 443
 
 Clients on networks that block UDP - corporate networks, some hotel and conference Wi-Fi -
