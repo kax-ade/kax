@@ -564,6 +564,21 @@ Independent of the switch and always on: the request limiter
 (`rate-limit-store=redis` when Redis is configured, so the limit holds across replicas)
 and the relay's per-address socket cap (`sockets=`). See `.env.example` for both.
 
+### Device-key proof (`CADRE_API_REQUIRE_KEY_PROOF`)
+
+When a client binds a device key to an account (`POST /auth/devices`, `/auth/device/start`), it
+can send a signed challenge proving it holds that key (#871). `cadre-api` always checks a proof
+that is sent. `CADRE_API_REQUIRE_KEY_PROOF=true` also refuses a binding that carries none, and
+the default is `false`, because desktop and CLI builds released before the proof existed
+(0.2.17 and older) send none.
+
+Turn it on **together with** a `minClientVersion` of 0.2.18 or later, the first release that sends
+the proof. The floor stops older desktop builds at sign-in with an "update" message. Without it
+they would get a failed sign-in instead. The CLI does not read the floor, so an older `cadre`
+fails at `cadre pair` with `key proof required`, and the fix is to update it. See
+[Relay compatibility](../docs/releasing.md#relay-compatibility-minclientversion) in
+`docs/releasing.md` for the order.
+
 ### Secrets are checked, not trusted
 
 Every secret `.env.example` ships a value for is **refused at boot** by the binary that reads
