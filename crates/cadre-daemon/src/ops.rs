@@ -277,6 +277,81 @@ pub(crate) fn bare_spawn_args() -> SpawnArgs {
     }
 }
 
+/// The passthrough `args` keys a relay collaborator may put on a spawn: the two the desktop app
+/// sends to file a session under an organisation project. Everything else under `args.extra` is
+/// spread into the vendor's own option intake by the adapters (`cliArgs`, an executable path, hooks,
+/// settings, …), so it is launch-shaping and the machine owner's alone.
+const COLLABORATOR_SPAWN_EXTRA_KEYS: &[&str] = &["checkoutId", "orgProjectId"];
+
+/// Why a relay principal may not make this spawn, or `None` when they may.
+///
+/// `relay_role` is [`SessionManager::relay_machine_role`]: `None` is a local connection — the
+/// machine's own user — and is never refused here.
+///
+/// 1. **A relay principal needs `owner` or `collaborator` on the machine.** An observer may watch
+///    and nothing else; starting an agent is code execution as the host's user, and the spawner is
+///    then recorded as the new session's owner, which would outrank the observer role for every
+///    later command. **No role is a refusal**, never the `collaborator` default
+///    `State::effective_role` gives an unknown id.
+/// 2. **Launch-shaping fields are the machine owner's alone.** `env`, `mcpServers` and `endpoint`
+///    each act outside the agent's approval gate — an environment variable or an MCP server's
+///    `command` runs a program before any tool call is asked about, and an endpoint decides where
+///    the host's credentials are sent — which is the same line the shell (owner-only, and local
+///    only) and plugin writes (owner-only) already draw. A collaborator keeps what the desktop app
+///    sends: a model, a mode, a permission mode, a terminal size, and the project it is filed under.
+///    `bypass` stays allowed: the spawner becomes the session's owner and could set it one command
+///    later through `session.setPermissionMode`, so refusing it here would protect nothing.
+pub(crate) fn spawn_role_refusal(
+    relay_role: Option<Option<Role>>,
+    args: &SpawnArgs,
+) -> Option<String> {
+    let role = match relay_role {
+        None | Some(Some(Role::Owner)) => return None,
+        Some(Some(Role::Collaborator)) => Role::Collaborator,
+        Some(Some(Role::Observer)) => {
+            return Some(
+                "observer role is read-only: starting an agent on this machine needs the \
+                 collaborator or owner role"
+                    .to_string(),
+            )
+        }
+        Some(None) => {
+            return Some(
+                "this machine is not shared with you, so you cannot start an agent on it"
+                    .to_string(),
+            )
+        }
+    };
+    debug_assert_eq!(role, Role::Collaborator);
+    let mut owner_only: Vec<&str> = Vec::new();
+    if args.env.is_some() {
+        owner_only.push("env");
+    }
+    if args.mcp_servers.is_some() {
+        owner_only.push("mcpServers");
+    }
+    if args.endpoint.is_some() {
+        owner_only.push("endpoint");
+    }
+    for key in args.extra.keys() {
+        if !COLLABORATOR_SPAWN_EXTRA_KEYS.contains(&key.as_str()) {
+            owner_only.push(key.as_str());
+        }
+    }
+    if owner_only.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "only this machine's owner may set {} on a new session. Start it without them, or ask \
+         the owner to.",
+        owner_only
+            .iter()
+            .map(|key| format!("args.{key}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
+}
+
 impl SessionManager {
     // -------------------------------------------------------------- spawning
 
@@ -293,6 +368,18 @@ impl SessionManager {
             self.inner.with_state(|state| {
                 state.spawn_requests.insert(session_id.clone(), request_id);
             });
+        }
+        /*
+          **Who may start an agent on this machine at all** (issue #867), checked before anything
+          else — before the target resolver, which can create a worktree on disk. See
+          `spawn_role_refusal` for the rule.
+        */
+        if let Some(message) = spawn_role_refusal(self.relay_machine_role(ctx), &command.args) {
+            self.inner.with_state(|state| {
+                let answers = state.take_spawn_request(&session_id);
+                state.reply_error(ctx, &session_id, &message, answers.as_deref());
+            });
+            return;
         }
         // The reserved vendor-flag namespace (§3.1), enforced here because *here* is where every
         // caller arrives. `cadre run` refuses these in its own passthrough, which binds only
@@ -2323,6 +2410,8 @@ impl SessionManager {
             .as_ref()
             .and_then(|to| to.mode)
             .unwrap_or(SessionMode::Sdk);
+        // Read before the state lock below, which `relay_machine_role` would otherwise re-enter.
+        let relay_role = self.relay_machine_role(ctx);
         let registry = Arc::clone(&self.inner.deps.registry);
         // I1 at the one entry that is triggered *implicitly*: two messages typed into a dead
         // conversation in quick succession must not start two agents against one transcript. The
@@ -2349,6 +2438,19 @@ impl SessionManager {
             };
             let who = identity_of(ctx, None);
             if state.refuse_observer(ctx, session_id, &who.user_id, None) {
+                return Plan::Refused;
+            }
+            /*
+              **Awakening starts a process, so it takes the spawn rule's first half** (issue #867):
+              a relay principal needs `owner` or `collaborator` on the *machine*. The session-scoped
+              check above is not enough on its own, because a per-session grant can raise a machine
+              observer on one conversation, and resuming a conversation nothing is running is
+              starting an agent, not typing into one. The fields an awakening can carry that shape
+              the launch (`endpoint`, `mcpServers`) were already refused for a non-owner by
+              `enqueue_rebind`, the only caller that passes a target.
+            */
+            if let Some(message) = spawn_role_refusal(relay_role, &bare_spawn_args()) {
+                state.reply_error(ctx, session_id, &message, None);
                 return Plan::Refused;
             }
             // **D12: take-over is native-only.** Refused here, by name, rather than left to fail
