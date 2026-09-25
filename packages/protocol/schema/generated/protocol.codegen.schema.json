@@ -8062,6 +8062,10 @@
         },
         "workspaceId": {
           "type": "string"
+        },
+        "requestedBy": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [

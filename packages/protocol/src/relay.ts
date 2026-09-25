@@ -1474,6 +1474,13 @@ export const SessionForkEvent = z.object({
   vendor: ArchiveVendorSchema,
   cwd: z.string().optional(),
   workspaceId: z.string(),
+  /**
+   * The user who asked for the fork, as the relay authenticated them (issue #875). A fork starts an
+   * agent on this machine, so the daemon applies the same role gate to it that it applies to a
+   * spawn, and refuses a fork that does not say who asked. Optional only so that an older relay's
+   * event still parses -- and is then refused.
+   */
+  requestedBy: z.string().min(1).optional(),
 });
 export type SessionForkEvent = z.infer<typeof SessionForkEvent>;
 

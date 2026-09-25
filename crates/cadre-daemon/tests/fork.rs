@@ -37,6 +37,8 @@ use common::{spawn_args, Sink};
 use serde_json::Value;
 
 const T: &str = "2026-06-09T00:00:00.000Z";
+/// Who every fork event below says asked for it (issue #875).
+const REQUESTER: &str = "u-owner";
 
 struct Built {
     manager: SessionManager,
@@ -73,6 +75,9 @@ fn build(
         deps.archive = Some(TestArchiveEnv::new(Arc::clone(&client) as Arc<_>) as Arc<_>);
     }
     let manager = SessionManager::new(deps);
+    // The requester `event` names owns the machine, so every case below that is not about the role
+    // gate passes it. See the issue #875 cases at the bottom for the ones that are.
+    manager.set_machine_owner(REQUESTER);
     let out = Sink::new();
     let sink = out.clone();
     std::mem::forget(manager.on_event(move |event| sink.push(event)));
@@ -94,6 +99,7 @@ fn event(vendor: ArchiveVendorSchema, new_session_id: &str, cwd: Option<&str>) -
         vendor,
         cwd: cwd.map(str::to_string),
         workspace_id: "w-1".to_string(),
+        requested_by: Some(REQUESTER.to_string()),
     }
 }
 
@@ -447,5 +453,170 @@ async fn builds_the_fork_command_line_from_daemon_owned_keys_only() {
     assert!(binding.model.is_none());
     assert!(binding.endpoint.is_none());
     let _ = spawn_args();
+    b.manager.stop_all().await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Issue #875: a fork is authorized like a spawn
+// ---------------------------------------------------------------------------------------------
+
+/// Run one fork and answer what it left behind: the error text, how many restores, how many starts.
+async fn fork_outcome(
+    configure: impl FnOnce(&SessionManager),
+    fork: SessionForkEvent,
+    refuse_under: Option<std::path::PathBuf>,
+) -> (String, usize, usize) {
+    let dir = TempDir::new("cadre-fork-authz");
+    let restorer = RecordingForkRestorer::writing(dir.join("restored.jsonl"));
+    let b = match refuse_under {
+        None => build(
+            Vendor::Claude,
+            "claude",
+            Some(Arc::clone(&restorer) as Arc<_>),
+            true,
+        ),
+        Some(under) => build_refusing(under, Arc::clone(&restorer) as Arc<_>),
+    };
+    configure(&b.manager);
+    b.manager.handle_session_fork(&fork, &ctx(None)).await;
+    let outcome = (
+        b.out.error_text(),
+        restorer.seen().len(),
+        b.adapter.starts().len(),
+    );
+    b.manager.stop_all().await;
+    outcome
+}
+
+/// `build`, with a state directory the daemon refuses to run a session in.
+fn build_refusing(under: std::path::PathBuf, restorer: Arc<dyn ForkRestorer>) -> Built {
+    let dir = TempDir::new("cadre-manager-fork-refusing");
+    let transcript = dir.write("session.jsonl", b"{\"type\":\"restored\"}\n");
+    let adapter = FakeAdapter::new(FakeAdapterOptions {
+        id: "claude".to_string(),
+        vendor: Some(Vendor::Claude),
+        keep_open: true,
+        ..FakeAdapterOptions::default()
+    });
+    let mut registry = AdapterRegistry::new();
+    registry.register(Arc::clone(&adapter) as Arc<_>);
+    let client = RecordingArchiveClient::shared();
+    let mut deps = Deps::new(Arc::new(registry));
+    deps.now = Arc::new(|| T.to_string());
+    deps.session_key_store = Arc::new(SessionKeyStore::new());
+    deps.locate_transcript = Some(FixedLocate::at(transcript) as Arc<_>);
+    deps.archive_locate_attempts = 1;
+    deps.restore_fork_transcript = Some(restorer);
+    deps.archive = Some(TestArchiveEnv::new(Arc::clone(&client) as Arc<_>) as Arc<_>);
+    deps.refuse_cwd_under = vec![under];
+    let manager = SessionManager::new(deps);
+    manager.set_machine_owner(REQUESTER);
+    let out = Sink::new();
+    let sink = out.clone();
+    std::mem::forget(manager.on_event(move |event| sink.push(event)));
+    Built {
+        manager,
+        adapter,
+        client,
+        out,
+        _dir: dir,
+    }
+}
+
+/// **Exploit case.** Before the fix the fork handler had no requester at all, so a relay's
+/// `session.fork` started an agent for whoever the relay let through -- including a user this
+/// machine had never shared with, or had explicitly revoked.
+#[tokio::test]
+async fn a_fork_by_a_user_with_no_role_here_is_refused() {
+    let mut fork = event(ArchiveVendorSchema::Claude, "s-new", Some("/repo"));
+    fork.requested_by = Some("u-stranger".to_string());
+    let (errors, restores, starts) = fork_outcome(|_| {}, fork, None).await;
+    assert!(errors.contains("not shared with you"), "{errors}");
+    assert_eq!(
+        (restores, starts),
+        (0, 0),
+        "nothing may be restored or started"
+    );
+}
+
+/// **Exploit case.** An observer may watch this machine, and starting an agent is not watching.
+#[tokio::test]
+async fn a_fork_by_an_observer_is_refused() {
+    let mut fork = event(ArchiveVendorSchema::Claude, "s-new", Some("/repo"));
+    fork.requested_by = Some("u-observer".to_string());
+    let (errors, restores, starts) = fork_outcome(
+        |manager| manager.set_default_role("u-observer", cadre_protocol::generated::Role::Observer),
+        fork,
+        None,
+    )
+    .await;
+    assert!(errors.contains("observer role is read-only"), "{errors}");
+    assert_eq!((restores, starts), (0, 0));
+}
+
+/// **Exploit case.** A fork that does not say who asked -- an older relay's -- is refused rather than
+/// run on nobody's authority.
+#[tokio::test]
+async fn a_fork_that_names_no_requester_is_refused() {
+    let mut fork = event(ArchiveVendorSchema::Claude, "s-new", Some("/repo"));
+    fork.requested_by = None;
+    let (errors, restores, starts) = fork_outcome(|_| {}, fork, None).await;
+    assert!(errors.contains("must say who asked"), "{errors}");
+    assert_eq!((restores, starts), (0, 0));
+}
+
+/// **Exploit case.** The spawn's state-directory refusal applies to a fork too, which it did not.
+#[tokio::test]
+async fn a_fork_into_the_state_directory_is_refused() {
+    let state = TempDir::new("cadre-fork-statedir");
+    let cwd = state.join("accounts");
+    let fork = event(
+        ArchiveVendorSchema::Claude,
+        "s-new",
+        Some(&cwd.to_string_lossy()),
+    );
+    let (errors, restores, starts) = fork_outcome(|_| {}, fork, Some(state.join(""))).await;
+    assert!(errors.contains("CADRE's own state directory"), "{errors}");
+    assert_eq!((restores, starts), (0, 0));
+}
+
+/// **Guard case.** A collaborator may fork, and the resumed session is theirs rather than nobody's:
+/// they can grant roles on it, which only a session's owner may do.
+#[tokio::test]
+async fn a_fork_by_a_collaborator_runs_and_is_owned_by_them() {
+    let dir = TempDir::new("cadre-fork-collab");
+    let restorer = RecordingForkRestorer::writing(dir.join("restored.jsonl"));
+    let b = build(
+        Vendor::Claude,
+        "claude",
+        Some(Arc::clone(&restorer) as Arc<_>),
+        true,
+    );
+    b.manager
+        .set_default_role("u-collab", cadre_protocol::generated::Role::Collaborator);
+    let mut fork = event(ArchiveVendorSchema::Claude, "s-collab", Some("/repo"));
+    fork.requested_by = Some("u-collab".to_string());
+    b.manager.handle_session_fork(&fork, &ctx(None)).await;
+    assert_eq!(b.adapter.starts().len(), 1, "{}", b.out.error_text());
+
+    let replies = Sink::new();
+    b.manager
+        .handle(
+            cadre_protocol::generated::ClientCommand::RoleGrant(
+                cadre_protocol::generated::RoleGrant {
+                    r#type: cadre_protocol::generated::RoleGrant::TYPE.to_string(),
+                    session_id: "s-collab".to_string(),
+                    user_id: "u-other".to_string(),
+                    role: cadre_protocol::generated::Role::Observer,
+                },
+            ),
+            &common::ctx("relay:m-1:u-collab", Some(("u-collab", "Collab")), &replies),
+        )
+        .await;
+    assert!(
+        replies.errors().is_empty(),
+        "the requester does not own the session it forked: {:?}",
+        replies.errors()
+    );
     b.manager.stop_all().await;
 }

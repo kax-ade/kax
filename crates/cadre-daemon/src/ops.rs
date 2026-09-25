@@ -48,7 +48,7 @@ use crate::state::{
 /// paths here too, which is the authorizer's job and is already done there; duplicating it would be
 /// a second copy of a security decision, which is worse than an approximate hint in front of an
 /// exact rule.
-fn refused_cwd(
+pub(crate) fn refused_cwd(
     refused: &[std::path::PathBuf],
     except: &[std::path::PathBuf],
     cwd: &str,
