@@ -13,20 +13,22 @@
 import { useState, type ReactElement } from "react";
 import { t } from "../i18n/index.js";
 import { Textarea } from "./ui/textarea.js";
+import { Button } from "./ui/button.js";
 
 type CopyState = "idle" | "copied" | "failed";
 
 export function CopyDiagnostics({
   build,
   onOpen,
-  className,
+  variant = "ghost",
   defaultOpen = false,
 }: {
   /** Produces the bundle text. Read once when the preview opens, and again only on Refresh. */
   build: () => string;
   /** Fired once when the preview opens: where a caller starts fetching what the bundle needs. */
   onOpen?: () => void;
-  className?: string;
+  /** How the closed trigger is drawn; the preview's own buttons are fixed. */
+  variant?: "ghost" | "outline";
   /** Start with the preview showing. For the scenario harness, which captures without clicking. */
   defaultOpen?: boolean;
 }): ReactElement {
@@ -38,9 +40,10 @@ export function CopyDiagnostics({
 
   if (text === null) {
     return (
-      <button
+      <Button
         type="button"
-        className={className ?? "h-control rounded-md px-3 text-sm hover:bg-accent"}
+        variant={variant}
+        className="h-control px-3"
         onClick={() => {
           onOpen?.();
           setText(build());
@@ -48,7 +51,7 @@ export function CopyDiagnostics({
         }}
       >
         {t("misc.diagnostics.open")}
-      </button>
+      </Button>
     );
   }
 
@@ -76,29 +79,29 @@ export function CopyDiagnostics({
         onChange={(event) => { setText(event.currentTarget.value); setCopy("idle"); }}
       />
       <div className="flex items-center gap-2">
-        <button
+        <Button
           type="button"
-          className="h-control rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:opacity-90"
+          variant="default" className="h-control px-3"
           onClick={onCopy}
         >
           {t("misc.diagnostics.copy")}
-        </button>
+        </Button>
         {stripTime(latest) !== stripTime(text) ? (
-          <button
+          <Button
             type="button"
-            className="h-control rounded-md px-3 text-sm hover:bg-accent"
+            variant="ghost" className="h-control px-3"
             onClick={() => { setText(latest); setCopy("idle"); }}
           >
             {t("misc.diagnostics.refresh")}
-          </button>
+          </Button>
         ) : null}
-        <button
+        <Button
           type="button"
-          className="h-control rounded-md px-3 text-sm hover:bg-accent"
+          variant="ghost" className="h-control px-3"
           onClick={() => setText(null)}
         >
           {t("misc.diagnostics.close")}
-        </button>
+        </Button>
         <span role="status" className="text-xs text-muted-foreground">
           {copy === "copied" ? t("misc.diagnostics.copied") : copy === "failed" ? t("misc.diagnostics.copyFailed") : ""}
         </span>

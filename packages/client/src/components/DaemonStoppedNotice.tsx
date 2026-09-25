@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactElement } from "react";
 import { useLocalDaemonControls } from "../daemon/context.js";
 import { useT } from "../i18n/index.js";
+import { Button } from "./ui/button.js";
 
 /**
  * "The engine on this machine isn't running" — in the sidebar's notice stack, beside the two
@@ -77,30 +78,30 @@ export function DaemonStoppedNotice({
       ) : null}
       <div className="mt-2 flex gap-2">
         {canStart ? (
-          <button
+          <Button
             type="button"
-            className="rounded bg-accent px-2 py-0.5 text-2xs hover:bg-accent/70"
+            size="xs" variant="outline"
             aria-busy={starting}
             disabled={daemon.busy !== null || state === "starting"}
             onClick={() => daemon.start()}
           >
             {starting ? t("connection.daemonStopped.starting") : t("connection.daemonStopped.start")}
-          </button>
+          </Button>
         ) : null}
-        <button
+        <Button
           type="button"
-          className="rounded px-2 py-0.5 text-2xs hover:bg-accent"
+          size="xs" variant="ghost"
           onClick={onOpenSettings}
         >
           {t("connection.daemonStopped.openSettings")}
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
-          className="rounded px-2 py-0.5 text-2xs hover:bg-accent"
+          size="xs" variant="ghost"
           onClick={() => setDismissed(true)}
         >
           {t("connection.daemonStopped.dismiss")}
-        </button>
+        </Button>
       </div>
     </div>
   );
