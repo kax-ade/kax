@@ -152,6 +152,7 @@ export function PermissionPrompt({
       // time an unmount's cleanup runs (the nodes are already detached), and it is the Deny button
       // when the prompt merely stops being actionable - both mean the user has not moved elsewhere.
       const active = document.activeElement;
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- read at cleanup time on purpose: the question is whether this still holds focus *now*
       const heldFocus = active === null || active === document.body || container.current?.contains(active) === true;
       const target = cameFrom.current;
       cameFrom.current = null;

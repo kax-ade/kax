@@ -140,7 +140,7 @@ function suggestionsFor(token: QueryToken, roster: SearchRoster): Suggestion[] {
    * goes: `machine:Studio` must still offer `Studio Two` when there is one.
    */
   const isTyped = (text: string) => text.toLowerCase() === needle;
-  let all: Suggestion[] = [];
+  let all: Suggestion[];
   switch (token.key) {
     case "machine":
       all = roster.machines

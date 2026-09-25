@@ -1,11 +1,11 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { MachineAccess } from "@cadre/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
-import { MachineAccessMark } from "./MachineSharingToggle.js";
+import { MachineAccessMark, MachineSharingToggle } from "./MachineSharingToggle.js";
 
 /**
  * The sharing toggle on your own machine's row, and the rule that decides when it appears at all.
@@ -265,5 +265,28 @@ describe("the sharing map", () => {
     const store = mount([{ machineId: "m-1", permission: "write", shared: false }]);
     expect(store.getState().machineSharing.get("m-1")).toBe(false);
     expect(store.getState().machineSharing.has("m-1")).toBe(true);
+  });
+});
+
+describe("MachineSharingToggle", () => {
+  /*
+    The toggle is exported on its own, so it must survive its own "not asked yet" state turning into
+    an answer while mounted. It used to call a hook *after* its early `return null`, so the render
+    that received the answer ran one hook more than the one before it and React threw. Found by
+    `react-hooks/rules-of-hooks` when ESLint was adopted (#737); `MachineAccessMark` hid it only
+    because it mounts the toggle after the answer has arrived.
+  */
+  it("keeps rendering when the sharing state arrives after mount", () => {
+    const store = mountStore([]);
+    render(
+      <AppProvider value={{ store, controller: {} as Controller }}>
+        <MachineSharingToggle machineId="m-1" />
+      </AppProvider>,
+    );
+    expect(screen.queryByRole("button")).toBeNull();
+    act(() => {
+      store.getState().setMachineAccess([{ machineId: "m-1", permission: "write", shared: true }], SERVER_ID);
+    });
+    expect(screen.getByRole("button", { name: STOP_LABEL })).toBeTruthy();
   });
 });

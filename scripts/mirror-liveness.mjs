@@ -188,7 +188,7 @@ function isAlive(pid) {
 function readLive(claudeHome, booted) {
   const dir = join(claudeHome, "sessions");
   const live = new Map();
-  let names = [];
+  let names;
   try {
     names = readdirSync(dir);
   } catch {
@@ -245,14 +245,14 @@ function readTranscripts(claudeHome, now, horizonMs, cache) {
     }
     out.push({ id, path, mtimeMs: st.mtimeMs, entrypoint: cache.get(path), subagent });
   };
-  let slugs = [];
+  let slugs;
   try {
     slugs = readdirSync(root);
   } catch {
     return out;
   }
   for (const slug of slugs) {
-    let entries = [];
+    let entries;
     try {
       entries = readdirSync(join(root, slug), { withFileTypes: true });
     } catch {
@@ -262,7 +262,7 @@ function readTranscripts(claudeHome, now, horizonMs, cache) {
       if (e.isFile() && e.name.endsWith(".jsonl")) visit(join(root, slug, e.name), false);
       else if (e.isDirectory()) {
         const sub = join(root, slug, e.name, "subagents");
-        let subs = [];
+        let subs;
         try {
           subs = readdirSync(sub);
         } catch {

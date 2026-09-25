@@ -287,7 +287,9 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
     [query, roster],
   );
 
-  const hits = progress?.hits ?? [];
+  // Memoised so that "no hits yet" is one array rather than a new one each render, which would
+  // re-run the sort below on every render.
+  const hits = useMemo(() => progress?.hits ?? [], [progress?.hits]);
   const sorted = useMemo(() => sortHits(hits, sort), [hits, sort]);
   const machineName = useCallback(
     (machineId: string) => machines.get(machineId)?.name ?? machineId,

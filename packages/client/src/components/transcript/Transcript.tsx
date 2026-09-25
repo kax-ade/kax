@@ -1135,7 +1135,7 @@ function WindowedMessages({
     };
     viewport.addEventListener("scroll", onScroll, { passive: true });
     return () => viewport.removeEventListener("scroll", onScroll);
-  }, [start, sessionId, atBottom, extend]);
+  }, [start, sessionId, atBottom, extend, reachedStart]);
 
   /**
    * Follow the end when anything **resizes**, whether that is the scroll box or the content in it.
@@ -1504,13 +1504,11 @@ export function TranscriptThread({
     <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col bg-inherit">
       <div ref={frame} className="flex min-h-0 flex-1 bg-inherit">
       {/*
-        Two round lists, and the difference is the point. `allRounds` is the whole conversation, which
-        is what an index of it has to be; `rounds` is the window, which is what is on screen and so
-        the only half that can carry a mounted round's tool-level state. See `indexRounds`.
+        `allRounds`, the whole conversation, and not `rounds`, the window: an index of the
+        conversation has to index all of it. See `indexRounds`.
       */}
       <RoundNav
         rounds={allRounds}
-        mounted={rounds}
         runningKey={runningKey}
         frameRef={frame}
         onReveal={reveal}

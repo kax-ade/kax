@@ -72,6 +72,7 @@ export function registerStudioWorkspaceBridge(): () => void {
       }
       if (meta.kind === 'export') {
         const name = string(meta.name), mime = string(meta.mime);
+        // eslint-disable-next-line no-control-regex -- a control character, matched on purpose
         if (/[\\/:\x00-\x1f]/.test(name) || !/\.(png|jpe?g|webp|gif|ase|aseprite|json|zip)$/i.test(name)) throw new Error('Invalid export filename.');
         const result = await saveStudioExport(name, mime, transfer.bytes); drop(id, result.saved); return result;
       }
@@ -93,7 +94,7 @@ export function registerStudioWorkspaceBridge(): () => void {
     catch (error) { finishPluginSave(identity, save, false); throw error; }
   } });
   register('host.bytes.open', { handler: async (raw, identity) => {
-    const p = object(raw); let bytes: Uint8Array, metadata: Record<string, any> = {};
+    const p = object(raw); let bytes: Uint8Array, metadata: Record<string, any>;
     if (p.kind === 'latest') {
       const pointerKey = `last:${scope(identity)}:${string(p.workspace)}`;
       const pointer = recoveredLatest.has(pointerKey) ? { key: recoveredLatest.get(pointerKey)! } : await draftStore(pointerKey) as unknown as { key: string } | undefined;

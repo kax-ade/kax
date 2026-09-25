@@ -181,6 +181,7 @@ interface TestFixtures {
 
 export const test = base.extend<TestFixtures, WorkerFixtures>({
   memoryTimeline: [
+    // eslint-disable-next-line no-empty-pattern -- Playwright reads a fixture's first parameter as a destructuring pattern; `{}` means "needs no other fixture"
     async ({}, use) => {
       const timeline = new MemoryTimeline();
       timeline.start();

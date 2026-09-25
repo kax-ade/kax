@@ -83,6 +83,7 @@ export function registerGearZeroSyncBridge(options: { isLocal(identity: PluginMa
         if (method === "help.attachment.save") {
           const failure = (message: string) => binary({ ok: false, error: { code: "HELP_ATTACHMENT_SAVE", message } });
           const name = values.fileName, size = values.sizeBytes;
+          // eslint-disable-next-line no-control-regex -- a control character, matched on purpose
           if (typeof name !== "string" || !name || name.length > 255 || /[\\/:\x00-\x1f]/.test(name)
             || !/\.(png|jpe?g|webp|gif|ase|aseprite|json|zip)$/i.test(name)) return failure("附件文件名或格式不支持。");
           if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 1 || size > 128 * 1024 * 1024) return failure("附件大小无效或超过 128 MiB，请刷新后重试。");

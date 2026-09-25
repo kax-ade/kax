@@ -201,7 +201,7 @@ export function WorkspacePageHost({
         {route.page === "search" ? <SearchPage /> : null}
         {route.page === "plugins" ? <PluginStorePage preferredMachineId={route.machineId} /> : null}
         {route.page === "settings" ? (
-          <WorkspaceSettingsPage anchor={route.anchor} nonce={route.nonce} fetchImpl={fetchImpl} />
+          <WorkspaceSettingsPage anchor={route.anchor} nonce={route.nonce} />
         ) : null}
         {route.page === "members" ? <MembersPage fetchImpl={fetchImpl} /> : null}
         {route.page === "archived" ? <ArchivedPage /> : null}

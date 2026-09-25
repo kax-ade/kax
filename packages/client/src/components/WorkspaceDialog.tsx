@@ -357,7 +357,7 @@ function duplicateOf(
 function normalizeName(name: string): string {
   return name
     .normalize("NFC")
-    .replace(/[​-‍⁠﻿]/g, "")
+    .replace(/[\u200b-\u200d\u2060\ufeff]/g, "")
     .trim()
     .replace(/\s+/g, " ")
     .toLowerCase();

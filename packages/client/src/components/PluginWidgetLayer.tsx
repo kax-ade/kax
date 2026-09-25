@@ -87,6 +87,7 @@ function PluginWidget({ target }: { target: PluginFrameTarget }) {
 
   useEffect(() => {
     controller.current?.setTarget(target);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the target's fields: `target` itself is a fresh object each render
   }, [prefs.hidden, fits, target.pluginId, target.contributionId, target.title]);
 
   if (prefs.hidden || !fits) return null;

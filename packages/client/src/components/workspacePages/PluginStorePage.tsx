@@ -15,11 +15,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
   CircleCheck,
-  Puzzle,
   Search,
   Settings2,
   ShieldCheck,
-  Sparkles,
 } from "lucide-react";
 import type { MachinePluginStateMsg, PluginSettingFieldMsg } from "@cadre/protocol";
 import { AppProvider, useController, useSessionState, useStoreApi } from "../../react/context.js";
@@ -373,6 +371,7 @@ function SharedWorkspacePluginStore({ preferredMachineId }: { preferredMachineId
     void local.load().then(() => { if (active) setReady(true); })
       .catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : String(reason)); });
     return () => { active = false; local.dispose(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the platform is fixed for the app's life (`main.tsx` builds it once); a scenario's inline stub would restart the Store on every render
   }, [store, base, attempt]);
   if (!controller) return <p role="status" className="p-6">{t("workspace.pluginStore.loading")}</p>;
   return <AppProvider value={{ store, controller }}>

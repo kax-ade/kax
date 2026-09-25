@@ -212,6 +212,18 @@ minimal subset. Skip only the e2e run when your change cannot reach the GUI.
 | Go alone | `cd services/api && go test ./...` |
 | Playwright e2e (the slow one) | `pnpm --filter @cadre/client test:e2e` |
 | Repo checks: links, scrub, notices | `pnpm test:scripts && pnpm check:doc-links && pnpm check:public-scrub` |
+| Lint, TypeScript (ESLint) | `pnpm lint` |
+| Lint, Go (`gofmt` + `staticcheck`) | `pnpm lint:go` |
+| Lint, Rust (`rustfmt` + `clippy -D warnings`) | `pnpm lint:rust` |
+
+The three lint commands are the lint floor, and CI runs each of them. ESLint's rules and the
+reason for every one it turns off are in [`eslint.config.mjs`](./eslint.config.mjs). To skip a
+lint at one site, add a disable **with a reason**: `// eslint-disable-next-line <rule> -- why`,
+`#[allow(clippy::…)]` with a comment, or `//lint:ignore <check> why`. ESLint fails on a disable
+that no longer suppresses anything. If a lint points at a real bug, fix it or file it; don't
+silence it. The one-time `rustfmt` pass is listed in
+[`.git-blame-ignore-revs`](./.git-blame-ignore-revs). To have `git blame` skip it, run
+`git config blame.ignoreRevsFile .git-blame-ignore-revs`.
 
 Two things about the Rust suite that are worth knowing before you read its output:
 

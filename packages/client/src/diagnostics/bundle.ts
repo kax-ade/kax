@@ -154,6 +154,7 @@ export function redactDiagnostics(text: string, homeDir?: string): string {
     (/\d/.test(run) && /[A-Za-z]/.test(run)) || (/[a-z]/.test(run) && /[A-Z]/.test(run)) ? REDACTED : run,
   );
 
+  // eslint-disable-next-line no-control-regex -- a control character, matched on purpose
   return out.replace(/\u0000(\d+)\u0000/g, (_m, at: string) => held[Number(at)] ?? "");
 }
 

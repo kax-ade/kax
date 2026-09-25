@@ -8,7 +8,6 @@ import { captureContentAnchor, contentAnchorDrift, type ContentAnchor } from "./
 import { RecoveryCeremonyDialog } from "./RecoveryCeremonyDialog.js";
 import { Button } from "./ui/button.js";
 import {
-  ARCHIVE_WINDOW_BYTES,
   ArchiveReadError,
   hasOrgUnwrap,
   orgSecretOpensArchive,

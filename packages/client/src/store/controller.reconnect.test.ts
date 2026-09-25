@@ -605,7 +605,7 @@ describe("controller command delivery", () => {
 
   /** A later success clears the notice, the same way `sendInput`'s does. */
   it("clears a session's notice once the same command goes through", async () => {
-    const { store, engine, controller } = await dead();
+    const { store, controller } = await dead();
     controller.renameSession("s-1", "first try");
     expect(store.getState().sendFailures.get("s-1")).toBeDefined();
 
