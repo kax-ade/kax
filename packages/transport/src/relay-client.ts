@@ -171,12 +171,15 @@ export class RelayTransportClient implements SessionTransport {
    */
   private readonly unopenableRefetched = new Set<string>();
   /**
-   * Orders every grant application (issue #870). A fetch returns the rows as they stood when it was
-   * answered, so one that was overtaken -- by a pushed rotation, or by a later fetch that already
-   * applied the rotated rows -- would put the old key back, the one a revoked user holds, with the
-   * new one demoted to the fallback, where it keeps inbound frames opening and so hides the rollback.
-   * Each scope records the clock of the last grant applied to it: a push takes a fresh tick, a fetch
-   * the tick it started at, and a fetched row older than the scope's record is skipped.
+   * Orders pushed grants against REST fetches (issue #870). A fetch already in flight when a rotated
+   * grant was pushed can return the rows as they stood before it, and applying them would put the
+   * old key back -- the one a revoked user holds -- with the new one demoted to the fallback, where
+   * it keeps inbound frames opening and so hides the rollback. Each scope records the tick of its
+   * last push, and a fetch that began before it skips that scope.
+   *
+   * A fetch overtaken by *another fetch* needs no ordering, which client-side request order could
+   * not give anyway: a fetched key equal to the one the scope's current key replaced is a rollback
+   * and is ignored (see acceptGrant). Keys are random, so a genuinely newer grant never carries it.
    */
   private grantClock = 0;
   private readonly appliedAt = new Map<string, number>();
@@ -755,8 +758,12 @@ export class RelayTransportClient implements SessionTransport {
     for (const handler of this.handlers) handler(event);
   }
 
-  /** Returns whether a key was installed from this grant. */
-  private acceptGrant(grant: KeyGrant): boolean {
+  /**
+   * Returns whether a key was installed from this grant. `fetched` marks a row from a REST fetch,
+   * which may be stale: one carrying exactly the key its scope's current key replaced is a rollback
+   * and is ignored (issue #870).
+   */
+  private acceptGrant(grant: KeyGrant, fetched = false): boolean {
     const pinned = this.options.pinnedMachinePublicKey;
     if (pinned !== undefined && grant.senderPublicKey !== pinned) {
       // Loud, not silent. Every other drop in this file is an ordinary race — a grant still in
@@ -778,6 +785,10 @@ export class RelayTransportClient implements SessionTransport {
       senderCurve, convertSecretKey(this.options.identity.secretKey),
     );
     if (!key) return false;
+    if (fetched) {
+      const previous = grant.scope === "machine" ? this.previousMachineKey : this.previousSessionKeys.get(grant.sessionId ?? "");
+      if (previous !== undefined && key === previous) return false;
+    }
     if (grant.scope === "machine") {
       if (this.machineKey !== undefined && this.machineKey !== key) {
         this.previousMachineKey = this.machineKey;
@@ -905,10 +916,9 @@ export class RelayTransportClient implements SessionTransport {
     for (const raw of grants) {
       const parsed = KeyGrant.safeParse(raw);
       if (!parsed.success) continue;
-      // Something newer than this fetch has already been applied to the scope. See appliedAt.
-      const scope = scopeOf(parsed.data);
-      if ((this.appliedAt.get(scope) ?? 0) > started) continue;
-      if (this.acceptGrant(parsed.data)) this.appliedAt.set(scope, started);
+      // A push for this scope landed after this fetch began: the push is newer. See appliedAt.
+      if ((this.appliedAt.get(scopeOf(parsed.data)) ?? 0) > started) continue;
+      this.acceptGrant(parsed.data, true);
     }
     /*
      * A 200 is not the same thing as a key.

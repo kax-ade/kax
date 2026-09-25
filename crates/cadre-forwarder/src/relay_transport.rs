@@ -333,14 +333,17 @@ struct Inner {
     /// channel under the old key can arrive after the new grant. Nothing is sealed under these.
     previous_machine_key: Mutex<Option<String>>,
     previous_session_keys: Mutex<HashMap<String, String>>,
-    /// Orders every grant application (issue #870). A fetch returns the rows as they stood when it
-    /// was answered, so one that was overtaken -- by a pushed rotation, or by a later fetch that
-    /// already applied the rotated rows -- would put back the old key, the one a revoked user holds,
-    /// and demote the new one to the inbound fallback, where it keeps frames opening and so hides
-    /// the rollback. Each scope records the clock of the last grant applied to it: a push takes a
-    /// fresh tick, a fetch the tick it started at, and a fetched row older than the scope's record
-    /// is skipped. The mutex is held across the check *and* the install, so the two cannot be
-    /// interleaved. Keyed by [`Self::miss_key`].
+    /// Orders pushed grants against REST fetches (issue #870). A fetch already in flight when a
+    /// rotated grant was pushed can return the rows as they stood before it, and applying them would
+    /// put back the old key -- the one a revoked user holds -- and demote the new one to the inbound
+    /// fallback, where it keeps frames opening and so hides the rollback. Each scope records the
+    /// tick of its last push, and a fetch that began before it skips that scope. The mutex is held
+    /// across the check *and* the install. Keyed by [`Self::miss_key`].
+    ///
+    /// A fetch overtaken by *another fetch* is handled without any ordering, which client-side
+    /// request order could not give anyway: a fetched key equal to the one the scope's current key
+    /// replaced is a rollback and is ignored (see `is_rollback`). Keys are random, so a genuinely
+    /// newer grant never carries the previous key.
     grant_clock: AtomicU64,
     applied_at: Mutex<HashMap<String, u64>>,
     handlers: Arc<Mutex<Handlers>>,
@@ -1119,6 +1122,40 @@ impl RelayTransportClient {
         self.emit_binary(&complete);
     }
 
+    /// Whether a fetched grant carries exactly the key its scope's current key replaced -- a stale
+    /// fetch trying to roll a rotation back (issue #870). See `Inner::applied_at`.
+    fn is_rollback(&self, grant: &KeyGrant) -> bool {
+        let previous = match grant.scope {
+            FrameScope::Machine => self
+                .inner
+                .previous_machine_key
+                .lock()
+                .expect("previous machine key mutex poisoned")
+                .clone(),
+            FrameScope::Session => self
+                .inner
+                .previous_session_keys
+                .lock()
+                .expect("previous session key mutex poisoned")
+                .get(grant.session_id.as_deref().unwrap_or_default())
+                .cloned(),
+        };
+        let Some(previous) = previous else {
+            return false;
+        };
+        let Some(sender_curve) = convert_public_key(&grant.sender_public_key) else {
+            return false;
+        };
+        let Ok(recipient_curve) = convert_secret_key(&self.inner.identity.secret_key) else {
+            return false;
+        };
+        let sealed = Sealed {
+            nonce: grant.nonce.clone(),
+            ciphertext: grant.boxed_key.clone(),
+        };
+        box_open(&sealed, &sender_curve, &recipient_curve).is_some_and(|key| key == previous)
+    }
+
     /// Unwrap one key grant, or refuse it.
     ///
     /// The pin comparison is a **string** comparison against the base64 the grant carries, not a
@@ -1350,13 +1387,6 @@ impl RelayTransportClient {
                 // the request did not happen at all — which is worth a line, because the connection
                 // it was made beside is up.
                 self.log(&format!("[cadre:relay] could not fetch key grants: {err}"));
-                // A recovery fetch that never happened recovered nothing, so every scope that spent
-                // its one attempt on it may ask again on its next unopenable frame (issue #870).
-                self.inner
-                    .reported_unopenable
-                    .lock()
-                    .expect("reported unopenable mutex poisoned")
-                    .clear();
                 return;
             }
         };
@@ -1374,20 +1404,17 @@ impl RelayTransportClient {
         for grant in &grants {
             let scope_key = Self::miss_key(grant.scope, grant.session_id.as_deref());
             // Checked and installed under one lock. See `Inner::applied_at`.
-            let mut applied = self
+            let applied = self
                 .inner
                 .applied_at
                 .lock()
                 .expect("applied-at mutex poisoned");
-            if applied.get(&scope_key).is_some_and(|at| *at > started) {
+            if applied.get(&scope_key).is_some_and(|at| *at > started) || self.is_rollback(grant) {
                 drop(applied);
                 opened.insert(scope_key);
                 continue;
             }
             let accepted = self.accept_grant(grant);
-            if accepted {
-                applied.insert(scope_key.clone(), started);
-            }
             drop(applied);
             if accepted {
                 opened.insert(scope_key);

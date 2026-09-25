@@ -575,6 +575,34 @@ describe("RelayTransportClient", () => {
     expect(secretboxOpen({ nonce: sent.nonce, ciphertext: sent.ciphertext }, rotated)).not.toBeNull();
   });
 
+  /**
+   * Issue #870: two fetches can answer out of order, and no client-side ordering can tell which saw
+   * the newer rows. A fetched key equal to the one the scope's current key replaced is a rollback.
+   */
+  it("ignores a later fetch that would roll a rotated key back", async () => {
+    await client.connect();
+    const rotated = generateSymmetricKey();
+    const miss = (sessionId: string) =>
+      serverSockets[0]!.emit("frame", { type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId, ...secretboxSeal("{}", generateSymmetricKey()) });
+    grants = [grantFor("machine", machineKey), grantFor("session", rotated, "s-1")];
+    let before = keysFetches;
+    miss("s-miss-1");
+    await vi.waitFor(() => expect(keysFetches).toBe(before + 1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // A stale answer, as a fetch the relay served before the rotation would give.
+    grants = [grantFor("machine", machineKey), grantFor("session", sessionKey, "s-1")];
+    before = keysFetches;
+    miss("s-miss-2");
+    await vi.waitFor(() => expect(keysFetches).toBe(before + 1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    uplink.frames.length = 0;
+    client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "m-3", mentions: [], queueWhenBusy: false });
+    await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
+    const sent = uplink.frames[0] as { nonce: string; ciphertext: string };
+    expect(secretboxOpen({ nonce: sent.nonce, ciphertext: sent.ciphertext }, rotated)).not.toBeNull();
+  });
+
   /** A re-fetch that failed recovered nothing, so the next unopenable frame may ask again. */
   it("asks again after a re-fetch for an unopenable frame fails", async () => {
     await client.connect();

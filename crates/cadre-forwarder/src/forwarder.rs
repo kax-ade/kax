@@ -1775,7 +1775,6 @@ impl RelayForwarder {
                 continue;
             }
             self.inner.host.set_default_role(&share.user_id, share.role);
-            self.readmit(&share.user_id);
         }
         let refreshed = self
             .inner
@@ -1783,6 +1782,14 @@ impl RelayForwarder {
             .lock()
             .expect("grantees mutex poisoned")
             .replace_shares(&shares, &live_refs);
+        // Re-admitted only once the snapshot has made them grantees again, never before: see
+        // `cut_off`, which marks only users who hold nothing, so the two cannot interleave into a
+        // listed grantee left marked revoked.
+        for share in &shares {
+            if !live_refs.contains(share.user_id.as_str()) {
+                self.readmit(&share.user_id);
+            }
+        }
         for user_id in &refreshed.dropped {
             self.inner.host.revoke_default_role(user_id);
         }

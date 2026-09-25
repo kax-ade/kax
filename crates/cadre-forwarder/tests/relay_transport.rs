@@ -903,6 +903,59 @@ async fn a_fetch_overtaken_by_a_pushed_rotation_does_not_reinstate_the_old_key()
     );
 }
 
+/// Issue #870: two fetches can answer out of order, and no client-side ordering can tell which saw
+/// the newer rows. A fetched key equal to the one the scope's current key replaced is a rollback, and
+/// is ignored. Red before the rule: the command after the stale fetch is sealed under the old key.
+#[tokio::test]
+async fn a_later_fetch_cannot_roll_a_rotated_key_back() {
+    let harness = connected(|_| {}).await;
+    let rotated = generate_symmetric_key();
+    let fetch_serving = |key: &str| {
+        harness.rest.grants.lock().expect("grants mutex").clear();
+        harness
+            .rest
+            .grant(&harness.grant(FrameScope::Machine, &harness.machine_key, None));
+        harness
+            .rest
+            .grant(&harness.grant(FrameScope::Session, key, Some("s-1")));
+    };
+    let miss = |session: &str| {
+        harness.deliver(
+            FrameScope::Session,
+            Some(session),
+            &generate_symmetric_key(),
+            &a_session_event(session, "status"),
+        );
+    };
+    fetch_serving(&rotated);
+    let fetches = harness.rest.key_fetches();
+    miss("s-miss-1");
+    until("the fetch with the rotated key", || {
+        harness.rest.key_fetches() == fetches + 1
+    })
+    .await;
+    settle().await;
+    // A stale answer, as a fetch the relay served before the rotation would give.
+    fetch_serving(&harness.session_key);
+    let fetches = harness.rest.key_fetches();
+    miss("s-miss-2");
+    until("the stale fetch", || {
+        harness.rest.key_fetches() == fetches + 1
+    })
+    .await;
+    settle().await;
+
+    let sent_before = harness.frames().len();
+    harness
+        .client
+        .send(&session_input("s-1", "after the stale fetch"));
+    let frames = harness.wait_for_frames(sent_before + 1).await;
+    assert!(
+        open(&frames[sent_before], &rotated).is_some(),
+        "a later stale fetch rolled the rotated key back"
+    );
+}
+
 /// "accepts live key.grant events".
 #[tokio::test]
 async fn a_pushed_key_grant_makes_its_session_readable() {
