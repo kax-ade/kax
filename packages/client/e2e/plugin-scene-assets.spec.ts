@@ -42,11 +42,18 @@ test("asset thumbnails use real geometry without disturbing the selected preview
   await frame.locator('[data-env="room"]').click();
   await expect(frame.locator('[data-env="room"]')).toHaveAttribute("aria-pressed","true");
   const canvas=frame.locator(".pbr-stage > canvas");
+  // The viewer redraws every frame with damped controls, and the view keeps moving for about two
+  // seconds after the switch above. Two equal screenshots back to back only prove a pause: in 2 of
+  // 12 local runs the canvas went on to differ from such a baseline in every later frame with no
+  // thumbnail taken at all, which is what failed line-for-line on CI. Five equal frames 250ms
+  // apart -- a second of stillness -- left 16 of 16 runs with no drift.
   let before!: Buffer;
   await expect(async()=>{
-    const first=await canvas.screenshot();before=await canvas.screenshot();
-    expect(before.equals(first)).toBe(true);
-  }).toPass({timeout:10000});
+    const frames=[await canvas.screenshot()];
+    for(let i=0;i<4;i++){await page.waitForTimeout(250);frames.push(await canvas.screenshot());}
+    expect(frames.every(frame=>frame.equals(frames[0]!))).toBe(true);
+    before=frames[0]!;
+  }).toPass({timeout:15000});
   const pixels=await frame.locator(".pbr-stage").evaluate(async stage=>{
     const data=(stage as HTMLElement)._pbrThumbnail!(["TreeTrunk","TreeCanopy"]);
     const image=new Image();image.src=data;await image.decode();
