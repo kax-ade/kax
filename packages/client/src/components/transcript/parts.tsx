@@ -916,7 +916,7 @@ function Toggle({
       */
       {...(open ? { "aria-controls": bodyId } : {})}
       ref={buttonRef}
-      className={`flex shrink-0 items-start gap-1.5 rounded-sm text-left hover:opacity-80 ${FOCUS_RING_ROW}`}
+      className={`flex min-w-0 max-w-full items-start gap-1.5 rounded-sm text-left [overflow-wrap:anywhere] hover:opacity-80 ${FOCUS_RING_ROW}`}
       onClick={onToggle}
     >
       {children}

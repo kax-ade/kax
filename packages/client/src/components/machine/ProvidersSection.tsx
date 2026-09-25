@@ -1819,7 +1819,7 @@ function AuthGroup({
                   variant="ghost"
                   size="sm"
                   disabled={readOnly || asking !== undefined || profile.baseUrl === undefined}
-                  title={profile.baseUrl === undefined ? t("machine.providers.auth.discoverNeedsUrl") : undefined}
+                  aria-describedby={profile.baseUrl === undefined ? `discover-why-${profile.id}` : undefined}
                   aria-label={t("machine.providers.auth.discoverAria", { name: profile.name })}
                   onClick={() => askEndpoint(profile)}
                 >
@@ -1842,6 +1842,8 @@ function AuthGroup({
                 >
                   {t("machine.providers.auth.remove")}
                 </Button>
+                {/* Said, not only hovered: a disabled Button takes neither pointer nor focus. */}
+                {profile.baseUrl === undefined ? <p id={`discover-why-${profile.id}`} className="basis-full text-xs text-muted-foreground">{t("machine.providers.auth.discoverNeedsUrl")}</p> : null}
                 {/*
                   **What the endpoint said, on the row that was asked.** `basis-full` so it wraps
                   onto its own line rather than squeezing the name and the URL beside it; `role`
