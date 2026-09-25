@@ -40,6 +40,20 @@ afterEach(() => {
 });
 
 describe("the account page", () => {
+  // Irreversible, so it looks it - and it offers a way out, which the form used to lack.
+  it("draws deletion as destructive and offers a cancel that deletes nothing", async () => {
+    setToken(LIVE);
+    const fetchMock = stubFetch(() => json({}));
+    const navigate = vi.fn();
+    render(<Account navigate={navigate} />);
+
+    expect(screen.getByRole("button", { name: "Delete account permanently" }).className).toContain("destructive");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(navigate).toHaveBeenCalledWith("/");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("sends a visitor with no token to log in, and back here afterwards", async () => {
     const navigate = vi.fn();
     render(<Account navigate={navigate} />);

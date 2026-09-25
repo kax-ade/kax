@@ -1,6 +1,6 @@
 # Design system
 
-The desktop client (`packages/client`) takes all of its styling from one small set of tokens. This page describes those tokens and
+The desktop client (`packages/client`) and the hosted account pages (`packages/web`) take their styling from one small set of tokens. This page describes those tokens and
 the rules for using them. `packages/client/src/design-tokens.test.ts` enforces the rules that can
 be checked mechanically.
 
@@ -101,6 +101,16 @@ happened:
   exists.
 - **Error:** `text-xs text-destructive` with `role="alert"`, plus a retry when the failure is
   transient.
+
+## The web pages
+
+`packages/web` (sign-in, registration, device approval, account deletion, the legal documents) has
+no Tailwind. `src/styles.ts` declares the same custom properties in plain CSS and draws the desktop's
+shapes: a borderless raised panel, filled fields, `--radius` corners, darken-on-hover buttons and
+the same focus ring. The values come from the **default theme, Quiet Editorial, light**
+(`theme/builtins/quiet-editorial.json`), not from the client's first-paint literals.
+`packages/web/src/tokens.test.ts` reads that theme file and fails if a value drifts. It also fails
+on a hex colour written anywhere outside the `:root` token block. The pages are light-only.
 
 ## Adding a token
 
