@@ -84,10 +84,14 @@ const DEADLINE_CLOSE_GRACE_MS: u64 = 250;
 /// How many bytes may sit in one connection's outbox, queued but not yet written, before the
 /// connection is dropped as a slow consumer (#874).
 ///
-/// Sized well above the largest legitimate burst — an `fs.read` streams up to 64 MiB, and the replay
-/// ring is 4 MiB — so an honest client on a slow webview is not cut off, while a peer that stops
-/// reading costs the daemon a bounded amount of memory rather than all of it.
-pub const DEFAULT_MAX_OUTBOX_BYTES: u64 = 256 * 1024 * 1024;
+/// Sized for bursts, not for a steady state. One `fs.read` queues up to 64 MiB at once without
+/// waiting for the socket, and reads have no concurrency cap, so a slow webview running several
+/// large reads beside the live stream can legitimately hold hundreds of MiB for a moment; this
+/// admits sixteen such reads. Only an authenticated connection can ask for any of that — before the
+/// token a connection receives at most one `daemon.info` — so the bound is what stops a stalled
+/// consumer taking all of the daemon's memory, not a limit on an attacker. Per-read flow control in
+/// `cadre-fs` is what would let it come down.
+pub const DEFAULT_MAX_OUTBOX_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// Answerable before authentication, **once** per connection: it is the adoption handshake, and
 /// publishes only ids, versions and paths. Everything else waits for the token.
@@ -181,7 +185,7 @@ pub struct TransportServerOptions {
     /// refuses a web page. See [`crate::origin`].
     pub origin_policy: OriginPolicy,
     /// The per-connection outbox budget in bytes. `None` is [`DEFAULT_MAX_OUTBOX_BYTES`];
-    /// injectable so the bound is testable without queuing a quarter of a gigabyte.
+    /// injectable so the bound is testable without queuing a gigabyte.
     pub max_outbox_bytes: Option<u64>,
 }
 
@@ -377,9 +381,14 @@ fn spawn_connection(
             policy: &options.origin_policy,
             refused: &mut refused_origin,
         };
+        //
+        // It also races the auth deadline (#874): a peer that opens a connection and never finishes
+        // the upgrade would otherwise hold a task and a descriptor for as long as it liked, before
+        // the deadline in `serve_upgraded` had even started.
         let upgraded = tokio::select! {
             result = tokio_tungstenite::accept_hdr_async(stream, check) => result,
             _ = handshake_shutdown.changed() => return,
+            () = tokio::time::sleep(std::time::Duration::from_millis(AUTH_DEADLINE_MS)) => return,
         };
         if let Some(origin) = refused_origin {
             report(
@@ -583,8 +592,15 @@ pub async fn serve_upgraded<S>(
                                     // no shipped client sends a second hello to recover from a
                                     // first. If the peer never echoes the close, the auth deadline
                                     // (still armed, since this did not authenticate) drops it.
+                                    //
+                                    // A wrong token on a connection that had authenticated (a
+                                    // re-hello) loses its subscription and falls back under the
+                                    // deadline, which has long since elapsed, so it is dropped on
+                                    // the next turn of the loop whether or not the peer echoes.
                                     channel.close(None);
                                     refused = true;
+                                    authenticated = false;
+                                    subscription = None;
                                     continue;
                                 }
                             }
@@ -780,7 +796,11 @@ impl SocketReplyChannel {
         }
         let len = outgoing.byte_len();
         let before = self.buffered.fetch_add(len, Ordering::Relaxed);
-        if len > 0 && before.saturating_add(len) > self.limit {
+        // Re-checked after the add: another producer may have tripped the bound between the check
+        // above and here, and a frame queued behind a dropped one would arrive out of sequence.
+        if (len > 0 && before.saturating_add(len) > self.limit)
+            || self.overflowed.load(Ordering::Relaxed)
+        {
             self.buffered.fetch_sub(len, Ordering::Relaxed);
             // `notify_one` stores a permit when the task is not waiting yet, so the wake-up cannot
             // be lost; the swap makes it happen once.

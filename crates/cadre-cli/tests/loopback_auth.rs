@@ -414,3 +414,22 @@ fn cadre_spawn_reading_another_state_dir_fails_fast_instead_of_hanging() {
     );
     drop(daemon);
 }
+
+/// The probe identifies a token-protected daemon with or without the token (#868). Without one it
+/// must not send a hello at all: a token-less hello is a wrong token, the connection ends before
+/// `daemon.info` is answered, and a healthy daemon would be classified as a port conflict.
+#[tokio::test]
+async fn the_probe_identifies_a_token_protected_daemon_with_or_without_the_token() {
+    let state = StateDir::new("probe");
+    let daemon = up(state.path(), None);
+    let url = format!("ws://127.0.0.1:{}", daemon.port);
+
+    let without = cadre_cli::probe::request_daemon_info(&url, None, 5000).await;
+    assert!(
+        without.is_some(),
+        "daemon.info must be answered to a probe that has no token"
+    );
+    let token = lock_token(state.path());
+    let with = cadre_cli::probe::request_daemon_info(&url, Some(&token), 5000).await;
+    assert_eq!(with.map(|info| info.nonce), without.map(|info| info.nonce));
+}

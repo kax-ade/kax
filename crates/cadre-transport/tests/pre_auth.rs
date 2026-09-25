@@ -101,13 +101,18 @@ async fn an_unauthenticated_connection_receives_nothing_while_a_session_streams(
 
     // Stream for the whole deadline, so there is no window in which the eavesdropper could have
     // been subscribed and missed it.
+    // The subscriber count is sampled *while* streaming: after the close it would read 1 whether or
+    // not the eavesdropper had been subscribed, because closing drops the subscription either way.
     let streamer = {
         let host = Arc::clone(&host);
         tokio::spawn(async move {
+            let mut most = 0;
             for _ in 0..((AUTH_DEADLINE_MS + 500) / 20) {
+                most = most.max(host.subscriber_count());
                 host.emit(&event());
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
+            most
         })
     };
 
@@ -118,11 +123,10 @@ async fn an_unauthenticated_connection_receives_nothing_while_a_session_streams(
         "an unauthenticated socket must receive nothing but the close"
     );
     assert_eq!(
-        host.subscriber_count(),
+        streamer.await.unwrap(),
         1,
-        "only the authenticated socket is subscribed"
+        "only the authenticated socket was ever subscribed"
     );
-    streamer.await.unwrap();
 
     // The owner, meanwhile, was receiving the stream all along.
     let got = tokio::time::timeout(Duration::from_secs(2), owner.next())
@@ -199,8 +203,8 @@ async fn only_one_daemon_info_is_answered_before_authentication() {
 /// guessing tokens pays a connection per guess (#883).
 ///
 /// Whether the pipelined frames are read before the server's close goes out is a race inside the
-/// server's `select!` (tungstenite discards data frames once it has sent a close), so one connection
-/// would catch a regression only about half the time. Sixteen, each writing all three frames in one
+/// server's `select!`, so one connection would catch a regression only about half the time
+/// (measured: with the refusal made non-terminal, a single connection passed). Sixteen, each writing all three frames in one
 /// flush, catch it with near certainty.
 #[tokio::test]
 async fn a_wrong_token_is_terminal_for_the_connection() {
@@ -310,5 +314,81 @@ async fn a_consumer_that_falls_behind_the_outbox_budget_is_dropped_and_reported(
     .await;
     assert_eq!(reported.lock().unwrap().len(), 1, "reported once");
     drop(socket);
+    server.stop().await;
+}
+
+/// A re-hello with the wrong token on an authenticated connection ends it too: the subscription is
+/// dropped at once, and the connection is gone even though the peer never echoes the close.
+#[tokio::test]
+async fn a_wrong_token_after_authenticating_drops_the_subscription_and_the_connection() {
+    let host = FakeSessionHost::text_only();
+    let (server, port) = started(Arc::clone(&host), with_token()).await;
+    let mut socket = open(port).await;
+    send(&mut socket, &hello("U", Some(TOKEN), None)).await;
+    wait_for(|| host.subscriber_count() == 1, 2000, "the subscription").await;
+
+    send(&mut socket, &hello("U", Some("guess"), None)).await;
+    wait_for(
+        || host.subscriber_count() == 0,
+        2000,
+        "the subscription to go",
+    )
+    .await;
+    // Never read: the server must still drop the connection by itself.
+    wait_for(
+        || !host.disconnects.lock().unwrap().is_empty(),
+        AUTH_DEADLINE_MS + 2000,
+        "the connection to be dropped",
+    )
+    .await;
+    drop(socket);
+    server.stop().await;
+}
+
+/// A correct token with an incompatible protocol version is refused before the subscription is
+/// taken, so the refused client sees the mismatch and nothing else.
+#[tokio::test]
+async fn a_version_mismatch_after_a_good_token_takes_no_subscription() {
+    let host = FakeSessionHost::text_only();
+    let options = TransportServerOptions {
+        protocol_version: Some("0.1.0".to_owned()),
+        ..with_token()
+    };
+    let (server, port) = started(Arc::clone(&host), options).await;
+    let mut socket = open(port).await;
+    send(&mut socket, &hello("U", Some(TOKEN), Some("0.9.0"))).await;
+    for _ in 0..10 {
+        host.emit(&event());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Exactly one data frame: the `daemon.protocol_mismatch` event.
+    assert_eq!(data_frames_until_closed(&mut socket, 3000).await, Some(1));
+    assert_eq!(host.subscriber_count(), 0);
+    server.stop().await;
+}
+
+/// A peer that opens a TCP connection and never completes the WebSocket upgrade is dropped by the
+/// same deadline, rather than holding a task and a descriptor for as long as it likes.
+#[tokio::test]
+async fn a_peer_that_never_completes_the_upgrade_is_dropped_at_the_deadline() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let host = FakeSessionHost::text_only();
+    let (server, port) = started(Arc::clone(&host), with_token()).await;
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("connects");
+    // Half a request line, then silence.
+    stream.write_all(b"GET / HTTP/1.1\r\n").await.unwrap();
+
+    let mut buf = [0u8; 64];
+    let closed = tokio::time::timeout(
+        Duration::from_millis(AUTH_DEADLINE_MS + 2000),
+        stream.read(&mut buf),
+    )
+    .await;
+    assert!(
+        matches!(closed, Ok(Ok(0) | Err(_))),
+        "the server must close the half-open upgrade: {closed:?}"
+    );
     server.stop().await;
 }
