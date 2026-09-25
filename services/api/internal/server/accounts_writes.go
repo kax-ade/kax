@@ -573,6 +573,13 @@ type registerResponse struct {
 // The hash is computed **inside** the callback and after the 409, which is both the relay's order
 // and the one that keeps a pre-flip register flood from costing 19 MiB a request.
 //
+// # One address, one account (#880)
+//
+// The address is lower-cased before anything reads or writes it, and the 409 compares
+// case-insensitively, so `CEO@x` and `ceo@x` are one address. And an unverified account whose
+// confirmation expired gives its address up to the next registration, so a sign-up nobody confirms
+// cannot keep the address's owner out for longer than the verification TTL.
+//
 // The 409 is decided twice: by the read, and by `User_email_key` if a concurrent registration
 // commits between the read and the insert. The relay has that race and answers 500 for the
 // loser; accounts.CreateUser maps the unique violation onto ErrEmailTaken so both answer 409.
@@ -598,6 +605,18 @@ func (h *accountWriteHandlers) register(w http.ResponseWriter, r *http.Request) 
 		// hit a 409.
 		if err := h.consumeAltcha(ctx, session, body.Altcha, now); err != nil {
 			return err
+		}
+		// #880: one spelling per address, stored and compared lower-cased.
+		body.Email = accounts.NormalizeEmail(body.Email)
+		// #880: an unverified sign-up used to hold its address forever, so anybody could keep the
+		// owner of an address out by registering it first. One whose confirmation expired unused
+		// now gives the address up. A *pending* one does not -- see ReleaseExpiredUnverified for
+		// why releasing that would be worse. Only where verification is required: elsewhere an
+		// unverified row is an account that can sign in.
+		if verifying {
+			if _, err := session.ReleaseExpiredUnverified(ctx, body.Email, now); err != nil {
+				return err
+			}
 		}
 		taken, err := session.EmailRegistered(ctx, body.Email)
 		if err != nil {
