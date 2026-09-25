@@ -15,6 +15,7 @@
 //! | test | mutation | observed |
 //! |---|---|---|
 //! | `the_poll_keeps_refreshing_after_the_token_expires` | `authorized_get` returns the first `401` without re-authenticating | red |
+//! | `the_poll_keeps_refreshing_after_the_token_expires` | `bearer` ignores the cache and mints per call, so `/shares` does not reuse the replacement | red |
 //! | `a_persistent_refusal_is_surfaced_once_and_does_not_spin` | the `note_refresh_outcome` call deleted from `refresh_grantees` | red |
 //! | `a_persistent_refusal_is_surfaced_once_and_does_not_spin` | `authorized_get` retries a `401` up to five more times | red |
 
@@ -26,7 +27,7 @@ use common::{harness_with_rest, open_grant, summary};
 use std::time::Duration;
 
 /// A device the owner enrols after the connect-time token expired is still found by the poll, and
-/// finding it cost exactly one re-authentication.
+/// each poll after an expiry costs exactly one re-authentication, which `/shares` then reuses.
 #[tokio::test]
 async fn the_poll_keeps_refreshing_after_the_token_expires() {
     const TTL: Duration = Duration::from_millis(250);
@@ -35,19 +36,15 @@ async fn the_poll_keeps_refreshing_after_the_token_expires() {
         "m-token-expiry",
         vec![summary("s-1")],
         |rest| *rest.token_ttl.lock().expect("token ttl mutex") = Some(TTL),
-        // Twice the TTL, so the first poll after `start` is guaranteed to find the token expired,
-        // and far enough apart that one poll's re-authentication can be counted on its own.
+        // Twice the TTL, and the poll *sleeps* this long after each run: every poll therefore finds
+        // the token it last minted expired, so each one is an expiry to recover from.
         |options| options.grantee_refresh_interval = Some(TTL * 2),
     )
     .await;
     h.relay
         .wait_for("the hello snapshot", |r| r.hello().is_some())
         .await;
-    let (minted, refused) = (h.rest.verifies(), h.rest.unauthorized());
-    assert_eq!(
-        refused, 0,
-        "nothing was refused while the first token was fresh"
-    );
+    let baseline = Counts::of(&h);
 
     // Only the poll can find this: nothing is pushed, and the uplink does not reconnect.
     *h.rest
@@ -74,11 +71,25 @@ async fn the_poll_keeps_refreshing_after_the_token_expires() {
         .expect("the grant just waited for");
     assert!(open_grant(&grant, &desktop.secret_key).is_some());
 
-    assert_eq!(
-        (h.rest.verifies() - minted, h.rest.unauthorized() - refused),
-        (1, 1),
-        "the first poll after expiry: one refusal, one re-authentication, and `/shares` reuses it"
-    );
+    // Between polls, each one has cost exactly: `/owner` refused, one re-authentication, `/owner`
+    // again, and `/shares` once with the replacement. Checked at a poll boundary rather than at one
+    // instant, so how many polls the scheduler fitted in does not matter.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let d = Counts::of(&h).since(&baseline);
+        if d.shares >= 1
+            && d.unauthorized == d.shares
+            && d.verifies == d.shares
+            && d.owner == 2 * d.shares
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never settled at one refusal and one re-authentication per poll: {d:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     assert_eq!(h.forwarder.relay_refresh_error(), None);
 }
 
@@ -99,9 +110,7 @@ async fn a_persistent_refusal_is_surfaced_once_and_does_not_spin() {
         .await;
     assert_eq!(h.forwarder.relay_refresh_error(), None);
 
-    let minted = h.rest.verifies();
-    let owner_calls = h.rest.calls_to("/owner");
-    let share_calls = h.rest.calls_to("/shares");
+    let baseline = Counts::of(&h);
     h.rest
         .refuse_bearer
         .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -110,8 +119,18 @@ async fn a_persistent_refusal_is_surfaced_once_and_does_not_spin() {
         line.contains("warn: could not refresh")
     })
     .await;
-    // Many more polls.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Many more polls -- counted rather than slept for, so a loaded machine only makes this slower.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while {
+        let d = Counts::of(&h).since(&baseline);
+        d.owner + d.shares < 12
+    } {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the poll stopped running"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     let error = h
         .forwarder
         .relay_refresh_error()
@@ -128,10 +147,8 @@ async fn a_persistent_refusal_is_surfaced_once_and_does_not_spin() {
     assert_eq!(warnings, 1, "rate-limited: one line, not one per poll");
 
     // Bounded: each refused request costs one retry and one re-authentication, never more.
-    let requests =
-        (h.rest.calls_to("/owner") - owner_calls) + (h.rest.calls_to("/shares") - share_calls);
-    let reauths = h.rest.verifies() - minted;
-    assert!(requests >= 8, "the poll kept running ({requests} requests)");
+    let d = Counts::of(&h).since(&baseline);
+    let (requests, reauths) = (d.owner + d.shares, d.verifies);
     assert!(
         reauths * 2 <= requests + 2,
         "{reauths} re-authentications for {requests} requests is a spin"
@@ -145,4 +162,33 @@ async fn a_persistent_refusal_is_surfaced_once_and_does_not_spin() {
     })
     .await;
     assert_eq!(h.forwarder.relay_refresh_error(), None);
+}
+
+/// The stub's counters, for comparing across an interval.
+#[derive(Debug)]
+struct Counts {
+    verifies: usize,
+    unauthorized: usize,
+    owner: usize,
+    shares: usize,
+}
+
+impl Counts {
+    fn of(h: &common::Harness) -> Self {
+        Self {
+            verifies: h.rest.verifies(),
+            unauthorized: h.rest.unauthorized(),
+            owner: h.rest.calls_to("/owner"),
+            shares: h.rest.calls_to("/shares"),
+        }
+    }
+
+    fn since(&self, earlier: &Self) -> Self {
+        Self {
+            verifies: self.verifies - earlier.verifies,
+            unauthorized: self.unauthorized - earlier.unauthorized,
+            owner: self.owner - earlier.owner,
+            shares: self.shares - earlier.shares,
+        }
+    }
 }
