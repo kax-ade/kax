@@ -99,6 +99,13 @@ type Principal struct {
 	// with the key this names (internal/relay/pop.go). A caller that has this string and does not
 	// challenge has learned nothing; that is the honest state of every REST route today.
 	KeyThumbprint string
+	// DeviceID is the token's `did`: the device a user token was minted for (#869), or empty for a
+	// password-login token and every machine token. Verify has already refused the token if its
+	// `dze` is below the device's floor; the relay also seats the connection in the device's room
+	// so a revocation that lands later drops it.
+	DeviceID string
+	// DeviceAze is the token's `dze`, non-nil exactly when DeviceID is set.
+	DeviceAze *int64
 }
 
 // IsUser reports whether this principal may reach a product route. Written as a method so the
@@ -142,6 +149,9 @@ func isRejection(err error) bool {
 // every principal today.
 type EpochFloor interface {
 	FloorFor(ctx context.Context, kind tokens.Kind, id string) (int64, error)
+	// DeviceFloor is a device's epoch (#869), for a user token whose `did` names it. Bumped when
+	// the device is revoked and when its account is suspended; zero means never.
+	DeviceFloor(ctx context.Context, deviceID string) (int64, error)
 }
 
 // noEpochFloor is what a nil Floor means: nothing revoked, ever. The relay's NO_EPOCH_FLOOR,
@@ -149,5 +159,9 @@ type EpochFloor interface {
 type noEpochFloor struct{}
 
 func (noEpochFloor) FloorFor(context.Context, tokens.Kind, string) (int64, error) {
+	return 0, nil
+}
+
+func (noEpochFloor) DeviceFloor(context.Context, string) (int64, error) {
 	return 0, nil
 }

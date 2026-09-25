@@ -56,6 +56,9 @@ type accountHarness struct {
 	logs *logCapture
 	// events records what `DELETE /auth/account` fans out.
 	events *recordingEvents
+	// routes is the configuration the handler was built with, for a test that drives a route's
+	// transaction body directly.
+	routes *AccountRoutes
 }
 
 // logCapture is an io.Writer for a JSON slog handler that a test can read back. Locked because
@@ -261,6 +264,23 @@ func newAccountHarness(t *testing.T, name string, options harnessOptions) *accou
 	mailer := &recordingMailer{}
 	logs := &logCapture{}
 	events := &recordingEvents{}
+	accountRoutes := &AccountRoutes{
+		Verifier:                 verifier,
+		Identity:                 identity.NewRepository(database.Reader),
+		Issuer:                   issuer,
+		Epoch:                    epochFloor,
+		Lifecycle:                lifecycleStore,
+		Challenges:               challenge.New(challenge.Config{}),
+		Writes:                   writes,
+		Erase:                    erase,
+		Events:                   events,
+		RefreshTokenTTL:          30 * 24 * time.Hour,
+		RequireEmailVerification: options.requireEmailVerification,
+		Email:                    mailer,
+		WebBaseURL:               testWebBaseURL,
+		AltchaHMACKey:            []byte(options.altchaKey),
+		Logger:                   slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	}
 	handler := New(Config{
 		Signer: signer,
 		// The limiter is deliberately turned up here rather than left at the production default.
@@ -273,27 +293,11 @@ func newAccountHarness(t *testing.T, name string, options harnessOptions) *accou
 			Global:     ratelimit.Policy{Max: 100_000, Window: time.Minute},
 			Credential: ratelimit.Policy{Max: 100_000, Window: time.Minute},
 		},
-		Accounts: &AccountRoutes{
-			Verifier:                 verifier,
-			Identity:                 identity.NewRepository(database.Reader),
-			Issuer:                   issuer,
-			Epoch:                    epochFloor,
-			Lifecycle:                lifecycleStore,
-			Challenges:               challenge.New(challenge.Config{}),
-			Writes:                   writes,
-			Erase:                    erase,
-			Events:                   events,
-			RefreshTokenTTL:          30 * 24 * time.Hour,
-			RequireEmailVerification: options.requireEmailVerification,
-			Email:                    mailer,
-			WebBaseURL:               testWebBaseURL,
-			AltchaHMACKey:            []byte(options.altchaKey),
-			Logger:                   slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		},
+		Accounts: accountRoutes,
 	})
 	return &accountHarness{
 		handler: handler, issuer: issuer, dsn: dsn, ctx: ctx, database: database, mailer: mailer,
-		logs: logs, events: events,
+		logs: logs, events: events, routes: accountRoutes,
 	}
 }
 
