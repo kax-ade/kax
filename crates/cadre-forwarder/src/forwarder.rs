@@ -34,7 +34,7 @@
 //! because with two relay nodes the broadcast is asynchronous and a notice aimed at our predecessor
 //! can arrive after we took the lease — honouring it would stop the actual winner.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -68,11 +68,18 @@ use cadre_webrtc::types::{PeerFactory, PeerRole, SignalingChannel};
 use crate::channel::{
     Enqueued, Floor, OutboundChannel, PeerChannel, WebRtcChannel, DEFAULT_CHANNEL_MESSAGE_LIMIT,
 };
+use crate::device_cert::PinnedRoot;
 use crate::grants::{
     build_grant, owner_devices, share_devices, GrantScope, GranteeDevice, Grantees,
 };
 use crate::host::ForwarderHost;
 use crate::rest::{RelayRest, RelayRestError};
+use crate::root_pins::{MemoryRootPins, RootPinStore};
+
+/// The [`RootPinStore`] key the owner's first-use pin is kept under. Not a user id -- a cuid never
+/// starts with `@` -- so no sharee can collide with it. See `admit_owner_devices` for why the owner
+/// is not keyed by id.
+pub const OWNER_PIN_KEY: &str = "@owner";
 
 /// The connection-id prefix for a relay caller whose identity the relay did **not** stamp.
 ///
@@ -245,6 +252,10 @@ pub struct RelayForwarderOptions {
     /// root — and the audit then reports what the relay claims without being able to contradict it.
     /// It is **not** an empty pin: treating one as a pin would refuse every certificate on earth.
     pub pinned_owner_root: Option<String>,
+    /// Where this uplink keeps the account roots it pins on first use (issue #924): every sharee's,
+    /// and the owner's when [`Self::pinned_owner_root`] is `None`. Defaults to memory, which holds for
+    /// the life of the process; `cadred` passes a file per binding so a pin survives a restart.
+    pub root_pins: Option<Arc<dyn RootPinStore>>,
     /// Structured telemetry sink. Defaults to `eprintln!`.
     pub log: Option<LogSink>,
     /// Relay client tuning. Defaults are the client's own, except that `retry_unauthorized` is
@@ -314,6 +325,7 @@ impl RelayForwarderOptions {
             // Nothing pinned by default: a caller that has a binding passes its recorded root, and
             // one that does not gets an audit against the relay's claim rather than an empty pin.
             pinned_owner_root: None,
+            root_pins: None,
             log: None,
             relay_client: None,
             peer_factory: None,
@@ -458,6 +470,13 @@ struct Inner {
     /// The last owner audit this uplink emitted, so an unchanged one is not repeated every minute.
     /// See [`RelayForwarder::audit_owner_devices`].
     last_owner_audit: Mutex<Vec<String>>,
+    /// See [`RelayForwarderOptions::root_pins`].
+    root_pins: Arc<dyn RootPinStore>,
+    /// The last audit emitted per sharee, for `last_owner_audit`'s reason.
+    last_share_audits: Mutex<HashMap<String, Vec<String>>>,
+    /// What the owner should be told, per account, from the most recent admission of that account.
+    /// See [`RelayForwarder::trust_alerts`].
+    trust_alerts: Mutex<BTreeMap<String, Vec<String>>>,
     /// This uplink is over: `stop` was called, or the event driver returned. See `serve`.
     uplink_finished: AtomicBool,
     log: LogSink,
@@ -608,6 +627,11 @@ impl RelayForwarder {
                     .unwrap_or(GRANTEE_REFRESH_INTERVAL),
                 pinned_owner_root: options.pinned_owner_root,
                 last_owner_audit: Mutex::new(Vec::new()),
+                root_pins: options
+                    .root_pins
+                    .unwrap_or_else(|| Arc::new(MemoryRootPins::new())),
+                last_share_audits: Mutex::new(HashMap::new()),
+                trust_alerts: Mutex::new(BTreeMap::new()),
                 log: options
                     .log
                     .unwrap_or_else(|| Arc::new(|line: &str| eprintln!("{line}"))),
@@ -1162,6 +1186,7 @@ impl RelayForwarder {
                 if let Ok(share) = serde_json::from_value::<MachineShareInfo>(data) {
                     if share.machine_id == self.inner.machine_id {
                         self.note_live_share_change(&share.user_id);
+                        let share = self.admit_share(&share);
                         self.admit_sharee(&share);
                     }
                 }
@@ -1677,11 +1702,35 @@ impl RelayForwarder {
     /// so it can be tested without standing up a relay; this only decides where the lines go and
     /// hands the filtered answer back for the caller to use in place of the relay's.
     fn admit_owner_devices(&self, owner: &MachineOwnerResponse) -> MachineOwnerResponse {
-        let admission = crate::device_cert::admit_owner_devices(
-            self.inner.pinned_owner_root.as_deref(),
+        // The enrolment pin wins whenever there is one: it was recorded by an operator standing at
+        // the machine, and a first-use pin is the relay's word from some later moment.
+        let (pin, first_use) = match self.inner.pinned_owner_root.as_deref() {
+            Some(root) => (
+                Some(PinnedRoot {
+                    root: root.to_owned(),
+                    strict: true,
+                }),
+                false,
+            ),
+            // Under one per-binding key, never the relay-reported owner id: keyed by user id, a relay
+            // that reported a *different* owner -- an account it controls, with a root of its own --
+            // would find no pin for that id and be trusted on first use all over again. An enrolment
+            // pin is per binding for the same reason. A genuine ownership transfer is therefore
+            // refused until the pin is cleared, exactly as it is against an enrolment pin.
+            None => (
+                self.pin_root(OWNER_PIN_KEY, owner.upk.as_deref(), "owner"),
+                true,
+            ),
+        };
+        let admission = crate::device_cert::admit_owner_devices_pinned(
+            pin.as_ref(),
             &self.inner.machine_id,
             owner,
         );
+        if first_use {
+            self.harden_pin(OWNER_PIN_KEY, pin.as_ref(), admission.certified_against_pin);
+        }
+        self.record_alerts(&owner.user_id, admission.alerts);
         let lines = admission.lines;
         /*
          * **Only on a change**, and this is the difference between a warning and noise.
@@ -1708,6 +1757,117 @@ impl RelayForwarder {
             *last = lines;
         }
         admission.owner
+    }
+
+    /// Drop the sharee device keys this machine will not seal to, and log why (issue #924).
+    ///
+    /// The sharee twin of [`Self::admit_owner_devices`], and every path that makes someone a
+    /// grantee goes through it -- the live `share` push and the share list a refresh reads -- so a
+    /// relay-listed device the account did not certify never reaches the grantee map at all.
+    fn admit_share(&self, share: &MachineShareInfo) -> MachineShareInfo {
+        let pin = self.pin_root(&share.user_id, share.upk.as_deref(), "sharee");
+        let admission =
+            crate::device_cert::admit_share_devices(pin.as_ref(), &self.inner.machine_id, share);
+        self.harden_pin(
+            &share.user_id,
+            pin.as_ref(),
+            admission.certified_against_pin,
+        );
+        self.record_alerts(&share.user_id, admission.alerts);
+        let mut audits = self
+            .inner
+            .last_share_audits
+            .lock()
+            .expect("share audit mutex poisoned");
+        let last = audits.entry(share.user_id.clone()).or_default();
+        if *last != admission.lines {
+            for line in &admission.lines {
+                self.log(line);
+            }
+            last.clone_from(&admission.lines);
+        }
+        admission.share
+    }
+
+    /// The root pinned for this account, pinning `reported` first if nothing is pinned yet.
+    ///
+    /// `None` only for an account that has never been reported with a root: nothing to pin, and
+    /// nothing to verify against.
+    fn pin_root(&self, user_id: &str, reported: Option<&str>, noun: &str) -> Option<PinnedRoot> {
+        let reported = reported.filter(|root| !root.is_empty());
+        let existing = self.inner.root_pins.get(user_id);
+        match (existing, reported) {
+            (Some(pin), _) => Some(pin),
+            (None, None) => None,
+            (None, Some(root)) => {
+                let pin = self.inner.root_pins.trust(user_id, root);
+                self.log(&format!(
+                    "relay: pinned the {noun}'s account root on first use (machine={} user={}); \
+                     device keys for that account are checked against it from now on",
+                    self.inner.machine_id,
+                    describe_payload_id(user_id),
+                ));
+                Some(pin)
+            }
+        }
+    }
+
+    /// Make a first-use pin strict once a device has verified against it. See [`PinnedRoot`].
+    fn harden_pin(&self, user_id: &str, pin: Option<&PinnedRoot>, certified_against_pin: bool) {
+        if let Some(pin) = pin.filter(|pin| !pin.strict && certified_against_pin) {
+            self.inner.root_pins.make_strict(user_id, &pin.root);
+        }
+    }
+
+    fn record_alerts(&self, user_id: &str, alerts: Vec<String>) {
+        let mut all = self
+            .inner
+            .trust_alerts
+            .lock()
+            .expect("trust alerts mutex poisoned");
+        if alerts.is_empty() {
+            all.remove(user_id);
+        } else {
+            all.insert(user_id.to_owned(), alerts);
+        }
+    }
+
+    /// Drop the alerts of every account that is neither the owner nor in `shares`: a sharee who is
+    /// gone is no longer being sealed to, so a refusal about them is no longer news.
+    fn forget_alerts_except(&self, shares: &[MachineShareInfo]) {
+        let owner = self
+            .inner
+            .grantees
+            .lock()
+            .expect("grantees mutex poisoned")
+            .owner_user_id()
+            .map(str::to_owned);
+        self.inner
+            .trust_alerts
+            .lock()
+            .expect("trust alerts mutex poisoned")
+            .retain(|user_id, _| {
+                owner.as_deref() == Some(user_id.as_str())
+                    || shares.iter().any(|share| &share.user_id == user_id)
+            });
+    }
+
+    /// What this machine's owner should be told about the keys it refused to seal to (issue #924):
+    /// a device the account did not certify, or an account whose root no longer matches its pin.
+    ///
+    /// The current state rather than a history -- each admission of an account replaces that
+    /// account's lines, so a problem that has gone away stops being reported -- and never includes
+    /// key material. `cadred` surfaces it on `daemon.info`, which only the local owner is answered.
+    #[must_use]
+    pub fn trust_alerts(&self) -> Vec<String> {
+        self.inner
+            .trust_alerts
+            .lock()
+            .expect("trust alerts mutex poisoned")
+            .values()
+            .flatten()
+            .cloned()
+            .collect()
     }
 
     /// Answers whether the refresh dropped a grantee and therefore rotated every scope key
@@ -1769,6 +1929,11 @@ impl RelayForwarder {
         let Ok(Some(shares)) = shares else {
             return false;
         };
+        // Filtered before anything reads it, for the owner's reason above: a device this machine
+        // refuses must not reach the grantee map, or the next rotation would seal to it.
+        let shares: Vec<MachineShareInfo> =
+            shares.iter().map(|share| self.admit_share(share)).collect();
+        self.forget_alerts_except(&shares);
         let live_refs: BTreeSet<&str> = live.iter().map(String::as_str).collect();
         for share in &shares {
             if live_refs.contains(share.user_id.as_str()) {
@@ -1898,6 +2063,12 @@ impl RelayForwarder {
             }
             grantees.revoke(user_id)
         };
+        self.record_alerts(user_id, Vec::new());
+        self.inner
+            .last_share_audits
+            .lock()
+            .expect("share audit mutex poisoned")
+            .remove(user_id);
         // Unconditional rather than gated on their having been a grantee. Every path that installs a
         // role also inserts the user into `Grantees` (`admit_sharee` admits after pushing the role,
         // and `refresh_grantees` pushes roles only for shares `replace_shares` then inserts), so the

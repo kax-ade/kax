@@ -614,6 +614,16 @@ export const MachineShareInfo = z.object({
   publicKey: z.string().min(1),
   devices: z.array(DeviceKey).optional(),
   displayName: z.string(),
+  /**
+   * The sharee's root public key (`User.recoveryPublicKey`), for {@link MachineOwnerResponse}'s
+   * `upk` reason: a daemon pins it the first time it sees this sharee, and from then on seals only
+   * to devices whose certificate verifies against that pin (issue #924). Without it the sharee's
+   * device list is the relay's word alone.
+   *
+   * Optional because a relay predating it sends nothing, and an account that never provisioned
+   * recovery has no root at all.
+   */
+  upk: z.string().min(1).optional(),
 });
 export type MachineShareInfo = z.infer<typeof MachineShareInfo>;
 

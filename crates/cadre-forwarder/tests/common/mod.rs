@@ -455,6 +455,9 @@ pub struct StubRest {
     /// predates issue #180 still gets the pre-#180 answer — a bare `publicKey` — which is what
     /// keeps the fallback in `grants::devices_of` under test rather than dead.
     pub owner_second_device: Arc<Mutex<Option<(String, String)>>>,
+    /// When set, `GET /machines/:id/owner` answers exactly this, in place of the default shapes --
+    /// for a test about what the owner answer carries (a root, certificates).
+    pub owner_answer: Arc<Mutex<Option<serde_json::Value>>>,
     pub shares: Arc<Mutex<Vec<MachineShareInfo>>>,
     /// Every request, so a test can assert the bearer really was attached.
     pub requests: Arc<Mutex<Vec<HttpRequest>>>,
@@ -498,6 +501,7 @@ impl StubRest {
             owner: generate_signing_key_pair(),
             owner_user_id: "u-owner".to_owned(),
             owner_second_device: Arc::new(Mutex::new(None)),
+            owner_answer: Arc::new(Mutex::new(None)),
             shares: Arc::new(Mutex::new(Vec::new())),
             requests: Arc::new(Mutex::new(Vec::new())),
             serves_shares: true,
@@ -540,6 +544,7 @@ impl StubRest {
                 public_key: public_key.to_owned(),
                 role,
                 user_id: user_id.to_owned(),
+                upk: None,
             });
     }
 
@@ -576,6 +581,7 @@ impl StubRest {
                     .map_or_else(String::new, |(_, key)| (*key).to_owned()),
                 role,
                 user_id: user_id.to_owned(),
+                upk: None,
             });
     }
 }
@@ -613,6 +619,14 @@ impl HttpTransport for StubRest {
                 Some("Bearer jwt-token"),
                 "the owner lookup must carry the bearer"
             );
+            if let Some(answer) = self
+                .owner_answer
+                .lock()
+                .expect("owner answer mutex")
+                .clone()
+            {
+                return json(answer);
+            }
             let second = self
                 .owner_second_device
                 .lock()

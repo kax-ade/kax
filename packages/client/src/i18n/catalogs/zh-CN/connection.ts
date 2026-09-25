@@ -52,6 +52,14 @@ export const connection = {
   },
 
 
+  keyTrust: {
+    ariaLabel: "已拒绝向设备提供密钥",
+    title: "本机拒绝与某台设备共享密钥",
+    body: "中继列出的某台设备未经其账户恢复密钥认证，或该账户的密钥与本机记录的不一致。它不会获得任何会话密钥。如果是你自己的设备，请在其上重新登录；如果你不认识它，请将该中继视为不可信。",
+    more: "另有 {{count}} 条",
+    dismiss: "关闭",
+  },
+
   staleEngine: {
     ariaLabel: "引擎版本早于本应用",
     title: "本机引擎比应用旧",

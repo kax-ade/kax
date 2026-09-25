@@ -24,6 +24,11 @@ export interface DaemonBinding {
   relayUrl: string;
   machineId: string;
   workspaceId?: string;
+  /**
+   * Keys this uplink refused to seal to (#924), one sentence each and never key material. Absent
+   * when there is nothing to say, and from an engine older than the field.
+   */
+  trustAlerts?: string[];
 }
 
 export interface DaemonStatus {

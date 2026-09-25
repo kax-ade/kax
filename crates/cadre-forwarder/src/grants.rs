@@ -464,6 +464,7 @@ mod tests {
             public_key: key.to_owned(),
             role: ShareRole::Collaborator,
             user_id: user.to_owned(),
+            upk: None,
         }
     }
 

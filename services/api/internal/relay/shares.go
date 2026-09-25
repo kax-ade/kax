@@ -132,6 +132,7 @@ func computeMachineShares(ctx context.Context, store Store, machineID string) ([
 		put(MachineShareInfo{
 			MachineID: machineID, UserID: userID, Role: string(role),
 			PublicKey: user.PublicKey(), Devices: user.Devices, DisplayName: user.DisplayName,
+			UPK: user.RootPublicKey,
 		})
 		return nil
 	}

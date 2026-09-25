@@ -574,6 +574,8 @@ pub fn configured_binding_infos(bindings: &[cadred::paths::Binding]) -> Vec<Daem
             } else {
                 Some(binding.workspace_id.clone())
             },
+            // Configured, not carried: only a running uplink has refused anything.
+            trust_alerts: None,
         })
         .collect()
 }

@@ -115,6 +115,15 @@ pub fn format_daemon_status(status: &DaemonStatus) -> Vec<String> {
                         .join(", ")
                 }
             ));
+            // Keys an uplink refused to seal to (issue #924). One line each, already free of key
+            // material; printed here because `daemon status` is the owner's local view.
+            for alert in info
+                .bindings
+                .iter()
+                .flat_map(|b| b.trust_alerts.iter().flatten())
+            {
+                lines.push(format!("  refused    {alert}"));
+            }
             if let Some(skew) = skew {
                 let label = if skew.compatible { "warning" } else { "refusing" };
                 lines.push(format!(
@@ -362,6 +371,23 @@ mod tests {
     }
 
     #[test]
+    fn a_bindings_trust_alerts_are_printed() {
+        let mut info = info();
+        info.bindings = vec![DaemonBindingInfo {
+            binding_id: "b1".into(),
+            machine_id: "m1".into(),
+            relay_url: "https://relay.example".into(),
+            workspace_id: None,
+            trust_alerts: Some(vec!["relay: refusing to seal to a sharee device key".into()]),
+        }];
+        let text = format_daemon_status(&running(info)).join("\n");
+        assert!(
+            text.contains("refused    relay: refusing to seal to a sharee device key"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn bindings_are_printed_as_machine_at_relay() {
         let mut info = info();
         info.bindings = vec![DaemonBindingInfo {
@@ -369,6 +395,7 @@ mod tests {
             machine_id: "m1".into(),
             relay_url: "https://relay.example".into(),
             workspace_id: None,
+            trust_alerts: None,
         }];
         let text = format_daemon_status(&running(info)).join("\n");
         assert!(

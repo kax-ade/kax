@@ -152,6 +152,11 @@ type MachineShareInfo struct {
 	PublicKey   string      `json:"publicKey"`
 	Devices     []DeviceKey `json:"devices"`
 	DisplayName string      `json:"displayName"`
+	// UPK is the sharee's root public key (`User."recoveryPublicKey"`), for machineOwnerResponse's
+	// reason: a daemon pins it the first time it sees this sharee and from then on seals only to
+	// devices whose certificate verifies against the pin (issue #924). `omitempty` because an
+	// account that never provisioned recovery has none, and an empty pin would refuse everything.
+	UPK string `json:"upk,omitempty"`
 }
 
 // sameShare reports whether two announcements say the same thing.

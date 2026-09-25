@@ -30,7 +30,9 @@
 //!   is added.
 
 use cadre_crypto::{b64_encode, verify_detached};
-use cadre_protocol::generated::{DeviceCertBody, MachineOwnerResponse};
+use cadre_protocol::generated::{
+    DeviceCertBody, DeviceKey, MachineOwnerResponse, MachineShareInfo,
+};
 
 /// Why a device key was or was not accepted.
 ///
@@ -130,6 +132,71 @@ fn loggable(value: &str) -> String {
     cleaned
 }
 
+/// A root this machine has pinned for one account (issue #924).
+///
+/// # Two ways to come by one, and why `strict` is a field rather than a consequence
+///
+/// - **At enrolment**: `Binding::owner_recovery_public_key`, recorded by an operator standing at the
+///   machine. Always strict -- see [`admit_devices`].
+/// - **On first use**: the first root the relay reports for an account this machine has no pin
+///   for -- a sharee, or the owner of a binding paired before pinning existed. The relay can lie that
+///   first time and there is no way to know; what it cannot do afterwards is lie *differently*.
+///
+/// A first-use pin starts **not** strict, because refusing every uncertified key the day this ships
+/// is the outage [`admit_devices`] describes: a device enrolled before certificates has none and no
+/// backfill is possible. It becomes strict -- and stays strict, which is the part a relay cannot undo
+/// by omitting rows -- the first time a device of that account verifies against it. From then on the
+/// account demonstrably certifies its devices, so an uncertified key beside it is either a machine
+/// that has not signed in on a current build or a row the relay inserted, and both are refused.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PinnedRoot {
+    /// The account root's public key, base64.
+    pub root: String,
+    /// Refuse a device with no certificate, not only one with a wrong certificate.
+    pub strict: bool,
+}
+
+/// Whose devices an admission is about. Only the wording of a log line depends on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GranteeKind {
+    /// The machine's owner, from `GET /machines/{id}/owner`.
+    Owner,
+    /// A sharee, from a `share` push or `GET /machines/{id}/shares`.
+    Sharee,
+}
+
+impl GranteeKind {
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::Sharee => "sharee",
+        }
+    }
+}
+
+/// One account's device set, with the keys this machine will not seal to removed.
+///
+/// `devices` and `public_key` are the input's two members after filtering, handed back separately so
+/// the owner's and a sharee's answer can each be rebuilt from them. `lines` is what to log;
+/// `alerts` is the subset worth putting in front of the machine's owner (a refusal or a root that
+/// does not match the pin), without the migration chatter about uncertified keys still admitted.
+#[derive(Debug, Clone)]
+pub struct DeviceAdmission {
+    /// The device list with refused devices dropped. `None` only when the input was `None` and was
+    /// passed through.
+    pub devices: Option<Vec<DeviceKey>>,
+    /// The legacy scalar key, cleared whenever nothing was admitted.
+    pub public_key: String,
+    /// What to log. Never includes key material -- an id and a reason are the whole line.
+    pub lines: Vec<String>,
+    /// The lines the owner should see. Never includes key material.
+    pub alerts: Vec<String>,
+    /// Some device verified against the **pinned** root, which is what makes a first-use pin
+    /// strict. Always `false` without a pin: a root the relay chose proves nothing.
+    pub certified_against_pin: bool,
+}
+
 /// The owner's device set, with the keys this machine will not seal to removed.
 ///
 /// [`OwnerAdmission::owner`] is the directory answer to hand on to the grantee map; `lines` is what
@@ -141,9 +208,108 @@ pub struct OwnerAdmission {
     pub owner: MachineOwnerResponse,
     /// What to log about it. Never includes key material — an id and a reason are the whole line.
     pub lines: Vec<String>,
+    /// See [`DeviceAdmission::alerts`].
+    pub alerts: Vec<String>,
+    /// See [`DeviceAdmission::certified_against_pin`].
+    pub certified_against_pin: bool,
 }
 
-/// Decide which of an owner's device keys may be sealed to, and what to say about the rest.
+/// A sharee's device set, with the keys this machine will not seal to removed. See
+/// [`OwnerAdmission`].
+#[derive(Debug, Clone)]
+pub struct ShareAdmission {
+    /// The share with refused devices dropped. Otherwise the input, unchanged.
+    pub share: MachineShareInfo,
+    /// What to log about it.
+    pub lines: Vec<String>,
+    /// See [`DeviceAdmission::alerts`].
+    pub alerts: Vec<String>,
+    /// See [`DeviceAdmission::certified_against_pin`].
+    pub certified_against_pin: bool,
+}
+
+/// [`admit_owner_devices_pinned`] with an **enrolment** pin, which is always strict.
+///
+/// Kept with its original signature because an enrolment pin is the case every existing caller and
+/// test was written against.
+#[must_use]
+pub fn admit_owner_devices(
+    pinned: Option<&str>,
+    machine_id: &str,
+    owner: &MachineOwnerResponse,
+) -> OwnerAdmission {
+    let pin = pinned
+        .filter(|root| !root.is_empty())
+        .map(|root| PinnedRoot {
+            root: root.to_owned(),
+            strict: true,
+        });
+    admit_owner_devices_pinned(pin.as_ref(), machine_id, owner)
+}
+
+/// Decide which of the owner's device keys may be sealed to, against whatever root is pinned for
+/// them -- at enrolment or on first use. See [`admit_devices`].
+#[must_use]
+pub fn admit_owner_devices_pinned(
+    pin: Option<&PinnedRoot>,
+    machine_id: &str,
+    owner: &MachineOwnerResponse,
+) -> OwnerAdmission {
+    let admission = admit_devices(
+        GranteeKind::Owner,
+        pin,
+        machine_id,
+        &owner.user_id,
+        owner.upk.as_deref(),
+        owner.devices.as_ref(),
+        &owner.public_key,
+    );
+    OwnerAdmission {
+        owner: MachineOwnerResponse {
+            devices: admission.devices,
+            public_key: admission.public_key,
+            ..owner.clone()
+        },
+        lines: admission.lines,
+        alerts: admission.alerts,
+        certified_against_pin: admission.certified_against_pin,
+    }
+}
+
+/// Decide which of a sharee's device keys may be sealed to, against the root pinned for that
+/// sharee (issue #924). The same rule as the owner's; see [`admit_devices`].
+#[must_use]
+pub fn admit_share_devices(
+    pin: Option<&PinnedRoot>,
+    machine_id: &str,
+    share: &MachineShareInfo,
+) -> ShareAdmission {
+    let admission = admit_devices(
+        GranteeKind::Sharee,
+        pin,
+        machine_id,
+        &share.user_id,
+        share.upk.as_deref(),
+        share.devices.as_ref(),
+        &share.public_key,
+    );
+    ShareAdmission {
+        share: MachineShareInfo {
+            devices: admission.devices,
+            public_key: admission.public_key,
+            ..share.clone()
+        },
+        lines: admission.lines,
+        alerts: admission.alerts,
+        certified_against_pin: admission.certified_against_pin,
+    }
+}
+
+/// Decide which of one account's device keys may be sealed to, and what to say about the rest.
+///
+/// Written for the owner first and applied to sharees by issue #924; everything below says "owner"
+/// because that is where each rule was found, and each holds for a sharee unchanged, with "pinned
+/// at enrolment" read as "pinned and strict" (see [`PinnedRoot`]).
 ///
 /// # A pure function, returning lines rather than emitting them
 ///
@@ -163,7 +329,8 @@ pub struct OwnerAdmission {
 /// refused only when this machine is in **strict** mode:
 ///
 /// ```text
-/// strict = this machine pinned an owner root at enrolment
+/// strict = the pinned root is strict   (an enrolment pin, or a first-use pin that has since
+///                                      seen a device verify against it -- see [`PinnedRoot`])
 ///        || some device in this answer is validly certified
 /// ```
 ///
@@ -193,14 +360,22 @@ pub struct OwnerAdmission {
 /// approved when it does not. The one who is refused is a device that took *Continue without
 /// recovery*, which is what the sentence beside that button now says.
 #[must_use]
-pub fn admit_owner_devices(
-    pinned: Option<&str>,
+#[allow(clippy::too_many_lines)]
+pub fn admit_devices(
+    kind: GranteeKind,
+    pin: Option<&PinnedRoot>,
     machine_id: &str,
-    owner: &MachineOwnerResponse,
-) -> OwnerAdmission {
+    user_id: &str,
+    reported_upk: Option<&str>,
+    devices: Option<&Vec<DeviceKey>>,
+    public_key: &str,
+) -> DeviceAdmission {
+    let noun = kind.noun();
+    let who = loggable(user_id);
     let mut lines = Vec::new();
-    let reported = owner.upk.as_deref().unwrap_or_default();
-    let pinned = pinned.unwrap_or_default();
+    let mut alerts = Vec::new();
+    let reported = reported_upk.unwrap_or_default();
+    let pinned = pin.map(|pin| pin.root.as_str()).unwrap_or_default();
 
     if !pinned.is_empty() && reported.is_empty() {
         // A machine only has a pin because the relay served it one, so a relay that has since
@@ -209,28 +384,34 @@ pub fn admit_owner_devices(
         // in the one direction a pin is supposed to cover. Verification still falls back to the
         // pin, which is the safe behaviour -- this reports the state, it does not change it.
         lines.push(format!(
-            "relay: this relay reports no owner root, but this machine pinned one at enrolment \
-             (machine={machine_id}); certificates are still checked against the pin",
+            "relay: this relay reports no {noun} root, but this machine pinned one for that account \
+             (machine={machine_id} user={who}); certificates are still checked against the pin",
         ));
     } else if !pinned.is_empty() && pinned != reported {
         // The one signal a pin exists to produce. Not "a key changed" — an account's root is
         // immutable, so the relay is either serving a different account's root or has been told to.
-        lines.push(format!(
-            "relay: the owner root this relay reports is not the one this machine pinned at \
-             enrolment (machine={machine_id}); device certificates cannot be trusted until that is \
-             explained, and re-enrolling this machine is what re-pins it",
-        ));
+        let line = format!(
+            "relay: the {noun} root this relay reports is not the one this machine pinned for that \
+             account (machine={machine_id} user={who}); refusing to seal to any device it did not \
+             certify, and re-enrolling this machine is what re-pins an owner",
+        );
+        alerts.push(line.clone());
+        lines.push(line);
     }
 
-    // Prefer the pin; fall back to the relay's claim so the other verdicts still mean something on
-    // a machine enrolled before the field existed.
+    // Prefer the pin; fall back to the relay's claim so the other verdicts still mean something
+    // when nothing is pinned. (The forwarder pins the first reported root before it gets here, so
+    // in a daemon that fallback is reached only for an account that has no root at all.)
     let root = if pinned.is_empty() { reported } else { pinned };
-    let unchanged = || OwnerAdmission {
-        owner: owner.clone(),
-        lines: lines.clone(),
+    let unchanged = |lines: Vec<String>, alerts: Vec<String>| DeviceAdmission {
+        devices: devices.cloned(),
+        public_key: public_key.to_owned(),
+        lines,
+        alerts,
+        certified_against_pin: false,
     };
     if root.is_empty() {
-        return unchanged();
+        return unchanged(lines, alerts);
     }
     /*
      * `None` is a relay that cannot enumerate devices, and what to do about it depends on whether
@@ -241,30 +422,30 @@ pub fn admit_owner_devices(
      * passing `None` through unconditionally is a one-field bypass of everything below, and the most
      * convenient one for a hostile relay to use.
      *
-     * On a machine with no pin it is passed through anyway, because that machine predates
-     * certificates and refusing would be the outage the doc comment describes. On a pinned machine
-     * it is a downgrade -- the relay served this machine an enumerated, root-bearing answer once,
-     * which is where the pin came from -- and it is refused as one.
+     * On a machine with no strict pin it is passed through anyway, because that account has not yet
+     * shown a certified device and refusing would be the outage the doc comment describes. Under a
+     * strict pin it is a downgrade and is refused as one.
      */
-    let strict_by_pin = !pinned.is_empty();
-    let Some(devices) = owner.devices.as_ref() else {
+    let strict_by_pin = pin.is_some_and(|pin| pin.strict) && !pinned.is_empty();
+    let Some(devices) = devices else {
         if !strict_by_pin {
-            return unchanged();
+            return unchanged(lines, alerts);
         }
-        lines.push(format!(
-            "relay: this relay served no owner device list at all, on a machine that pinned an \
-             owner root at enrolment (machine={machine_id}); refusing to fall back to the single \
-             key it reports, because nothing certifies it",
-        ));
-        return OwnerAdmission {
-            owner: MachineOwnerResponse {
-                devices: Some(Vec::new()),
-                // Cleared for the reason given below: an empty list alone takes the same legacy
-                // fallback, so the key has to go with it or the refusal is decorative.
-                public_key: String::new(),
-                ..owner.clone()
-            },
+        let line = format!(
+            "relay: this relay served no {noun} device list at all, for an account this machine \
+             pinned a root for (machine={machine_id} user={who}); refusing to fall back to the \
+             single key it reports, because nothing certifies it",
+        );
+        alerts.push(line.clone());
+        lines.push(line);
+        return DeviceAdmission {
+            devices: Some(Vec::new()),
+            // Cleared for the reason given below: an empty list alone takes the same legacy
+            // fallback, so the key has to go with it or the refusal is decorative.
+            public_key: String::new(),
             lines,
+            alerts,
+            certified_against_pin: false,
         };
     };
 
@@ -273,7 +454,7 @@ pub fn admit_owner_devices(
         .map(|device| {
             verify_device_cert(
                 root,
-                &owner.user_id,
+                user_id,
                 device.device_id.as_deref(),
                 &device.public_key,
                 device.cert.as_ref(),
@@ -281,6 +462,7 @@ pub fn admit_owner_devices(
             )
         })
         .collect();
+    let any_certified = verdicts.iter().any(|verdict| verdict.accepted());
     /*
      * Strict, and the two clauses are not interchangeable.
      *
@@ -291,7 +473,7 @@ pub fn admit_owner_devices(
      * say in it, which is what makes the gate hold; `any_certified` stays because it is strictly
      * additional information about the account.
      */
-    let strict = strict_by_pin || verdicts.iter().any(|verdict| verdict.accepted());
+    let strict = strict_by_pin || any_certified;
 
     let mut admitted = Vec::with_capacity(devices.len());
     for (device, verdict) in devices.iter().zip(&verdicts) {
@@ -302,19 +484,21 @@ pub fn admit_owner_devices(
         };
         let id = loggable(device.device_id.as_deref().unwrap_or("<unnamed>"));
         if refuse {
-            lines.push(format!(
-                "relay: refusing to seal to an owner device key ({}); it will receive no session \
+            let line = format!(
+                "relay: refusing to seal to a {noun} device key ({}); it will receive no session \
                  keys until it is certified by the account root, which signing in on it does \
-                 (machine={machine_id} device={id})",
+                 (machine={machine_id} user={who} device={id})",
                 verdict.reason(),
-            ));
+            );
+            alerts.push(line.clone());
+            lines.push(line);
             continue;
         }
         if !verdict.accepted() {
             lines.push(format!(
-                "relay: an owner device key is not certified by the account root ({}); sealing to \
-                 it anyway, because this machine predates certificates and no device on this \
-                 account is certified yet (machine={machine_id} device={id})",
+                "relay: a {noun} device key is not certified by the account root ({}); sealing to \
+                 it anyway, because no device on this account has been certified yet \
+                 (machine={machine_id} user={who} device={id})",
                 verdict.reason(),
             ));
         }
@@ -327,7 +511,7 @@ pub fn admit_owner_devices(
      * `grants::devices_of` takes the legacy fallback on an **empty** list as well as an absent one --
      * a documented decision there, so that an owner served a malformed answer degrades to the
      * pre-#180 single-key shape rather than losing every grant. Left alone, that fallback would seal
-     * to `owner.public_key`, which for a modern relay is `devices[0].publicKey` -- the very key just
+     * to `public_key`, which for a modern relay is `devices[0].publicKey` -- the very key just
      * refused. Clearing it hands that fallback the one shape its own doc comment accounts for: a
      * grantee with an empty key, which `seal_key_to` refuses with a line. So "seal to nobody" is
      * expressed in the vocabulary that already exists, at the cost of one more log line per publish.
@@ -343,16 +527,15 @@ pub fn admit_owner_devices(
     let public_key = if admitted.is_empty() {
         String::new()
     } else {
-        owner.public_key.clone()
+        public_key.to_owned()
     };
 
-    OwnerAdmission {
-        owner: MachineOwnerResponse {
-            devices: Some(admitted),
-            public_key,
-            ..owner.clone()
-        },
+    DeviceAdmission {
+        devices: Some(admitted),
+        public_key,
         lines,
+        alerts,
+        certified_against_pin: !pinned.is_empty() && any_certified,
     }
 }
 
