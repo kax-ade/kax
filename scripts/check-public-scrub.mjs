@@ -8,8 +8,9 @@
  * # What it checks
  *
  *  1. **Private IPv4** (`10/8`, `172.16/12`, `192.168/16`, `100.64/10`). Allowed only inside
- *     {@link GENERIC_PRIVATE}, the handful of ranges tests use *because* they are generic: a home
- *     router's `192.168.1.x`, the `10.0.0.x` every WebRTC example uses. Any other private address is
+ *     {@link GENERIC_PRIVATE}, the handful of ranges fixtures and docs use *because* they are
+ *     generic, or as a {@link RANGE_BOUNDS} entry. A home router's `192.168.1.x`, the `10.0.0.x`
+ *     every WebRTC example uses. Any other private address is
  *     almost certainly somebody's real LAN or overlay, which is exactly what #738 removed.
  *  2. **Public IPv4.** Allowed only in the RFC 5737 documentation ranges (`192.0.2/24`,
  *     `198.51.100/24`, `203.0.113/24`), loopback, the RFC 2544 benchmarking block, multicast and
@@ -75,7 +76,7 @@ const WELL_KNOWN_PUBLIC = new Map([
   ["2.1.234.1", "a malformed version string in a CLI-version parser test, not an address"],
 ]);
 
-/** Placeholder account names for Windows home directories. Case-sensitive on purpose. */
+/** Placeholder account names for home directories, in every separator style. Case-sensitive on purpose. */
 const PLACEHOLDER_USERS = new Set([
   "you", "<you>", "<name>", "me", "dev", "admin", "ann", "ada", "u", "a", "x", "...", "…",
   "runneradmin", "RUNNER", "RUNNER~1", "runner", "Public", "Default",
@@ -86,6 +87,26 @@ const PLACEHOLDER_USERS = new Set([
  * Path-scoped exceptions, for bytes that must not be edited. `[path prefix, value, why]`.
  */
 const RECORDED = [
+  // `alice` is the conventional first party of a redaction fixture, and #855's diagnostics tests
+  // use it in every separator style they check. Scoped to those two files rather than added to
+  // {@link PLACEHOLDER_USERS}: unlike `you` or `ann`, `alice` is an ordinary account name, so as a
+  // global placeholder it would wave through a real account of that name anywhere else -- which is the
+  // gap the POSIX check exists to close.
+  [
+    "packages/client/src/diagnostics/bundle.test.ts",
+    "alice",
+    "the conventional first party of a redaction fixture, in the diagnostics redaction tests (#855)",
+  ],
+  [
+    "packages/client/src/diagnostics/bundle.test.ts",
+    "Alice",
+    "the same fixture, in the cases that pin case-insensitivity (#855)",
+  ],
+  [
+    "packages/client/src/components/ErrorBoundary.test.tsx",
+    "alice",
+    "the same fixture, in the error boundary's diagnostics test (#855)",
+  ],
   [
     "crates/cadre-claude-sdk/tests/fixtures/recorded/",
     "ADMIN",
