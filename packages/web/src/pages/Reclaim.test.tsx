@@ -45,12 +45,28 @@ describe("asking for a link", () => {
     expect(calls).toEqual([]);
   });
 
+  it("offers no form until the deployment's answer is in", async () => {
+    let answer: (value: Response) => void = () => undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) =>
+        String(input) === "/auth/config" ? new Promise<Response>((done) => (answer = done)) : Promise.resolve(json({ ok: true })),
+      ),
+    );
+    render(<Reclaim navigate={vi.fn()} />);
+    // Held: a form here could be submitted, and would say a link is coming from a relay that sends none.
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith("/auth/config", expect.anything()));
+    expect(screen.queryByRole("button", { name: "Email me a link" })).toBeNull();
+    answer(json({ emailVerificationRequired: true }));
+    expect(await screen.findByRole("button", { name: "Email me a link" })).toBeTruthy();
+  });
+
   it("prefills the address it was sent with, posts it, and says what is true whatever it holds", async () => {
     window.history.replaceState(null, "", "/reclaim?email=owner%40example.test");
     const calls = stubFetch(() => json({ ok: true }));
     render(<Reclaim navigate={vi.fn()} />);
 
-    expect((screen.getByLabelText("Email") as HTMLInputElement).value).toBe("owner@example.test");
+    expect(((await screen.findByLabelText("Email")) as HTMLInputElement).value).toBe("owner@example.test");
     await userEvent.setup().click(screen.getByRole("button", { name: "Email me a link" }));
 
     const status = await screen.findByRole("status");
@@ -63,7 +79,7 @@ describe("asking for a link", () => {
     stubFetch(() => json({ error: "Too Many Requests" }, 429));
     render(<Reclaim navigate={vi.fn()} />);
     const user = userEvent.setup();
-    await user.type(screen.getByLabelText("Email"), "owner@example.test");
+    await user.type(await screen.findByLabelText("Email"), "owner@example.test");
     await user.click(screen.getByRole("button", { name: "Email me a link" }));
     expect((await screen.findByRole("alert")).textContent).toBe("Too many attempts. Wait a moment and try again.");
   });
@@ -133,7 +149,7 @@ describe("where the token is read from", () => {
     window.history.replaceState(null, "", "/reclaim");
     const calls = stubFetch(() => json({ ok: true }));
     render(<Reclaim navigate={vi.fn()} />);
-    expect(screen.getByRole("button", { name: "Email me a link" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Email me a link" })).toBeTruthy();
 
     window.history.replaceState(null, "", "/reclaim#token=pasted");
     window.dispatchEvent(new HashChangeEvent("hashchange"));
@@ -158,11 +174,11 @@ describe("where the token is read from", () => {
     await waitFor(() => expect(location.hash).toBe(""));
   });
 
-  it("ignores a token in the query string: links carry it in the fragment", () => {
+  it("ignores a token in the query string: links carry it in the fragment", async () => {
     window.history.replaceState(null, "", "/reclaim?token=from-a-log");
     stubFetch(() => json({ ok: true }));
     render(<Reclaim navigate={vi.fn()} />);
-    expect(screen.getByRole("button", { name: "Email me a link" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Email me a link" })).toBeTruthy();
   });
 });
 

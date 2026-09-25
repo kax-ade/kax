@@ -43,7 +43,9 @@ export function Login({ navigate }: { navigate: (path: string) => void }): JSX.E
 
   return (
     <main className="shell">
-      <section className="panel">
+      {/* `data-email-verification` says when /auth/config has been applied, so a test can assert an
+          absence after the decision rather than before it. */}
+      <section className="panel" data-email-verification={verifying === null ? "pending" : verifying ? "on" : "off"}>
         <h1>{t("login.title")}</h1>
         <p>{t("login.lede")}</p>
         <form onSubmit={submit}>

@@ -55,12 +55,10 @@ test("registration from the browser completes with no verification step", async 
 });
 
 test("offers no address reclaim, which would need mail", async ({ page }) => {
-  // Wait for the page's read of /auth/config before asserting an absence, or the assertion could
-  // pass on a page that has not decided yet.
-  const configRead = page.waitForResponse((response) => response.url().endsWith("/auth/config"));
   await page.goto(`${stack.origin}/login`);
-  await configRead;
-  await expect(page.getByRole("button", { name: "Log in", exact: true })).toBeVisible();
+  // The page's own marker that /auth/config has been applied: asserting the absence before it would
+  // pass on a page that has not decided yet.
+  await expect(page.locator('[data-email-verification="off"]')).toBeVisible();
   await expect(page.getByRole("link", { name: "Someone else registered your email address?" })).toHaveCount(0);
 
   await page.goto(`${stack.origin}/reclaim`);

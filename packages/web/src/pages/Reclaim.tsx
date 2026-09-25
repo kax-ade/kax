@@ -93,7 +93,9 @@ function ReclaimRequest({ navigate }: { navigate: (path: string) => void }): JSX
     <main className="shell">
       <section className="panel">
         <h1>{t("reclaim.title")}</h1>
-        {verifying === false ? (
+        {verifying === null ? null : verifying === false ? (
+          // Nothing is offered until the answer is in: a form shown meanwhile could be submitted
+          // and answer "a link is on its way" on a deployment that sends no mail.
           <p role="status">{t("reclaim.unavailable")}</p>
         ) : sent ? (
           // Focused for the reason Register's confirmation is: the form has just unmounted.

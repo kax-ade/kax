@@ -5,7 +5,9 @@ function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe("fetchEmailVerification", () => {
   it.each([true, false])("reads emailVerificationRequired=%s from GET /auth/config", async (value) => {
