@@ -172,6 +172,15 @@ type sessionRotateKeyEvent struct {
 // `uplink:<machineId>` and nowhere else, exactly as `live-core.ts` addresses them: both name a
 // session the machine is being asked to act on, and neither is any client's business.
 func (s *Server) emitToUplink(machineID, name string, payload any) {
+	if revoked, ok := payload.(ShareRevoked); ok && name == machineRevokedEvent {
+		// The relay's own share routes, its sharing switch, its role grid and the share sweep all
+		// revoke through here, and none of them goes through DeliverOrg. So this is where their
+		// revocations reach this node's sockets: the user's cached recipient verdicts are voided and
+		// their rooms re-derived, attachments included. Another node's sockets are corrected by that
+		// node's sweep, which is the bound a lost bus message has.
+		s.entitlementsMayHaveNarrowed(revoked.UserID)
+		s.queueOrgResync(revoked.UserID)
+	}
 	s.fanout(event(name, payload), "uplink:"+machineID)
 }
 

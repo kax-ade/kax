@@ -1,12 +1,14 @@
 package relay
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -138,6 +140,10 @@ type Server struct {
 	orgReceived      atomic.Uint64
 	orgResynced      atomic.Uint64
 	orgResyncDropped atomic.Uint64
+
+	// routeEpochs voids machine connections' cached recipient verdicts about a user whenever this
+	// node learns that user's entitlement may have narrowed. See routeauth.go.
+	routeEpochs userEpochs
 }
 
 func NewServer(config Config) (*Server, error) {
@@ -344,7 +350,70 @@ func (s *Server) deliverFanout(message FanoutMessage) {
 		return
 	}
 	s.cluster.received.Add(1)
-	s.hub.emit(message.Payload, message.Rooms...)
+	for _, room := range message.Rooms {
+		switch {
+		case strings.HasPrefix(room, "session:"):
+			machineID := message.Machine
+			if machineID == "" {
+				// From a node that predates FanoutMessage.Machine. A session frame still names its
+				// machine -- every node has always forced that to the sender's own id -- so it is
+				// scoped from the payload; anything else is delivered as that node would have.
+				machineID = frameMachineID(message.Payload)
+			}
+			if machineID != "" {
+				s.hub.emitScoped(message.Payload, room, machineID)
+				continue
+			}
+		case strings.HasPrefix(room, "uplink:"):
+			// A revocation announced by another node's own routes reaches this node only as the frame
+			// it sends the daemon. This node may hold the daemon's uplink -- whose recipient cache
+			// must drop the user -- or the user's sockets, whose attachments must be re-checked.
+			if revoked, ok := revokedShare(message.Payload); ok {
+				s.entitlementsMayHaveNarrowed(revoked.UserID)
+				s.queueOrgResync(revoked.UserID)
+			}
+		}
+		s.hub.emit(message.Payload, room)
+	}
+}
+
+// frameMachineID reads the machine id out of a serialized `frame` event, or "" for anything else.
+func frameMachineID(payload []byte) string {
+	var envelope struct {
+		Type string `json:"type"`
+		Data struct {
+			MachineID string `json:"machineId"`
+		} `json:"data"`
+	}
+	if !bytes.Contains(payload, []byte(`"frame"`)) || json.Unmarshal(payload, &envelope) != nil || envelope.Type != "frame" {
+		return ""
+	}
+	return envelope.Data.MachineID
+}
+
+// revokedShare reads a serialized `share.revoked` event, and reports whether that is what it was.
+func revokedShare(payload []byte) (ShareRevoked, bool) {
+	if !bytes.Contains(payload, []byte(`"`+machineRevokedEvent+`"`)) {
+		return ShareRevoked{}, false
+	}
+	var envelope struct {
+		Type string       `json:"type"`
+		Data ShareRevoked `json:"data"`
+	}
+	if json.Unmarshal(payload, &envelope) != nil || envelope.Type != machineRevokedEvent || envelope.Data.UserID == "" {
+		return ShareRevoked{}, false
+	}
+	return envelope.Data, true
+}
+
+// fanoutToSession delivers one payload into a session's room, reaching only the connections that
+// joined it against machineID -- on this node and on every other. Every emitter that addresses a
+// `session:` room goes through here: a machine's session frame, presence, and mention state. See
+// Hub.emitScoped for why the room name alone is not enough.
+func (s *Server) fanoutToSession(payload []byte, sessionID, machineID string) {
+	room := "session:" + sessionID
+	s.hub.emitScoped(payload, room, machineID)
+	s.cluster.publishScoped(payload, []string{room}, machineID)
 }
 
 // RunCluster runs the cross-node publisher, subscriber and heartbeat until ctx is done. Blocks;
@@ -635,6 +704,9 @@ type connState struct {
 	// machineRegistry -- see the comment on its presenceSessions field for the leak that motivated
 	// the move.
 	user *userState
+	// machine is nil for a user principal: the routing cache a machine's frames are authorized
+	// from (routeauth.go). Not registry state, so the note above about presenceSessions stands.
+	machine *machineState
 }
 
 type userState struct {
@@ -732,7 +804,7 @@ func (s *Server) attach(ctx context.Context, conn *Conn, visibility Visibility) 
 			s.announceMachineOnline(ctx, machineID)
 		}
 	})
-	return &connState{}, nil
+	return &connState{machine: &machineState{}}, nil
 }
 
 // detach is the teardown half of attach. Runs on the read loop's goroutine.
@@ -934,20 +1006,20 @@ func (s *Server) dispatch(ctx context.Context, conn *Conn, state *connState, env
 			s.onUserFrame(conn, envelope.Data)
 			return
 		}
-		s.onMachineFrame(conn, envelope.Data)
+		s.onMachineFrame(ctx, conn, state, envelope.Data)
 	case "signal":
 		if isUser {
 			s.onUserSignal(conn, envelope.Data)
 			return
 		}
-		s.onMachineSignal(conn, envelope.Data)
+		s.onMachineSignal(ctx, conn, state, envelope.Data)
 	case "uplink":
 		// A user principal sending `uplink` is ignored, not refused: socket.io registers no
 		// `uplink` listener on a user socket, so the message reaches nothing there either.
 		if isUser {
 			return
 		}
-		s.onUplink(ctx, conn, envelope.Data)
+		s.onUplink(ctx, conn, state.machine, envelope.Data)
 	default:
 	}
 }
@@ -990,6 +1062,12 @@ func (s *Server) onRoom(ctx context.Context, conn *Conn, state *userState, data 
 		return true
 	}
 
+	// Taken before any of the reads below, so the attachment is stamped with when its verdict was
+	// formed rather than when it was applied. See Hub.leaveAttachment. The user's epoch is read at
+	// the same point for the race that stamp cannot close; see joinUnlessNarrowed.
+	ticket := s.hub.ticket()
+	epoch := s.routeEpochs.load(userID)
+
 	// The machine the request is about. For a session join that is the session's machine, so a
 	// session id that names no session denies -- with the same `false` as a session on a
 	// machine this user cannot see.
@@ -1026,15 +1104,24 @@ func (s *Server) onRoom(ctx context.Context, conn *Conn, state *userState, data 
 	}
 
 	if request.Type == RoomMachineJoin {
-		s.hub.join(conn, "machine:"+machine.ID)
-		return true
+		return s.joinUnlessNarrowed(conn, "machine:"+machine.ID, machine.ID, ticket, epoch)
 	}
-	s.hub.join(conn, "session:"+request.SessionID)
+	if !s.joinUnlessNarrowed(conn, "session:"+request.SessionID, machine.ID, ticket, epoch) {
+		return false
+	}
 
 	// Idempotent per (connection, session). AddRelayViewer counts, and the teardown decrements
 	// once per entry in `joined` -- a map -- so a retried join, which is the ordinary case for an
 	// attach retry loop, would otherwise inflate the count past what any departure could undo. The
 	// TypeScript relay ghosted the viewer forever when this guard was missing.
+	//
+	// A held entry naming a *different* machine is a session id that was removed and claimed again
+	// since this connection joined it. That old attachment is retired first, so the departure is
+	// told to the machine the viewer was attached to and the new one hears of the arrival.
+	if previous, held := state.joined[request.SessionID]; held && previous != machine.ID {
+		delete(state.joined, request.SessionID)
+		s.retireRelayViewer(request.SessionID, userID, previous)
+	}
 	if _, already := state.joined[request.SessionID]; !already {
 		state.joined[request.SessionID] = machine.ID
 		s.presence.AddRelayViewer(request.SessionID, PresenceViewer{
@@ -1050,13 +1137,40 @@ func (s *Server) onRoom(ctx context.Context, conn *Conn, state *userState, data 
 	return true
 }
 
+// joinUnlessNarrowed joins an attachment room, then undoes the join if the user's entitlement may
+// have narrowed while it was being authorized.
+//
+// The re-check (recheckAttachments) judges the rooms a connection holds when it snapshots them, so a
+// join that read the store before a revocation committed and is applied after the re-check's
+// snapshot is judged by nobody until the next sweep. Every narrowing bumps the user's epoch after it
+// is committed, so a join that sees the epoch move across its own reads cannot tell whether its
+// verdict is stale -- and answers `false`, which the client's attach retry turns into a fresh read.
+func (s *Server) joinUnlessNarrowed(conn *Conn, room, machineID string, ticket, epoch uint64) bool {
+	s.hub.joinAttachment(conn, room, machineID, ticket)
+	if s.routeEpochs.load(conn.principal.ID) != epoch {
+		s.hub.leaveAttachment(conn, room, machineID, ticket+1)
+		return false
+	}
+	return true
+}
+
 // onUserFrame forwards a client's frame to the machine's uplink (§4.1).
 func (s *Server) onUserFrame(conn *Conn, data []byte) {
 	frame, err := DecodeFrame(data)
 	if err != nil {
 		return // dropped in silence, exactly as a failed `safeParse` is
 	}
-	if !s.hub.in(conn, frame.Room(frame.MachineID)) {
+	// `attachedTo` answers both halves at once: does this connection hold the room the frame's
+	// scope names, and -- for a session scope -- was that room joined against the machine the frame
+	// now claims? Both matter because the *destination* is the machine: `session.join` resolved the
+	// session's own machine and joined on that verdict, so a frame naming a different machine would
+	// reach an uplink whose authorization was never asked for. The address below is the machine the
+	// join recorded, which after this check is also the one the payload names.
+	machineID, ok := s.hub.attachedTo(conn, frame.Room(frame.MachineID))
+	if !ok || machineID != frame.MachineID {
+		// Dropped rather than re-addressed: a frame whose two ids disagree is malformed or hostile,
+		// and delivering it to the session's own machine would forward a payload that names a
+		// different one.
 		return // not authorized for this scope
 	}
 	// senderUserId is relay-verified and always overwritten; targetUserId is daemon-only and
@@ -1064,22 +1178,26 @@ func (s *Server) onUserFrame(conn *Conn, data []byte) {
 	// identity, and is why these two lines are the ones the conformance suite asserts on.
 	frame.SenderUserID = pointer(conn.principal.ID)
 	frame.TargetUserID = nil
-	s.fanout(event("frame", frame), "uplink:"+frame.MachineID)
+	s.fanout(event("frame", frame), "uplink:"+machineID)
 }
 
 // onUserSignal forwards a client's signal to the machine's uplink, under the same
 // authorization a machine-scoped frame gets.
+//
+// A signal has no session scope, so the address and the authorization are the same machine and
+// `attachedTo` is a membership read with a tidier return value.
 func (s *Server) onUserSignal(conn *Conn, data []byte) {
 	signal, err := DecodeSignal(data)
 	if err != nil {
 		return
 	}
-	if !s.hub.in(conn, "machine:"+signal.MachineID) {
+	machineID, ok := s.hub.attachedTo(conn, "machine:"+signal.MachineID)
+	if !ok {
 		return
 	}
 	signal.SenderUserID = pointer(conn.principal.ID)
 	signal.TargetUserID = nil
-	s.fanout(event("signal", signal), "uplink:"+signal.MachineID)
+	s.fanout(event("signal", signal), "uplink:"+machineID)
 }
 
 // onMachineFrame forwards a machine's frame to the room it addresses, or to one user (§4.2).
@@ -1087,14 +1205,55 @@ func (s *Server) onUserSignal(conn *Conn, data []byte) {
 // A frame whose `machineId` is not this machine's own is dropped. That check is what stops an
 // enrolled machine from injecting traffic into another machine's rooms, and it is the reason
 // the room name below is built from the *authenticated* id rather than from the payload.
-func (s *Server) onMachineFrame(conn *Conn, data []byte) {
+//
+// # Two more rules, because that one is not enough on its own
+//
+// Declaring yourself the owner of a frame says nothing about what the frame may *name*, and both
+// values it can name are chosen by the sender:
+//
+//   - **A session scope names a session**, and `frame.Room` builds `session:<id>` from the payload.
+//     A machine may never address a session whose row names *another* machine
+//     (sessionVerdictFor).
+//   - **A target names a user**, and `fanoutTargeted` addresses `user:<id>` -- a room every user
+//     socket joins at the handshake, so it bypasses the room lattice entirely. A recipient who
+//     cannot read this machine is not a recipient (machineMayReach).
+//
+// Both are answered from a per-connection cache; routeauth.go says why that is sound and what each
+// verdict is worth.
+//
+// # A session with no row at all
+//
+// Is not refused. The daemon sends exactly that for its refusals -- "unknown session" is a
+// session-scoped reply naming whatever id the client asked about, addressed to the asker -- and
+// dropping it would turn a refusal into a client that waits out its deadline. Nothing is exposed by
+// allowing it: an id with no row has no owner to protect, a targeted recipient must still be able to
+// read this machine, and a broadcast into the room reaches only viewers who joined it against this
+// same machine (fanoutToSession) -- which, for a session with no row, is nobody but this machine's
+// own former audience.
+func (s *Server) onMachineFrame(ctx context.Context, conn *Conn, state *connState, data []byte) {
 	frame, err := DecodeFrame(data)
 	if err != nil || frame.MachineID != conn.principal.ID {
 		return
 	}
+	// A session-scoped frame is checked whether or not it is targeted: the client routes it by its
+	// session id, so a targeted one naming a foreign session is the same injection with one reader.
+	if frame.Scope == ScopeSession {
+		switch s.sessionVerdictFor(ctx, conn, state.machine, *frame.SessionID) {
+		case sessionOwned, sessionAbsent:
+		default:
+			return // another machine's session, or a verdict that could not be formed
+		}
+	}
 	if frame.TargetUserID != nil && *frame.TargetUserID != "" {
+		if !s.machineMayReach(ctx, conn, state.machine, *frame.TargetUserID) {
+			return
+		}
 		// Targeted, so a delivery that reaches nobody is counted: see fanoutTargeted.
 		s.fanoutTargeted(event("frame", frame), "user:"+*frame.TargetUserID, "frame")
+		return
+	}
+	if frame.Scope == ScopeSession {
+		s.fanoutToSession(event("frame", frame), *frame.SessionID, conn.principal.ID)
 		return
 	}
 	s.fanout(event("frame", frame), frame.Room(conn.principal.ID))
@@ -1103,13 +1262,17 @@ func (s *Server) onMachineFrame(conn *Conn, data []byte) {
 // onMachineSignal returns a machine's answer to the addressed user alone (§4.2).
 //
 // Without a `targetUserId` it is dropped: machine signaling always replies to a specific
-// offerer, and a signal broadcast to a room would hand one peer's SDP to another.
-func (s *Server) onMachineSignal(conn *Conn, data []byte) {
+// offerer, and a signal broadcast to a room would hand one peer's SDP to another. With one, the
+// recipient must be able to read this machine, for onMachineFrame's reason and through its cache.
+func (s *Server) onMachineSignal(ctx context.Context, conn *Conn, state *connState, data []byte) {
 	signal, err := DecodeSignal(data)
 	if err != nil || signal.MachineID != conn.principal.ID {
 		return
 	}
 	if signal.TargetUserID == nil || *signal.TargetUserID == "" {
+		return
+	}
+	if !s.machineMayReach(ctx, conn, state.machine, *signal.TargetUserID) {
 		return
 	}
 	s.fanoutTargeted(event("signal", signal), "user:"+*signal.TargetUserID, "signal")

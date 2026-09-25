@@ -89,6 +89,15 @@ type Conn struct {
 	// take it out again: the teardown has already run once, and the sweep that would find it looks
 	// in `user:<id>`, which the teardown also cleared. See Hub.joinLocked.
 	removedFromHub bool
+	// attachments maps every `session:` and `machine:` room this connection holds to the machine
+	// that room's `room` request was authorized against. Guarded by the hub's mutex, like `rooms`,
+	// and kept in step with it by Hub.joinAttachment and Hub.leaveLocked.
+	//
+	// It is what makes a routed frame's authorization one map read rather than a store read: a
+	// client's session-scoped frame names both a session and a machine, and membership of the
+	// session room alone says nothing about which machine the frame may go to. See
+	// Server.onUserFrame. Nil until the first attachment.
+	attachments map[string]attachment
 
 	out  chan []byte
 	done chan struct{}
