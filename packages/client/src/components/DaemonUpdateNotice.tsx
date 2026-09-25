@@ -80,7 +80,7 @@ export function DaemonUpdateNotice({
                 ? t("connection.daemonUpdate.confirmNone")
                 : t("connection.daemonUpdate.confirmSessions", { count: cost.count })}
           </p>
-          <div className="mt-2 flex gap-2">
+          <div className="mt-2 flex flex-wrap gap-2">
             <Button
               type="button"
               size="xs" variant="destructive"
@@ -102,7 +102,7 @@ export function DaemonUpdateNotice({
           </div>
         </>
       ) : (
-        <div className="mt-2 flex gap-2">
+        <div className="mt-2 flex flex-wrap gap-2">
           <Button
             type="button"
             size="xs" variant="outline"

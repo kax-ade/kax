@@ -96,7 +96,7 @@ export function StaleEngineNotice({
           appCommit: skew.appCommit,
         })}
       </p>
-      <div className="mt-2 flex gap-2">
+      <div className="mt-2 flex flex-wrap gap-2">
         <Button
           type="button"
           size="xs" variant="outline"

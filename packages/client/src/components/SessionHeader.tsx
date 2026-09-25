@@ -23,7 +23,7 @@ import {
  * hand-written copy had drifted to `text-2xs` (smaller than any other action in the app) and three
  * of the five call sites had no focus ring.
  */
-const HEADER_ACTION = buttonVariants({ variant: "outline", size: "xs" });
+const HEADER_ACTION = `${buttonVariants({ variant: "outline", size: "xs" })} text-foreground`;
 
 /**
  * How long the undo stays on offer after a Done that left this client.

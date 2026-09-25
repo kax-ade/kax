@@ -187,7 +187,7 @@ export function AppUpdateNotice({
       {failed ? (
         <p className="mt-1 text-warn">{t("connection.appUpdate.failed")}</p>
       ) : null}
-      <div className="mt-2 flex gap-2">
+      <div className="mt-2 flex flex-wrap gap-2">
         <Button
           type="button"
           size="xs" variant="outline"
