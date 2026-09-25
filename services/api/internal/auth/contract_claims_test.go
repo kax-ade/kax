@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -26,12 +28,16 @@ naming the wrong key, an `aze` off by one) would regenerate the fixture, pass th
 and pass TestContractVerdicts, all at once.
 
 This file plays the role the relay used to. It reads the **committed** file and holds it against
-expectations written here by hand, with nothing from `internal/tokens` in the loop:
+expectations written out here, with nothing from `internal/tokens` in the loop. The table is a
+snapshot of the fixture taken at #159 and checked by hand against each case's stated rule, so it is
+independent of any *later* signer change rather than a from-first-principles proof of today's:
 
   - the keys are re-derived from the seed *sentences* with `crypto/ed25519` directly;
   - `kid` and `cnf.jkt` are recomputed as RFC 7638 thumbprints from the raw public key;
-  - every token's header and claim set is compared **exactly** (no extra members, no missing ones)
-    against the literal JSON below, and its verdict against the literal verdict;
+  - every token's header and claim set is compared **exactly** -- no extra, missing or repeated
+    members, canonical unpadded base64url -- against the literal JSON below, and its verdict
+    against the literal verdict;
+  - the document's own members, and each token entry's, are pinned as key sets;
   - every signature is checked with `ed25519.Verify` against the independently derived key.
 
 So a change on either side fails here: change the signer and the committed file no longer matches
@@ -49,7 +55,7 @@ const (
 	independentMachineSeed = "cadre-api relay contract machine key seed v1"
 )
 
-// expectedToken is one row of the contract, written by hand. `$KID` and `$JKT` stand for the
+// expectedToken is one row of the contract. `$KID` and `$JKT` stand for the
 // fixture key's `kid` and the machine key's thumbprint, both computed in this file.
 type expectedToken struct {
 	verdict string
@@ -112,28 +118,112 @@ func rfc7638(public ed25519.PublicKey) string {
 
 // strictJSON parses a JSON document into generic values with numbers kept as written, so two
 // documents compare equal only if they carry the same members with the same values -- an extra
-// claim, a missing one, or `1` for `"1"` all differ.
+// claim, a missing one, or `1` for `"1"` all differ. A repeated member is refused outright rather
+// than collapsed to its last value, and so is anything after the document.
 func strictJSON(t *testing.T, what string, raw []byte) any {
 	t.Helper()
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var value any
-	if err := decoder.Decode(&value); err != nil {
-		t.Fatalf("%s is not JSON: %v (%s)", what, err, raw)
-	}
-	if decoder.More() {
-		t.Fatalf("%s carries trailing data: %s", what, raw)
+	value, err := parseStrict(raw)
+	if err != nil {
+		t.Fatalf("%s: %v (%s)", what, err, raw)
 	}
 	return value
 }
 
+func parseStrict(raw []byte) (any, error) {
+	if err := refuseDuplicateMembers(json.NewDecoder(bytes.NewReader(raw))); err != nil {
+		return nil, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return nil, err
+	}
+	// A second Decode, not `More()`: `More` reports false before a stray `}` or `]`, so
+	// `{"a":1}}` would pass it.
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, errors.New("trailing data after the document")
+	}
+	return value, nil
+}
+
+// refuseDuplicateMembers walks one JSON value token by token and fails on an object that names
+// a member twice -- `{"kid":"a","kid":"b"}` decodes into a map as its last value alone.
+func refuseDuplicateMembers(decoder *json.Decoder) error {
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := token.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := map[string]bool{}
+		for decoder.More() {
+			key, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			name, _ := key.(string)
+			if seen[name] {
+				return errors.New("member " + name + " appears twice")
+			}
+			seen[name] = true
+			if err := refuseDuplicateMembers(decoder); err != nil {
+				return err
+			}
+		}
+	case '[':
+		for decoder.More() {
+			if err := refuseDuplicateMembers(decoder); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = decoder.Token() // the closing delimiter
+	return err
+}
+
+// contractSegment decodes one JWS segment and requires it to be the canonical encoding of what
+// it decodes to. The verifier refuses a non-canonical segment (verify.go), so a signer that began
+// emitting one would turn every rejection case into a base64 rejection -- still "reject", no
+// longer testing its rule -- and a lenient decode here would not notice.
 func contractSegment(t *testing.T, what, segment string) []byte {
 	t.Helper()
-	raw, err := base64.RawURLEncoding.DecodeString(segment)
+	raw, err := canonicalSegment(segment)
 	if err != nil {
-		t.Fatalf("%s is not unpadded base64url: %v", what, err)
+		t.Fatalf("%s: %v", what, err)
 	}
 	return raw
+}
+
+func canonicalSegment(segment string) ([]byte, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(segment)
+	if err != nil {
+		return nil, err
+	}
+	if base64.RawURLEncoding.EncodeToString(raw) != segment {
+		return nil, errors.New("not the canonical base64url of its bytes: " + segment)
+	}
+	return raw, nil
+}
+
+// keySet is an object's member names, for pinning the shape of the fixture document itself.
+func keySet(t *testing.T, what string, value any) []string {
+	t.Helper()
+	object, ok := value.(map[string]any)
+	if !ok {
+		t.Fatalf("%s is not an object", what)
+	}
+	keys := make([]string, 0, len(object))
+	for key := range object {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // TestContractClaimsAreIndependentlyExpected is the assertion 2b.1 asked for.
@@ -142,8 +232,25 @@ func TestContractClaimsAreIndependentlyExpected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the contract fixture: %v", err)
 	}
-	// Generic, not the tokens package's types: a member those types do not know would be dropped
-	// by a struct decode, and dropping it silently is the failure this test exists to catch.
+	// The document's shape first, generically: the struct decode below matches names
+	// case-insensitively and drops members it does not know, so on its own it would let a renamed
+	// or added member through.
+	whole := strictJSON(t, "the fixture", raw)
+	if got, want := keySet(t, "the fixture", whole), []string{"audiences", "epochFloors", "generator", "issuer", "jwks", "note", "tokens"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("fixture members %v, want %v", got, want)
+	}
+	entries, _ := whole.(map[string]any)["tokens"].([]any)
+	for index, entry := range entries {
+		got := keySet(t, "a token entry", entry)
+		name, _ := entry.(map[string]any)["name"].(string)
+		want := []string{"name", "token", "verdict", "why"}
+		if expected, ok := expectedContract[name]; ok && expected.verdict == "accept" {
+			want = []string{"name", "principal", "token", "verdict", "why"}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("token entry %d (%q) has members %v, want %v", index, name, got, want)
+		}
+	}
 	var document struct {
 		Issuer    string          `json:"issuer"`
 		Audiences json.RawMessage `json:"audiences"`
@@ -276,5 +383,34 @@ func TestContractClaimsAreIndependentlyExpected(t *testing.T) {
 				t.Errorf("a rejected token names a principal: %s", token.Principal)
 			}
 		})
+	}
+}
+
+// TestContractClaimsHelpersAreStrict pins the strictness the table relies on: each of these
+// would otherwise compare equal to a clean expectation and let a drifted token through.
+func TestContractClaimsHelpersAreStrict(t *testing.T) {
+	for _, bad := range []string{
+		`{"kid":"a","kid":"b"}`,         // a repeated member, which a map keeps only the last of
+		`{"cnf":{"jkt":"a","jkt":"b"}}`, // the same, nested
+		`{"a":1}}`,                      // stray closing brace: `More()` misses it
+		`{"a":1}]`,
+		`{"a":1} 2`,
+	} {
+		if _, err := parseStrict([]byte(bad)); err == nil {
+			t.Errorf("parseStrict accepted %s", bad)
+		}
+	}
+	if _, err := parseStrict([]byte(`{"aud":["x","x"],"cnf":{"jkt":"a"}}`)); err != nil {
+		t.Errorf("a repeated array element is not a repeated member: %v", err)
+	}
+	// "eyB" has non-zero trailing bits and the others carry whitespace: the stdlib decoder
+	// tolerates both, and the verifier refuses both.
+	for _, bad := range []string{"eyB", "ey J9", "eyJ9\n"} {
+		if _, err := canonicalSegment(bad); err == nil {
+			t.Errorf("canonicalSegment accepted %q", bad)
+		}
+	}
+	if _, err := canonicalSegment(base64.RawURLEncoding.EncodeToString([]byte(`{"a":1}`))); err != nil {
+		t.Errorf("a canonical segment was refused: %v", err)
 	}
 }
