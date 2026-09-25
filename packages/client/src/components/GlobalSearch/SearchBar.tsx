@@ -694,7 +694,9 @@ export function SearchBar({
               <span
                 key={`${chip.start}-${chip.text}`}
                 data-cadre-search-chip
-                {...(problem ? { title: describeTokenProblem(problem, t) } : {})}
+                // The full label as the tooltip when nothing is wrong: the chip truncates, and the suffix of a
+                // machine or session name is often what tells two apart.
+                title={problem ? describeTokenProblem(problem, t) : `${chip.key}:${chipLabel(chip, roster) || chip.text}`}
                 className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-2xs ${
                   problem
                     ? "bg-destructive/15 text-destructive"
