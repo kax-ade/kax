@@ -169,7 +169,10 @@ export function PreviewEmpty({
   return (
     <div
       data-cadre-preview-empty
-      className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center"
+      // Scrolls, and centres only what fits: auto margins on the first and last child centre a short
+      // group, and a tall one (many subagents, a short split) starts at the top and scrolls, where
+      // `justify-center` pushed its head, and its actions, out of the clipped pane.
+      className="flex h-full w-full flex-col items-center gap-3 overflow-y-auto p-6 text-center scrollbar-monaco [&>*:first-child]:mt-auto [&>*:last-child]:mb-auto"
     >
       {session !== undefined && subagents.length > 0 ? (
         <section
@@ -217,7 +220,7 @@ export function PreviewEmpty({
         {t("misc.previewEmpty.chooseFile")}
       </Button>
       {machineId === undefined ? (
-        <p className="text-2xs text-muted-foreground">{t("misc.previewEmpty.needChat")}</p>
+        <p className="text-xs text-muted-foreground">{t("misc.previewEmpty.needChat")}</p>
       ) : null}
       {/*
         The other thing this column can hold, advertised where the column is empty. Search needs no

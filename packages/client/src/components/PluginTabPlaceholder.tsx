@@ -57,15 +57,15 @@ export function PluginTabPlaceholder({ state, target, title, onClose }: PluginTa
 
   return (
     <div role={state.kind === "waiting" ? "status" : "alert"} data-cadre-plugin-placeholder={state.kind} data-cadre-plugin-reason={state.reason}
-      className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted-foreground">
+      className="flex h-full w-full flex-col items-center gap-3 overflow-y-auto p-6 text-center text-sm text-muted-foreground [&>*:first-child]:mt-auto [&>*:last-child]:mb-auto">
       <p className="max-w-md">{message}</p>
-      {reopenFailed && <p role={state.kind === "waiting" ? "alert" : undefined}>{t("workspace.pluginSidebar.openFailed")}</p>}
+      {reopenFailed && <p role={state.kind === "waiting" ? "alert" : undefined} className="text-destructive">{t("workspace.pluginSidebar.openFailed")}</p>}
       <div className="flex flex-wrap justify-center gap-2">
         {(state.kind === "gone" && (state.reason === "disabled" || state.reason === "not-installed")) && (
           <Button size="sm" variant="outline" onClick={() => openPluginStore(target.machineId)}>{t("workspace.pluginTab.openStore")}</Button>
         )}
         {((state.kind === "gone" && state.reason === "session-ended") || (state.kind === "waiting" && state.reason === "session-unknown")) && canReopenForProject && (
-          <Button size="sm" variant="outline" onClick={reopen}>{t("workspace.pluginTab.reopenForProject", { directory: target.workspacePath! })}</Button>
+          <Button size="sm" variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal break-all py-1.5" onClick={reopen}>{t("workspace.pluginTab.reopenForProject", { directory: target.workspacePath! })}</Button>
         )}
         <Button size="sm" variant="ghost" onClick={onClose}>{t("workspace.pluginTab.close")}</Button>
       </div>

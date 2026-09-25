@@ -77,7 +77,7 @@ export function TerminalFocusHint({ id, tabMovesFocus }: { id: string; tabMovesF
       role="status"
       aria-label="terminal keyboard"
       data-tab-moves-focus={tabMovesFocus}
-      className="px-3 py-1 text-2xs text-muted-foreground"
+      className="px-3 py-1 text-xs text-muted-foreground"
     >
       {terminalEscapeHint(tabMovesFocus)}
     </p>

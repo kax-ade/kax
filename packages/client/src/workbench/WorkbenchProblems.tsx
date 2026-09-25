@@ -26,12 +26,19 @@ export function WorkbenchProblems() {
       // `aria-live` on the container as well as `role="alert"` per card: the container is what
       // exists before the first problem does, and a live region has to be in the DOM to announce.
       aria-live="assertive"
-      className="pointer-events-none fixed inset-x-0 bottom-0 z-50 flex flex-col items-center gap-2 p-4"
+      className="pointer-events-none fixed inset-x-0 bottom-0 z-50 flex justify-center p-4"
       data-workbench-problems
     >
-      {problems.map((problem) => (
-        <ProblemCard key={problem.id} problem={problem} />
-      ))}
+      {/* Bounded and scrolling: several failures at once used to stack the earliest cards, and their
+          recovery buttons, off the top of the window. The scroller is the card column itself, and
+          takes pointer events, so its scrollbar can be dragged, and keeps the strip's padding inside it so
+          the cards' shadows are not clipped by the scroll edge; the full-width strip around it stays
+          click-through to the workbench. */}
+      <div className="pointer-events-auto -m-4 flex max-h-dvh w-[calc(100%+2rem)] max-w-[38rem] flex-col items-center gap-2 overflow-y-auto p-4 scrollbar-monaco">
+        {problems.map((problem) => (
+          <ProblemCard key={problem.id} problem={problem} />
+        ))}
+      </div>
     </div>
   );
 }
@@ -44,7 +51,7 @@ function ProblemCard({ problem }: { problem: WorkbenchProblem }) {
       // The destructive edge becomes a destructive tint *in* the card fill rather than a
       // `bg-destructive/10` layer: this card floats over the editor, so a translucent fill would
       // let code show through an alert. Mixing into `--card` keeps it opaque and still reads red.
-      className="pointer-events-auto flex w-full max-w-xl flex-col gap-2 rounded-md bg-[color-mix(in_srgb,var(--destructive)_10%,var(--card))] p-3 shadow-lg"
+      className="flex w-full shrink-0 max-w-xl flex-col gap-2 rounded-md bg-[color-mix(in_srgb,var(--destructive)_10%,var(--card))] p-3 shadow-lg"
     >
       <p className="text-sm font-medium text-foreground">{problem.what}</p>
       {/* The reason, verbatim - the same rule the root ErrorBoundary follows. */}
