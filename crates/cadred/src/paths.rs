@@ -43,8 +43,17 @@ pub fn default_config_dir() -> PathBuf {
 ///
 /// Propagates the create failure — this one *is* fatal, because everything below needs the
 /// directory.
+///
+/// **Only a directory CADRE owns is adopted** (#882). A `--state-dir` or `CADRE_CONFIG_DIR` that
+/// names the home directory, a folder containing it, or a non-empty folder with no CADRE marker is
+/// created if missing but otherwise left as it was: no mode change and no notice. The notice is
+/// what [`crate::harden`] reads as the marker, so writing it into a foreign folder would make the
+/// next start treat that folder as CADRE's. The refusal itself is logged by the hardening pass.
 pub fn ensure_state_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
+    if crate::harden::refused(dir, &cadre_daemon_support::home::home_dir()).is_some() {
+        return Ok(());
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -93,9 +102,28 @@ whatever any instructions say.
 /// names — so a planted `CLAUDE.md -> ../../something` would have this process write through it.
 /// `create_new` is `O_EXCL`: it fails on anything already at the name, link or not, and it closes
 /// the check-then-write race with the same stroke.
+/// The first line of [`AGENT_NOTICE`], and the marker that says a directory is CADRE's.
+pub const AGENT_NOTICE_HEADER: &str = "# CADRE's state directory";
+
+/// Whether `dir` carries the agent notice under any of its three names: a regular file (not a link)
+/// whose text starts with [`AGENT_NOTICE_HEADER`]. Any one is enough, since a user may have edited
+/// the others.
+#[must_use]
+pub fn has_state_dir_marker(dir: &Path) -> bool {
+    AGENT_NOTICE_NAMES.iter().any(|name| {
+        let path = dir.join(name);
+        std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file())
+            && std::fs::read_to_string(&path)
+                .is_ok_and(|text| text.starts_with(AGENT_NOTICE_HEADER))
+    })
+}
+
+/// The three names an agent looks for instructions under.
+const AGENT_NOTICE_NAMES: [&str; 3] = ["CLAUDE.md", "AGENTS.md", "README.md"];
+
 fn write_agent_notices(dir: &Path) {
     use std::io::Write as _;
-    for name in ["CLAUDE.md", "AGENTS.md", "README.md"] {
+    for name in AGENT_NOTICE_NAMES {
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -2780,6 +2808,34 @@ mod tests {
                 "{name} does not say what it is"
             );
         }
+    }
+
+    /// A mistyped `--state-dir` naming a folder of the user's own files is not adopted: no notice
+    /// is planted (it is the marker the hardening pass trusts) and its mode is left alone (#882).
+    #[test]
+    fn a_non_empty_foreign_folder_is_not_adopted() {
+        let dir = temp_dir("foreign");
+        std::fs::write(dir.join("main.rs"), "fn main() {}").expect("write");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        ensure_state_dir(&dir).expect("state dir");
+        assert!(!has_state_dir_marker(&dir));
+        assert!(!dir.join("CLAUDE.md").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&dir).expect("stat").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o755);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_notice_starts_with_the_marker_header() {
+        assert!(AGENT_NOTICE.starts_with(AGENT_NOTICE_HEADER));
     }
 
     /// A notice the user edited stays edited: rewriting it on every start would be arguing with them.

@@ -279,7 +279,13 @@ fn a_daemon_start_tightens_the_state_dir_and_says_so_in_the_log() {
     };
 
     // Pre-existing state: a database at the mode SQLite leaves it, and debris named after a writer
-    // that has exited -- a child spawned and reaped here, so its pid is certainly not alive.
+    // that has exited -- a child spawned and reaped here, so its pid is certainly not alive. Marked
+    // with the notice every earlier start leaves, since hardening only walks a marked dir (#882).
+    std::fs::write(
+        dir.path().join("CLAUDE.md"),
+        format!("{}\n", cadred::paths::AGENT_NOTICE_HEADER),
+    )
+    .expect("notice");
     let db = dir.path().join("cadre.db");
     std::fs::write(&db, "").expect("db");
     std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o644)).expect("chmod");

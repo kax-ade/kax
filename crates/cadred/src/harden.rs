@@ -137,20 +137,47 @@ pub fn harden_state_dir_with(dir: &Path, is_alive: &dyn Fn(i64) -> bool) -> Hard
 
 /// A directory this must never walk, whatever `CADRE_CONFIG_DIR` or `--state-dir` says.
 ///
-/// Both are free-form, and pointing one at the home directory or a filesystem root is a typo
-/// away. Stripping group bits from all of `$HOME`, or putting an owner-only ACL over
-/// `%USERPROFILE%`, is not something a mistyped flag should be able to do.
-fn refused(dir: &Path, home: &Path) -> Option<String> {
+/// Both are free-form, and pointing one at the wrong folder is a typo away. The walk strips group
+/// and other bits from everything below it and deletes files whose names look like CADRE's temp
+/// files, so it must only ever run over a directory CADRE owns (#882). Refused:
+///
+/// - **a filesystem root, the home directory, or any folder containing it** (`/Users`, `/home`),
+///   which is every checkout and document the user has;
+/// - **a non-empty directory that carries no CADRE marker** — `CADRE_CONFIG_DIR=~/src` is not
+///   CADRE's state however it was typed. The marker is the agent notice
+///   [`crate::paths::ensure_state_dir`] writes, and that function only writes it into a directory
+///   this same rule admits, so a foreign folder never acquires one by being started in. The default
+///   `~/.cadre` is admitted unmarked, because an install older than the notice has none.
+///
+/// Deliberately *not* a marker: `daemon.lock` and `cadre.db`. The daemon creates both in whatever
+/// directory it was pointed at, so the second start in a mistyped folder would find them and walk
+/// it.
+pub(crate) fn refused(dir: &Path, home: &Path) -> Option<String> {
     let resolved = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let home = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
-    if resolved.parent().is_none() || resolved == home {
+    if resolved.parent().is_none() || home.starts_with(&resolved) {
         return Some(format!(
-            "refused to harden {}: it is a home directory or a filesystem root, not a CADRE \
-             state directory",
+            "refused to harden {}: it is a filesystem root, the home directory or a folder \
+             containing it, not a CADRE state directory",
+            dir.display()
+        ));
+    }
+    let is_default = resolved == home.join(".cadre");
+    if !is_default && !is_empty_dir(&resolved) && !crate::paths::has_state_dir_marker(&resolved) {
+        return Some(format!(
+            "refused to harden {}: it already holds files and carries no CADRE state-directory \
+             notice, so it is not treated as CADRE's to tighten or sweep. Point CADRE at an empty \
+             or new directory instead",
             dir.display()
         ));
     }
     None
+}
+
+/// Nothing in it at all. A directory that cannot be listed is not empty, so it is not admitted on
+/// this ground.
+fn is_empty_dir(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_none())
 }
 
 fn walk(dir: &Path, top_level: bool, is_alive: &dyn Fn(i64) -> bool, report: &mut HardenReport) {
@@ -341,6 +368,20 @@ mod platform {
 mod tests {
     use super::*;
 
+    /// Mark `dir` as a CADRE state directory the way [`crate::paths::ensure_state_dir`] does, with
+    /// an owner-only notice so it does not itself count as something the walk tightened.
+    pub(super) fn mark(dir: &Path) {
+        let notice = dir.join("CLAUDE.md");
+        std::fs::write(&notice, format!("{}\n", crate::paths::AGENT_NOTICE_HEADER))
+            .expect("notice");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&notice, std::fs::Permissions::from_mode(0o600))
+                .expect("chmod");
+        }
+    }
+
     #[test]
     fn the_two_temp_shapes_this_daemon_writes_are_recognised() {
         assert_eq!(stale_temp_pid("fence.json.26048.tmp"), Some(26048));
@@ -387,6 +428,7 @@ mod tests {
     #[test]
     fn a_uuid_temp_file_is_swept_only_once_it_is_old() {
         let dir = tempfile::tempdir().expect("tempdir");
+        mark(dir.path());
         let old = dir
             .path()
             .join(".daemon.error.0123456789abcdef0123456789abcdef.tmp");
@@ -429,7 +471,82 @@ mod tests {
         let home = tempfile::tempdir().expect("tempdir");
         assert!(refused(home.path(), home.path()).is_some());
         assert!(refused(Path::new("/"), home.path()).is_some());
-        assert!(refused(&home.path().join(".cadre"), home.path()).is_none());
+        let state = home.path().join(".cadre");
+        std::fs::create_dir(&state).expect("state");
+        assert!(refused(&state, home.path()).is_none());
+    }
+
+    /// `--state-dir /Users` walks every account's checkouts: any folder that *contains* home is
+    /// refused, not only home itself (#882).
+    #[test]
+    fn a_folder_containing_the_home_directory_is_refused() {
+        let base = tempfile::tempdir().expect("tempdir");
+        let home = base.path().join("users/dee");
+        std::fs::create_dir_all(&home).expect("home");
+        // Marked, so only the ancestry can be what refuses them.
+        mark(base.path());
+        mark(&base.path().join("users"));
+        assert!(refused(base.path(), &home).is_some());
+        assert!(refused(&base.path().join("users"), &home).is_some());
+    }
+
+    /// `CADRE_CONFIG_DIR=~/src` is a folder of the user's own files: without CADRE's marker a
+    /// non-empty folder is not walked, while an empty one, a marked one and the default
+    /// `~/.cadre` are (#882).
+    #[test]
+    fn a_non_empty_folder_without_a_cadre_marker_is_refused() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let src = home.path().join("src");
+        std::fs::create_dir_all(src.join("app")).expect("src");
+        std::fs::write(src.join("app/build.json.111.tmp"), "{}").expect("write");
+        // What a daemon started there would already have created: not a marker.
+        std::fs::write(src.join("daemon.lock"), "{}").expect("lock");
+        std::fs::write(src.join("cadre.db"), "").expect("db");
+        assert!(refused(&src, home.path()).is_some());
+
+        let report = harden_state_dir_with(&src, &|_| false);
+        assert!(
+            src.join("app/build.json.111.tmp").exists(),
+            "a refused folder was swept: {report:?}"
+        );
+        assert_eq!(report.errors.len(), 1, "{report:?}");
+
+        let empty = home.path().join("fresh");
+        std::fs::create_dir(&empty).expect("fresh");
+        assert!(refused(&empty, home.path()).is_none());
+
+        let legacy = home.path().join(".cadre");
+        std::fs::create_dir(&legacy).expect("legacy");
+        std::fs::write(legacy.join("cadre.db"), "").expect("db");
+        assert!(
+            refused(&legacy, home.path()).is_none(),
+            "the default state dir predates the notice and is CADRE's by its name"
+        );
+
+        mark(&src);
+        assert!(refused(&src, home.path()).is_none());
+    }
+
+    /// A notice whose first line is not CADRE's, or one that is a link, is not a marker.
+    #[test]
+    fn only_cadre_s_own_notice_is_a_marker() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("README.md"), "# my project\n").expect("readme");
+        assert!(!crate::paths::has_state_dir_marker(dir.path()));
+        #[cfg(unix)]
+        {
+            let elsewhere = tempfile::tempdir().expect("tempdir");
+            mark(elsewhere.path());
+            std::os::unix::fs::symlink(
+                elsewhere.path().join("CLAUDE.md"),
+                dir.path().join("CLAUDE.md"),
+            )
+            .expect("symlink");
+            assert!(!crate::paths::has_state_dir_marker(dir.path()));
+            std::fs::remove_file(dir.path().join("CLAUDE.md")).expect("unlink");
+        }
+        mark(dir.path());
+        assert!(crate::paths::has_state_dir_marker(dir.path()));
     }
 
     #[test]
@@ -455,6 +572,7 @@ mod tests {
     #[test]
     fn a_temp_file_from_an_exited_process_is_swept_and_a_live_ones_is_kept() {
         let dir = tempfile::tempdir().expect("tempdir");
+        mark(dir.path());
         std::fs::write(dir.path().join("fence.json.111.tmp"), "{}").expect("write");
         std::fs::create_dir(dir.path().join("accounts")).expect("accounts");
         std::fs::write(dir.path().join("accounts/a.json.111.3.tmp"), "{}").expect("write");
@@ -479,6 +597,7 @@ mod tests {
     #[test]
     fn worktrees_and_symlinks_are_not_touched() {
         let dir = tempfile::tempdir().expect("tempdir");
+        mark(dir.path());
         std::fs::create_dir_all(dir.path().join("worktrees/p")).expect("worktrees");
         std::fs::write(dir.path().join("worktrees/p/fence.json.111.tmp"), "{}").expect("write");
         harden_state_dir_with(dir.path(), &|_| false);
@@ -490,6 +609,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         use super::super::*;
+        use super::mark;
 
         fn mode(path: &Path) -> u32 {
             std::fs::symlink_metadata(path)
@@ -509,6 +629,7 @@ mod tests {
             let dir = tempfile::tempdir().expect("tempdir");
             let root = dir.path().join("state");
             std::fs::create_dir(&root).expect("root");
+            mark(&root);
             set(&root, 0o755);
             let db = root.join("cadre.db");
             std::fs::write(&db, "").expect("db");
@@ -551,6 +672,7 @@ mod tests {
             set(&outside, 0o644);
             let root = dir.path().join("state");
             std::fs::create_dir(&root).expect("root");
+            mark(&root);
             std::os::unix::fs::symlink(&outside, root.join("link")).expect("symlink");
 
             harden_state_dir_with(&root, &|_| true);
@@ -561,6 +683,7 @@ mod tests {
         #[test]
         fn worktrees_keep_their_modes() {
             let dir = tempfile::tempdir().expect("tempdir");
+            mark(dir.path());
             let file = dir.path().join("worktrees/p/script.sh");
             std::fs::create_dir_all(file.parent().unwrap()).expect("mkdir");
             std::fs::write(&file, "").expect("write");
