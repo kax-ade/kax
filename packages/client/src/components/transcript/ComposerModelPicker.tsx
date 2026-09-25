@@ -362,9 +362,18 @@ export function ComposerModelPicker({
                 `ModelIdLine`. The trigger is unaffected: a `description` sits outside `ItemText`, so
                 the closed pill stays one short line.
               */
+              // The id and the machine's own description, as the draft's picker shows them: "Default"
+              // is only explained by its description.
               description={
-                vendor === undefined ? undefined : (
-                  <ModelIdLine vendor={vendor} option={option} endpoint={endpoint} />
+                vendor === undefined && option.description === undefined ? undefined : (
+                  <>
+                    {vendor === undefined ? null : <ModelIdLine vendor={vendor} option={option} endpoint={endpoint} />}
+                    {option.description === undefined ? null : (
+                      <span className="line-clamp-2 text-xs text-muted-foreground" title={option.description}>
+                        {option.description}
+                      </span>
+                    )}
+                  </>
                 )
               }
             >
