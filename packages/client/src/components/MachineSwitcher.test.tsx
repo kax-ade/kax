@@ -468,8 +468,9 @@ describe("MachineSwitcher selection", () => {
     ]);
     mount(store);
     await user.click(screen.getByLabelText("Switch machine"));
-    const checked = screen.getAllByRole("menuitemradio").filter((item) => item.getAttribute("aria-checked") === "true");
-    expect(checked.map((item) => item.getAttribute("aria-label"))).toHaveLength(1);
-    expect(checked[0]!.getAttribute("aria-label")).toMatch(/^show /);
+    const machines = screen.getAllByRole("menuitemradio", { name: /^show / });
+    expect(machines).toHaveLength(2);
+    const checked = machines.filter((item) => item.getAttribute("aria-checked") === "true");
+    expect(checked).toHaveLength(1);
   });
 });

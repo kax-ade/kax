@@ -9,7 +9,7 @@ const SWITCHER = "Switch machine";
 async function selectMachine(page: Page, name: string): Promise<void> {
   await page.getByLabel(SWITCHER).click();
   await expect(page.getByRole("menu").first()).toBeVisible();
-  await page.getByRole("menuitem", { name: `show ${name}`, exact: true }).click();
+  await page.getByRole("menuitemradio", { name: `show ${name}`, exact: true }).click();
   await expect(page.getByRole("menu")).toHaveCount(0);
   await expect(page.getByLabel(SWITCHER)).toContainText(name);
 }
@@ -152,7 +152,7 @@ test.describe("machines you cannot use", () => {
       the sidebar showed nowhere.
     */
     for (const name of ["Studio Workstation", "Shared Build Box", "Offline Lab Box", "machine-elsewhere"]) {
-      await expect(menu.getByRole("menuitem", { name: `show ${name}`, exact: true })).toBeVisible();
+      await expect(menu.getByRole("menuitemradio", { name: `show ${name}`, exact: true })).toBeVisible();
     }
 
     /*
