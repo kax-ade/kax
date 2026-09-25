@@ -224,6 +224,19 @@ jobs:
         working-directory: deploy
         run: bash archive-guard.test.sh
 
+      # #879: in the tunnel topology caddy must trust the public proxy's X-Forwarded-For, or every
+      # client shares one rate-limit key. Real caddy, from the image the stack runs, against the
+      # committed global option. Here because this job is the one with docker to take it from.
+      - name: The tunnel's caddy keeps each client's address
+        working-directory: deploy
+        run: |
+          set -euo pipefail
+          id="$(docker create caddy:2-alpine)"
+          docker cp "$id:/usr/bin/caddy" "$RUNNER_TEMP/caddy"
+          docker rm "$id" >/dev/null
+          CADDY_BIN="$RUNNER_TEMP/caddy" TUNNEL_TEST_REQUIRE_COMPOSE=1 TUNNEL_TEST_ENV_FILE="$CADRE_ENV_FILE" \
+            bash tunnel-trust.test.sh
+
       - name: Build and start the stack
         working-directory: deploy
         run: |
