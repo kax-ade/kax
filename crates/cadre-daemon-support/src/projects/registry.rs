@@ -13,6 +13,9 @@ pub struct ProjectRegistry {
     store: Arc<dyn ProjectStore>,
     new_id: IdFactory,
     projects: Mutex<Vec<ProjectInfo>>,
+    /// The home directory [`super::root_guard`] measures "too broad" against. The real one unless
+    /// a test injects its own with [`Self::with_home`].
+    home: std::path::PathBuf,
 }
 
 impl ProjectRegistry {
@@ -23,7 +26,15 @@ impl ProjectRegistry {
             store,
             new_id,
             projects: Mutex::new(Vec::new()),
+            home: crate::home::home_dir(),
         }
+    }
+
+    /// Measure over-broad roots against `home` instead of this user's real home directory.
+    #[must_use]
+    pub fn with_home(mut self, home: std::path::PathBuf) -> Self {
+        self.home = home;
+        self
     }
 
     /// # Errors
@@ -37,6 +48,17 @@ impl ProjectRegistry {
     #[must_use]
     pub fn list(&self) -> Vec<ProjectInfo> {
         self.projects.lock().expect("projects").clone()
+    }
+
+    fn refuse_over_broad(&self, root: &std::path::Path) -> Result<(), ProjectError> {
+        match super::root_guard::over_broad_root(root, &self.home) {
+            None => Ok(()),
+            Some(what) => Err(ProjectError::Refused(format!(
+                "{} is {what}, which is too broad to be a project: a project folder can be written \
+                 anywhere inside. Choose the project's own folder instead.",
+                root.display()
+            ))),
+        }
     }
 
     #[must_use]
@@ -64,11 +86,17 @@ impl ProjectRegistry {
     /// # Errors
     /// When detection fails outright (no provider claimed it *and* `none` is unregistered), when
     /// the provider cannot report health or a default ref, or when the store cannot be written.
+    /// [`ProjectError::Refused`] when the folder — or the repository root it resolves to — is a
+    /// file-system root, the home directory or above it, or a system directory (#878).
     pub async fn add(&self, machine_id: &str, path: &str) -> Result<ProjectInfo, ProjectError> {
+        // Checked on what was asked for *and* on what detection resolved it to: a subfolder of a
+        // repository whose root is the home directory (a dotfiles checkout) resolves to that root.
+        self.refuse_over_broad(std::path::Path::new(path))?;
         let detection = self.vcs.detect(std::path::Path::new(path)).await?;
         let provider = detection.provider;
         let detect = detection.detect;
         let config = detect.config.clone();
+        self.refuse_over_broad(&detect.root)?;
 
         // `detect.defaultRef ?? (capabilities.branches ? await provider.defaultRef(...) : undefined)`
         // — a provider that has no branches is never asked for one, which is what keeps `none`

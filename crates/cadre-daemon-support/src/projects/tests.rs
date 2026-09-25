@@ -1441,3 +1441,60 @@ impl ProjectStore for CountingStore {
         Ok(())
     }
 }
+
+// ── Over-broad roots (#878) ──────────────────────────────────────────────────────────────────
+
+fn none_only_registry(home: &Path) -> ProjectRegistry {
+    let mut vcs = VcsRegistry::new();
+    vcs.register(Arc::new(cadre_vcs::NoneProvider));
+    ProjectRegistry::new(Arc::new(vcs), Arc::new(MemStore::default()), counter_ids())
+        .with_home(home.to_path_buf())
+}
+
+/// A project root is a write root, so `/`, the home directory and anything above it are refused,
+/// with nothing registered — and an ordinary folder inside home still is.
+#[tokio::test]
+async fn refuses_an_over_broad_project_root_and_registers_nothing() {
+    let base = TempDir::new("cadre-broad");
+    let home = base.join("me");
+    let project = home.join("code").join("app");
+    std::fs::create_dir_all(&project).unwrap();
+    let registry = none_only_registry(&home);
+
+    let fs_root = if cfg!(windows) { "C:\\" } else { "/" };
+    for path in [
+        fs_root.to_string(),
+        home.display().to_string(),
+        base.path().display().to_string(),
+    ] {
+        match registry.add("m1", &path).await {
+            Err(ProjectError::Refused(message)) => {
+                assert!(message.contains("too broad"), "{message}");
+            }
+            other => panic!("{path} should be refused, got {other:?}"),
+        }
+    }
+    assert!(registry.list().is_empty(), "nothing is registered");
+
+    let added = registry
+        .add("m1", &project.display().to_string())
+        .await
+        .expect("a folder inside home is an ordinary project");
+    assert_eq!(added.name, "app");
+}
+
+/// Checked on the resolved root as well as the requested path: a subfolder of a repository whose
+/// root is the home directory resolves to home, and is refused rather than registering home.
+#[tokio::test]
+async fn refuses_a_subfolder_that_resolves_to_an_over_broad_root() {
+    let (vcs, _) = registry_with(&CAPS);
+    // `FakeProvider` resolves any path containing "repo" to `/repo`, so a home of `/repo` makes
+    // `/repo/notes` — an ordinary folder by its own spelling — resolve to the home directory.
+    let registry = ProjectRegistry::new(vcs, Arc::new(MemStore::default()), counter_ids())
+        .with_home(std::path::PathBuf::from("/repo"));
+    match registry.add("m1", "/repo/notes").await {
+        Err(ProjectError::Refused(message)) => assert!(message.contains("/repo"), "{message}"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert!(registry.list().is_empty());
+}

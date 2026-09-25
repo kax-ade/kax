@@ -301,9 +301,11 @@ fn save_recovery_kit(
 }
 
 /// Export one account's recovery key to a file the user picks (#755, #649). `Ok(false)` is a
-/// dismissed dialog. The key itself never enters the webview: this process asks where, and the
-/// `cadre` sidecar reads the key from `~/.cadre` and writes it there, owner-only. See
-/// `credentials::export_recovery_key`.
+/// dismissed dialog. This *export* never routes the key through the webview: this process asks
+/// where, and the `cadre` sidecar reads the key from `~/.cadre` and writes it there, owner-only. See
+/// `credentials::export_recovery_key`. That is a property of this path only — the webview already
+/// holds every account record in full, recovery key included, through `cadre_accounts_list`,
+/// because it is the relay client and decrypts archives itself (DESIGN.md §10, #878).
 ///
 /// `async` for the reason [`save_recovery_kit`] gives: the dialog must not block the main thread.
 #[tauri::command(async)]
