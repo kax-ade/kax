@@ -103,7 +103,7 @@ export default defineConfig({
    * **The two sets do not intersect**, which is what says contention rather than product: no
    * change can break eleven specs in one run and a disjoint six in the next. It is not starvation
    * inside the container either -- both report 126,422 MiB total and 16+ processors, so the
-   * `workers` arithmetic above is reading its machine correctly. The cause is co-located runners
+   * `workers` arithmetic above is reading its machine correctly. The evidence points to co-located runners
    * oversubscribing one host: the four `desktopshanda` agents share one, each reads all of its
    * processors, and on 2026-09-25 that host was measured to carry every hard e2e failure of two
    * days while the other runners carried none. The arithmetic cannot see the other agents, so
