@@ -7804,6 +7804,8 @@ pub struct SessionForkEvent {
     pub new_session_id: String,
     #[serde(rename = "parentSessionId")]
     pub parent_session_id: String,
+    #[serde(rename = "requestedBy", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub requested_by: Option<String>,
     pub r#type: String,
     pub vendor: ArchiveVendorSchema,
     #[serde(rename = "workspaceId")]
