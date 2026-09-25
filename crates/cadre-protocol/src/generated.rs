@@ -1495,6 +1495,8 @@ pub struct DaemonBindingInfo {
     pub binding_id: String,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
+    #[serde(rename = "relayRefreshError", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub relay_refresh_error: Option<String>,
     #[serde(rename = "relayUrl")]
     pub relay_url: String,
     #[serde(rename = "trustAlerts", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]

@@ -1498,6 +1498,10 @@
           "items": {
             "type": "string"
           }
+        },
+        "relayRefreshError": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [

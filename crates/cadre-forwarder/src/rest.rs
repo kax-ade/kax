@@ -20,17 +20,49 @@
 //! refusal for a principal that may not be here at all. A stored token would work until the first
 //! long outage and then fail as an unexplained redial loop.
 //!
+//! # Every bearer call reads one token cache, and none keeps its own copy
+//!
+//! The socket's token is minted per connection attempt, but the REST calls beside it run long after
+//! the connection that minted it: the grantee poll re-reads `/owner` and `/shares` every minute for
+//! as long as the uplink stays up, and the relay's machine tokens live five minutes. Before this
+//! cache, each caller held the token from the last connect, so an uplink that stayed connected past
+//! the TTL got `401` from every poll until it next reconnected -- and the owner and share list,
+//! which share revocation (#870) and root pinning (#924) depend on, quietly stopped refreshing.
+//!
+//! So [`RelayRest`] owns the one [`TokenCache`] that every bearer route, *and* the relay client's
+//! `TokenSource`, go through:
+//!
+//! - **Replaced before it expires.** A cached token is re-minted once 80% of its own lifetime
+//!   (`exp - iat`, both relay-clock, so local clock skew does not matter) has passed.
+//! - **Re-authenticated once on a `401`**, then retried once. A second `401` is returned to the
+//!   caller: the relay also answers `401` for an owner with no live devices, which no fresh token
+//!   will fix, so retrying again would be a loop.
+//! - **Minted by one caller at a time.** Concurrent callers that find the token due wait for the
+//!   one mint in flight instead of each running challenge/verify.
+//!
 //! # `/machines/:id/shares` answering anything but 2xx is not an error
 //!
 //! It is "this relay does not do sharing", and the TypeScript returns `null` for it so that the
 //! machine keeps running with the owner as its only grantee. Reproduced exactly: [`RelayRest::shares`]
-//! answers `Ok(None)`. Treating it as an error would take a daemon offline against an older relay.
+//! answers `Ok(None)` for a route the relay does not have (`404`/`405`/`501`). Treating that as an
+//! error would take a daemon offline against an older relay. Any other refusal -- a `401` that
+//! survives a re-authentication, a `5xx` -- is a list this machine failed to read, and is returned
+//! as an error so the forwarder can report that the refresh is not happening.
 
 use cadre_archive::{HttpRequest, HttpTransport};
 use cadre_protocol::generated::{
     IceServer, IceServersResponse, KeyGrant, MachineOwnerResponse, MachineShareInfo,
 };
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::time::Instant;
+
+/// The share of a token's lifetime after which it is replaced rather than presented again, as a
+/// fraction `NUM / DEN`. A five-minute token is re-minted after four minutes: early enough that a
+/// request in flight at the boundary does not carry a credential that expires under it, late enough
+/// that a poll every thirty seconds costs one challenge/verify per four minutes.
+const REFRESH_AFTER_NUM: u32 = 4;
+const REFRESH_AFTER_DEN: u32 = 5;
 
 /// What a REST call can fail with.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -65,6 +97,9 @@ pub enum RelayRestError {
 }
 
 /// The relay's REST surface for one machine.
+///
+/// Clones share one [`TokenCache`], which is the point: the uplink's `TokenSource` and its REST
+/// calls hold clones of the same `RelayRest`, and a token either of them mints is the one both use.
 #[derive(Clone)]
 pub struct RelayRest {
     relay_url: String,
@@ -72,6 +107,92 @@ pub struct RelayRest {
     public_key: String,
     secret_key: String,
     http: Arc<dyn HttpTransport>,
+    tokens: Arc<TokenCache>,
+}
+
+/// The one bearer token every call on a [`RelayRest`] (and its clones) presents. See the module
+/// docs.
+#[derive(Default)]
+struct TokenCache {
+    current: Mutex<Option<CachedToken>>,
+    /// Bumped on every store. A `401` is answered by comparing generations, never token bytes: the
+    /// relay's JWTs carry no unique id and second-resolution `iat`, and Ed25519 signs
+    /// deterministically, so two mints in the same second are the *same string* -- and a
+    /// byte comparison would then make every concurrent refused caller mint again.
+    generation: std::sync::atomic::AtomicU64,
+    /// Held across a mint, so concurrent callers that find the token due run one challenge/verify
+    /// between them. A `tokio` mutex because it is held across the two requests.
+    minting: tokio::sync::Mutex<()>,
+}
+
+struct CachedToken {
+    token: String,
+    generation: u64,
+    /// When to stop presenting it and mint a replacement. `None` for a token whose lifetime could
+    /// not be read, which is then replaced only on a `401`.
+    refresh_at: Option<Instant>,
+}
+
+/// A token and the cache generation it was stored under.
+type Bearer = (String, u64);
+
+impl TokenCache {
+    fn fresh(&self) -> Option<Bearer> {
+        let current = self.current.lock().expect("token cache mutex poisoned");
+        let cached = current.as_ref()?;
+        match cached.refresh_at {
+            Some(at) if Instant::now() >= at => None,
+            _ => Some((cached.token.clone(), cached.generation)),
+        }
+    }
+
+    fn current(&self) -> Option<Bearer> {
+        self.current
+            .lock()
+            .expect("token cache mutex poisoned")
+            .as_ref()
+            .map(|cached| (cached.token.clone(), cached.generation))
+    }
+
+    fn store(&self, token: &str, minted: Instant) -> u64 {
+        let generation = self
+            .generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        *self.current.lock().expect("token cache mutex poisoned") = Some(CachedToken {
+            token: token.to_owned(),
+            generation,
+            refresh_at: token_lifetime(token)
+                .map(|lifetime| minted + lifetime * REFRESH_AFTER_NUM / REFRESH_AFTER_DEN),
+        });
+        generation
+    }
+}
+
+/// How long a relay JWT is valid for: `exp - iat`, read without verifying the signature.
+///
+/// Unverified on purpose, and harmless: this only decides *when this process asks for a new token*,
+/// and the relay verifies every token it is shown. Both claims come from the relay's clock, so the
+/// difference is immune to this machine's clock being wrong, which `exp - now` is not. A token with
+/// no readable `iat`/`exp`, or a non-positive difference, answers `None`, and the caller then falls
+/// back to replacing it on a `401` alone.
+fn token_lifetime(token: &str) -> Option<Duration> {
+    use base64::Engine as _;
+    #[derive(serde::Deserialize)]
+    struct Claims {
+        iat: i64,
+        exp: i64,
+    }
+    let payload = token.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.trim_end_matches('='))
+        .ok()?;
+    let claims: Claims = serde_json::from_slice(&bytes).ok()?;
+    let seconds = claims.exp.checked_sub(claims.iat)?;
+    u64::try_from(seconds)
+        .ok()
+        .filter(|seconds| *seconds > 0)
+        .map(Duration::from_secs)
 }
 
 impl std::fmt::Debug for RelayRest {
@@ -102,6 +223,7 @@ impl RelayRest {
             public_key: public_key.into(),
             secret_key: secret_key.into(),
             http,
+            tokens: Arc::new(TokenCache::default()),
         }
     }
 
@@ -128,7 +250,11 @@ impl RelayRest {
         self.relay_url.clone()
     }
 
-    /// Challenge → sign → verify → JWT.
+    /// Challenge → sign → verify → JWT, **always a new one**, which then becomes the token every
+    /// bearer call on this `RelayRest` presents.
+    ///
+    /// The relay client's `TokenSource` calls this per connection attempt and needs a genuinely new
+    /// credential each time (see the module docs), so this never answers from the cache.
     ///
     /// # Errors
     ///
@@ -137,15 +263,45 @@ impl RelayRest {
     /// which is why `cadre-relay-client`'s `ReconnectPolicy::retry_unauthorized` exists and why the
     /// forwarder turns it on — this token source genuinely mints a new credential per call.
     pub async fn authenticate(&self) -> Result<String, RelayRestError> {
+        let _minting = self.tokens.minting.lock().await;
+        Ok(self.mint().await?.0)
+    }
+
+    /// The token to present now: the cached one while it is fresh, otherwise a new one.
+    async fn bearer(&self) -> Result<Bearer, RelayRestError> {
+        if let Some(token) = self.tokens.fresh() {
+            return Ok(token);
+        }
+        let _minting = self.tokens.minting.lock().await;
+        // Re-read under the lock: whoever held it may have just minted.
+        if let Some(token) = self.tokens.fresh() {
+            return Ok(token);
+        }
+        self.mint().await
+    }
+
+    /// A replacement for the token stored under generation `rejected`, which the relay just
+    /// answered `401` to. If another caller has already replaced it, that replacement is used
+    /// rather than minting a second one.
+    async fn reauthenticate(&self, rejected: u64) -> Result<String, RelayRestError> {
+        let _minting = self.tokens.minting.lock().await;
+        match self.tokens.current() {
+            Some((token, generation)) if generation != rejected => Ok(token),
+            _ => Ok(self.mint().await?.0),
+        }
+    }
+
+    /// The challenge/verify exchange itself, storing its result. Callers hold `tokens.minting`.
+    async fn mint(&self) -> Result<Bearer, RelayRestError> {
         const CHALLENGE: &str = "POST /auth/challenge";
         const VERIFY: &str = "POST /auth/verify";
+        let started = Instant::now();
 
         let challenge = self
             .send(
                 CHALLENGE,
                 "POST",
                 &format!("{}/auth/challenge", self.relay_url),
-                None,
                 Some(serde_json::json!({ "publicKey": self.public_key })),
             )
             .await?;
@@ -159,7 +315,6 @@ impl RelayRest {
                 VERIFY,
                 "POST",
                 &format!("{}/auth/verify", self.relay_url),
-                None,
                 Some(serde_json::json!({
                     "challengeId": challenge.challenge_id,
                     "signature": signature,
@@ -167,7 +322,49 @@ impl RelayRest {
             )
             .await?;
         let verified: VerifyResponse = parse(VERIFY, &verified)?;
-        Ok(verified.token)
+        // The lifetime is counted from before the exchange rather than after it, so a slow verify
+        // makes the refresh slightly early rather than slightly late.
+        let generation = self.tokens.store(&verified.token, started);
+        Ok((verified.token, generation))
+    }
+
+    /// `GET url` with the current bearer; on a `401`, re-authenticate **once** and send again.
+    ///
+    /// The second response is returned whatever it is. One retry is enough for the case it exists
+    /// for -- a token that expired or was rotated -- and any more would turn a refusal no token can
+    /// fix (the relay's uniform `401` for "not yours" and for an owner with no devices) into a loop.
+    async fn authorized_get(
+        &self,
+        route: &'static str,
+        url: &str,
+    ) -> Result<cadre_archive::HttpResponse, RelayRestError> {
+        let (token, generation) = self.bearer().await?;
+        let response = self.get_with(route, url, &token).await?;
+        if response.status != 401 {
+            return Ok(response);
+        }
+        let fresh = self.reauthenticate(generation).await?;
+        self.get_with(route, url, &fresh).await
+    }
+
+    async fn get_with(
+        &self,
+        route: &'static str,
+        url: &str,
+        token: &str,
+    ) -> Result<cadre_archive::HttpResponse, RelayRestError> {
+        self.http
+            .send(HttpRequest {
+                method: "GET",
+                url: url.to_owned(),
+                headers: vec![("authorization".to_owned(), format!("Bearer {token}"))],
+                body: None,
+            })
+            .await
+            .map_err(|err| RelayRestError::Transport {
+                route,
+                detail: err.to_string(),
+            })
     }
 
     /// Answer the relay's proof-of-possession challenge (§3, issue #153).
@@ -216,49 +413,42 @@ impl RelayRest {
     /// [`RelayRestError`]. Unlike [`Self::shares`], a failure here is fatal to `start`: a machine
     /// that does not know its owner would publish a hello nobody can decrypt, which is
     /// indistinguishable on every client from a machine that is offline.
-    pub async fn owner(&self, token: &str) -> Result<MachineOwnerResponse, RelayRestError> {
+    pub async fn owner(&self) -> Result<MachineOwnerResponse, RelayRestError> {
         const ROUTE: &str = "GET /machines/:id/owner";
-        let body = self
-            .send(
-                ROUTE,
-                "GET",
-                &format!("{}/machines/{}/owner", self.relay_url, self.machine_id),
-                Some(token),
-                None,
-            )
-            .await?;
-        parse(ROUTE, &body)
+        let url = format!("{}/machines/{}/owner", self.relay_url, self.machine_id);
+        let response = self.authorized_get(ROUTE, &url).await?;
+        if !response.ok() {
+            return Err(RelayRestError::Status {
+                route: ROUTE,
+                status: response.status,
+            });
+        }
+        parse(ROUTE, &response.body)
     }
 
     /// `GET /machines/:id/shares`, filtered to this machine.
     ///
-    /// `Ok(None)` means the relay refused the route — an older relay with no sharing — and the
-    /// caller keeps running with the owner alone. See the module docs.
+    /// `Ok(None)` means the relay does not have the route -- `404`, `405` or `501`, an older relay
+    /// with no sharing -- and the caller keeps running with the owner alone. See the module docs.
     ///
     /// # Errors
     ///
-    /// [`RelayRestError::Transport`] only: a status refusal is `Ok(None)`, not an error.
-    pub async fn shares(
-        &self,
-        token: &str,
-    ) -> Result<Option<Vec<MachineShareInfo>>, RelayRestError> {
+    /// [`RelayRestError`] when the request did not happen, a token could not be minted, or the
+    /// relay answered any other refusal -- a `401` that survived a re-authentication, a `5xx`, a
+    /// `429`. Those are a share list this machine *failed* to read, not one it does not have, and
+    /// reporting them as `Ok(None)` would let a stale grantee set pass for a refreshed one.
+    pub async fn shares(&self) -> Result<Option<Vec<MachineShareInfo>>, RelayRestError> {
         const ROUTE: &str = "GET /machines/:id/shares";
         let url = format!("{}/machines/{}/shares", self.relay_url, self.machine_id);
-        let response = self
-            .http
-            .send(HttpRequest {
-                method: "GET",
-                url,
-                headers: vec![("authorization".to_owned(), format!("Bearer {token}"))],
-                body: None,
-            })
-            .await
-            .map_err(|err| RelayRestError::Transport {
-                route: ROUTE,
-                detail: err.to_string(),
-            })?;
-        if !response.ok() {
+        let response = self.authorized_get(ROUTE, &url).await?;
+        if matches!(response.status, 404 | 405 | 501) {
             return Ok(None);
+        }
+        if !response.ok() {
+            return Err(RelayRestError::Status {
+                route: ROUTE,
+                status: response.status,
+            });
         }
         // Each entry is validated and **filtered by machine id**, exactly as the TypeScript's
         // `safeParse` + `machineId === options.machineId` does. An entry that fails either is
@@ -293,23 +483,19 @@ impl RelayRest {
     ///
     /// # Errors
     ///
-    /// [`RelayRestError::Transport`] only, for the same reason: the relay answering at all, with
-    /// anything, is not a failure of this call.
-    pub async fn key_grants(&self, token: &str) -> Result<Vec<KeyGrant>, RelayRestError> {
+    /// [`RelayRestError`] when the request did not happen, a token could not be minted, or the
+    /// relay still answered `401` after a re-authentication -- a credential that stays refused is
+    /// worth a line, where any other refusal is a race the next fetch fixes.
+    pub async fn key_grants(&self) -> Result<Vec<KeyGrant>, RelayRestError> {
         const ROUTE: &str = "GET /machines/:id/keys";
-        let response = self
-            .http
-            .send(HttpRequest {
-                method: "GET",
-                url: format!("{}/machines/{}/keys", self.relay_url, self.machine_id),
-                headers: vec![("authorization".to_owned(), format!("Bearer {token}"))],
-                body: None,
-            })
-            .await
-            .map_err(|err| RelayRestError::Transport {
+        let url = format!("{}/machines/{}/keys", self.relay_url, self.machine_id);
+        let response = self.authorized_get(ROUTE, &url).await?;
+        if response.status == 401 {
+            return Err(RelayRestError::Status {
                 route: ROUTE,
-                detail: err.to_string(),
-            })?;
+                status: 401,
+            });
+        }
         if !response.ok() {
             return Ok(Vec::new());
         }
@@ -326,39 +512,16 @@ impl RelayRest {
             .collect())
     }
 
-    /// `GET /ice-servers`, re-authenticating once on a `401`.
+    /// `GET /ice-servers`, with the shared token and its one re-authentication on a `401`.
     ///
     /// An empty list on any failure, as the TypeScript does: host candidates only is a degraded
     /// path, and a WebRTC attempt that cannot gather is better than an uplink that fails to start
     /// because a TURN credential endpoint was down.
-    pub async fn ice_servers(&self, token: &str) -> Vec<IceServer> {
+    pub async fn ice_servers(&self) -> Vec<IceServer> {
         let url = format!("{}/ice-servers", self.relay_url);
-        let get = |bearer: String| {
-            let url = url.clone();
-            let http = Arc::clone(&self.http);
-            async move {
-                http.send(HttpRequest {
-                    method: "GET",
-                    url,
-                    headers: vec![("authorization".to_owned(), format!("Bearer {bearer}"))],
-                    body: None,
-                })
-                .await
-            }
+        let Ok(response) = self.authorized_get("GET /ice-servers", &url).await else {
+            return Vec::new();
         };
-        let mut response = match get(token.to_owned()).await {
-            Ok(response) => response,
-            Err(_) => return Vec::new(),
-        };
-        if response.status == 401 {
-            let Ok(fresh) = self.authenticate().await else {
-                return Vec::new();
-            };
-            match get(fresh).await {
-                Ok(retried) => response = retried,
-                Err(_) => return Vec::new(),
-            }
-        }
         if !response.ok() {
             return Vec::new();
         }
@@ -372,15 +535,11 @@ impl RelayRest {
         route: &'static str,
         method: &'static str,
         url: &str,
-        token: Option<&str>,
         body: Option<serde_json::Value>,
     ) -> Result<Vec<u8>, RelayRestError> {
         let mut headers = Vec::new();
         if body.is_some() {
             headers.push(("content-type".to_owned(), "application/json".to_owned()));
-        }
-        if let Some(token) = token {
-            headers.push(("authorization".to_owned(), format!("Bearer {token}")));
         }
         let response = self
             .http
@@ -441,6 +600,363 @@ mod tests {
         assert_eq!(rest("https://relay.test:8443/"), "wss://relay.test:8443");
         // Already a WebSocket URL: left alone rather than double-prefixed.
         assert_eq!(rest("ws://relay.test"), "ws://relay.test");
+    }
+
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    /// A relay whose tokens expire `ttl` after they are issued, on the `tokio` clock so a paused
+    /// test can step past it.
+    ///
+    /// `opaque` issues tokens with no readable lifetime, so the only thing that can replace one is
+    /// the `401` path; otherwise they are JWT-shaped with `iat`/`exp`, as the Go relay's are.
+    /// `refuse` answers `401` to every bearer route whatever the token -- the relay's refusal for an
+    /// owner with no live devices, which no new token fixes.
+    struct ExpiringRelay {
+        ttl: Duration,
+        opaque: bool,
+        /// Every mint answers the same string, as two same-second mints of the Go relay's do.
+        identical: AtomicBool,
+        /// When non-zero, `/shares` answers this status.
+        shares_status: std::sync::atomic::AtomicU16,
+        refuse: AtomicBool,
+        issued: Mutex<Vec<(String, Instant)>>,
+        verifies: AtomicUsize,
+        route_calls: AtomicUsize,
+        unauthorized: AtomicUsize,
+    }
+
+    impl ExpiringRelay {
+        fn new(ttl_secs: u64, opaque: bool) -> Arc<Self> {
+            Arc::new(Self {
+                ttl: Duration::from_secs(ttl_secs),
+                opaque,
+                identical: AtomicBool::new(false),
+                shares_status: std::sync::atomic::AtomicU16::new(0),
+                refuse: AtomicBool::new(false),
+                issued: Mutex::new(Vec::new()),
+                verifies: AtomicUsize::new(0),
+                route_calls: AtomicUsize::new(0),
+                unauthorized: AtomicUsize::new(0),
+            })
+        }
+
+        fn rest(self: &Arc<Self>) -> RelayRest {
+            let machine = cadre_crypto::generate_signing_key_pair();
+            RelayRest::new(
+                "http://relay.test",
+                "m-1",
+                machine.public_key,
+                machine.secret_key,
+                Arc::clone(self) as Arc<dyn HttpTransport>,
+            )
+        }
+
+        fn mint(&self) -> String {
+            let n = self.verifies.fetch_add(1, Ordering::SeqCst);
+            let token = if self.identical.load(Ordering::SeqCst) {
+                "same-every-time".to_owned()
+            } else if self.opaque {
+                format!("opaque-{n}")
+            } else {
+                use base64::Engine as _;
+                let iat = 1_700_000_000 + i64::try_from(n).unwrap_or_default();
+                let payload = serde_json::json!({ "iat": iat, "exp": iat + self.ttl.as_secs() as i64, "n": n });
+                format!(
+                    "e30.{}.sig",
+                    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload.to_string())
+                )
+            };
+            self.issued
+                .lock()
+                .unwrap()
+                .push((token.clone(), Instant::now()));
+            token
+        }
+
+        fn valid(&self, request: &HttpRequest) -> bool {
+            let Some(bearer) = request
+                .headers
+                .iter()
+                .find(|(name, _)| name == "authorization")
+                .and_then(|(_, value)| value.strip_prefix("Bearer "))
+            else {
+                return false;
+            };
+            self.issued
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(token, at)| token == bearer && Instant::now() < *at + self.ttl)
+        }
+
+        fn verifies(&self) -> usize {
+            self.verifies.load(Ordering::SeqCst)
+        }
+        fn unauthorized(&self) -> usize {
+            self.unauthorized.load(Ordering::SeqCst)
+        }
+        fn route_calls(&self) -> usize {
+            self.route_calls.load(Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl HttpTransport for ExpiringRelay {
+        async fn send(
+            &self,
+            request: HttpRequest,
+        ) -> cadre_archive::Result<cadre_archive::HttpResponse> {
+            let reply = |status: u16, body: serde_json::Value| {
+                Ok(cadre_archive::HttpResponse {
+                    status,
+                    body: body.to_string().into_bytes(),
+                })
+            };
+            if request.url.ends_with("/auth/challenge") {
+                return reply(
+                    200,
+                    serde_json::json!({ "challengeId": "c", "nonce": cadre_crypto::b64_encode(&[1u8; 32]) }),
+                );
+            }
+            if request.url.ends_with("/auth/verify") {
+                // A real round trip's worth of suspension, so concurrent callers genuinely overlap
+                // a mint instead of running one after another on a single-threaded test runtime.
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                return reply(200, serde_json::json!({ "token": self.mint() }));
+            }
+            self.route_calls.fetch_add(1, Ordering::SeqCst);
+            if self.refuse.load(Ordering::SeqCst) || !self.valid(&request) {
+                self.unauthorized.fetch_add(1, Ordering::SeqCst);
+                return reply(401, serde_json::json!({ "error": "unauthorized" }));
+            }
+            if request.url.ends_with("/owner") {
+                return reply(
+                    200,
+                    serde_json::json!({ "userId": "u-owner", "publicKey": "pk", "displayName": "Owner" }),
+                );
+            }
+            let shares_status = self.shares_status.load(Ordering::SeqCst);
+            if request.url.ends_with("/shares") && shares_status != 0 {
+                return reply(shares_status, serde_json::json!({ "error": "status" }));
+            }
+            if request.url.ends_with("/shares") || request.url.ends_with("/keys") {
+                return reply(200, serde_json::json!([]));
+            }
+            if request.url.ends_with("/ice-servers") {
+                return reply(
+                    200,
+                    serde_json::json!({ "iceServers": [], "ttlSeconds": 60 }),
+                );
+            }
+            panic!("unexpected request {}", request.url);
+        }
+    }
+
+    /// The lifetime is `exp - iat`, and anything unreadable is "unknown" rather than "zero".
+    #[test]
+    fn a_token_lifetime_is_read_from_its_own_claims() {
+        use base64::Engine as _;
+        let jwt = |claims: serde_json::Value| {
+            format!(
+                "e30.{}.sig",
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string())
+            )
+        };
+        assert_eq!(
+            token_lifetime(&jwt(serde_json::json!({ "iat": 100, "exp": 400 }))),
+            Some(Duration::from_secs(300))
+        );
+        assert_eq!(
+            token_lifetime(&jwt(serde_json::json!({ "exp": 400 }))),
+            None
+        );
+        assert_eq!(
+            token_lifetime(&jwt(serde_json::json!({ "iat": 400, "exp": 400 }))),
+            None
+        );
+        assert_eq!(token_lifetime("opaque"), None);
+        assert_eq!(token_lifetime("a.!!!.c"), None);
+    }
+
+    /// The reported bug: a token minted at connect, and polls that keep running past its TTL. The
+    /// proactive refresh replaces it before the relay would refuse it -- **no `401` is ever served**,
+    /// which is what tells this apart from the reactive path below.
+    #[tokio::test(start_paused = true)]
+    async fn a_token_is_replaced_before_it_expires() {
+        let relay = ExpiringRelay::new(300, false);
+        let rest = relay.rest();
+        rest.authenticate().await.expect("authenticates");
+
+        for _ in 0..40 {
+            // A poll every thirty seconds for twenty minutes: four token lifetimes.
+            rest.owner().await.expect("the owner lookup keeps working");
+            assert!(rest.shares().await.expect("shares keep working").is_some());
+            tokio::time::advance(Duration::from_secs(30)).await;
+        }
+        assert_eq!(
+            relay.unauthorized(),
+            0,
+            "no poll presented an expired token"
+        );
+        // One per four minutes, not one per poll.
+        assert!(
+            (5..=6).contains(&relay.verifies()),
+            "re-minted {} times in twenty minutes",
+            relay.verifies()
+        );
+    }
+
+    /// A token whose lifetime cannot be read (or that the relay revoked early) is replaced on its
+    /// first `401`, **exactly once**, and the next call uses the replacement without re-minting.
+    #[tokio::test(start_paused = true)]
+    async fn an_expired_token_is_reauthenticated_exactly_once_on_a_401() {
+        let relay = ExpiringRelay::new(300, true);
+        let rest = relay.rest();
+        rest.authenticate().await.expect("authenticates");
+        rest.owner().await.expect("fresh token works");
+        assert_eq!(relay.verifies(), 1);
+
+        tokio::time::advance(Duration::from_secs(301)).await;
+        rest.owner()
+            .await
+            .expect("the owner lookup survives the expiry");
+        assert_eq!(relay.unauthorized(), 1, "one refusal of the expired token");
+        assert_eq!(relay.verifies(), 2, "re-authenticated exactly once");
+
+        assert!(rest.shares().await.expect("shares work").is_some());
+        assert!(rest.key_grants().await.expect("keys work").is_empty());
+        assert_eq!(
+            relay.verifies(),
+            2,
+            "the replacement is shared, not re-minted per route"
+        );
+        assert_eq!(relay.unauthorized(), 1);
+    }
+
+    /// Callers that find the token stale at the same moment share one mint.
+    #[tokio::test(start_paused = true)]
+    async fn concurrent_callers_share_one_reauthentication() {
+        for opaque in [false, true] {
+            let relay = ExpiringRelay::new(300, opaque);
+            let rest = relay.rest();
+            rest.authenticate().await.expect("authenticates");
+            tokio::time::advance(Duration::from_secs(301)).await;
+            let calls = (0..8).map(|_| {
+                let rest = rest.clone();
+                async move { rest.owner().await }
+            });
+            for result in futures_join_all(calls).await {
+                result.expect("every caller succeeds");
+            }
+            assert_eq!(
+                relay.verifies(),
+                2,
+                "one mint for eight callers (opaque={opaque})"
+            );
+        }
+    }
+
+    /// Concurrent callers refused at once share one re-authentication **even when the new token is
+    /// byte-identical to the old one**, which is what two same-second mints of the Go relay are.
+    #[tokio::test(start_paused = true)]
+    async fn concurrent_refusals_share_one_reauthentication_when_tokens_repeat() {
+        let relay = ExpiringRelay::new(300, false);
+        relay.identical.store(true, Ordering::SeqCst);
+        relay.refuse.store(true, Ordering::SeqCst);
+        let rest = relay.rest();
+        rest.authenticate().await.expect("authenticates");
+        let calls = (0..8).map(|_| {
+            let rest = rest.clone();
+            async move { rest.owner().await }
+        });
+        for result in futures_join_all(calls).await {
+            assert!(matches!(
+                result,
+                Err(RelayRestError::Status { status: 401, .. })
+            ));
+        }
+        assert_eq!(
+            relay.verifies(),
+            2,
+            "one re-authentication for eight refused callers"
+        );
+    }
+
+    /// Only a route the relay does not have is "no sharing". A failure to read the list is an
+    /// error, so a refresh that is not happening cannot pass for one that is.
+    #[tokio::test(start_paused = true)]
+    async fn only_a_missing_shares_route_is_no_sharing() {
+        let relay = ExpiringRelay::new(300, false);
+        let rest = relay.rest();
+        for status in [404, 405, 501] {
+            relay.shares_status.store(status, Ordering::SeqCst);
+            assert_eq!(rest.shares().await, Ok(None), "{status}");
+        }
+        for status in [500, 502, 503, 429, 403] {
+            relay.shares_status.store(status, Ordering::SeqCst);
+            assert_eq!(
+                rest.shares().await,
+                Err(RelayRestError::Status {
+                    route: "GET /machines/:id/shares",
+                    status
+                }),
+                "{status}"
+            );
+        }
+    }
+
+    /// A `401` that a fresh token does not fix is returned after **one** re-authentication, on
+    /// every route, and never spins. `/shares` reports it as an error rather than as "a relay
+    /// without sharing", so the forwarder can surface it.
+    #[tokio::test(start_paused = true)]
+    async fn a_permanent_401_reauthenticates_once_per_call_and_fails() {
+        let relay = ExpiringRelay::new(300, false);
+        relay.refuse.store(true, Ordering::SeqCst);
+        let rest = relay.rest();
+        rest.authenticate().await.expect("authenticates");
+
+        let err = rest.owner().await.expect_err("the owner lookup fails");
+        assert_eq!(
+            err,
+            RelayRestError::Status {
+                route: "GET /machines/:id/owner",
+                status: 401
+            }
+        );
+        assert_eq!(
+            (relay.route_calls(), relay.verifies()),
+            (2, 2),
+            "one retry, one re-auth"
+        );
+
+        assert!(matches!(
+            rest.shares().await,
+            Err(RelayRestError::Status { status: 401, .. })
+        ));
+        assert!(matches!(
+            rest.key_grants().await,
+            Err(RelayRestError::Status { status: 401, .. })
+        ));
+        assert!(rest.ice_servers().await.is_empty());
+        assert_eq!(
+            (relay.route_calls(), relay.verifies()),
+            (8, 5),
+            "each of the four calls: two requests and one re-authentication, no more"
+        );
+    }
+
+    /// Run every future as its own task and collect the results in order.
+    async fn futures_join_all<F>(futures: impl Iterator<Item = F>) -> Vec<F::Output>
+    where
+        F: std::future::Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let handles: Vec<_> = futures.map(tokio::spawn).collect();
+        let mut out = Vec::new();
+        for handle in handles {
+            out.push(handle.await.expect("task"));
+        }
+        out
     }
 
     #[derive(Debug)]

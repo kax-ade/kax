@@ -498,9 +498,6 @@ struct Inner {
     log: LogSink,
     rest: RelayRest,
     relay_client_options: RelayClientOptions,
-    /// The bearer the REST calls beside the socket carry. Refreshed on every mint, so a reconnect
-    /// after a long outage does not leave `/machines/:id/keys` presenting an expired credential.
-    token: Mutex<String>,
     client: Mutex<Option<RelayClient>>,
     machine_key: Mutex<Option<String>>,
     session_keys: Mutex<HashMap<String, String>>,
@@ -616,7 +613,6 @@ impl RelayTransportClient {
                 log,
                 rest,
                 relay_client_options,
-                token: Mutex::new(String::new()),
                 client: Mutex::new(None),
                 machine_key: Mutex::new(None),
                 session_keys: Mutex::new(HashMap::new()),
@@ -1608,18 +1604,15 @@ impl RelayTransportClient {
     /// `GET /machines/:id/keys`, and accept everything that unwraps.
     async fn fetch_grants(&self) {
         let started = self.inner.grant_clock.fetch_add(1, Ordering::SeqCst) + 1;
-        let token = self
-            .inner
-            .token
-            .lock()
-            .expect("token mutex poisoned")
-            .clone();
-        let grants = match self.inner.rest.key_grants(&token).await {
+        // No token here: `RelayRest` presents its shared one, replaced before it expires and once on
+        // a `401`. A re-fetch on a key miss can run long after the connect that minted the last one.
+        let grants = match self.inner.rest.key_grants().await {
             Ok(grants) => grants,
             Err(err) => {
-                // `key_grants` turns every status refusal into an empty list, so reaching here means
-                // the request did not happen at all — which is worth a line, because the connection
-                // it was made beside is up.
+                // `key_grants` turns every other status refusal into an empty list, so reaching here
+                // means the request did not happen, no token could be minted, or the relay kept
+                // refusing this principal after a fresh one — each worth a line, because the
+                // connection it was made beside is up.
                 self.log(&format!("[cadre:relay] could not fetch key grants: {err}"));
                 return;
             }
@@ -1985,22 +1978,19 @@ impl SessionTransport for RelayTransportClient {
                 url: self.inner.rest.relay_url().to_owned(),
                 detail,
             };
-            // One authentication per connect. The token is kept because the REST call beside this
-            // socket (`/machines/:id/keys`) carries it as a bearer, and it is refreshed on every
-            // mint so a reconnect after a long outage does not leave that call presenting an
-            // expired credential either.
+            // One authentication per connect. Minting through `RelayRest` also makes it the token
+            // the REST call beside this socket (`/machines/:id/keys`) presents, until it is due for
+            // replacement.
             let token = self
                 .inner
                 .rest
                 .authenticate()
                 .await
                 .map_err(|err| refused(err.to_string()))?;
-            *self.inner.token.lock().expect("token mutex poisoned") = token.clone();
 
             let tokens = MintedOnce {
                 minted: Mutex::new(Some(token)),
                 rest: self.inner.rest.clone(),
-                cached: Arc::clone(&self.inner),
             };
             let (client, _principal, events) =
                 RelayClient::connect(self.inner.relay_client_options.clone(), tokens)
@@ -2234,13 +2224,11 @@ impl SessionTransport for RelayTransportClient {
 /// attempt, then mint a fresh one per attempt after that.
 ///
 /// The first-attempt reuse is `relay-client.ts`'s, and its comment says why: authenticating twice in
-/// a row to open one connection is two extra round trips on every client start. Every later mint is
-/// cached where the REST calls read it, because a reconnect after an outage longer than the token
-/// TTL is exactly the case where the token from the first connect no longer works.
+/// a row to open one connection is two extra round trips on every client start. Every later mint
+/// goes through the same `RelayRest` the REST calls use, so it becomes their token too.
 struct MintedOnce {
     minted: Mutex<Option<String>>,
     rest: RelayRest,
-    cached: Arc<Inner>,
 }
 
 impl std::fmt::Debug for MintedOnce {
@@ -2260,13 +2248,10 @@ impl TokenSource for MintedOnce {
         {
             return Ok(token);
         }
-        let token = self
-            .rest
+        self.rest
             .authenticate()
             .await
-            .map_err(|err| err.to_string())?;
-        *self.cached.token.lock().expect("token mutex poisoned") = token.clone();
-        Ok(token)
+            .map_err(|err| err.to_string())
     }
 
     /// The possession proof (#153), delegated to the same `RelayRest` that mints the token — which

@@ -211,6 +211,24 @@ against the new one and restart the daemon. (`cadre logout` signs an *account* o
 keeps the binding, so it is not the command for this; see
 [install](./install.md#12-joining-a-relay-from-the-cli).)
 
+### `cannot refresh its owner and share list`
+
+`cadre daemon status` prints, for a binding whose uplink is connected but cannot re-read who
+owns this machine and who it is shared with:
+
+```
+  warning    <machine-id> cannot refresh its owner and share list: relay GET /machines/:id/owner failed: 401
+```
+
+The machine stays online and keeps sealing to the people it last read, so **a share revoked
+while this is showing keeps its access until it clears**. The engine already retries on every
+poll (about once a minute) with a fresh credential, so a line that persists is not an expired
+token. A `401` usually means the relay no longer recognises this machine's enrolment, or the
+owner account has no signed-in device left; a transport error means the relay is unreachable.
+The daemon log has one `warn` line when it starts failing, one every ten minutes while it
+persists, and one when it recovers. **Fix:** sign the owner in again on any device, or re-enrol
+the machine; `cadre daemon restart` rules out a stale uplink.
+
 ### A machine was enrolled by mistake, and now it is in the roster forever
 
 CADRE has no supported un-enrol operation. No CLI verb, no relay route, and nothing the desktop
