@@ -570,6 +570,22 @@ pub fn reserved_cli_flags(vendor: Vendor) -> &'static [&'static str] {
             // neither. `binding.ts` should gain the same row, and until it does the two
             // implementations disagree — recorded in the header rather than left to be found.
             "--bare",
+            // **The SDK path's approval gate, by name** (#893). `cadre_claude_sdk::ClaudeOptions`
+            // routes every permission prompt to CADRE with `--permission-prompt-tool stdio`, and
+            // `cliArgs` is appended after it. A caller-supplied one would be a second occurrence
+            // naming some other handler — an MCP tool that answers "allow", say — and whichever
+            // the CLI honours, the answer must not be "the caller's": prompts would stop reaching
+            // `can_use_tool` while the resolved mode still reads `default`, so the report that
+            // covers a self-answering mode would never fire. **Not measured**: reserved in the
+            // fail-closed direction, as `--setting-sources` first was, because the flag is CADRE's
+            // own plumbing rather than a vendor option a caller has a use for.
+            "--permission-prompt-tool",
+            // **The `--bare` class again, from a newer CLI** (#893). `claude --help` (2.1.280):
+            // "Start with all customizations (… hooks …) disabled … Admin-managed (policy) settings
+            // still apply." CADRE's `pty` gate is a hook supplied through `--settings`, which is not
+            // policy, so on that reading the flag switches the gate off while the session looks
+            // ordinary. **Read off the help text, not measured** — reserved fail-closed.
+            "--safe-mode",
             "--",
         ],
         Vendor::Codex => &[],
@@ -707,6 +723,17 @@ fn is_short(entry: &str, character: char) -> bool {
 /// door (`args.resume` / `args.resumeThreadId` for a resume, `conversationId` to continue a
 /// durable conversation, `session.rebind` to move one), which the message names so a refused
 /// caller is redirected rather than stopped.
+/// Claude's reserved flags that guard the **approval gate** rather than the conversation's
+/// identity, so [`reserved_cli_flag_refusal`] can give the reason that is actually true of them.
+const CLAUDE_GATE_FLAGS: &[&str] = &[
+    "--settings",
+    "--setting-sources",
+    "--bare",
+    "--permission-prompt-tool",
+    "--safe-mode",
+    "--",
+];
+
 #[must_use]
 pub fn reserved_cli_flag_refusal(flag: &str, vendor: Vendor) -> String {
     let vendor_name = vendor_wire_name(vendor);
@@ -722,6 +749,15 @@ pub fn reserved_cli_flag_refusal(flag: &str, vendor: Vendor) -> String {
              reads exactly like a session that needed no approvals. Approvals are the daemon's to \
              arbitrate; if you want them relaxed, relax them in CADRE where the decision is \
              recorded against a person."
+        );
+    }
+    // Claude's gate-class entries likewise: naming a conversation would be a false explanation.
+    if vendor == Vendor::Claude && CLAUDE_GATE_FLAGS.contains(&flag) {
+        return format!(
+            "{flag} is reserved by the daemon and cannot be passed in args.cliArgs: CADRE's approval \
+             gate depends on it, and passing it would let tool calls run without that gate asking \
+             anyone while the session looks ordinary. Approvals are the daemon's to arbitrate; if you \
+             want them relaxed, choose a permission mode in CADRE, where the decision is recorded."
         );
     }
     let door = if vendor == Vendor::Claude {
@@ -1640,7 +1676,9 @@ mod tests {
                 "--continue",
                 "--fork-session",
                 "--from-pr",
+                "--permission-prompt-tool",
                 "--resume",
+                "--safe-mode",
                 "--session-id",
                 "--setting-sources",
                 "--settings",
@@ -2046,5 +2084,46 @@ mod bare_probe_tests {
         );
         // Codex has no such flag and must not inherit the row.
         assert_eq!(with_cli_args(Vendor::Codex, &["--bare"]), None);
+    }
+
+    /// #893: a reserved gate flag is refused for the gate's reason, not the identity one.
+    #[test]
+    fn a_gate_flag_is_refused_for_the_gate_s_reason() {
+        for flag in [
+            "--permission-prompt-tool",
+            "--safe-mode",
+            "--bare",
+            "--settings",
+        ] {
+            let refusal = reserved_cli_flag_refusal(flag, Vendor::Claude);
+            assert!(refusal.contains("approval"), "{flag}: {refusal}");
+            assert!(!refusal.contains("args.resume"), "{flag}: {refusal}");
+        }
+        assert!(reserved_cli_flag_refusal("--resume", Vendor::Claude).contains("args.resume"));
+        assert_eq!(
+            with_cli_args(Vendor::Claude, &["--safe-mode"]),
+            Some("--safe-mode")
+        );
+    }
+
+    /// #893: the SDK path's gate is `--permission-prompt-tool stdio`, and a second one in `cliArgs`
+    /// would route prompts away from CADRE with nothing in the resolved mode to show it.
+    #[test]
+    fn permission_prompt_tool_is_reserved_because_it_names_the_approval_gate() {
+        assert_eq!(
+            with_cli_args(
+                Vendor::Claude,
+                &["--permission-prompt-tool", "mcp__x__allow"]
+            ),
+            Some("--permission-prompt-tool"),
+        );
+        assert_eq!(
+            with_cli_args(Vendor::Claude, &["--permission-prompt-tool=mcp__x__allow"]),
+            Some("--permission-prompt-tool"),
+        );
+        assert_eq!(
+            with_cli_args(Vendor::Codex, &["--permission-prompt-tool"]),
+            None
+        );
     }
 }

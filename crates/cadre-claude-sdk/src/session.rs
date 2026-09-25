@@ -121,8 +121,11 @@ const STDERR_TAIL_BYTES: usize = 8 * 1024;
 /// never arrives, which is indistinguishable from a session where nothing needed approval — so both
 /// are reported as [`Event::PermissionGateDisabled`] when the CLI announces them on `system/init`.
 ///
-/// `default` and `plan` are absent deliberately: neither runs a tool without asking.
-const UNGATED_PERMISSION_MODES: &[&str] = &["bypassPermissions", "acceptEdits"];
+/// `auto` lets the CLI's own classifier approve tool calls (#893), so it answers for itself too.
+///
+/// `default` and `plan` are absent deliberately: neither runs a tool without asking. So is
+/// `dontAsk`, which turns what would have been a prompt into a *denial*, not an approval.
+const UNGATED_PERMISSION_MODES: &[&str] = &["bypassPermissions", "acceptEdits", "auto"];
 
 /// How many already-buffered lines the reader will still take after shutdown is requested.
 ///
