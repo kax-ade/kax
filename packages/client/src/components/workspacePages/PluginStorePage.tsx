@@ -1105,7 +1105,7 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
                 ) : null}
             </div>
 
-            <DialogFooter className={cn("mt-auto border-t border-border p-5", isEnabled(selected) && "justify-between")}>
+            <DialogFooter className={cn("mt-auto flex-wrap border-t border-border p-5 [&>button]:h-auto [&>button]:min-h-8 [&>button]:max-w-full [&>button]:whitespace-normal", isEnabled(selected) && "justify-between")}>
               {actionButtons(selected)}
             </DialogFooter>
           </DialogContent>
