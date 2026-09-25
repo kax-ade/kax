@@ -179,10 +179,17 @@ async function startApi(
       //
       // The whole URL, not just the token, so the spec opens exactly what a user would click: the
       // link used to name cadre-api's JSON route and showed a browser raw JSON (#787).
+      //
+      // Since #819 that line is the `msg` of a JSON log record, where every `"` arrives as `\"`,
+      // so each record is decoded first and the pattern runs on the message the transport wrote.
       const pattern = new RegExp(`\\[email:console\\] to=${email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} .*? text="([^"]+)"`);
       for (let attempt = 0; attempt < 50; attempt += 1) {
-        const match = pattern.exec(output);
-        if (match?.[1]) return match[1];
+        // Newest first: a second mail for the same address would otherwise hand back a link the
+        // resend has already invalidated.
+        for (const message of logMessages(output).reverse()) {
+          const match = pattern.exec(message);
+          if (match?.[1]) return match[1];
+        }
         await new Promise((wait) => setTimeout(wait, 100));
       }
       throw new Error(`no verification mail for ${email} in cadre-api's output:\n${output}`);
@@ -196,6 +203,26 @@ async function startApi(
       }
     },
   };
+}
+
+/**
+ * The message of every line cadre-api has logged: a JSON record's `msg`, or the line itself when it
+ * is not one, so a plain-text logger would still match. cadre-api writes every record to stderr and
+ * nothing to stdout on the serving path (`cmd/cadre-api/main.go`), so one buffer holding both cannot
+ * cut a record in half.
+ */
+function logMessages(output: string): string[] {
+  return output.split("\n").map((line) => {
+    try {
+      const record: unknown = JSON.parse(line);
+      if (record && typeof record === "object" && typeof (record as { msg?: unknown }).msg === "string") {
+        return (record as { msg: string }).msg;
+      }
+    } catch {
+      // not a JSON record
+    }
+    return line;
+  });
 }
 
 /** Resolves once something accepts a TCP connection on `port`; rejects if `exited()` first. */
