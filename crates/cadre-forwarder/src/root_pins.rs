@@ -141,20 +141,68 @@ impl FileRootPins {
         }
     }
 
-    /// The file's pins, with anything held only in memory filling the gaps. A missing or corrupt
-    /// file reads as empty.
+    /// Everything this process has seen, merged with the file, and cached.
+    ///
+    /// Two rules, both monotonic, and both raised in review:
+    ///
+    /// - **Memory is never forgotten.** Every pin read or written is kept, so a file that later
+    ///   becomes unreadable -- or a write that failed -- cannot make this process trust on first use
+    ///   a second time.
+    /// - **Strictness only ever rises.** For one root, strict on either side is strict. A failed
+    ///   `make_strict` write would otherwise hand the next read the file's older `strict: false`.
+    ///
+    /// Where the file and memory name *different* roots for one account, memory wins: it is what
+    /// this process has been enforcing, and the file changing under it is an edit an operator makes
+    /// with the engine stopped (see `docs/known-limitations.md`).
+    ///
+    /// A file that exists but cannot be parsed is moved aside, loudly, rather than read as empty and
+    /// then overwritten -- which would destroy the only record of what was pinned.
     fn load(&self) -> BTreeMap<String, PinnedRoot> {
-        let mut pins: BTreeMap<String, PinnedRoot> = std::fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
-        for (user_id, pin) in self.memory.lock().expect("root pin mutex poisoned").iter() {
-            pins.entry(user_id.clone()).or_insert_with(|| pin.clone());
+        let disk: BTreeMap<String, PinnedRoot> = match std::fs::read_to_string(&self.path) {
+            Ok(text) => match serde_json::from_str(&text) {
+                Ok(pins) => pins,
+                Err(err) => {
+                    let aside = self.path.with_extension("json.corrupt");
+                    let moved = std::fs::rename(&self.path, &aside).is_ok();
+                    (self.log)(&format!(
+                        "[cadred:relay] the account root pins in {} do not parse ({err}); {} -- \
+                         accounts not pinned in this process will be pinned again on first use",
+                        self.path.display(),
+                        if moved {
+                            format!("moved aside to {}", aside.display())
+                        } else {
+                            "left in place".to_owned()
+                        },
+                    ));
+                    BTreeMap::new()
+                }
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(err) => {
+                (self.log)(&format!(
+                    "[cadred:relay] cannot read the account root pins in {} ({err}); using the \
+                     pins this process already holds",
+                    self.path.display(),
+                ));
+                BTreeMap::new()
+            }
+        };
+        let mut memory = self.memory.lock().expect("root pin mutex poisoned");
+        for (user_id, pin) in disk {
+            match memory.get_mut(&user_id) {
+                None => {
+                    memory.insert(user_id, pin);
+                }
+                Some(held) if held.root == pin.root => held.strict |= pin.strict,
+                Some(_) => {}
+            }
         }
-        pins
+        memory.clone()
     }
 
     fn store(&self, pins: &BTreeMap<String, PinnedRoot>) {
+        // `pins` came from `load`, so it already contains everything memory holds; replacing is a
+        // superset, never a loss.
         *self.memory.lock().expect("root pin mutex poisoned") = pins.clone();
         let written = (|| -> std::io::Result<()> {
             if let Some(parent) = self.path.parent() {
@@ -253,6 +301,47 @@ mod tests {
                 strict: true
             })
         );
+        let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    /// A failed strictness write must not let the next read fall back to the file's older,
+    /// non-strict entry. The file stays readable; only writing fails.
+    #[cfg(unix)]
+    #[test]
+    fn strictness_survives_a_failed_write() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = temp_path("strict-write");
+        let mut store = FileRootPins::new(&path);
+        store.log = |_| {};
+        store.trust("u-1", "root-a");
+        let dir = path.parent().expect("parent").to_path_buf();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+        store.make_strict("u-1", "root-a");
+        let strict = store.get("u-1").expect("pinned").strict;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let on_disk = FileRootPins::new(&path).get("u-1").expect("on disk").strict;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            !on_disk,
+            "the write really did fail, so the file still says non-strict"
+        );
+        assert!(
+            strict,
+            "a strictness this process reached is not lost to a failed write"
+        );
+    }
+
+    /// A file that stops parsing does not make this process forget what it pinned, and is moved
+    /// aside rather than overwritten.
+    #[test]
+    fn a_corrupt_file_forgets_nothing_already_seen_and_is_kept() {
+        let path = temp_path("corrupt");
+        let mut store = FileRootPins::new(&path);
+        store.log = |_| {};
+        store.trust("u-1", "root-a");
+        std::fs::write(&path, "{ not json").expect("corrupt");
+        assert_eq!(store.trust("u-1", "root-b").root, "root-a");
+        assert!(path.with_extension("json.corrupt").exists());
         let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
     }
 

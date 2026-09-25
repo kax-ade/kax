@@ -10,6 +10,8 @@
 //! | `a_legacy_binding_pins_the_owner_root_on_first_use_and_refuses_a_changed_one` | the owner first-use pin |
 //! | `a_legacy_binding_refuses_a_relay_that_swaps_in_another_owner` | keying the owner's pin per binding, not per reported id |
 //! | `a_first_use_pin_survives_a_restart` | the file store |
+//! | `a_share_naming_the_owner_is_ignored` | refusing owner-named shares |
+//! | `an_uncertified_push_for_a_strict_sharee_defers_to_the_share_list` | re-reading the list instead of applying a refused push |
 
 mod common;
 
@@ -129,6 +131,18 @@ async fn a_relay_injected_sharee_device_receives_no_grant() {
         Some(&root),
         vec![genuine, uncertified("d-evil", &relay_key), swapped],
     );
+    // Sealed to without any rotation: a new sharee's first push, deferred to the list because part
+    // of it was refused, still ends with their genuine device holding the current keys.
+    h.relay
+        .wait_for(
+            "the genuine device's machine grant, with no rotation",
+            |r| {
+                grants_to(&r.grants(), "d-laptop")
+                    .iter()
+                    .any(|grant| grant.scope == FrameScope::Machine)
+            },
+        )
+        .await;
     rotate_and_wait(&h, "d-laptop").await;
 
     let grants = h.relay.recorded().grants();
@@ -506,4 +520,86 @@ async fn rotate_and_wait_owner(h: &Harness) {
         })
         .await;
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+}
+
+/// A share naming the machine's **owner** is never applied: it would replace the owner's grantee
+/// entry with devices checked against a sharee pin instead of the owner's.
+#[tokio::test]
+async fn a_share_naming_the_owner_is_ignored() {
+    let relay_root = generate_signing_key_pair();
+    let relay_key = generate_signing_key_pair();
+    let h = harness("m-owner-share", vec![summary("s-1")], |_| {}).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
+
+    h.relay.push(
+        "share",
+        json!({
+            "machineId": "m-owner-share", "userId": "u-owner", "role": "collaborator",
+            "publicKey": relay_key.public_key, "displayName": "Owner",
+            "upk": relay_root.public_key,
+            "devices": [certified(&relay_root, "u-owner", "d-relay", &relay_key)],
+        }),
+    );
+    wait_for_log(&h, "the owner-named share being ignored", |line| {
+        line.contains("names this machine's owner")
+    })
+    .await;
+    rotate_and_wait_owner(&h).await;
+    assert!(
+        grants_to(&h.relay.recorded().grants(), "d-relay").is_empty(),
+        "a share naming the owner put a relay-chosen device in the owner's place"
+    );
+}
+
+/// An **honest** push can carry no certificates: the relay's workspace-membership fan-out does not
+/// forward them. Against a strict pin that looks like a refusal, and applying it would strip the
+/// sharee's genuine devices until the next poll. So a refused push is not applied; the share list,
+/// which does carry certificates, is re-read at once and the refusal clears.
+#[tokio::test]
+async fn an_uncertified_push_for_a_strict_sharee_defers_to_the_share_list() {
+    let root = generate_signing_key_pair();
+    let laptop = generate_signing_key_pair();
+    let h = harness("m-org-push", vec![summary("s-1")], |_| {}).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
+    // Pinned and strict, with the certified device in the list as well as the push.
+    share_push(
+        &h,
+        "m-org-push",
+        Some(&root),
+        vec![certified(&root, "u-two", "d-laptop", &laptop)],
+    );
+    h.relay
+        .wait_for("the sharee sealed to", |r| {
+            !grants_to(&r.grants(), "d-laptop").is_empty()
+        })
+        .await;
+
+    // The org fan-out's shape: the same device, no certificate, no root. Pushed only -- the list
+    // still says what the relay store says.
+    h.relay.push(
+        "share",
+        json!({
+            "machineId": "m-org-push", "userId": "u-two", "role": "observer",
+            "publicKey": laptop.public_key, "displayName": "Two",
+            "devices": [uncertified("d-laptop", &laptop)],
+        }),
+    );
+    wait_for_log(&h, "the push being refused", |line| {
+        line.contains("refusing to seal") && line.contains("d-laptop")
+    })
+    .await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !h.forwarder.trust_alerts().is_empty() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the refusal of an honest push never cleared: {:?}",
+            h.forwarder.trust_alerts()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    rotate_and_wait(&h, "d-laptop").await;
 }

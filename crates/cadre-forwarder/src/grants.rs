@@ -299,6 +299,12 @@ impl Grantees {
         !held
     }
 
+    /// The devices held for one grantee, if they are one.
+    #[must_use]
+    pub fn devices_of_user(&self, user_id: &str) -> Option<Vec<GranteeDevice>> {
+        self.by_user.get(user_id).cloned()
+    }
+
     /// The owner's id, once known.
     #[must_use]
     pub fn owner_user_id(&self) -> Option<&str> {
@@ -318,6 +324,11 @@ impl Grantees {
     /// device that misses a key; normalising here would trade that for losing the relay's own
     /// "oldest device first" ordering, which is the order grants go out in.
     pub fn admit(&mut self, share: &MachineShareInfo) -> bool {
+        // The owner's entry comes from `set_owner` alone: a share naming the owner would otherwise
+        // overwrite the devices the owner's pin admitted with ones it never checked (issue #924).
+        if self.owner_user_id() == Some(share.user_id.as_str()) {
+            return false;
+        }
         let devices = devices_of(share.devices.as_ref(), &share.public_key);
         if self
             .by_user
@@ -377,7 +388,10 @@ impl Grantees {
         }
         let mut republish = Vec::new();
         for share in shares {
-            if live.contains(share.user_id.as_str()) {
+            // See `admit`: never the owner's entry.
+            if live.contains(share.user_id.as_str())
+                || owner.as_deref() == Some(share.user_id.as_str())
+            {
                 continue;
             }
             let devices = devices_of(share.devices.as_ref(), &share.public_key);

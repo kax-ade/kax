@@ -144,10 +144,12 @@ the same way.
 - **A reset recovery key is refused.** If someone resets theirs, this machine stops sharing keys
   with them, and the desktop app shows a notice. The machine cannot tell a real reset from a
   substituted key, so it does not re-record on its own. To accept the new key, delete that
-  person's entry from `~/.cadre/root_pins/<binding>.json`. For the owner,
+  person's entry from `~/.cadre/root_pins/<binding>.json` and restart the engine. For the owner,
   re-enrol the machine instead.
 - **A device that has never been certified** is refused once that account has shown at least one
   certified device. Signing in on it again with the recovery key certifies it.
+- **The relay still says who a machine is shared with.** These checks protect the keys of the
+  people it is shared with. They do not confirm that a share the relay reports is one you made.
 
 ## Approvals depend on the agent asking
 

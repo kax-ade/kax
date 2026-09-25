@@ -1185,8 +1185,47 @@ impl RelayForwarder {
             "share" => {
                 if let Ok(share) = serde_json::from_value::<MachineShareInfo>(data) {
                     if share.machine_id == self.inner.machine_id {
+                        if self.names_the_owner(&share) {
+                            return;
+                        }
+                        let (share, refused) = self.admit_share(&share);
+                        /*
+                         * A push the pins refused any part of is **not applied**; the share list
+                         * is re-read instead (issue #924).
+                         *
+                         * Two reasons, and the second is why this is not simply "apply what was
+                         * admitted". A hostile push then achieves nothing at all. And an honest
+                         * push can look exactly like one: the relay's org fan-out (a workspace
+                         * membership change) carries no certificates, so under a strict pin its
+                         * every device is refused -- applying that would replace the sharee's
+                         * genuine devices with nothing until the next poll. `GET /shares` carries
+                         * the certificates, so the refresh lands the right answer either way.
+                         * Deliberately before `note_live_share_change`, which would otherwise make
+                         * the refresh skip this very user as "changed live".
+                         */
+                        if refused {
+                            let forwarder = self.clone();
+                            let user_id = share.user_id.clone();
+                            tokio::spawn(async move {
+                                forwarder.refresh_grantees().await;
+                                // What `admit_sharee` would have done for a sharee seen here first:
+                                // `replace_shares` deliberately does not publish to a first
+                                // sighting, so without this a new sharee whose first push was
+                                // deferred would hold nothing until the next rotation. A repeat for
+                                // one already sealed to costs duplicate rows the relay upserts.
+                                let devices = forwarder
+                                    .inner
+                                    .grantees
+                                    .lock()
+                                    .expect("grantees mutex poisoned")
+                                    .devices_of_user(&user_id);
+                                if let Some(devices) = devices {
+                                    forwarder.publish_all_to(&user_id, &devices);
+                                }
+                            });
+                            return;
+                        }
                         self.note_live_share_change(&share.user_id);
-                        let share = self.admit_share(&share);
                         self.admit_sharee(&share);
                     }
                 }
@@ -1764,7 +1803,7 @@ impl RelayForwarder {
     /// The sharee twin of [`Self::admit_owner_devices`], and every path that makes someone a
     /// grantee goes through it -- the live `share` push and the share list a refresh reads -- so a
     /// relay-listed device the account did not certify never reaches the grantee map at all.
-    fn admit_share(&self, share: &MachineShareInfo) -> MachineShareInfo {
+    fn admit_share(&self, share: &MachineShareInfo) -> (MachineShareInfo, bool) {
         let pin = self.pin_root(&share.user_id, share.upk.as_deref(), "sharee");
         let admission =
             crate::device_cert::admit_share_devices(pin.as_ref(), &self.inner.machine_id, share);
@@ -1773,6 +1812,7 @@ impl RelayForwarder {
             pin.as_ref(),
             admission.certified_against_pin,
         );
+        let refused = !admission.alerts.is_empty();
         self.record_alerts(&share.user_id, admission.alerts);
         let mut audits = self
             .inner
@@ -1786,7 +1826,32 @@ impl RelayForwarder {
             }
             last.clone_from(&admission.lines);
         }
-        admission.share
+        (admission.share, refused)
+    }
+
+    /// A share naming this machine's **owner** is refused outright (issue #924).
+    ///
+    /// The relay never shares a machine with its own owner, so one that does is either broken or
+    /// hostile -- and applied, it would replace the owner's grantee entry with devices checked
+    /// against a *sharee* pin rather than the owner's, which is a way around the owner's pin.
+    fn names_the_owner(&self, share: &MachineShareInfo) -> bool {
+        let owner = self
+            .inner
+            .grantees
+            .lock()
+            .expect("grantees mutex poisoned")
+            .owner_user_id()
+            .map(str::to_owned);
+        if owner.as_deref() != Some(share.user_id.as_str()) {
+            return false;
+        }
+        self.log(&format!(
+            "relay: ignoring a share that names this machine's owner (machine={} user={}); an owner \
+             is never a sharee, and their keys are checked against the owner's pin alone",
+            self.inner.machine_id,
+            describe_payload_id(&share.user_id),
+        ));
+        true
     }
 
     /// The root pinned for this account, pinning `reported` first if nothing is pinned yet.
@@ -1931,8 +1996,11 @@ impl RelayForwarder {
         };
         // Filtered before anything reads it, for the owner's reason above: a device this machine
         // refuses must not reach the grantee map, or the next rotation would seal to it.
-        let shares: Vec<MachineShareInfo> =
-            shares.iter().map(|share| self.admit_share(share)).collect();
+        let shares: Vec<MachineShareInfo> = shares
+            .iter()
+            .filter(|share| !self.names_the_owner(share))
+            .map(|share| self.admit_share(share).0)
+            .collect();
         self.forget_alerts_except(&shares);
         let live_refs: BTreeSet<&str> = live.iter().map(String::as_str).collect();
         for share in &shares {
@@ -2386,13 +2454,19 @@ impl RelayForwarder {
             key,
         ) else {
             self.log(&format!(
-                "[cadred:relay] refused to seal a key to {grantee_user_id}{device}: their public \
+                "[cadred:relay] refused to seal a key to {user}{device}: their public \
                  key cannot carry a secret (malformed, or a low-order point). No grant was \
                  published.",
-                device = grantee_device
-                    .device_id
-                    .as_deref()
-                    .map_or_else(String::new, |id| format!(" device={id}")),
+                // Both ids are relay-supplied, so neither reaches the log unneutralised.
+                user = describe_payload_id(grantee_user_id),
+                device =
+                    grantee_device
+                        .device_id
+                        .as_deref()
+                        .map_or_else(String::new, |id| format!(
+                            " device={}",
+                            describe_payload_id(id)
+                        )),
             ));
             return;
         };
