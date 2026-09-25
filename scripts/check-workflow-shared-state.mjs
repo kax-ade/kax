@@ -380,8 +380,13 @@ const HOSTED_IMAGE = /^(?:ubuntu|windows|macos)-/;
 const SPARSE_INPUT = /^\s*(?:-\s+)?["']?sparse-checkout["']?\s*:/;
 /** A step that checks this repository out. */
 const CHECKOUT = /^\s*(?:-\s+)?uses:\s*["']?actions\/checkout@/;
-/** The recovery `ci.yml` runs before it: see rule 3 in this file's header. */
-const SPARSE_HEAL = /\bgit\s+config\s+--file\s+\.git\/config\s+--unset-all\s+core\.sparseCheckout\b/;
+/**
+ * The recovery each such job runs before it: see rule 3 in this file's header. `git` must be in
+ * command position - after `run:`, `then`, a separator or the start of a line - so `echo git
+ * config ...` is prose, not recovery.
+ */
+const SPARSE_HEAL =
+  /(?:^\s*|\brun:\s*|\bthen\s+|[;&|(]\s*)git\s+config\s+--file\s+\.git\/config\s+--unset-all\s+core\.sparseCheckout\b/;
 
 /**
  * Every job in one workflow: its key, its `runs-on` value, and its lines with comments removed.
