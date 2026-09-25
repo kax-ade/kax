@@ -20,7 +20,7 @@ export function PluginAgentTargetDialog() {
   const sessions = request ? pluginAgentSessions(state, request.identity) : [];
   return <Dialog open={request !== undefined} onOpenChange={(open) => { if (!open) request?.finish(); }}>
     <DialogContent><DialogHeader><DialogTitle>{t("workspace.pluginSidebar.chooseChat")}</DialogTitle>
-      <DialogDescription>{request?.identity.workspacePath}</DialogDescription></DialogHeader>
+      <DialogDescription className="break-all font-mono text-xs">{request?.identity.workspacePath}</DialogDescription></DialogHeader>
       <p className="max-h-24 overflow-y-auto whitespace-pre-wrap text-xs text-muted-foreground">{request?.text}</p>
       {/* The app's own `Select`, as every other picker is: a native `<select>` here drew the platform's
           popup and an outlined field that no sibling dialog has. An empty `value` shows the placeholder,

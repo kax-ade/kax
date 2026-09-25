@@ -15,11 +15,12 @@ import { MachineAccessMark } from "./MachineSharingToggle.js";
 import { CachedBadge } from "./MachineRowMarks.js";
 import { MachineNewChatButton } from "./MachineNewChatButton.js";
 import { useMachineSessionView } from "./useMachineSessionView.js";
-import { FOCUS_RING } from "./ui/focus.js";
+import { FOCUS_RING_INSET } from "./ui/focus.js";
 import type { HostGroup } from "./session-list.js";
 import { MACHINE_SESSION_PAGE_SIZES, type MachineSessionWindow } from "../store/machineSessionView.js";
 import { useMachineRoster } from "./use-sidebar-tree.js";
 import { EYEBROW } from "./ui/typography.js";
+import * as DropdownMenuPrimitive from "@radix-ui/react-dropdown-menu";
 
 /**
  * **The window's scope selector, naming the machine the sidebar is showing.**
@@ -305,9 +306,13 @@ export function MachineSwitcherView({
 /**
  * A two- or three-way choice rendered inline in the menu.
  *
- * `role="radiogroup"`, not a set of menu items: these do not dismiss the menu and they are not
- * commands, they are the current value of a setting. A reader can change the grouping and then the
- * horizon without the menu closing between them, which is the whole reason the three sit together.
+ * **Menu radio items, drawn as a segmented row.** They used to be `role="radio"` buttons placed
+ * inside the menu, which a pointer could use and a keyboard could not: Radix's menu owns focus, moves
+ * it only between registered items with the arrow keys and suppresses Tab, so the buttons were never
+ * reachable without a script calling `.focus()`. As `RadioItem`s they are in the menu's arrow-key
+ * order, and `onSelect` is prevented so that choosing one still does **not** dismiss the menu: these
+ * are the current value of a setting, not commands, and a reader can change the grouping and then
+ * the horizon without reopening it.
  */
 function Segmented({
   value,
@@ -329,24 +334,27 @@ function Segmented({
   labelledBy: string;
 }) {
   return (
-    <div role="radiogroup" aria-labelledby={labelledBy} className="flex gap-0.5 px-2 pb-1">
+    <DropdownMenuPrimitive.RadioGroup
+      value={value}
+      onValueChange={onChange}
+      aria-labelledby={labelledBy}
+      className="flex gap-0.5 px-2 pb-1"
+    >
       {options.map((option) => (
-        <button
+        <DropdownMenuPrimitive.RadioItem
           key={option.value}
-          type="button"
-          role="radio"
-          aria-checked={option.value === value}
+          value={option.value}
+          onSelect={(event) => event.preventDefault()}
           className={cn(
-            `flex-1 rounded px-2 py-1 text-xs ${FOCUS_RING}`,
-            option.value === value
-              ? "bg-accent font-medium text-accent-foreground"
-              : "text-muted-foreground hover:bg-accent hover:text-accent-foreground",
+            `flex-1 cursor-default select-none rounded px-2 py-1 text-center text-xs outline-none focus:bg-accent ${FOCUS_RING_INSET}`,
+            "text-muted-foreground hover:bg-accent hover:text-accent-foreground",
+            "data-[state=checked]:bg-accent data-[state=checked]:font-medium data-[state=checked]:text-accent-foreground",
           )}
-          onClick={() => onChange(option.value)}
         >
           {option.label}
-        </button>
+        </DropdownMenuPrimitive.RadioItem>
       ))}
-    </div>
+    </DropdownMenuPrimitive.RadioGroup>
   );
 }
+

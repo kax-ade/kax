@@ -167,7 +167,8 @@ export function PermissionPrompt({
     <div
       ref={container}
       {...(pending ? { role: "alertdialog", "aria-labelledby": titleId, "aria-describedby": bodyId } : { role: "status" })}
-      className="m-2 flex items-center gap-2 rounded-md px-3 py-2 text-sm"
+      // Wraps: a long tool identifier used to push Allow and Deny out of a narrow pane.
+      className="m-2 flex flex-wrap items-center gap-2 rounded-md px-3 py-2 text-sm"
       style={{
         // The warn ring is gone with every other ring; the wash goes 12% -> 18% to keep the same
         // "this one is different" weight it had when an edge was doing half the work. Still
@@ -179,8 +180,8 @@ export function PermissionPrompt({
       <span className="sr-only" id={titleId}>
         {t("spawn.permissionPrompt.title")}
       </span>
-      <span id={bodyId}>{t("spawn.permissionPrompt.body", { tool })}</span>
-      <span className="ml-auto flex gap-2">
+      <span id={bodyId} className="min-w-0 max-w-full [overflow-wrap:anywhere]">{t("spawn.permissionPrompt.body", { tool })}</span>
+      <span className="ml-auto flex shrink-0 gap-2">
         {resolution ? (
           /*
             The decision and the decider are one key rather than "Approved" beside a hand-written

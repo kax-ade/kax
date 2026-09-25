@@ -15,6 +15,27 @@ function devices(prefix: string, count: number): RecoveryDeviceOption[] {
 }
 
 describe("RecoveryConfigPanel", () => {
+  // With nobody to hold a share, the panel said nothing: an empty grid, a threshold and a Save that
+  // could never enable. It says why now, instead of drawing the controls.
+  it("explains that no device can hold a share yet", () => {
+    render(
+      <RecoveryConfigPanel
+        relayUrl="http://relay.test"
+        token="tok-1"
+        userId="u-1"
+        workspaceId="w-1"
+        uskB64={generateSigningKeyPair().secretKey}
+        guardianDevices={[]}
+        adminDevices={[]}
+        initialMode="guardians"
+        fetchImpl={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/No device can hold a share yet/)).toBeTruthy();
+    expect(screen.queryByLabelText(/threshold/i)).toBeNull();
+  });
+
   it("provisions guardian shares with the default 2-of-3 threshold", async () => {
     const userKey = generateSigningKeyPair();
     const fetchMock = vi.fn<FetchArgs, Promise<Response>>(async () =>

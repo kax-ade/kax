@@ -127,6 +127,7 @@ export function PresenceAvatars({ sessionId, fetchImpl }: {
       */}
       {overflow > 0 ? <OverflowViewers
           sessionId={sessionId}
+          relayScoped={relayScoped}
           viewers={viewers.slice(visible.length)}
           {...(fetchImpl === undefined ? {} : { fetchImpl })}
         /> : null}
@@ -149,9 +150,11 @@ export function PresenceAvatars({ sessionId, fetchImpl }: {
  * rather than dismissing it, the same property {@link UserCard} relies on to open inside the machine
  * settings modal.
  */
-function OverflowViewers({ sessionId, viewers, fetchImpl }: {
+function OverflowViewers({ sessionId, relayScoped, viewers, fetchImpl }: {
   sessionId: string;
-  viewers: readonly { userId: string; name: string; avatar?: string; role?: string }[];
+  /** Whether "unverified" means anything here; see the same condition on the visible faces. */
+  relayScoped: boolean;
+  viewers: readonly { userId: string; name: string; avatar?: string; role?: string; verified?: boolean }[];
   fetchImpl?: typeof fetch;
 }) {
   const t = useT();
@@ -179,7 +182,14 @@ function OverflowViewers({ sessionId, viewers, fetchImpl }: {
               <UserCard
                 userId={viewer.userId}
                 sessionId={sessionId}
-                label={t("session.profile.openCardAria", { name: viewer.name })}
+                // The same trust presentation as the three visible faces: a person's verification does
+                // not change with their position in the roster.
+                label={t(
+                  relayScoped && viewer.verified !== true
+                    ? "session.profile.openCardUnverifiedAria"
+                    : "session.profile.openCardAria",
+                  { name: viewer.name },
+                )}
                 className="flex w-full items-center gap-2 rounded px-2 py-1 hover:bg-accent"
               >
                 <Avatar
@@ -191,6 +201,7 @@ function OverflowViewers({ sessionId, viewers, fetchImpl }: {
                   className={cn(
                     viewer.role === "owner" && "ring-1 ring-warn",
                     viewer.role === "observer" && "opacity-60",
+                    relayScoped && viewer.verified !== true && "grayscale",
                   )}
                 />
                 {/* Named in text here, unlike the header, because a list has the room the strip

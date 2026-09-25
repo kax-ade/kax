@@ -1465,6 +1465,7 @@ export const session = {
    * would be a false statement about what the button does.
    */
   queue: {
+    listAria: "queued messages",
     heading_one: "1 message waiting for the agent",
     heading_other: "{{count}} messages waiting for the agent",
     aria_one: "1 message queued",
