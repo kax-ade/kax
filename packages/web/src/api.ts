@@ -103,6 +103,30 @@ export async function registerEmail(input: {
   return ok(await apiFetch("/auth/register", { method: "POST", body: JSON.stringify(input) }));
 }
 
+/**
+ * Asks for an address-reclaim link (#880). The relay answers `{ ok: true }` whatever the address
+ * holds, and mails a link only when an unconfirmed sign-up does -- so the answer says nothing.
+ */
+export async function requestReclaim(email: string): Promise<{ ok: true }> {
+  return ok(await apiFetch("/auth/reclaim", { method: "POST", body: JSON.stringify({ email }) }));
+}
+
+/** Follows a reclaim link: replaces the unconfirmed sign-up with an account under this password. */
+export async function confirmReclaim(input: {
+  token: string;
+  password: string;
+  displayName: string;
+}): Promise<{ ok: true }> {
+  return ok(
+    await apiFetch("/auth/reclaim/confirm", {
+      method: "POST",
+      body: JSON.stringify(input),
+      // The body carries a password: a redirect would re-send it to wherever it points.
+      redirect: "error",
+    }),
+  );
+}
+
 export async function approveDevice(userCode: string): Promise<{ ok: true }> {
   return ok(
     await apiFetch("/auth/device/approve", {

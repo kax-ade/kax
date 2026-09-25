@@ -5,6 +5,7 @@ import { EXPIRY_MARGIN_MS, solveForRegistration, type AltchaState } from "../alt
 import { useT } from "../i18n.js";
 import { nextPath } from "../next.js";
 import { LegalLinks } from "./LegalLinks.js";
+import { reclaimPath } from "./Reclaim.js";
 
 /**
  * The relay's own minimum, enforced by `registerRequest.valid()` in `accounts_writes.go`
@@ -35,6 +36,8 @@ export function Register({ navigate }: { navigate: (path: string) => void }): JS
    */
   const [passwordLeft, setPasswordLeft] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** The last refusal was a taken address, which is where reclaiming it is the answer (#880). */
+  const [taken, setTaken] = useState(false);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<Done | null>(null);
   const doneRef = useRef<HTMLParagraphElement>(null);
@@ -122,6 +125,7 @@ export function Register({ navigate }: { navigate: (path: string) => void }): JS
     if (!canSubmit || proofPending || proofBroken) return;
     setBusy(true);
     setError(null);
+    setTaken(false);
     try {
       const result = await registerEmail({
         email: email.trim(),
@@ -167,6 +171,7 @@ export function Register({ navigate }: { navigate: (path: string) => void }): JS
         setError(t("error.altchaUnavailable"));
         return;
       }
+      if (err instanceof ApiError && err.failure.status === 409) setTaken(true);
       // A 400 that is not a proof refusal is `bad request`: the relay's own validation, which this
       // form mirrors for the password but not for the address format.
       setError(describeFailure(t, err, { generic: "register.failed", badRequest: "register.invalid" }));
@@ -298,6 +303,13 @@ export function Register({ navigate }: { navigate: (path: string) => void }): JS
           ) : null}
           {/* `role="alert"`: a refusal after a deliberate submit, once per attempt, not a keystroke. */}
           {error ? <div className="error" role="alert">{error}</div> : null}
+          {taken ? (
+            <p>
+              <a href="/reclaim" onClick={(event) => { event.preventDefault(); navigate(reclaimPath(email)); }}>
+                {t("register.reclaim")}
+              </a>
+            </p>
+          ) : null}
           {/* Above the button, so it is read before the click that agrees to it (#753). */}
           <LegalLinks navigate={navigate} variant="consent" />
           <button type="submit" disabled={busy || proofPending || proofBroken || !canSubmit}>

@@ -1,0 +1,124 @@
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Reclaim, reclaimPath } from "./Reclaim.js";
+
+/**
+ * `/reclaim` (#880): asking for a link, and following one. What the relay does with either is
+ * services/api/internal/server/reclaim_test.go; the whole flow against a real `cadre-api` is
+ * e2e/signin.spec.ts.
+ */
+
+type Call = { path: string; init: RequestInit | undefined };
+
+function stubFetch(route: (path: string) => Response) {
+  const calls: Call[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ path: String(input), init });
+      return route(String(input));
+    }),
+  );
+  return calls;
+}
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  window.history.replaceState(null, "", "/");
+});
+
+describe("asking for a link", () => {
+  it("prefills the address it was sent with, posts it, and says what is true whatever it holds", async () => {
+    window.history.replaceState(null, "", "/reclaim?email=owner%40example.test");
+    const calls = stubFetch(() => json({ ok: true }));
+    render(<Reclaim navigate={vi.fn()} />);
+
+    expect((screen.getByLabelText("Email") as HTMLInputElement).value).toBe("owner@example.test");
+    await userEvent.setup().click(screen.getByRole("button", { name: "Email me a link" }));
+
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toContain("If an unconfirmed account uses this address");
+    expect(calls.map((call) => call.path)).toEqual(["/auth/reclaim"]);
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ email: "owner@example.test" });
+  });
+
+  it("says a refusal in words", async () => {
+    stubFetch(() => json({ error: "Too Many Requests" }, 429));
+    render(<Reclaim navigate={vi.fn()} />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Email"), "owner@example.test");
+    await user.click(screen.getByRole("button", { name: "Email me a link" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Too many attempts. Wait a moment and try again.");
+  });
+});
+
+describe("following a link", () => {
+  async function fill(password = "owner password long"): Promise<void> {
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Display name"), "Owner");
+    await user.type(screen.getByLabelText("New password"), password);
+    await user.type(screen.getByLabelText("Confirm password"), password);
+    await user.click(screen.getByRole("button", { name: "Reclaim address" }));
+  }
+
+  it("sends the token with the new password, and takes the token out of the address bar", async () => {
+    window.history.replaceState(null, "", "/reclaim?token=the-token");
+    const calls = stubFetch(() => json({ ok: true }));
+    const navigate = vi.fn();
+    render(<Reclaim navigate={navigate} />);
+
+    await waitFor(() => expect(location.search).toBe(""));
+    await fill();
+
+    expect((await screen.findByRole("status")).textContent).toBe("The address is yours. Log in with your new password.");
+    expect(calls.map((call) => call.path)).toEqual(["/auth/reclaim/confirm"]);
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({
+      token: "the-token",
+      password: "owner password long",
+      displayName: "Owner",
+    });
+    await userEvent.setup().click(screen.getByRole("button", { name: "Log in" }));
+    expect(navigate).toHaveBeenCalledWith("/login");
+  });
+
+  it("says a used or expired link is one, and a confirmed account's address is taken", async () => {
+    window.history.replaceState(null, "", "/reclaim?token=spent");
+    stubFetch(() => json({ error: "invalid or expired token" }, 400));
+    render(<Reclaim navigate={vi.fn()} />);
+    await fill();
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "This link has already been used or has expired. Ask for a new one.",
+    );
+    cleanup();
+
+    window.history.replaceState(null, "", "/reclaim?token=confirmed");
+    stubFetch(() => json({ error: "email already registered" }, 409));
+    render(<Reclaim navigate={vi.fn()} />);
+    await fill();
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "An account already exists for that email address. Log in instead.",
+    );
+  });
+
+  it("does not submit a password shorter than the relay's minimum", async () => {
+    window.history.replaceState(null, "", "/reclaim?token=t");
+    const calls = stubFetch(() => json({ ok: true }));
+    render(<Reclaim navigate={vi.fn()} />);
+    await fill("short");
+    expect((screen.getByRole("button", { name: "Reclaim address" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe("reclaimPath", () => {
+  it("carries the typed address, encoded, and nothing when there is none", () => {
+    expect(reclaimPath("  a+b@example.test ")).toBe("/reclaim?email=a%2Bb%40example.test");
+    expect(reclaimPath("   ")).toBe("/reclaim");
+  });
+});

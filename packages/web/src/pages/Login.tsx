@@ -4,6 +4,7 @@ import { describeFailure } from "../api-errors.js";
 import { useT } from "../i18n.js";
 import { nextPath } from "../next.js";
 import { LegalLinks } from "./LegalLinks.js";
+import { reclaimPath } from "./Reclaim.js";
 
 export function Login({ navigate }: { navigate: (path: string) => void }): JSX.Element {
   const t = useT();
@@ -57,6 +58,12 @@ export function Login({ navigate }: { navigate: (path: string) => void }): JSX.E
         <div className="actions">
           <button className="secondary" type="button" onClick={() => navigate(`/register?next=${encodeURIComponent(nextPath())}`)}>{t("login.createAccount")}</button>
         </div>
+        {/* #880: somebody else registered this address and never confirmed it. */}
+        <p>
+          <a href="/reclaim" onClick={(event) => { event.preventDefault(); navigate(reclaimPath(email)); }}>
+            {t("login.reclaim")}
+          </a>
+        </p>
         {/* The hosted relay's terms and notice, as the desktop sign-in shows them; nothing elsewhere. */}
         <LegalLinks navigate={navigate} variant="footer" />
       </section>

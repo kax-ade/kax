@@ -258,10 +258,24 @@ func (s *Session) ExpiredUnverifiedUserIDs(ctx context.Context, after Unverified
 // deleteUnverifiedUser removes an account and its confirmation tokens under a savepoint, and
 // reports false -- with the transaction still usable -- when a RESTRICT foreign key refuses it.
 func (s *Session) deleteUnverifiedUser(ctx context.Context, userID string) (bool, error) {
+	return s.deleteUser(ctx, userID, nil)
+}
+
+// deleteUser is deleteUnverifiedUser with `also` -- statements over the account id at $1 -- run
+// first, inside the same savepoint.
+func (s *Session) deleteUser(ctx context.Context, userID string, also []string) (bool, error) {
 	if _, err := s.tx.ExecContext(ctx, `SAVEPOINT release_unverified`); err != nil {
 		return false, fmt.Errorf("accounts: releasing an unverified account: %w", err)
 	}
-	_, err := s.tx.ExecContext(ctx, `DELETE FROM public."EmailVerification" WHERE "userId" = $1`, userID)
+	var err error
+	for _, statement := range also {
+		if _, err = s.tx.ExecContext(ctx, statement, userID); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		_, err = s.tx.ExecContext(ctx, `DELETE FROM public."EmailVerification" WHERE "userId" = $1`, userID)
+	}
 	if err == nil {
 		_, err = s.tx.ExecContext(ctx, `DELETE FROM public."User" WHERE "id" = $1`, userID)
 	}

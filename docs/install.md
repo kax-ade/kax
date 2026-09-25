@@ -446,7 +446,11 @@ People then choose **Use a custom relay** in the app's sign-in dialog and enter 
 
 People register themselves, at `/register` or in the app, and follow the verification link they
 are mailed (on a public deployment). The link is valid for 24 hours; a sign-up that is not confirmed
-by then is removed, and its address can be registered again. Addresses are not case-sensitive:
+by then is removed, and its address can be registered again. If someone else registered your
+address and never confirmed it, you do not have to wait: choose **Reclaim it** on the register page
+(or **Someone else registered your email address?** on the login page), and follow the link mailed
+to the address within an hour. It replaces the unconfirmed account with one under your own password;
+a confirmed account is never replaced. Addresses are not case-sensitive:
 `Ana@example.com` and `ana@example.com` are one account. To bring them into a workspace, the
 desktop app's workspace **Settings → Invite** creates an invite link at a role (admin, member or
 viewer).
