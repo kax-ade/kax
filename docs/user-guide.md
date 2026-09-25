@@ -139,15 +139,19 @@ verified, so an observer cannot send even by tampering with their client.
 
 The same roles decide what somebody may start and browse on a shared machine:
 
-- **Starting a session** needs collaborator or owner. An observer cannot start one or resume a
-  finished one.
+- **Starting a session** needs collaborator or owner. An observer cannot start one, resume a
+  finished one or restart a running one.
 - **Launch settings** that act outside the approval prompts are for the machine's owner only:
   environment variables, MCP servers, a custom API endpoint, and extra command-line arguments. A
   collaborator starts sessions with the model and approval mode they choose.
 - **Browsing files** is limited to the projects and worktrees registered on the machine. A
   collaborator or observer cannot browse the folder of a conversation the machine discovered on
-  its own, or a project registered at the home folder or the root of the disk. The owner still
-  can.
+  its own, or a project registered at the home folder or the root of the disk (or a folder that
+  links to either). The owner still can.
+
+**Share collaborator only with people you would let run commands on this machine.** A
+collaborator's agent runs as your user account, and they approve its tool calls themselves.
+Observer is the role for people who should only watch.
 
 ### What collaborating looks like
 

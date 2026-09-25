@@ -732,12 +732,28 @@ impl FsAuthorizer {
             // Not a fully qualified path, so it contains nothing either way.
             return true;
         };
-        if paths::compute_parent(self.flavor, &path).is_none() {
+        !self.is_over_broad(&path, self.home.as_deref())
+    }
+
+    /// A filesystem root, `home`, or anything above `home`.
+    fn is_over_broad(&self, path: &str, home: Option<&str>) -> bool {
+        paths::compute_parent(self.flavor, path).is_none()
+            || home.is_some_and(|home| paths::is_under_root(path, home))
+    }
+
+    /// [`Self::is_over_broad`] on the **resolved** grant and home directory. A grant or a home that
+    /// will not resolve is judged as written, which `grants_to` has already done.
+    async fn really_over_broad(&self, root: &FsRootGrant) -> bool {
+        let Some(root_input) = self.resolved_root(root) else {
             return false;
-        }
-        match &self.home {
-            Some(home) => !paths::is_under_root(&path, home),
-            None => true,
+        };
+        let real_home = match &self.home {
+            Some(home) => self.real_or_ancestor(home).await,
+            None => None,
+        };
+        match self.real_or_ancestor(&root_input).await {
+            Some(real_root) => self.is_over_broad(&real_root, real_home.as_deref()),
+            None => false,
         }
     }
 
@@ -889,6 +905,12 @@ impl FsAuthorizer {
 
         if self.resolve_symlinks && !self.real_contains(&matched, &absolute).await {
             return FsDecision::denied(FsDenialReason::SymlinkEscape);
+        }
+        // `grants_to` judged the grant as written. A root that is a link — or was replaced by one
+        // after it was registered — to `/` or the home directory shares the disk just the same, so
+        // for a sharee the test is repeated on where it really points (issue #877).
+        if role != Role::Owner && self.resolve_symlinks && self.really_over_broad(&matched).await {
+            return FsDecision::denied(FsDenialReason::OutsideRoots);
         }
         if access == FsAccess::Write && !can_write(Some(role)) {
             return FsDecision::denied(FsDenialReason::ReadOnlyRole);
@@ -1825,6 +1847,48 @@ mod tests {
         assert!(matches!(
             authz
                 .authorize(&remote(), "/home/me/code/app/README.md", FsAccess::Read)
+                .await,
+            FsDecision::Allowed { .. }
+        ));
+    }
+
+    /// A root that *points* at the home directory is the home directory: judged where it resolves,
+    /// not only as written, so a registered project later swapped for a link cannot share the disk.
+    #[tokio::test]
+    async fn a_project_that_links_to_the_home_directory_is_not_a_sharees_root() {
+        let probe = MapProbe::new().link("/srv/shared", "/home/me");
+        let linked = FsRootGrant::new("p-linked", FsRootKind::Project, "/srv/shared");
+        for (target, path) in [
+            ("/home/me", "/srv/shared/.ssh/id_ed25519"),
+            ("/", "/srv/shared/etc/passwd"),
+        ] {
+            let probe = MapProbe::new().link("/srv/shared", target);
+            let authz = authorizer(vec![linked.clone()], Some(Role::Observer))
+                .with_probe(Arc::new(probe))
+                .with_home_dir("/home/me");
+            assert_eq!(
+                authz.authorize(&remote(), path, FsAccess::Read).await,
+                FsDecision::denied(FsDenialReason::OutsideRoots),
+                "{target}"
+            );
+        }
+        // The owner is unaffected, and an ordinary link inside the home directory is still a root.
+        let owner = authorizer(vec![linked.clone()], Some(Role::Owner))
+            .with_probe(Arc::new(probe))
+            .with_home_dir("/home/me");
+        assert!(matches!(
+            owner
+                .authorize(&remote(), "/srv/shared/notes.md", FsAccess::Read)
+                .await,
+            FsDecision::Allowed { .. }
+        ));
+        let inside = MapProbe::new().link("/srv/shared", "/home/me/code/app");
+        let authz = authorizer(vec![linked], Some(Role::Observer))
+            .with_probe(Arc::new(inside))
+            .with_home_dir("/home/me");
+        assert!(matches!(
+            authz
+                .authorize(&remote(), "/srv/shared/README.md", FsAccess::Read)
                 .await,
             FsDecision::Allowed { .. }
         ));

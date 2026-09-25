@@ -433,3 +433,123 @@ async fn a_machine_observer_with_a_session_grant_cannot_awaken_a_dead_conversati
         replies.error_text()
     );
 }
+
+// ------------------------------------------------------------------ restart and resting models
+
+async fn grant_observer_collaborator_on_s1(h: &Harness, owner: &cadre_daemon::ReplyContext) {
+    h.manager
+        .handle(
+            serde_json::from_value(json!({
+                "type": "role.grant", "sessionId": "s-1", "userId": OBS.0, "role": "collaborator",
+            }))
+            .unwrap(),
+            owner,
+        )
+        .await;
+}
+
+/// A T1 restart starts a replacement process, so it takes the rule an awakening does: a
+/// per-session grant lets a machine observer type into the running agent, not start another one.
+#[tokio::test]
+async fn a_machine_observer_with_a_session_grant_cannot_restart_the_agent() {
+    let h = shared();
+    let owner = quiet_ctx("c-local", Some(OWNER));
+    h.spawn(&owner).await;
+    grant_observer_collaborator_on_s1(&h, &owner).await;
+    let restart = || -> ClientCommand {
+        serde_json::from_value(json!({
+            "type": "session.rebind", "sessionId": "s-1", "to": { "restart": true },
+            "acceptTier": "T1", "interrupt": true,
+        }))
+        .unwrap()
+    };
+
+    let replies = Sink::new();
+    h.manager.handle(restart(), &relay(OBS, &replies)).await;
+    h.settle().await;
+    assert!(
+        replies.error_text().contains("observer role is read-only"),
+        "{}",
+        replies.error_text()
+    );
+    assert_eq!(h.adapter.starts().len(), 1, "no replacement agent");
+    assert_eq!(
+        h.adapter.last_session().unwrap().stops(),
+        0,
+        "the running agent was not stopped"
+    );
+
+    // A machine collaborator may.
+    let replies = Sink::new();
+    h.manager.handle(restart(), &relay(COLLAB, &replies)).await;
+    h.settle().await;
+    assert_eq!(
+        h.adapter.starts().len(),
+        2,
+        "the collaborator's T1 relaunched: {}",
+        replies.error_text()
+    );
+}
+
+/// Choosing a model for a resting conversation records it for whoever wakes it next, so it is a
+/// write and an observer is refused it — before anything is recorded.
+#[tokio::test]
+async fn a_relay_observer_cannot_choose_the_model_of_a_resting_conversation() {
+    let h = shared();
+    h.spawn(&quiet_ctx("c-local", Some(OWNER))).await;
+    h.adapter.last_session().unwrap().queue().close();
+    h.settle().await;
+    assert_eq!(
+        h.manager.state_of("s-1"),
+        cadre_protocol::generated::SessionState::Dead,
+        "precondition: the conversation is resting"
+    );
+    let model_of = |h: &Harness| {
+        h.manager
+            .list_session_summaries()
+            .into_iter()
+            .find(|s| s.session_id == "s-1")
+            .and_then(|s| s.model)
+    };
+    let before = model_of(&h);
+
+    for command in [
+        json!({ "type": "session.setModel", "sessionId": "s-1", "model": "chosen-by-observer" }),
+        json!({
+            "type": "session.rebind", "sessionId": "s-1",
+            "to": { "model": "chosen-by-observer" }, "acceptTier": "T0", "interrupt": false,
+        }),
+    ] {
+        let replies = Sink::new();
+        h.manager
+            .handle(
+                serde_json::from_value(command.clone()).unwrap(),
+                &relay(OBS, &replies),
+            )
+            .await;
+        assert!(
+            replies.error_text().contains("observer role is read-only"),
+            "{command}: {}",
+            replies.error_text()
+        );
+        assert_eq!(model_of(&h), before, "{command}: nothing was recorded");
+    }
+
+    // A collaborator's choice is still recorded.
+    let replies = Sink::new();
+    h.manager
+        .handle(
+            serde_json::from_value(json!({
+                "type": "session.setModel", "sessionId": "s-1", "model": "chosen-by-collab",
+            }))
+            .unwrap(),
+            &relay(COLLAB, &replies),
+        )
+        .await;
+    assert_eq!(
+        model_of(&h).as_deref(),
+        Some("chosen-by-collab"),
+        "{}",
+        replies.error_text()
+    );
+}
