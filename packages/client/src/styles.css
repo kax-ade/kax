@@ -309,9 +309,14 @@
    carry `FOCUS_RING` / `FOCUS_RING_ROW`). The vendor's `button:focus` outranks both and drew its
    thin inset line in their place. */
 .monaco-workbench-part [data-markdown-mode-button]:focus,
-.monaco-workbench-part [data-cadre-preview-empty] button:focus-visible {
+.monaco-workbench-part [data-cadre-preview-empty] button:focus-visible:not([data-testid="preview-subagent-row"]) {
   outline: 2px var(--ring-style, solid) var(--ring, currentColor);
   outline-offset: 2px;
+}
+/* ...and the preview's list rows keep the inset ring (`FOCUS_RING_ROW`), inside their own row. */
+.monaco-workbench-part [data-cadre-preview-empty] [data-testid="preview-subagent-row"]:focus-visible {
+  outline: 2px var(--ring-style, solid) var(--ring, currentColor);
+  outline-offset: -2px;
 }
 
 /* ---------------------------------------------------------------------------
