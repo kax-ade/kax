@@ -498,6 +498,8 @@ pub struct StubRest {
     pub refuse_bearer: Arc<std::sync::atomic::AtomicBool>,
     /// How many `401`s the bearer routes have answered.
     pub unauthorized: Arc<std::sync::atomic::AtomicUsize>,
+    /// Tokens [`StubRest::expire_tokens`] has expired, whatever their age.
+    pub expired: Arc<Mutex<std::collections::HashSet<String>>>,
 }
 
 impl std::fmt::Debug for StubRest {
@@ -530,7 +532,18 @@ impl StubRest {
             verifies: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             refuse_bearer: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             unauthorized: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            expired: Arc::new(Mutex::new(std::collections::HashSet::new())),
         })
+    }
+
+    /// Expire every token issued so far, now -- the moment a `token_ttl` would have, but chosen by
+    /// the test instead of by the scheduler. Only meaningful with `token_ttl` set.
+    pub fn expire_tokens(&self) {
+        let issued = self.issued.lock().expect("issued mutex");
+        self.expired
+            .lock()
+            .expect("expired mutex")
+            .extend(issued.iter().map(|(token, _)| token.clone()));
     }
 
     pub fn verifies(&self) -> usize {
@@ -575,7 +588,8 @@ impl StubRest {
             .lock()
             .expect("issued mutex")
             .iter()
-            .any(|(token, at)| token == bearer && at.elapsed() < ttl);
+            .any(|(token, at)| token == bearer && at.elapsed() < ttl)
+            && !self.expired.lock().expect("expired mutex").contains(bearer);
         live && !self.refuse_bearer.load(std::sync::atomic::Ordering::SeqCst)
     }
 
