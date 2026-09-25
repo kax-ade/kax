@@ -88,7 +88,7 @@ attributed() { # $1: the X-Forwarded-For the public proxy sends
 # --- with the tunnel's global option ------------------------------------------------------
 write_caddyfile "$here/caddy/tunnel/global.caddy"
 start_caddy
-a="$(attributed "6.6.6.6, 203.0.113.7")"
+a="$(attributed "198.51.100.66, 203.0.113.7")"
 b="$(attributed "203.0.113.8")"
 [ "$a" = "203.0.113.7" ] && ok "a client is attributed to its own address, not to a forged entry (got $a)" \
   || bad "a client is attributed to $a, want 203.0.113.7"
@@ -98,7 +98,7 @@ stop_caddy
 # --- without it: the defect, so this test is known to be able to fail ---------------------
 write_caddyfile /dev/null
 start_caddy
-a="$(attributed "6.6.6.6, 203.0.113.7")"
+a="$(attributed "198.51.100.66, 203.0.113.7")"
 b="$(attributed "203.0.113.8")"
 [ "$a" = "127.0.0.1" ] && [ "$b" = "127.0.0.1" ] && ok "without the option both clients collapse onto the proxy's address ($a), as #879 reported" \
   || bad "without the option the clients were told apart ($a, $b); this test no longer shows the defect"
