@@ -238,15 +238,17 @@ export function RecoverWithCode({
             />
           </div>
           )}
-          {problem ? <p className="text-sm text-destructive">{problem}</p> : null}
-          <button
+          {problem ? <p role="alert" className="text-xs text-destructive">{problem}</p> : null}
+          <Button
             type="button"
-            className="justify-self-start text-xs underline underline-offset-4"
+            variant="link"
+            size="xs"
+            className="justify-self-start px-0"
             disabled={busy}
             onClick={() => { setMode(mode === "code" ? "key" : "code"); setProblem(""); }}
           >
             {t(mode === "code" ? "signin.recoveryStep.useKeyCta" : "signin.recoveryStep.useCodeCta")}
-          </button>
+          </Button>
           <div className="flex flex-wrap gap-2">
             <Button type="submit" disabled={busy || !(mode === "code" ? code : keyText).trim()}>
               {busy ? t("signin.recoveryStep.recoveringCta") : t("signin.recoveryStep.recoverCta")}

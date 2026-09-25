@@ -4,7 +4,6 @@ import type { SessionSummary } from "@cadre/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
-import { FOCUS_RING } from "../ui/focus.js";
 import { useChatListModel } from "../use-chat-list.js";
 import { useMachineRoster } from "../use-sidebar-tree.js";
 import { lastActivityAt, relativeTime, sessionTitle } from "../session-list.js";
@@ -12,6 +11,7 @@ import { folderName } from "../machine-overview.js";
 import { setDoneReason, useIsSessionObserver } from "../session-done.js";
 import { useClock } from "../../hooks/useClock.js";
 import { PAGE_TITLE } from "../ui/typography.js";
+import { buttonVariants } from "../ui/button.js";
 
 /**
  * **Where archived conversations went.**
@@ -146,9 +146,10 @@ function ArchivedRow({ session, project }: { session: SessionSummary; project: s
         title={reason}
         {...(reason === undefined ? {} : { "aria-disabled": true, "aria-describedby": `${session.sessionId}-why` })}
         className={cn(
-          "flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-xs",
-          reason === undefined ? "hover:bg-accent hover:text-accent-foreground" : "cursor-default opacity-50",
-          FOCUS_RING,
+          // The compact action's shape and ring, kept on a plain <button> for the aria-disabled rule.
+          buttonVariants({ variant: "ghost", size: "xs" }),
+          "shrink-0",
+          reason === undefined ? "" : "cursor-default opacity-50 hover:bg-transparent",
         )}
         onClick={() => {
           if (reason !== undefined) return;

@@ -55,6 +55,7 @@ import { captureContentAnchor, contentAnchorDrift, type ContentAnchor } from "./
 import { ToolRun } from "./ToolRun.js";
 import { ViewerProvider } from "./viewer.js";
 import { FileLinkProvider } from "./fileLinks.js";
+import { HIT_TARGET_24 } from "../ui/hit-target.js";
 
 /**
  * The transcript, mounted on assistant-ui (spec §8).
@@ -1919,6 +1920,7 @@ export function TranscriptComposer({
                   aria-label={`Remove ${attachment.name}`}
                   className={cn(
                     "shrink-0 rounded-sm p-0.5 text-muted-foreground hover:text-foreground",
+                    HIT_TARGET_24,
                     FOCUS_RING,
                   )}
                 >

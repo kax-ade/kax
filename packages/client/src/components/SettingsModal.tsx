@@ -17,6 +17,7 @@ import { useSessionState } from "../react/context.js";
 import { LOCAL_CONTEXT_ID } from "../store/store.js";
 import { useLocalMachineId } from "../store/localMachine.js";
 import { EYEBROW } from "./ui/typography.js";
+import { FOCUS_RING_ROW } from "./ui/focus.js";
 
 /**
  * Which page of app settings a caller asks for.
@@ -84,7 +85,7 @@ const LABELS: Record<Exclude<SettingsPage, "machine">, MessageKey> = {
 };
 
 /** A rail row, in the dialog's own chrome: `bg-accent` selected, `hover:bg-accent` otherwise. */
-const ROW = "w-full rounded-md py-1 pr-2 text-left text-xs";
+const ROW = `w-full rounded-md py-1 pr-2 text-left text-xs ${FOCUS_RING_ROW}`;
 const row = (here: boolean, indent: "none" | "group" | "nested") =>
   cn(
     ROW,

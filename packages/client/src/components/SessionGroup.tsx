@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { SessionSummary } from "@cadre/protocol";
-import { ChevronDown, Folder, FolderGit2, FolderPlus, MessageSquare, MoreHorizontal, Pin, PinOff, Plus, Settings } from "lucide-react";
+import { ChevronDown, Folder, FolderGit2, FolderPlus, MessageSquare, MoreHorizontal, Pin, PinOff, Plus, Settings, X } from "lucide-react";
 import { useSessionState, useStoreApi } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
@@ -276,7 +276,19 @@ export function SessionGroup({
           </DropdownMenuContent>
         </DropdownMenu>
       </h3>
-      {pluginError ? <p role="alert" className="px-2 text-xs text-destructive">{pluginError} <button onClick={() => setPluginError(undefined)} aria-label={t("misc.dialog.close")}>×</button></p> : null}
+      {pluginError ? (
+        <p role="alert" className="flex items-start gap-1 px-2 text-xs text-destructive">
+          <span className="min-w-0 flex-1">{pluginError}</span>
+          <button
+            type="button"
+            onClick={() => setPluginError(undefined)}
+            aria-label={t("misc.dialog.close")}
+            className={`-my-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground ${FOCUS_RING}`}
+          >
+            <X className="h-3 w-3" aria-hidden />
+          </button>
+        </p>
+      ) : null}
       <ul ref={listRef}>{group.sessions.slice(0, shown).map(renderRow)}</ul>
       {/*
         The rest, and how much of it there is.

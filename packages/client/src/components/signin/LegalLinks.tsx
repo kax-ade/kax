@@ -3,6 +3,7 @@ import { Trans } from "react-i18next";
 import { usePlatform } from "../../platform/context.js";
 import type { LegalUrls } from "../../platform/legalUrls.js";
 import { useT } from "../../i18n/index.js";
+import { FOCUS_RING } from "../ui/focus.js";
 
 /**
  * The hosted relay's beta terms and privacy notice (#753), as links that open the user's browser.
@@ -32,7 +33,7 @@ export function LegalLinks({
       href={url}
       rel="noreferrer noopener"
       draggable={false}
-      className="underline underline-offset-2 hover:text-foreground"
+      className={`rounded-sm underline underline-offset-2 hover:text-foreground ${FOCUS_RING}`}
       onClick={(event) => {
         event.preventDefault();
         setFailed(null);

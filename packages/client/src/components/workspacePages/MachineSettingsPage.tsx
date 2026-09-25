@@ -7,6 +7,7 @@ import { EXPERIMENTAL_VENDORS, MACHINE_SECTIONS, PROVIDER_VENDORS, VENDOR_LABELS
 import { ExperimentalBadge } from "../ExperimentalBadge.js";
 import type { MachineSettingsRoute } from "./route.js";
 import { EYEBROW } from "../ui/typography.js";
+import { FOCUS_RING_ROW } from "../ui/focus.js";
 
 /**
  * The rail's entries live in `machine/sections.ts`, shared with App Settings › This machine (design
@@ -163,6 +164,7 @@ export function MachineSettingsPage({
               // itself `bg-accent`, so accent on accent would make the selection invisible.
               className={cn(
                 "w-full rounded-md px-2 py-1 text-left text-xs",
+                FOCUS_RING_ROW,
                 s.id === current.id ? "bg-background font-medium" : "hover:bg-background/60",
               )}
               onClick={() => setSection(s.id)}

@@ -28,6 +28,7 @@ import type { SessionSearchHitMsg, SearchRangeMsg } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
 import { groupBySession, type HitGroup } from "../../search/results.js";
 import { relativeTime } from "../session-list.js";
+import { FOCUS_RING_ROW } from "../ui/focus.js";
 
 export interface SearchResultsProps {
   hits: readonly SessionSearchHitMsg[];
@@ -161,7 +162,7 @@ export function SearchResults({ hits, machineName, onOpen }: SearchResultsProps)
                         move(at, -1);
                       }
                     }}
-                    className="flex w-full flex-col gap-1 px-2 py-1.5 text-left hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
+                    className={`flex w-full flex-col gap-1 px-2 py-1.5 text-left hover:bg-accent focus-visible:bg-accent ${FOCUS_RING_ROW}`}
                   >
                     <span className="flex items-baseline gap-2 text-2xs text-muted-foreground">
                       <span className="rounded bg-secondary px-1 text-secondary-foreground">

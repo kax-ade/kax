@@ -205,7 +205,7 @@ function ServerCard({
         <Button
           variant="ghost"
           size="icon"
-          className="size-5 shrink-0 text-muted-foreground"
+          className="size-6 shrink-0 text-muted-foreground"
           data-testid="mcp-refresh"
           aria-label={t(canRequery ? "session.mcp.refreshAria" : "session.mcp.reconnectAria", {
             name: server.name,

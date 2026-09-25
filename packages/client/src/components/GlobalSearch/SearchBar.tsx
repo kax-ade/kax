@@ -52,6 +52,9 @@ import { Button } from "../ui/button.js";
 import { describeTokenProblem } from "./tokenProblem.js";
 import { EYEBROW } from "../ui/typography.js";
 import { Input } from "../ui/input.js";
+import { HIT_TARGET_24 } from "../ui/hit-target.js";
+import { FOCUS_RING } from "../ui/focus.js";
+import { X } from "lucide-react";
 
 /** One completion offer. `insert` is what replaces the token's value; `label` is what the row reads. */
 interface Suggestion {
@@ -702,10 +705,10 @@ export function SearchBar({
                 <button
                   type="button"
                   aria-label={t("search.tokens.removeAria", { token: chip.text })}
-                  className="opacity-60 hover:opacity-100"
+                  className={`rounded-full opacity-60 hover:opacity-100 ${HIT_TARGET_24} ${FOCUS_RING}`}
                   onClick={() => onChange(removeToken(value, chip))}
                 >
-                  ×
+                  <X className="h-3 w-3" aria-hidden />
                 </button>
               </span>
             );

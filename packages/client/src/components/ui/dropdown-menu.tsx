@@ -5,12 +5,24 @@ import * as DropdownMenuPrimitive from "@radix-ui/react-dropdown-menu"
 import { Check, ChevronRight, Circle } from "lucide-react"
 
 import { cn } from "@/lib/utils"
-import { FOCUS_RING_INSET } from "./focus.js"
+import { FOCUS_RING, FOCUS_RING_INSET } from "./focus.js"
 import { EYEBROW } from "./typography.js"
 
 const DropdownMenu = DropdownMenuPrimitive.Root
 
-const DropdownMenuTrigger = DropdownMenuPrimitive.Trigger
+/**
+ * The trigger, with the shared keyboard ring. Radix draws none, and the hand-built triggers (the
+ * machine switcher, the server corner, the row menus) each forgot one - so tabbing onto them showed
+ * nothing. Composed here once; under `asChild` the ring is merged onto the child, which for a
+ * `Button` is the same ring it already carries.
+ */
+const DropdownMenuTrigger = React.forwardRef<
+  React.ElementRef<typeof DropdownMenuPrimitive.Trigger>,
+  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Trigger>
+>(({ className, ...props }, ref) => (
+  <DropdownMenuPrimitive.Trigger ref={ref} className={cn(FOCUS_RING, className)} {...props} />
+))
+DropdownMenuTrigger.displayName = DropdownMenuPrimitive.Trigger.displayName
 
 const DropdownMenuGroup = DropdownMenuPrimitive.Group
 
