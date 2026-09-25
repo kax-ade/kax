@@ -649,6 +649,81 @@ mod tests {
         );
     }
 
+    /// **Issue #877, through the daemon's own wiring.** A conversation discovered on disk puts its
+    /// working directory on the session roster; that directory is outside every project, and a
+    /// relay observer must not be able to open anything under it. The machine's own user still can.
+    #[tokio::test]
+    async fn a_relay_observer_cannot_read_under_a_discovered_sessions_cwd() {
+        let state_dir = tempdir("discovered-state");
+        let discovered = tempdir("discovered-cwd");
+        std::fs::write(discovered.join("notes.txt"), b"private").expect("write");
+
+        let manager = manager();
+        manager.set_default_role("u-obs", Role::Observer);
+        manager.register_deferred_mirror(
+            "mirror-1",
+            "m1",
+            cadre_protocol::generated::Vendor::Claude,
+            &discovered.to_string_lossy(),
+            Arc::new(|_offset| {
+                Box::pin(async { Err(cadre_daemon::adapter::AgentError::new("not started")) })
+            }),
+            None,
+            None,
+            None,
+            None,
+            None,
+            cadre_protocol::generated::SessionStatus::Ended,
+        );
+        assert!(
+            manager
+                .list_session_summaries()
+                .iter()
+                .any(|s| s.cwd == discovered.to_string_lossy()),
+            "precondition: the discovered cwd is on the roster"
+        );
+        let fs = create_fs_manager(&projects(&state_dir), &manager, &state_dir);
+        let stat = |request_id: &str| {
+            cadre_fs::FsCommand::Stat(cadre_protocol::generated::FsStatCmd {
+                r#type: cadre_protocol::generated::FsStatCmd::TYPE.to_string(),
+                request_id: request_id.into(),
+                machine_id: "m1".into(),
+                path: discovered.join("notes.txt").to_string_lossy().into_owned(),
+            })
+        };
+
+        let (observer, seen_by_observer) = context("relay:m1:u-obs");
+        observer.set_identity(cadre_transport::CallerIdentity {
+            user_id: "u-obs".into(),
+            name: "Obs".into(),
+        });
+        fs.handle(stat("r1"), FsContext::of(&observer)).await;
+        let (local, seen_locally) = context("c-local");
+        fs.handle(stat("r2"), FsContext::of(&local)).await;
+
+        let result = |seen: &Collector| {
+            seen.events
+                .lock()
+                .unwrap()
+                .iter()
+                .find_map(|e| match e {
+                    DaemonEvent::FsStatResult(r) => Some(r.clone()),
+                    _ => None,
+                })
+                .expect("an fs.stat result")
+        };
+        let observed = result(&seen_by_observer);
+        assert!(
+            observed.error.is_some() && observed.stat.is_none(),
+            "a relay observer read under a discovered cwd: {observed:?}"
+        );
+        let owned = result(&seen_locally);
+        assert!(
+            owned.error.is_none(),
+            "the machine's own user keeps the session root: {owned:?}"
+        );
+    }
+
     /// The grant list [`create_fs_manager`] builds is the *daemon's own* project list.
     ///
     /// Driven through `fs.roots` and `fs.stat` rather than by reading the closure back, because the
