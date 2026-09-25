@@ -118,7 +118,7 @@ export function ForkSessionDialog({
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent showCloseButton={false} className="max-w-md">
         <DialogHeader className="flex-row items-center justify-between space-y-0 text-left">
-          <DialogTitle className="text-sm">{t("session.forkSessionDialog.title")}</DialogTitle>
+          <DialogTitle>{t("session.forkSessionDialog.title")}</DialogTitle>
           <Button variant="ghost" size="icon" aria-label={t("session.forkSessionDialog.closeAria")} onClick={onClose}>
             <X aria-hidden className="h-4 w-4" />
           </Button>
@@ -154,6 +154,7 @@ export function ForkSessionDialog({
             <Input
               id={`fork-cwd-${sessionId}`}
               aria-label={t("session.forkSessionDialog.cwdAria")}
+              className="font-mono md:text-xs"
               value={cwdInput}
               onChange={(event) => setCwdInput(event.target.value)}
             />

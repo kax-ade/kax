@@ -162,7 +162,7 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
       */}
       <SessionModeBadge session={session} />
       {isVcs && worktree ? (
-        <span className="min-w-0 max-w-[16rem] truncate text-2xs text-muted-foreground" title={`${project.vcs.refKind} ${worktree.ref}`}>
+        <span className="min-w-0 max-w-[16rem] truncate font-mono text-xs text-muted-foreground" title={`${project.vcs.refKind} ${worktree.ref}`}>
           {project.vcs.refKind} {worktree.ref}
         </span>
       ) : null}

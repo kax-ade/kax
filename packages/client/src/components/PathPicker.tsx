@@ -280,7 +280,7 @@ export function PathPicker({ machineId, machineName, select, initialPath, onSele
     <Dialog open onOpenChange={(next) => { if (!next) onCancel(); }}>
       <DialogContent showCloseButton={false} className="max-w-xl">
         <DialogHeader className="space-y-0 text-left">
-          <DialogTitle className="text-sm">{t("project.pathPicker.title", { machine: title })}</DialogTitle>
+          <DialogTitle>{t("project.pathPicker.title", { machine: title })}</DialogTitle>
         </DialogHeader>
 
         <div className="flex flex-col gap-2 text-sm">
@@ -292,7 +292,7 @@ export function PathPicker({ machineId, machineName, select, initialPath, onSele
           <div className="flex items-center gap-2">
             <Input
               data-testid="path-input"
-              className="h-8 text-xs md:text-xs"
+              className="h-8 font-mono text-xs md:text-xs"
               spellCheck={false}
               autoComplete="off"
               aria-label={t("project.pathPicker.pathAria")}

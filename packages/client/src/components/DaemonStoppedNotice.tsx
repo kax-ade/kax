@@ -74,7 +74,7 @@ export function DaemonStoppedNotice({
       <p className="mt-1 text-muted-foreground">{t("connection.daemonStopped.body")}</p>
       {failure ? (
         // The CLI's own sentence, as text. The kind, the hint and the log are in Settings.
-        <p className="mt-1 break-words font-mono text-2xs text-muted-foreground">{failure}</p>
+        <p className="mt-1 break-words font-mono text-xs text-muted-foreground">{failure}</p>
       ) : null}
       <div className="mt-2 flex flex-wrap gap-2">
         {canStart ? (

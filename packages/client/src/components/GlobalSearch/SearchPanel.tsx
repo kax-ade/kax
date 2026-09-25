@@ -442,7 +442,7 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
       <div className="min-h-0 flex-1 overflow-y-auto">
         {sorted.length > 0 ? (
           <div className="flex flex-col gap-3">
-            <span className="text-2xs text-muted-foreground">
+            <span role="status" className="text-xs text-muted-foreground">
               {running
                 ? t("search.panel.searching")
                 : sorted.length === 1

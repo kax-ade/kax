@@ -94,6 +94,14 @@ describe("design tokens are the only source of type size and colour", () => {
     expect(report(scan(ARBITRARY_HEX))).toBe("");
   });
 
+  // The heading primitives carry the scale; a call site that restyles one is the drift this file
+  // exists to stop. Ten dialogs had shrunk their title to body size, and the menu labels were
+  // hand-writing four spellings of the eyebrow. Layout classes are still welcome on both.
+  it("does not resize a dialog title or restyle a menu or select label's type", () => {
+    expect(report(scan(/<DialogTitle className="[^"]*\btext-(?:xs|sm|base)\b[^"]*"/g))).toBe("");
+    expect(report(scan(/<(?:DropdownMenuLabel|SelectLabel) className="[^"]*\btext-(?:2xs|xs|sm)\b[^"]*font-(?:medium|semibold)[^"]*"/g))).toBe("");
+  });
+
   // The patterns are the guard; a pattern that matches nothing guards nothing. Each is pinned
   // against the spellings it exists to catch, and against the ones it must leave alone.
   it("recognises what it is meant to catch", () => {

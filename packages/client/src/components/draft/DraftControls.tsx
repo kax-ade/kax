@@ -230,7 +230,7 @@ export function DraftControls({
                 the offline marker around it is, which is why that is a whole key rather than a word
                 glued to the end of the name.
               */}
-              <SelectLabel className="text-2xs font-medium text-muted-foreground">
+              <SelectLabel>
                 <span className="flex items-center gap-1.5">
                   <span className="min-w-0 truncate">
                     {group.online ? group.name : t("spawn.draft.machineOffline", { machine: group.name })}

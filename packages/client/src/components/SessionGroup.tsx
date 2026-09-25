@@ -380,7 +380,7 @@ function ProjectCard({
           {group.folders.map((folder) => (
             <p key={folder.path} className="flex items-center gap-2 py-0.5 text-muted-foreground">
               <Folder className="h-3.5 w-3.5 shrink-0" aria-hidden />
-              <span dir="rtl" className="min-w-0 flex-1 truncate text-left" title={folder.path}>{folder.path}</span>
+              <span dir="rtl" className="min-w-0 flex-1 truncate text-left font-mono text-xs" title={folder.path}>{folder.path}</span>
             </p>
           ))}
         </div>

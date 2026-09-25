@@ -84,7 +84,7 @@ export function SearchFacets({ facets, onApply }: SearchFacetsProps) {
       <Group heading={t("search.facets.machines")} facets={facets.machines} tokenKey="machine" onApply={onApply} />
       <Group heading={t("search.facets.sessions")} facets={facets.sessions} tokenKey="in" onApply={onApply} />
       <Group heading={t("search.facets.authors")} facets={facets.authors} tokenKey="from" onApply={onApply} />
-      <span className="text-2xs text-muted-foreground">{t("search.facets.scopeNote")}</span>
+      <span className="text-xs text-muted-foreground">{t("search.facets.scopeNote")}</span>
     </section>
   );
 }

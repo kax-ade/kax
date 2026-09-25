@@ -73,7 +73,7 @@ export function CopyDiagnostics({
       <p className="text-xs text-muted-foreground">{t("misc.diagnostics.preface")}</p>
       <Textarea
         aria-label={t("misc.diagnostics.previewAria")}
-        className="h-64 resize-y font-mono text-2xs"
+        className="h-64 resize-y font-mono text-xs"
         value={text}
         spellCheck={false}
         onChange={(event) => { setText(event.currentTarget.value); setCopy("idle"); }}
