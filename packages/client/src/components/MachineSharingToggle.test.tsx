@@ -290,3 +290,23 @@ describe("MachineSharingToggle", () => {
     expect(screen.getByRole("button", { name: STOP_LABEL })).toBeTruthy();
   });
 });
+
+// Inside another control (the machine switcher's trigger and items) the mark is the state alone:
+// a sharing button nested in a button was two actions under one click.
+describe("MachineAccessMark, not interactive", () => {
+  it("draws the sharing state without a button", async () => {
+    const { render, screen } = await import("@testing-library/react");
+    const { MachineAccessMark } = await import("./MachineSharingToggle.js");
+    const { AppProvider } = await import("../react/context.js");
+    const { createSessionStore } = await import("../store/store.js");
+    const store = createSessionStore();
+    store.setState({ machineSharing: new Map([["m-1", true]]) } as never);
+    render(
+      <AppProvider value={{ store, controller: {} as never }}>
+        <MachineAccessMark machineId="m-1" interactive={false} />
+      </AppProvider>,
+    );
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByRole("img")).toBeDefined();
+  });
+});

@@ -134,7 +134,7 @@ export function MachineSwitcherView({
                 saying whether you may *use* this machine belongs in front of its name. The fixed box
                 is what stops the name shifting 12px once `GET /machines/access` answers. */}
             <span className="flex h-3 w-3 shrink-0 items-center justify-center">
-              {active ? <MachineAccessMark machineId={active.machineId} /> : null}
+              {active ? <MachineAccessMark machineId={active.machineId} interactive={false} /> : null}
             </span>
             <span className="min-w-0 flex-1 truncate text-sm font-medium">{label}</span>
             {active ? <CachedBadge seeded={active.seeded} takenAt={snapshotTakenAt} /> : null}
@@ -157,7 +157,7 @@ export function MachineSwitcherView({
                   answer by selecting them one at a time.
                 */}
                 <span data-slot="access" className="flex h-3 w-3 shrink-0 items-center justify-center">
-                  <MachineAccessMark machineId={host.machineId} />
+                  <MachineAccessMark machineId={host.machineId} interactive={false} />
                 </span>
                 <span data-slot="name" className="min-w-0 flex-1 truncate text-sm">{host.name}</span>
                 {/*

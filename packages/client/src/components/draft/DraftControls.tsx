@@ -247,7 +247,7 @@ export function DraftControls({
                   folder here is picking the box the work runs on, so "you can only watch this one" is
                   worth knowing *before* the draft is sent rather than after it is refused.
                 */}
-                <MachineAccessMark machineId={group.machineId} />
+                <MachineAccessMark machineId={group.machineId} interactive={false} />
               </SelectLabel>
               {group.folders.map((option) => (
                 <SelectItem

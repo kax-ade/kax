@@ -239,6 +239,10 @@ export const machine = {
     // The hover, where the state has to be said out loud. Status, then the offer.
     startTitle: "Private — only you can see this machine. Click to share it with your workspace.",
     stopTitle: "Shared with your workspace. Click to make it private.",
+    // The state alone, for the mark drawn inside another control (the machine switcher), where a
+    // click does something else and "Click to…" would be a false promise.
+    stateShared: "Shared with your workspace",
+    statePrivate: "Private — only you can see this machine",
 
     heading: "Sharing",
     // Says what "off" means in terms of *people* rather than of permissions, because that is the

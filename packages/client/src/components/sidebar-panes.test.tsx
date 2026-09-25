@@ -1388,3 +1388,25 @@ describe("chat list horizon", () => {
     expect(screen.queryByText("No sessions in the last 7 days")).toBeNull();
   });
 });
+
+/**
+ * The session card is `pointer-events-none`, so anything behind a hover inside it is unreachable. It
+ * used to show only the folder's basename, with the full path in a `title` nobody could hover - and
+ * two checkouts of one repository read the same. It shows the whole path now.
+ */
+describe("the session card", () => {
+  it("shows the session's whole working directory", async () => {
+    const store = createSessionStore();
+    seed(store);
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [session("s-1", { projectId: "p-1", name: "Fix the transport race", cwd: "C:/work/cadre-sidebar" })],
+    });
+    renderSidebar(store);
+
+    const row = screen.getByRole("button", { name: /open session Fix the transport race/ });
+    act(() => { row.focus(); });
+    const card = await screen.findByLabelText("details for Fix the transport race", {}, { timeout: 3000 });
+    expect(card.textContent).toContain("C:/work/cadre-sidebar");
+  });
+});
