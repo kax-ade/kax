@@ -2477,7 +2477,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // A revoked device or a suspended account (#203 §F) is final: asking again cannot change the
     // answer, and "The workspace list could not be loaded" would sit beside the notice that says
     // what actually happened, which the machine-list registry raises for the same server.
-    if (error instanceof RelayCredentialRefusedError) return;
+    if (error instanceof RelayCredentialRefusedError) {
+      // And a retry an earlier outage armed goes too, or it would sign in again regardless.
+      cancelOrgRetry(serverId);
+      return;
+    }
     // A failure that landed after a switch elsewhere is nobody's problem any more: the sidebar it
     // would have filled is not on screen, and switching back reconnects and asks again. Arming for
     // it here would hand the current server's counter to a context nobody is looking at.

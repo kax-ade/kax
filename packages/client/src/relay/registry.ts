@@ -249,7 +249,14 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
       its own concurrency. Raised by an independent review.
     */
     const mineRefresh = ++refreshSeq;
-    const token = await authenticate();
+    let token: string;
+    try {
+      token = await authenticate();
+    } catch (error) {
+      // A refusal is the relay answering, so an offline an earlier failure left must go (#203 §F).
+      if (error instanceof RelayCredentialRefusedError) reachable("online", mine);
+      throw error;
+    }
     const machines = await fetchSnapshot(token);
     if (mine !== generation || mineRefresh !== refreshSeq) return;
     options.onMachines(machines);

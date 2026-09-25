@@ -1533,6 +1533,48 @@ describe("superseded connection attempts", () => {
       }
     });
 
+    /*
+     * Second review: an outage arms a retry, and then an independent refresh is refused. The armed
+     * retry has to go with the refusal, or it signs in again anyway.
+     */
+    it("cancels a retry an outage armed once a refresh is refused", async () => {
+      vi.useFakeTimers();
+      try {
+        const store = createSessionStore();
+        activateRelayServer(store);
+        let verifies = 0;
+        let refuseAfter = Number.POSITIVE_INFINITY;
+        const fetchImpl = vi.fn(async (url: string) => {
+          if (url.endsWith("/auth/challenge")) {
+            return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) }) };
+          }
+          if (url.endsWith("/auth/verify")) {
+            verifies += 1;
+            if (verifies > refuseAfter) return { ok: false, status: 403, json: async () => ({ error: "device revoked" }) };
+            return { ok: true, status: 200, json: async () => ({ token: "tok-1" }) };
+          }
+          if (url.endsWith("/workspaces")) return { ok: true, status: 200, json: async () => workspace };
+          if (url.endsWith("/org")) throw new Error("relay unreachable");
+          throw new Error(`unexpected fetch ${url}`);
+        }) as unknown as typeof fetch;
+        const controller = createController(store, fakeEngine(), { fetchImpl, reconnect: { enabled: false } });
+
+        await controller.createWorkspace("Core"); // the org fetch fails, which arms a 1s retry
+        await vi.advanceTimersByTimeAsync(0);
+        // The next create signs in once more; the refresh after it is refused.
+        refuseAfter = verifies + 1;
+        await controller.createWorkspace("Core");
+        await vi.advanceTimersByTimeAsync(0);
+        const afterRefusal = verifies;
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(verifies).toBe(afterRefusal);
+        controller.dispose?.();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("says so out loud once the retries are spent", async () => {
       vi.useFakeTimers();
       try {

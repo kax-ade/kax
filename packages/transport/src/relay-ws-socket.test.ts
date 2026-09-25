@@ -331,6 +331,32 @@ describe("createRelayWsSocket", () => {
       expect(errors[0]).toBeInstanceOf(RelayCredentialRefusedError);
     });
 
+    /**
+     * Second review: a connection that was *up* and is then refused on its reconnect is announced as
+     * the eviction it is, or a session transport keeps a "connected" client whose socket never
+     * returns. The disconnect comes before the typed error, so a subscriber reading both ends on it.
+     */
+    it("announces a refused reconnect of a live connection as a server disconnect", async () => {
+      let refuse = false;
+      const socket = await connected({
+        getToken: async () => {
+          if (refuse) throw new RelayCredentialRefusedError("device-revoked", url);
+          tokens.push("tok");
+          return "tok";
+        },
+      });
+      const order: string[] = [];
+      socket.on("disconnect", ((reason: string) => order.push(`disconnect:${reason}`)) as never);
+      socket.on("connect_error", ((err: unknown) =>
+        order.push(err instanceof RelayCredentialRefusedError ? "refused" : "connect_error")) as never);
+
+      refuse = true;
+      relay.connections.at(-1)!.drop();
+
+      await vi.waitFor(() => expect(order).toContain("refused"));
+      expect(order.slice(-2)).toEqual(["disconnect:io server disconnect", "refused"]);
+    });
+
     it("does not redial a connection this process closed", async () => {
       const socket = await connected();
       const reasons: string[] = [];

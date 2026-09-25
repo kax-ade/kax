@@ -222,6 +222,18 @@ describe("relay registry client", () => {
    * Review finding: revoked while the live socket was down. The socket stops and emits the typed
    * refusal; the registry must hand it up rather than calling the relay offline.
    */
+  it("clears an offline when a refresh is refused, as a start's refusal does", async () => {
+    let verifyAnswer: () => { ok: boolean; status: number; json: () => Promise<unknown> } = () => {
+      throw new Error("relay unreachable");
+    };
+    const h = harness({ verify: () => verifyAnswer(), retry: { attempts: 1 } });
+    await expect(h.registry.start()).rejects.toThrow(/relay unreachable/);
+
+    verifyAnswer = () => ({ ok: false, status: 403, json: async () => ({ error: "device revoked" }) });
+    await expect(h.registry.refresh()).rejects.toBeInstanceOf(RelayCredentialRefusedError);
+    expect(h.reachability).toEqual(["offline", "online"]);
+  });
+
   it("hands a refused reconnect up, and does not call the relay offline for it", async () => {
     const h = harness();
     await h.registry.start();
