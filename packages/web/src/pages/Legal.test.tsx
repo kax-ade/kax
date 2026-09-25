@@ -88,6 +88,10 @@ describe("the privacy notice covers what the alpha promised", () => {
     expect(privacyNotice).toMatch(/Settings › Account/);
     expect(privacyNotice).toMatch(/backed up nightly/i);
     expect(privacyNotice).toMatch(/survive in\s+backups\s+for about a month/);
+    // Deleting an account removes the relay's copies of the archive keys, not every copy: the
+    // notice must not promise that the retained ciphertext is unreadable to everybody.
+    expect(privacyNotice).not.toMatch(/nobody can read them/i);
+    expect(privacyNotice).toMatch(/on your own devices,\s+and in backups until they rotate out/);
   });
 
   it("carries the aggregate-counts paragraph that docs/alpha/metrics.md proposes", () => {
@@ -127,19 +131,26 @@ describe("the links to the documents", () => {
     render(<App />);
     const email = screen.getByLabelText(/email/i) as HTMLInputElement;
     await userEvent.type(email, "reader@example.com");
-    const terms = screen.getByRole("link", { name: "beta terms" });
-    expect(terms.getAttribute("target")).toBe("_blank");
-    expect(terms.getAttribute("rel")).toContain("noopener");
-    await userEvent.click(terms);
-    expect(window.location.pathname).toBe("/register");
-    expect((screen.getByLabelText(/email/i) as HTMLInputElement).value).toBe("reader@example.com");
+    expect(screen.getByTestId("legal-consent").textContent).toMatch(/open in a new tab/);
+    for (const name of ["beta terms", "privacy notice"]) {
+      const link = screen.getByRole("link", { name });
+      expect(link.getAttribute("target")).toBe("_blank");
+      expect(link.getAttribute("rel")).toContain("noopener");
+      await userEvent.click(link);
+      expect(window.location.pathname).toBe("/register");
+      expect((screen.getByLabelText(/email/i) as HTMLInputElement).value).toBe("reader@example.com");
+    }
   });
 
   it("mark the documents as English, which they are in every UI language", async () => {
     window.history.replaceState(null, "", "/terms");
-    const { container } = render(<App />);
-    await screen.findByRole("heading", { level: 1 });
-    expect(container.querySelector("article.legal")?.getAttribute("lang")).toBe("en");
+    render(<App />);
+    const heading = await screen.findByRole("heading", { level: 1 });
+    const english = heading.closest('[lang="en"]');
+    expect(english).not.toBeNull();
+    expect(english).not.toBe(document.documentElement);
+    // The translated button is not part of the English document.
+    expect(english?.contains(screen.getByRole("button"))).toBe(false);
   });
 
   it("are absent on somebody else's gateway, which serves this same bundle", () => {
