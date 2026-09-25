@@ -194,6 +194,10 @@ function DeviceChooser({
 }) {
   const t = useT();
   const max = Math.max(2, selectedIds.length);
+  // An empty grid, a threshold and a Save that can never enable said nothing about why.
+  if (devices.length === 0) {
+    return <p role="status" className="text-xs text-muted-foreground">{t("signin.recoveryConfig.noDevices")}</p>;
+  }
   return (
     <div className="flex flex-col gap-3">
       <div className="grid gap-2 sm:grid-cols-2">

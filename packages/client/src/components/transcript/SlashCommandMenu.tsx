@@ -153,7 +153,7 @@ export function SlashCommandMenu({
           id={menu.listId}
           role="listbox"
           aria-label={t("session.commands.pickerAria")}
-          className="absolute bottom-full left-2 z-30 mb-1 max-h-72 w-80 max-w-[calc(100%-1rem)] overflow-y-auto rounded-md border border-border bg-popover p-1 shadow-md"
+          className="surface-pop absolute bottom-full left-2 z-30 mb-1 max-h-72 w-80 max-w-[calc(100%-1rem)] overflow-y-auto rounded-md bg-popover p-1 shadow-md"
         >
           {menu.matches.map((row, index) => {
             const key = rowKey(row);
@@ -237,7 +237,7 @@ export function SlashCommandMenu({
                   </span>
                 )}
                 {refused === undefined ? null : (
-                  <span className="mt-0.5 block truncate text-xs text-warn">{refused}</span>
+                  <span className="mt-0.5 block whitespace-normal break-words text-xs text-warn">{refused}</span>
                 )}
               </li>
             );

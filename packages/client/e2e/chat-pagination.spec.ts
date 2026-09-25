@@ -44,10 +44,10 @@ test('the batch size is a control in the machine switcher', async ({ page }) => 
   await gotoScenario(page, 'sidebar-load-more');
 
   await page.getByLabel('Switch machine').click();
-  const group = page.getByRole('radiogroup').filter({ has: page.getByRole('radio', { name: '25' }) });
-  await expect(group.getByRole('radio', { name: '10' })).toHaveAttribute('aria-checked', 'true');
+  const group = page.getByRole('group').filter({ has: page.getByRole('menuitemradio', { name: '25' }) });
+  await expect(group.getByRole('menuitemradio', { name: '10' })).toHaveAttribute('aria-checked', 'true');
 
-  await group.getByRole('radio', { name: '25' }).click();
+  await group.getByRole('menuitemradio', { name: '25' }).click();
   // The menu stays open -- these are the current value of a setting, not commands -- so the list
   // behind it has already re-scaled by the time the reader looks back at it.
   await page.keyboard.press('Escape');

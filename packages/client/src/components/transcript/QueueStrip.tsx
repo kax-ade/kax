@@ -14,6 +14,7 @@
 import { useMemo } from "react";
 import type { QueueEntry } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
+import { FOCUS_RING } from "../ui/focus.js";
 
 /** Longer than a sentence and shorter than a paragraph. Queued text is a person's, so it needs a ceiling. */
 const PREVIEW_LIMIT = 140;
@@ -99,7 +100,13 @@ export function QueueStrip({
           </div>
         ) : null}
       </div>
-      <ul className="mt-1 flex flex-col gap-0.5">
+      {/* Bounded: a growing queue scrolls here instead of eating the transcript and composer. */}
+      {/* Focusable, so an observer with no buttons in it can still scroll it from the keyboard. */}
+      <ul
+        tabIndex={0}
+        aria-label={t("session.queue.listAria")}
+        className={`mt-1 flex max-h-40 flex-col gap-0.5 overflow-y-auto rounded-sm scrollbar-monaco ${FOCUS_RING}`}
+      >
         {entries.map((entry) => (
           <li key={entry.id} className="flex items-baseline gap-2 text-xs">
             <span className="shrink-0 font-medium text-muted-foreground">{entry.name}</span>

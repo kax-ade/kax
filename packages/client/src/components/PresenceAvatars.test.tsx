@@ -168,4 +168,33 @@ describe("viewers the relay has not verified", () => {
     const unverified = screen.getByLabelText("about Bea (not verified by the relay)");
     expect(unverified.querySelector(".grayscale")).toBeTruthy();
   });
+
+  // A person's verification does not change with their place in the roster: the fourth viewer, in
+  // the overflow list, is marked exactly as the first three are.
+  it("marks an unverified viewer in the overflow list the same way", async () => {
+    const store = createSessionStore();
+    const context = emptyContext("relay", "srv-1");
+    context.relayUrl = "wss://relay.example";
+    store.getState().upsertContext(context);
+    store.getState().setActiveScope({ contextId: "srv-1" });
+    store.getState().applyEvent({
+      type: "presence",
+      sessionId: "s-1",
+      viewers: [
+        { userId: "u-1", name: "Ann", role: "collaborator", verified: true },
+        { userId: "u-2", name: "Ben", role: "collaborator", verified: true },
+        { userId: "u-3", name: "Cat", role: "collaborator", verified: true },
+        { userId: "u-4", name: "Dee", role: "collaborator" },
+      ],
+    });
+    render(
+      <AppProvider value={{ store, controller: noop() }}>
+        <PresenceAvatars sessionId="s-1" />
+      </AppProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "1 more viewer" }));
+    const hidden = await screen.findByRole("button", { name: "about Dee (not verified by the relay)" });
+    expect(hidden.querySelector(".grayscale")).toBeTruthy();
+  });
 });

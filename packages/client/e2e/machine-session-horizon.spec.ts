@@ -16,8 +16,8 @@ import { gotoScenario } from "./_ready";
  * popover with real focus management, and a control nobody can open is a control that does not
  * exist. That gap is not hypothetical here: written first as a submenu, these received no events at
  * all under jsdom, which is why they are drawn flat. The second is that they **do not dismiss the
- * menu** -- they are `role="radio"` rather than `menuitemradio` precisely so a reader can set the
- * grouping and then the horizon without the menu closing between them, and a Radix menu closing on
+ * menu** -- they are `menuitemradio`s whose selection is prevented, so a reader can set the
+ * grouping and then the horizon without the menu closing between them; a Radix menu closing on
  * select is the default this deliberately overrides.
  *
  * What is *not* asserted here any more is the pair of `aria-label`s the two groups used to carry. On
@@ -55,7 +55,7 @@ test.describe("machine session horizon", () => {
    * in between. So the wait is inverted, and it is the assertion.
    */
   async function choose(page: Page, option: string): Promise<void> {
-    const radio = page.getByRole("radio", { name: option, exact: true });
+    const radio = page.getByRole("menuitemradio", { name: option, exact: true });
     await radio.click();
     await expect(radio).toHaveAttribute("aria-checked", "true");
     await expect(page.getByRole("menu").first()).toBeVisible();
@@ -72,9 +72,9 @@ test.describe("machine session horizon", () => {
     */
     await openMenu(page);
     const menu = page.getByRole("menu").first();
-    await expect(menu.getByRole("radio", { name: "Last 7 days", exact: true })).toHaveAttribute("aria-checked", "true");
-    await expect(menu.getByRole("radio", { name: "Last response", exact: true })).toHaveAttribute("aria-checked", "true");
-    await expect(menu.getByRole("radio", { name: "Project", exact: true })).toHaveAttribute("aria-checked", "true");
+    await expect(menu.getByRole("menuitemradio", { name: "Last 7 days", exact: true })).toHaveAttribute("aria-checked", "true");
+    await expect(menu.getByRole("menuitemradio", { name: "Last response", exact: true })).toHaveAttribute("aria-checked", "true");
+    await expect(menu.getByRole("menuitemradio", { name: "Project", exact: true })).toHaveAttribute("aria-checked", "true");
     // ...and each group says what it is for, in text this time rather than in a computed name.
     await expect(menu.getByText("Sort by", { exact: true })).toBeVisible();
     await expect(menu.getByText("Show", { exact: true })).toBeVisible();
@@ -122,7 +122,7 @@ test.describe("machine session horizon", () => {
     await choose(page, "Date created");
 
     await openMenu(page);
-    await expect(page.getByRole("radio", { name: "Date created", exact: true })).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByRole("menuitemradio", { name: "Date created", exact: true })).toHaveAttribute("aria-checked", "true");
     await closeMenu(page);
 
     await expect(rows).toHaveCount(before);
@@ -163,8 +163,8 @@ test.describe("machine session horizon", () => {
    * keeping is the one that survived the move -- that the sort and the horizon are not mouse-only.
    *
    * Both halves are things jsdom cannot answer. A unit test dispatching its own events assumes the
-   * very thing in question, and `role="radio"` on a `<button>` only *behaves* like a control because
-   * the platform fires a click for <kbd>Enter</kbd>. Escape is the second half: Radix returns focus
+   * very thing in question: whether the menu's arrow-key order reaches the option at all, and whether
+   * <kbd>Enter</kbd> on it chooses without closing the menu. Escape is the second half: Radix returns focus
    * to the trigger, and a reader who opened the menu and closed it must find their next Tab resuming
    * from the sidebar rather than from `<body>`, which is where sequential navigation restarts.
    */
@@ -177,8 +177,13 @@ test.describe("machine session horizon", () => {
     await page.keyboard.press("Enter");
     await expect(page.getByRole("menu").first()).toBeVisible();
 
-    const allTime = page.getByRole("radio", { name: "All time", exact: true });
-    await allTime.focus();
+    // Reached with the arrow keys, as a keyboard user reaches it - not with a script's `.focus()`,
+    // which is how the old inline radios passed this test while no keyboard could get to them.
+    const allTime = page.getByRole("menuitemradio", { name: "All time", exact: true });
+    for (let step = 0; step < 30; step += 1) {
+      if (await allTime.evaluate((element) => element === document.activeElement)) break;
+      await page.keyboard.press("ArrowDown");
+    }
     await expect(allTime).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(allTime).toHaveAttribute("aria-checked", "true");
