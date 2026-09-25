@@ -1743,6 +1743,19 @@ pub fn binding_path(config_dir: &Path, binding_id: &str) -> PathBuf {
         .join(format!("{binding_id}.json"))
 }
 
+/// Where a binding's uplink keeps the account roots it pinned on first use (issue #924).
+///
+/// Beside `bindings/` rather than in it, because `read_bindings` reads every file there as a
+/// binding. Deliberately not a member of the binding file itself: the daemon would then be
+/// rewriting a file `cadre pair` also writes, and a pin landing between pair's read and its write
+/// would lose one of the two.
+#[must_use]
+pub fn root_pins_path(config_dir: &Path, binding_id: &str) -> PathBuf {
+    config_dir
+        .join("root_pins")
+        .join(format!("{binding_id}.json"))
+}
+
 /// `appendBinding` — one file per binding, named by its id.
 ///
 /// "Append" is the TypeScript's word and describes the *set*, not the file: an enrolment against a

@@ -455,11 +455,14 @@ pub struct StubRest {
     /// predates issue #180 still gets the pre-#180 answer — a bare `publicKey` — which is what
     /// keeps the fallback in `grants::devices_of` under test rather than dead.
     pub owner_second_device: Arc<Mutex<Option<(String, String)>>>,
+    /// When set, `GET /machines/:id/owner` answers exactly this, in place of the default shapes --
+    /// for a test about what the owner answer carries (a root, certificates).
+    pub owner_answer: Arc<Mutex<Option<serde_json::Value>>>,
     pub shares: Arc<Mutex<Vec<MachineShareInfo>>>,
     /// Every request, so a test can assert the bearer really was attached.
     pub requests: Arc<Mutex<Vec<HttpRequest>>>,
     /// `false` makes `/machines/:id/shares` answer 404 — an older relay with no sharing.
-    pub serves_shares: bool,
+    pub serves_shares: Arc<std::sync::atomic::AtomicBool>,
     /// Stalls the **first** `/ice-servers` call until the test releases it.
     ///
     /// A gate rather than a sleep, and only the first call rather than all of them, because what it
@@ -498,9 +501,10 @@ impl StubRest {
             owner: generate_signing_key_pair(),
             owner_user_id: "u-owner".to_owned(),
             owner_second_device: Arc::new(Mutex::new(None)),
+            owner_answer: Arc::new(Mutex::new(None)),
             shares: Arc::new(Mutex::new(Vec::new())),
             requests: Arc::new(Mutex::new(Vec::new())),
-            serves_shares: true,
+            serves_shares: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             ice_gate: Arc::new(tokio::sync::Notify::new()),
             ice_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             gate_first_ice: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -540,6 +544,7 @@ impl StubRest {
                 public_key: public_key.to_owned(),
                 role,
                 user_id: user_id.to_owned(),
+                upk: None,
             });
     }
 
@@ -576,6 +581,7 @@ impl StubRest {
                     .map_or_else(String::new, |(_, key)| (*key).to_owned()),
                 role,
                 user_id: user_id.to_owned(),
+                upk: None,
             });
     }
 }
@@ -613,6 +619,14 @@ impl HttpTransport for StubRest {
                 Some("Bearer jwt-token"),
                 "the owner lookup must carry the bearer"
             );
+            if let Some(answer) = self
+                .owner_answer
+                .lock()
+                .expect("owner answer mutex")
+                .clone()
+            {
+                return json(answer);
+            }
             let second = self
                 .owner_second_device
                 .lock()
@@ -659,7 +673,7 @@ impl HttpTransport for StubRest {
             return json(serde_json::Value::Array(grants));
         }
         if request.url.ends_with("/shares") {
-            if !self.serves_shares {
+            if !self.serves_shares.load(std::sync::atomic::Ordering::SeqCst) {
                 return Ok(HttpResponse {
                     status: 404,
                     body: Vec::new(),

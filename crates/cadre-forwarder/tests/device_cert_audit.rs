@@ -417,3 +417,59 @@ fn neutralises_control_characters_in_a_device_id() {
     // the message that says which row to look at.
     assert!(admission.lines[0].contains("d-1"), "{}", admission.lines[0]);
 }
+
+/// A **first-use** pin is not strict until the account has shown a certified device (issue #924).
+/// Pinning a legacy binding's owner root must not become the outage `admit_owner_devices` warns
+/// about: an account whose devices all predate certificates keeps being sealed to.
+#[test]
+fn a_first_use_pin_that_is_not_yet_strict_admits_an_uncertified_device() {
+    use cadre_forwarder::device_cert::{admit_owner_devices_pinned, PinnedRoot};
+    let root = generate_signing_key_pair();
+    let pin = PinnedRoot {
+        root: root.public_key.clone(),
+        strict: false,
+    };
+
+    let admission = admit_owner_devices_pinned(
+        Some(&pin),
+        "m-1",
+        &owner(Some(&root.public_key), vec![uncertified("d-1", "k-1")]),
+    );
+
+    assert_eq!(admitted_ids(&admission.owner), vec!["d-1"]);
+    assert!(!admission.certified_against_pin);
+    assert!(admission.alerts.is_empty(), "{:?}", admission.alerts);
+}
+
+/// ...and it still refuses a device certified by a root other than the pinned one, which is the
+/// half of the pin that holds from the first moment.
+#[test]
+fn a_first_use_pin_refuses_a_substituted_root_even_before_it_is_strict() {
+    use cadre_forwarder::device_cert::{admit_owner_devices_pinned, PinnedRoot};
+    let root = generate_signing_key_pair();
+    let substitute = generate_signing_key_pair();
+    let pin = PinnedRoot {
+        root: root.public_key.clone(),
+        strict: false,
+    };
+
+    let admission = admit_owner_devices_pinned(
+        Some(&pin),
+        "m-1",
+        &owner(
+            Some(&substitute.public_key),
+            vec![certified(&substitute, "d-1")],
+        ),
+    );
+
+    assert!(admitted_ids(&admission.owner).is_empty());
+    assert!(admission.owner.public_key.is_empty());
+    assert!(
+        admission
+            .alerts
+            .iter()
+            .any(|line| line.contains("not the one this machine pinned")),
+        "{:?}",
+        admission.alerts
+    );
+}

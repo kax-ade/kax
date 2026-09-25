@@ -1549,6 +1549,17 @@ export const DaemonBindingInfo = z.object({
   relayUrl: z.string().min(1),
   machineId: MachineId,
   workspaceId: z.string().min(1).optional(),
+  /**
+   * Keys this binding's uplink refused to seal to, one sentence each (issue #924): a device the
+   * relay lists that the account root did not certify, or an account whose root no longer matches
+   * the one this machine pinned. The current state rather than a history, and never key material --
+   * an id and a reason are the whole of each line.
+   *
+   * On `daemon.info`, which only the local owner is answered, because what it reports is a relay
+   * that may be misbehaving -- the one channel that must not be the messenger. Absent or empty when
+   * there is nothing to say, and from a daemon that predates it.
+   */
+  trustAlerts: z.array(z.string()).optional(),
 });
 export type DaemonBindingInfoMsg = z.infer<typeof DaemonBindingInfo>;
 

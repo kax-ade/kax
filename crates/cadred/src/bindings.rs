@@ -248,6 +248,11 @@ impl BindingUplinks {
                 machine_id: entry.binding.machine_id.clone(),
                 workspace_id: (!entry.binding.workspace_id.is_empty())
                     .then(|| entry.binding.workspace_id.clone()),
+                // Owner-only by construction: `daemon.info` is answered over the loopback socket and
+                // never to a relayed caller, which matters here because the relay is what these
+                // lines are about.
+                trust_alerts: Some(entry.forwarder.trust_alerts())
+                    .filter(|lines| !lines.is_empty()),
             })
             .collect();
         // A `HashMap` has no order and `daemon.info` is compared by clients; sorted by id, which is
@@ -423,12 +428,18 @@ impl BindingUplinks {
             Arc::clone(&self.deps.history),
             Arc::clone(&self.deps.plugins),
         );
-        let options = crate::daemon::forwarder_options(
+        let mut options = crate::daemon::forwarder_options(
             binding,
             host,
             Arc::clone(&self.deps.http),
             Arc::clone(&self.deps.session_keys),
         );
+        // A file per binding, so an account root pinned on first use survives a restart (issue
+        // #924). Held in memory only, a restart would re-pin whatever the relay reported next --
+        // which is the moment a pin exists to make not matter.
+        options.root_pins = Some(Arc::new(cadre_forwarder::FileRootPins::new(
+            crate::paths::root_pins_path(&self.config_dir, &binding.binding_id),
+        )));
         let forwarder = Arc::new(cadre_forwarder::RelayForwarder::new(options));
         let state = Arc::new(std::sync::atomic::AtomicU8::new(start_state::STARTING));
         spawn_start(

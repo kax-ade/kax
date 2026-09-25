@@ -3343,6 +3343,7 @@ impl HttpTransport for SharingRest {
                 public_key: self.second_public_key.clone(),
                 role: cadre_protocol::generated::ShareRole::Collaborator,
                 user_id: SECOND.to_owned(),
+                upk: None,
             };
             let body = serde_json::to_vec(&[share]).expect("shares serialize");
             return Ok(HttpResponse { status: 200, body });

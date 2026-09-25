@@ -107,6 +107,7 @@ import { MarkdownContent } from "../components/markdown/Markdown.js";
 import { MachineSwitcher } from "../components/MachineSwitcher.js";
 import { DaemonStoppedNotice } from "../components/DaemonStoppedNotice.js";
 import { StaleEngineNotice } from "../components/StaleEngineNotice.js";
+import { KeyTrustNotice } from "../components/KeyTrustNotice.js";
 import { AppProvider, useStoreApi } from "../react/context.js";
 import { LocalDaemonContext, LocalDaemonProvider } from "../daemon/context.js";
 import { INERT_LOCAL_DAEMON } from "../daemon/useLocalDaemon.js";
@@ -4638,6 +4639,8 @@ function SidebarPanes() {
           this machine's engine is genuinely older than the app (#451), so every other scenario is
           unaffected and the one that arranges it gets the real component in the real slot. */}
       <StaleEngineNotice />
+      {/* Likewise: null unless the engine reports a refused key (#924). */}
+      <KeyTrustNotice />
       {/* Likewise: null unless the engine is stopped, failed or starting, so only the scenarios
           that arrange one of those draw it — in the slot `AppShell` gives it. */}
       <DaemonStoppedNotice onOpenSettings={() => {}} />
@@ -13012,6 +13015,32 @@ export const SCENARIOS: Scenario[] = [
         controller,
         <SettingsModal open initialSection="connection" onClose={() => {}} />,
         scenarioDaemon(daemonRunning("app", true, "0.0.9")),
+      );
+    },
+  },
+  {
+    id: "key-trust-notice",
+    title: "Key Trust Notice",
+    description: "The engine refused to seal session keys to a device the relay listed for a sharee, because the account root did not certify it: the sidebar says so, owner-only, from the local status poll (#924).",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      seedLocalMode(store);
+      return renderComponent(
+        store,
+        controller,
+        sidebarFrame(),
+        scenarioDaemon(
+          daemonRunning("app", true, "0.1.0", [
+            {
+              bindingId: "b-1",
+              relayUrl: "https://relay.example",
+              machineId: "m-1",
+              trustAlerts: [
+                "relay: refusing to seal to a sharee device key (no certificate); it will receive no session keys until it is certified by the account root, which signing in on it does (machine=m-1 user=u-dana device=d-7f3a)",
+              ],
+            },
+          ]),
+        ),
       );
     },
   },

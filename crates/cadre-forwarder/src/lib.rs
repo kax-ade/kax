@@ -186,6 +186,7 @@ pub mod host;
 pub mod multi_machine;
 pub mod relay_transport;
 pub mod rest;
+pub mod root_pins;
 
 pub use channel::{
     mirror_openness, ChannelError, PeerChannel, WebRtcChannel, CHANNEL_QUEUE_DEPTH,
@@ -193,7 +194,7 @@ pub use channel::{
 };
 pub use forwarder::{
     BinaryReplier, Caller, ClaimLease, ForwarderError, LogSink, MachineIdentity, RelayForwarder,
-    RelayForwarderOptions, MACHINE_SCOPE_CONNECTION_PREFIX,
+    RelayForwarderOptions, MACHINE_SCOPE_CONNECTION_PREFIX, OWNER_PIN_KEY,
 };
 pub use grants::{seal_key_to, share_devices, GrantScope, GranteeDevice, Grantees};
 pub use host::{ForwarderHost, ManagerHost};
@@ -206,3 +207,4 @@ pub use relay_transport::{
     RelayTransportClientOptions,
 };
 pub use rest::{RelayRest, RelayRestError};
+pub use root_pins::{FileRootPins, MemoryRootPins, RootPinStore};
