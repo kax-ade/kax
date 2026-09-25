@@ -7,7 +7,7 @@ import { EXPERIMENTAL_VENDORS, MACHINE_SECTIONS, PROVIDER_VENDORS, VENDOR_LABELS
 import { ExperimentalBadge } from "../ExperimentalBadge.js";
 import type { MachineSettingsRoute } from "./route.js";
 import { EYEBROW } from "../ui/typography.js";
-import { FOCUS_RING_ROW } from "../ui/focus.js";
+import { NAV_ROW, navRowState } from "../ui/nav.js";
 
 /**
  * The rail's entries live in `machine/sections.ts`, shared with App Settings › This machine (design
@@ -139,9 +139,9 @@ export function MachineSettingsPage({
                       // rows at `w-44` in a full-width page leave the rail well short of scrolling,
                       // so the structure can be spatial rather than a disclosure.
                       className={cn(
-                        "flex w-full items-center gap-1.5 rounded-md py-1 pl-5 pr-2 text-left text-xs",
-                        FOCUS_RING_ROW,
-                        here ? "bg-background font-medium" : "hover:bg-background/60",
+                        NAV_ROW,
+                        "flex items-center gap-1.5 pl-5",
+                        navRowState(here),
                       )}
                       onClick={() => {
                         setSection("providers");
@@ -163,11 +163,7 @@ export function MachineSettingsPage({
               aria-current={s.id === current.id ? "page" : undefined}
               // `bg-background` for the selected row, like `SettingsModal`: this column is
               // itself `bg-accent`, so accent on accent would make the selection invisible.
-              className={cn(
-                "w-full rounded-md px-2 py-1 text-left text-xs",
-                FOCUS_RING_ROW,
-                s.id === current.id ? "bg-background font-medium" : "hover:bg-background/60",
-              )}
+              className={cn(NAV_ROW, "px-2", navRowState(s.id === current.id))}
               onClick={() => setSection(s.id)}
             >
               {t(s.labelKey)}

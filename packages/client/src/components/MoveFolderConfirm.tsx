@@ -1,5 +1,5 @@
 import { Button } from "./ui/button.js";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "./ui/dialog.js";
 import { useT } from "../i18n/index.js";
 
 /**
@@ -47,11 +47,14 @@ export function MoveFolderConfirm({
         <DialogHeader>
           <DialogTitle>{t("project.moveFolder.title")}</DialogTitle>
         </DialogHeader>
-        <div className="flex flex-col gap-2 text-sm text-muted-foreground">
-          <p className="break-all text-foreground">{t("project.moveFolder.lead", { path, project })}</p>
-          <p>{t("project.moveFolder.explain", { project })}</p>
-          <p>{t("project.moveFolder.keeps")}</p>
-        </div>
+        {/* The dialog's description, so the consequence is read with its title. */}
+        <DialogDescription asChild>
+          <div className="flex flex-col gap-2 text-sm text-muted-foreground">
+            <p className="break-all text-foreground">{t("project.moveFolder.lead", { path, project })}</p>
+            <p>{t("project.moveFolder.explain", { project })}</p>
+            <p>{t("project.moveFolder.keeps")}</p>
+          </div>
+        </DialogDescription>
         <div className="flex justify-end gap-2">
           <Button variant="outline" onClick={onCancel}>
             {t("project.moveFolder.cancel")}
