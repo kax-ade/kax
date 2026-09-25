@@ -167,11 +167,14 @@ export function ForkSessionDialog({
             disabled={busy || !server || !targetMachine || relayOffline}
             title={relayOffline ? t(RELAY_OFFLINE_TOOLTIP) : undefined}
             aria-busy={busy}
+            aria-describedby={relayOffline ? `fork-offline-${sessionId}` : undefined}
             onClick={() => void submit()}
           >
             <GitFork aria-hidden className="h-4 w-4" />
             {busy ? t("session.forkSessionDialog.forking") : t("session.forkSessionDialog.fork")}
           </Button>
+          {/* Said, not only hovered: a disabled Button takes no pointer or focus, so its title is unreachable. */}
+          {relayOffline ? <p id={`fork-offline-${sessionId}`} className="text-xs text-muted-foreground">{t(RELAY_OFFLINE_TOOLTIP)}</p> : null}
 
           {/* Always mounted, so the confirmation is announced when it arrives. */}
           <p role="status" className="text-xs text-muted-foreground empty:hidden">

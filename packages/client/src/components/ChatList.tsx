@@ -1067,8 +1067,9 @@ function SessionCard({
   return (
     <div className="flex min-w-0 flex-col gap-1.5 p-3 text-xs">
       <div className="flex min-w-0 items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-sm font-medium">{title}</span>
-        <span className="shrink-0 tabular-nums text-muted-foreground">{when}</span>
+        {/* Whole, not truncated: the row above already truncated it, and this card is where the rest is read. */}
+        <span className="min-w-0 flex-1 text-sm font-medium [overflow-wrap:anywhere]">{title}</span>
+        <span className="shrink-0 self-start tabular-nums text-muted-foreground">{when}</span>
       </div>
       <p className="flex min-w-0 items-center gap-2 text-muted-foreground">
         <MonitorSmartphone className="h-3.5 w-3.5 shrink-0" aria-hidden />

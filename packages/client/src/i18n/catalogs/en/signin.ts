@@ -180,6 +180,7 @@ export const signin = {
   },
 
   recoveryConfig: {
+    needTwo: "Choose at least two devices to hold shares.",
     title: "Workspace recovery",
     modeAria: "recovery mode",
     modeNone: "none",

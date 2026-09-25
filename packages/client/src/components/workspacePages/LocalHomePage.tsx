@@ -294,7 +294,7 @@ function AgentWarning({
           </p>
           {broken.length > 0 ? (
             broken.map((agent) => (
-              <p key={agent.vendor} className="text-xs text-muted-foreground">
+              <p key={agent.vendor} className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
                 {t("workspace.home.warnBrokenVendor", {
                   vendor: VENDOR_LABELS[agent.vendor],
                   reason: agent.reason ?? "",
@@ -478,7 +478,7 @@ function AgentRow({ agent, offered }: { agent: AgentStatus; offered: boolean }) 
 
   return (
     <div className="flex flex-col gap-1">
-      <p className="text-xs text-muted-foreground">
+      <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
         {agent.state === "missing"
           ? t("workspace.home.agentMissing", { vendor: label, reason: agent.reason ?? "" })
           : agent.state === "broken"
@@ -792,7 +792,6 @@ export function LocalHomePage({
                 <Button
                   size="sm"
                   className="self-start"
-                  aria-label={t("workspace.home.addFolderAria")}
                   onClick={() => setAdding(true)}
                 >
                   {t("workspace.home.addFolder")}

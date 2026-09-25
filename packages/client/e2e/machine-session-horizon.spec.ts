@@ -141,7 +141,7 @@ test.describe("machine session horizon", () => {
     await gotoScenario(page, "sidebar-session-horizon");
 
     await openMenu(page);
-    await page.getByRole("menuitem", { name: "show Travel Laptop" }).click();
+    await page.getByRole("menuitemradio", { name: "show Travel Laptop" }).click();
     await expect(page.getByRole("menu")).toHaveCount(0);
     await expect(page.getByLabel(SWITCHER)).toContainText("Travel Laptop");
 

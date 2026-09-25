@@ -241,7 +241,7 @@ export function PreviewEmpty({
         {t("search.panel.title")}
       </Button>
       {error ? (
-        <p role="alert" className="max-w-[36ch] text-xs text-destructive">
+        <p role="alert" className="w-full max-w-[36ch] text-xs text-destructive [overflow-wrap:anywhere]">
           {error}
         </p>
       ) : null}

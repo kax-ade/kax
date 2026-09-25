@@ -9,7 +9,7 @@ import { pluginHeaderActions, type PluginHeaderAction } from "./pluginHeaderActi
 import { contributionAvailability, machineSupportedLevels, openPlugin, type PluginProjectCandidate } from "./openPlugin.js";
 import { openPluginStore } from "./workspacePages/route.js";
 import { normalize } from "../fs/sandbox.js";
-import { FOCUS_RING } from "./ui/focus.js";
+import { FOCUS_RING, FOCUS_RING_ROW } from "./ui/focus.js";
 import { EYEBROW } from "./ui/typography.js";
 import { cn } from "../lib/utils.js";
 import { Button } from "./ui/button.js";
@@ -79,7 +79,7 @@ export function PluginSidebar() {
         const plugin = targets.flatMap((target) => machines.get(target.machineId)?.plugins ?? []).find((plugin) => plugin.manifest.id === action.pluginId);
         return <button key={`${action.pluginId}:${action.contributionId}`} type="button"
         disabled={busy || eligible(action).length === 0} aria-label={t("workspace.pluginStore.openAria", { plugin: action.title })}
-        className={cn("flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-accent disabled:opacity-50", FOCUS_RING)}
+        className={cn("flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-accent disabled:opacity-50", FOCUS_RING_ROW)}
         onClick={() => void open(action)}>
         <span className="shrink-0">{plugin ? <PluginIcon plugin={plugin} className="h-6 w-6 rounded-lg" /> : <Puzzle className="h-6 w-6 text-muted-foreground" aria-hidden />}</span><span className="min-w-0 leading-snug [overflow-wrap:anywhere]">{action.title}</span>
       </button>; })}

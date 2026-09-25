@@ -671,9 +671,9 @@ export function SearchBar({
                     </>
                   ) : (
                     <>
-                      <span>{row.label}</span>
+                      <span className="min-w-0 flex-1 break-words">{row.label}</span>
                       {row.hint && row.hint !== row.label ? (
-                        <span className="truncate font-mono text-xs text-muted-foreground">
+                        <span className="min-w-0 max-w-[50%] truncate font-mono text-xs text-muted-foreground">
                           {row.hint}
                         </span>
                       ) : null}

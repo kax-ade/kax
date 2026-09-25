@@ -459,7 +459,7 @@ for (const mode of MODES) {
     // The machine switcher's roster, which is the menu with several rows now that the project list
     // is gone: the sample only has to be a menu row among neighbours, and any of them will do.
     await gotoScenarioInMode(page, "sidebar-machine-menu", mode);
-    const item = page.getByRole("menuitem", { name: "show Travel Laptop" });
+    const item = page.getByRole("menuitemradio", { name: "show Travel Laptop" });
     await expect(item).toBeVisible();
     expect((await paintOf(item)).alpha, "an unhighlighted menu row paints nothing").toBe(0);
 

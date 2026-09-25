@@ -411,7 +411,7 @@ export function LocalDaemonSettings({
       ) : null}
       {failure !== undefined ? <FailureDetails error={failure} lines={daemon.logLines ?? failure.logTail ?? null} /> : null}
       {daemon.actionError !== null ? (
-        <Note label={tr("connection.daemonControls.actionErrorAria")} tone="warning">{daemon.actionError}</Note>
+        <p role="alert" aria-label={tr("connection.daemonControls.actionErrorAria")} className="w-full text-xs text-destructive">{daemon.actionError}</p>
       ) : null}
 
       {/* Directly above the button row, because "restart it to apply" is only a useful sentence
