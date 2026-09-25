@@ -18,6 +18,7 @@
 
 pub mod manager;
 pub mod registry;
+pub mod root_guard;
 pub mod store;
 pub mod worktree_manager;
 pub mod worktree_watcher;

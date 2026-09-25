@@ -138,11 +138,19 @@ configuration on the machine that runs it. The details are in the
 
 ## Local security boundary
 
-The engine listens only on `127.0.0.1`. It refuses connections from web pages, and it requires a
-per-boot token that other local users cannot read. **Any program running as your own user can
-still drive it**, because it can read that token, just as it can read everything else in
-`~/.cadre`. That is the same trust you already give your agent CLIs. DESIGN.md §10 has the exact
-boundary.
+The engine listens only on `127.0.0.1`. It refuses connections from web pages. Until a
+connection presents a per-boot token that other local users cannot read, the engine answers one
+request identifying itself and nothing else: no transcripts, no commands. **Any program running as your own user can still drive it**,
+because it can read that token, just as it can read everything else in `~/.cadre`. That includes
+the agent itself: an agent can connect to its own engine and **approve its own tool calls**, so
+approvals are a control over what remote collaborators do, not over the agent. It is the same trust
+you already give your agent CLIs. DESIGN.md §10 has the exact boundary.
+
+A project folder is a place CADRE's file tools may write anywhere inside, so the engine refuses to
+add a drive or file-system root, your home folder, a folder above it, or a system folder as a
+project. Pick the project's own folder instead. A chat's working folder is treated the same way by
+the file tools but is not checked, so avoid starting chats in your home folder if you share the
+machine.
 
 ## Browser build
 
