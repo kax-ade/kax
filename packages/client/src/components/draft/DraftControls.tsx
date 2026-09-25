@@ -323,6 +323,8 @@ export function DraftControls({
                 key={vendor}
                 value={vendor}
                 disabled={!verdict.selectable}
+                // The reason stays readable: the item fades its label, not the explanation of why.
+                className="data-[disabled]:opacity-100 [&[data-disabled]>span:last-child>span:first-child]:opacity-50"
                 description={
                   verdict.reason === undefined ? undefined : (
                     <span className="text-xs text-muted-foreground">
