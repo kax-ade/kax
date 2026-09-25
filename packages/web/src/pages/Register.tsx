@@ -288,8 +288,8 @@ export function Register({ navigate }: { navigate: (path: string) => void }): JS
             * button is disabled.
             */}
           {/* The same always-mounted region either way, so the change is still announced; a failed
-              check blocks the form, so it is drawn as an error rather than as progress. */}
-          <p className={proofBroken ? "error" : "hint"} aria-live="polite" data-testid="altcha-status">
+              check is drawn as an error, while an expired proof (renewable) stays a hint. */}
+          <p className={altcha.status === "failed" ? "error" : "hint"} aria-live="polite" data-testid="altcha-status">
             {proofPending ? t("register.proofPending") : proofBroken ? t("register.proofFailed") : ""}
           </p>
           {/*

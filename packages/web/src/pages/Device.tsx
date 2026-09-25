@@ -61,7 +61,7 @@ export function Device({ navigate }: { navigate: (path: string) => void }): JSX.
             </div>
           </>
         ) : (
-          <p className="error" role="alert">{t("device.missingCode")}</p>
+          <p className="error">{t("device.missingCode")}</p>
         )}
       </section>
     </main>

@@ -173,11 +173,10 @@ export function ForkSessionDialog({
             {busy ? t("session.forkSessionDialog.forking") : t("session.forkSessionDialog.fork")}
           </Button>
 
-          {successSessionId ? (
-            <p role="status" className="text-xs text-muted-foreground">
-              {t("session.forkSessionDialog.forkRequested", { sessionId: successSessionId })}
-            </p>
-          ) : null}
+          {/* Always mounted, so the confirmation is announced when it arrives. */}
+          <p role="status" className="text-xs text-muted-foreground empty:hidden">
+            {successSessionId ? t("session.forkSessionDialog.forkRequested", { sessionId: successSessionId }) : ""}
+          </p>
           {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
         </div>
       </DialogContent>

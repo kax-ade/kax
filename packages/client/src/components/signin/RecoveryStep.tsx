@@ -90,7 +90,7 @@ export function ShowRecoveryCode({
         </Button>
       </div>
       {copyStatus || saveStatus ? (
-        <p role="status" className="text-xs text-muted-foreground">{[copyStatus, saveStatus].filter(Boolean).join(" · ")}</p>
+        <p className="text-xs text-muted-foreground">{[copyStatus, saveStatus].filter(Boolean).join(" · ")}</p>
       ) : null}
     </div>
   );

@@ -185,7 +185,7 @@ export function AppUpdateNotice({
       </p>
       <p className="mt-1 text-muted-foreground">{t("connection.appUpdate.body")}</p>
       {failed ? (
-        <p role="alert" className="mt-1 text-destructive">{t("connection.appUpdate.failed")}</p>
+        <p className="mt-1 text-destructive">{t("connection.appUpdate.failed")}</p>
       ) : null}
       <div className="mt-2 flex flex-wrap gap-2">
         <Button
