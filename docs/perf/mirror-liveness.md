@@ -27,7 +27,7 @@ was known to be alive. Sampling was every 10 s against a real `cadre up`. Raw da
 | Registers in the liveness registry | **Yes, every time.** Each SDK-mode process wrote `~/.claude/sessions/<pid>.json` with `"entrypoint":"sdk-cli"` and a `sessionId` equal to its transcript's id, already present at the first sample. So did `--resume` of an earlier session, keeping the same id and appending to the same transcript |
 | Reads **`dead`** while open | **0.2%** (1 of 469). The one sample came before the daemon's first liveness rescan after the process started, a lag bounded by the 15 s rescan (`DEFAULT_RESCAN`) |
 | Shows **ended** (grey dot) while open | **20.5%** (96 of 469), 19–22% per session. Every one of them was a stretch where the conversation had not been written for more than 5 minutes; the first was at 316 s of quiet |
-| Daemon vs the stated model | agreed on **97.2%**. All 13 disagreements were timing: the daemon flips on its 15 s rescan, so it trails the model by one or two samples at each transition |
+| Daemon vs the stated model | agreed on **97.2%** (of 468 samples the daemon answered for). All 13 disagreements were timing: the daemon flips on its 15 s rescan, so it trails the model by one or two samples at each transition. In the 469th sample the daemon had not yet listed the session at all: its transcript was 0 s old. That sample counts the model's prediction as what was shown |
 
 **The "ended" finding is not specific to Claude Desktop, and not a registration problem.** A
 mirror's `status` is growth: `ended` once its transcript has not grown for five minutes
