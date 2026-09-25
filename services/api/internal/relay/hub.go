@@ -31,6 +31,25 @@ import (
 type Hub struct {
 	mu    sync.Mutex
 	rooms map[string]map[*Conn]struct{}
+	// tickets is a sequence handed out under mu. An attachment join takes one *before* its
+	// authorizing read and a re-check takes one before its own, so the two can be ordered by when
+	// their verdicts were formed rather than by when they were applied. See leaveAttachment.
+	tickets uint64
+}
+
+// attachment is one `session:` or `machine:` room a connection holds: the machine the join was
+// authorized against, and the ticket taken before that authorization was read.
+type attachment struct {
+	machineID string
+	ticket    uint64
+}
+
+// ticket hands out the next number in the hub's sequence.
+func (h *Hub) ticket() uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.tickets++
+	return h.tickets
 }
 
 func NewHub() *Hub { return &Hub{rooms: make(map[string]map[*Conn]struct{})} }
@@ -75,8 +94,97 @@ func (h *Hub) leave(conn *Conn, room string) {
 	h.leaveLocked(conn, room)
 }
 
+// joinAttachment is join for a `session:` or `machine:` room, recording the machine the join was
+// authorized against and the ticket its caller took before reading that authorization. A retried
+// join overwrites the record with the one the retry resolved.
+func (h *Hub) joinAttachment(conn *Conn, room, machineID string, ticket uint64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if conn.removedFromHub {
+		return
+	}
+	h.joinLocked(conn, room)
+	if conn.attachments == nil {
+		conn.attachments = make(map[string]attachment)
+	}
+	conn.attachments[room] = attachment{machineID: machineID, ticket: ticket}
+}
+
+// attachedTo reports the machine a held attachment room was authorized against, or false when
+// the connection does not hold it. The forwarding path's authorization check for a client frame.
+func (h *Hub) attachedTo(conn *Conn, room string) (string, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := conn.rooms[room]; !ok {
+		return "", false
+	}
+	held, ok := conn.attachments[room]
+	return held.machineID, ok
+}
+
+// attachmentsOf snapshots a connection's attachment rooms. A copy, for membersIn's reason: the
+// caller reads the store with the lock released.
+func (h *Hub) attachmentsOf(conn *Conn) map[string]attachment {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(conn.attachments) == 0 {
+		return nil
+	}
+	snapshot := make(map[string]attachment, len(conn.attachments))
+	for room, held := range conn.attachments {
+		snapshot[room] = held
+	}
+	return snapshot
+}
+
+// leaveAttachment drops an attachment room that the re-check found no longer granted -- but only if
+// the join holding it formed its verdict **before** the re-check formed its own.
+//
+// `cutoff` is the ticket the re-check took before its reads. A join whose ticket is newer read the
+// store after that, so its verdict is the fresher one and a stale "no" must not undo it: that is a
+// `session.join` after a re-grant. A join whose ticket is older is judged by the re-check, even when
+// it was *applied* after the re-check's snapshot -- an attach retry that read the store before a
+// revocation and joined after it is exactly what the re-check exists to catch. Comparing by when a
+// join was applied, rather than by when it read, would let that one through.
+func (h *Hub) leaveAttachment(conn *Conn, room, machineID string, cutoff uint64) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if held, ok := conn.attachments[room]; !ok || held.machineID != machineID || held.ticket >= cutoff {
+		return false
+	}
+	h.leaveLocked(conn, room)
+	return true
+}
+
+// emitScoped is emit for one attachment room, delivering only to the connections that joined it
+// against machineID.
+//
+// A `session:<id>` room is addressed by a session id, and a session id outlives nothing: once its
+// row is removed any machine may claim it, and a connection that joined under the old owner is still
+// in the room until something takes it out. Checking the membership's *machine* at the moment of
+// delivery is what makes that irrelevant -- the room's name says which session, the attachment says
+// whose, and only a match is delivered. One map read per member, under the lock emit already takes.
+func (h *Hub) emitScoped(payload []byte, room, machineID string) int {
+	if payload == nil {
+		return 0
+	}
+	h.mu.Lock()
+	targets := make([]*Conn, 0, len(h.rooms[room]))
+	for conn := range h.rooms[room] {
+		if held, ok := conn.attachments[room]; ok && held.machineID == machineID {
+			targets = append(targets, conn)
+		}
+	}
+	h.mu.Unlock()
+	for _, conn := range targets {
+		conn.send(payload)
+	}
+	return len(targets)
+}
+
 func (h *Hub) leaveLocked(conn *Conn, room string) {
 	delete(conn.rooms, room)
+	delete(conn.attachments, room)
 	members, ok := h.rooms[room]
 	if !ok {
 		return
@@ -260,7 +368,8 @@ func (h *Hub) connectionsByUser() map[string][]*Conn {
 // `room` request that ran its own EffectiveRole check, and a membership resync that tore down a
 // live attachment would disconnect a viewer whose entitlement it never examined. Same rule as
 // `registry-rooms.ts`'s VISIBILITY_PREFIXES. `user:<id>` is identity rather than visibility and is
-// likewise out.
+// likewise out. Attachments are re-checked separately, against the lattice itself, by
+// Server.recheckAttachments.
 //
 // # Leaves before joins
 //

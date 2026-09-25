@@ -38,6 +38,17 @@ const (
 	testStranger = "u-stranger"
 )
 
+// testGrantee holds an observer share on testMachine and nothing else. It is who a targeted frame is
+// addressed at: a machine may only target a user who can read it (routeauth.go), so the stranger --
+// who can read nothing -- is the one user a targeting test must not use.
+const testGrantee = "u-grantee"
+
+func granteeFixture() Fixture {
+	fixture := testFixture()
+	fixture.Shares = []FixtureShare{{MachineID: testMachine, UserID: testGrantee, Role: ShareObserver}}
+	return fixture
+}
+
 // testFixture is the shape every case below starts from: one machine owned by testOwner with
 // one session on it, and a stranger who is in nothing.
 func testFixture() Fixture {
@@ -879,30 +890,30 @@ func TestAMachineFrameClaimingAnotherMachineIsDropped(t *testing.T) {
 
 func TestAMachineFrameWithATargetReachesThatUserAlone(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, testFixture(), nil)
+	h := newHarness(t, granteeFixture(), nil)
 	machine := h.dial(t)
 	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h")
 	owner := h.dial(t)
 	owner.hello(h.token(t, tokens.KindUser, testOwner), "h")
 	owner.room(map[string]string{"type": "session.join", "sessionId": testSession}, "r1")
-	stranger := h.dial(t)
-	stranger.hello(h.token(t, tokens.KindUser, testStranger), "h")
+	grantee := h.dial(t)
+	grantee.hello(h.token(t, tokens.KindUser, testGrantee), "h")
 	// Belt-and-braces since issue #216: `user:<id>` is now joined *before* `ready`, so `hello`
 	// returning already establishes the membership this delivery needs -- which is what
 	// TestAFrameTargetedAtAUserThatHasJustBecomeReadyIsDelivered asserts without any barrier. Kept
 	// here so a failure of *this* case is about targeting rather than about admission ordering.
-	stranger.awaitAttached("attach-stranger")
+	grantee.awaitAttached("attach-grantee")
 
-	// Addressed at the stranger, who is in no *explicit* room: `user:<id>` is joined at the
+	// Addressed at the grantee, who is in no *explicit* room: `user:<id>` is joined at the
 	// handshake, so a targeted frame reaches them without any join of their own.
 	frame := sessionFrame("targeted")
-	frame["targetUserId"] = testStranger
+	frame["targetUserId"] = testGrantee
 	machine.sendJSON("frame", "", frame)
 
 	// The bound that remains is a hang detector, not the thing being waited for: the membership
 	// this delivery needs was established above as a condition, so a failure here is a relay that
 	// did not forward rather than a test that got there first.
-	if envelope := stranger.next(5 * time.Second); envelope.Type != "frame" {
+	if envelope := grantee.next(5 * time.Second); envelope.Type != "frame" {
 		t.Fatalf("the addressed user did not receive the frame, got %+v", envelope)
 	}
 	owner.expectNothing(300 * time.Millisecond)
@@ -1295,20 +1306,20 @@ func (g *gatedDisplayName) FindUserIdentity(ctx context.Context, userID string) 
 // case that demanded one would be a flake wearing an assertion's clothes.
 func TestAFrameTargetedAtAUserThatHasJustBecomeReadyIsDelivered(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, testFixture(), nil)
+	h := newHarness(t, granteeFixture(), nil)
 	machine := h.dial(t)
 	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h")
 
-	stranger := h.dial(t)
-	stranger.hello(h.token(t, tokens.KindUser, testStranger), "h")
+	grantee := h.dial(t)
+	grantee.hello(h.token(t, tokens.KindUser, testGrantee), "h")
 
 	frame := sessionFrame("targeted-at-a-newcomer")
-	frame["targetUserId"] = testStranger
+	frame["targetUserId"] = testGrantee
 	machine.sendJSON("frame", "", frame)
 
 	// A hang detector, not a wait for a membership: `ready` means attached, so a failure here is a
 	// relay that did not forward.
-	if envelope := stranger.next(5 * time.Second); envelope.Type != "frame" {
+	if envelope := grantee.next(5 * time.Second); envelope.Type != "frame" {
 		t.Fatalf("a user that had just read `ready` did not receive a frame targeted at them, got %+v", envelope)
 	}
 }
@@ -1357,7 +1368,7 @@ func TestReadyIsNotWrittenUntilAttachHasReturned(t *testing.T) {
 // counter is read from the test's goroutine, so without that the assertion would race the relay's.
 func TestATargetedPayloadThatReachesNobodyIsCountedAndABroadcastIsNot(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, testFixture(), nil)
+	h := newHarness(t, granteeFixture(), nil)
 	machine := h.dial(t)
 	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h")
 
@@ -1371,7 +1382,7 @@ func TestATargetedPayloadThatReachesNobodyIsCountedAndABroadcastIsNot(t *testing
 
 	// Addressed at a user who is not connected at all.
 	targeted := sessionFrame("targeted-at-nobody")
-	targeted["targetUserId"] = testStranger
+	targeted["targetUserId"] = testGrantee
 	machine.sendJSON("frame", "", targeted)
 	machine.uplinkBarrier("drain-frame")
 	if got := h.relay.targetedWithNoRecipient.Load(); got != 1 {
@@ -1379,7 +1390,7 @@ func TestATargetedPayloadThatReachesNobodyIsCountedAndABroadcastIsNot(t *testing
 	}
 
 	machine.sendJSON("signal", "", map[string]any{
-		"type": "relay.signal", "machineId": testMachine, "peerId": "p-1", "targetUserId": testStranger,
+		"type": "relay.signal", "machineId": testMachine, "peerId": "p-1", "targetUserId": testGrantee,
 		"body": map[string]any{"kind": "answer", "sdp": "v=0"},
 	})
 	machine.uplinkBarrier("drain-signal")

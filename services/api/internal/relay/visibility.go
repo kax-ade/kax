@@ -367,6 +367,22 @@ func (s *Server) resyncVisibility(ctx context.Context, userID string, conns []*C
 			joined += connJoined
 		}
 	}
+	// The attachment rooms, which no layer above owns. See recheckAttachments. Skipped when a layer
+	// already failed: the database is not answering, the rooms are kept either way, and asking again
+	// would only hold this user's stripe for another budget.
+	if failed == nil {
+		attachmentsLeft, err := s.recheckAttachments(ctx, userID, conns)
+		left += attachmentsLeft
+		if err != nil {
+			failed = err
+		}
+	}
+	if left > 0 {
+		// Something this user held is no longer granted. When that was learnt here rather than from
+		// an org event -- a lost bus message, caught by the sweep -- this is the only signal a
+		// machine's cached recipient verdicts get before their TTL.
+		s.entitlementsMayHaveNarrowed(userID)
+	}
 	return left, joined, failed
 }
 
