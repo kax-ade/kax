@@ -20,14 +20,16 @@ const MIN_PASSWORD_LENGTH = 8;
  * - **No token**: ask for a link. `?email=` prefills the address, so the register and sign-in
  *   pages can send a person here with what they already typed. The relay's answer is the same
  *   whatever the address holds, so the sentence after it has to be true in every case.
- * - **`?token=`**: the mailed link. Choose a password and a display name; the unconfirmed sign-up
+ * - **`#token=`**: the mailed link. Choose a password and a display name; the unconfirmed sign-up
  *   is replaced by an account with them.
  *
- * The token is read once and then taken out of the address bar, so it does not linger in history or
- * get copied along with the URL. A reload loses it; the mailed link still works until it is used.
+ * The token is in the fragment, which a browser sends to no server and puts in no `Referer`, so it
+ * reaches neither an access log nor this page's own asset requests. It is read once and then taken
+ * out of the address bar, so it does not linger in history or get copied along with the URL. A
+ * reload loses it; the mailed link still works until it is used.
  */
 export function Reclaim({ navigate }: { navigate: (path: string) => void }): JSX.Element {
-  const [token] = useState(() => new URLSearchParams(location.search).get("token"));
+  const [token] = useState(() => new URLSearchParams(location.hash.replace(/^#/, "")).get("token"));
   useEffect(() => {
     if (token) history.replaceState(history.state, "", "/reclaim");
   }, [token]);

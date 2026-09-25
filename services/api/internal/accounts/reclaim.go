@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
 )
 
 /*
@@ -38,6 +40,17 @@ At most ReclaimPerAddressMax links per address in ReclaimWindow, counted from th
 top of the per-client credential bucket, which cannot stop requests spread over many clients from
 filling one mailbox. When the cap is spent the request answers exactly as it always does and sends
 nothing.
+
+# One lock per address
+
+Every reclaim write for an address -- minting a link, following one -- first takes a transaction
+advisory lock on the address (LockReclaimAddress). That makes the cap's count-then-insert atomic
+across concurrent requests and replicas, and it gives two followed links for one address a single
+order, so spending one and then its siblings cannot deadlock against the other doing the same.
+
+The account rows are then locked in the order `GET /auth/verify` locks them -- its
+`EmailVerification` rows first, then the `User` row -- so a confirmation and a reclaim racing for
+one account wait for each other instead of deadlocking. See ReleaseUnverifiedForReclaim.
 */
 
 // ReclaimTTL is how long a reclaim link can be followed. An hour, not the 24 of a confirmation
@@ -51,12 +64,40 @@ const (
 )
 
 // unverifiedClean is "an unconfirmed account a reclaim may replace", for a `User` aliased `u`: not
-// confirmed, and none of the two things that cascade on delete (see unverifiedExpired).
+// confirmed, holding none of the two things that cascade on delete, and named by none of the tables
+// that hold an account id without a foreign key (ownsNothingUnreferenced). What is left -- the
+// RESTRICT foreign keys -- is the database's call when the delete runs.
 const unverifiedClean = `u."emailVerifiedAt" IS NULL AND u."recoveryPublicKey" IS NULL
-	   AND NOT EXISTS (SELECT 1 FROM public."UserRootWrap" w WHERE w."userId" = u."id")`
+	   AND NOT EXISTS (SELECT 1 FROM public."UserRootWrap" w WHERE w."userId" = u."id")
+	   AND ` + ownsNothingUnreferenced
+
+// ownsNothingUnreferenced is "no table that names this account without a foreign key names it", for
+// a `User` aliased `u`. A RESTRICT key refuses to delete an account that owns something; these
+// tables cannot, so deleting an account they name would leave a share, a key grant, an archive or
+// an invite pointing at an id nobody holds. An account that cannot sign in should appear in none
+// of them; if it does, it is kept. `DeviceAuthRequest` is not here: a reclaim deletes those.
+const ownsNothingUnreferenced = `NOT EXISTS (SELECT 1 FROM public."Share" x WHERE x."userId" = u."id")
+	   AND NOT EXISTS (SELECT 1 FROM public."KeyGrant" x WHERE x."granteeUserId" = u."id")
+	   AND NOT EXISTS (SELECT 1 FROM public."SessionArchive" x WHERE x."ownerUserId" = u."id")
+	   AND NOT EXISTS (SELECT 1 FROM public."RecoveryShare" x WHERE x."userId" = u."id")
+	   AND NOT EXISTS (SELECT 1 FROM public."WorkspaceInvite" x
+	                    WHERE x."createdByUserId" = u."id" OR x."usedByUserId" = u."id")
+	   AND NOT EXISTS (SELECT 1 FROM public."Mention" x WHERE x."userId" = u."id" OR x."lastFromUserId" = u."id")`
+
+// LockReclaimAddress takes the transaction advisory lock every reclaim write for an address holds
+// first. Released at commit or rollback.
+func (s *Session) LockReclaimAddress(ctx context.Context, email string) error {
+	if _, err := s.tx.ExecContext(ctx,
+		`SELECT pg_advisory_xact_lock(hashtextextended('cadre.reclaim:' || $1, 0))`,
+		NormalizeEmail(email)); err != nil {
+		return fmt.Errorf("accounts: locking an address for a reclaim: %w", err)
+	}
+	return nil
+}
 
 // ReclaimableAddress is whether a reclaim link should be mailed for this address: exactly one
-// account holds it, it is unconfirmed, and the per-address cap is not spent.
+// account holds it, it is unconfirmed and clean, and the per-address cap is not spent. The caller
+// holds LockReclaimAddress, which is what makes the cap hold under concurrency.
 //
 // Two holders is a pre-00019 case pair, which is an operator's to resolve, as in
 // ReleaseExpiredUnverified.
@@ -74,12 +115,20 @@ func (s *Session) ReclaimableAddress(ctx context.Context, email string, now time
 	return holders == 1 && clean == 1 && recent < ReclaimPerAddressMax, nil
 }
 
-// CreateEmailReclaim stores one reclaim link, and drops the expired ones.
+// CreateEmailReclaim stores one reclaim link, and drops up to 200 expired ones.
 //
-// As with CreateEmailVerification, the caller hashes the token and only the hash arrives here.
+// As with CreateEmailVerification, the caller hashes the token and only the hash arrives here. The
+// cleanup is bounded and skips rows another transaction holds, as AltchaSolution's is, so no one
+// request pays for a backlog or waits on another's cleanup.
 func (s *Session) CreateEmailReclaim(ctx context.Context, tokenHash, email string, now time.Time) error {
 	if _, err := s.tx.ExecContext(ctx,
-		`DELETE FROM public."EmailReclaim" WHERE "expiresAt" <= $1`, now.UTC()); err != nil {
+		`DELETE FROM public."EmailReclaim"
+		  WHERE "tokenHash" IN (
+		    SELECT "tokenHash" FROM public."EmailReclaim"
+		     WHERE "expiresAt" <= $1
+		     LIMIT 200
+		     FOR UPDATE SKIP LOCKED
+		  )`, now.UTC()); err != nil {
 		return fmt.Errorf("accounts: dropping expired reclaim links: %w", err)
 	}
 	if _, err := s.tx.ExecContext(ctx,
@@ -97,9 +146,24 @@ func (s *Session) CreateEmailReclaim(ctx context.Context, tokenHash, email strin
 //
 // It also spends every other live link for that address: once one of them has been followed, the
 // rest are out of date.
+//
+// The address is read first, unlocked, so its LockReclaimAddress can be taken before any link row is
+// locked; the spend then re-checks the link under that lock. Without the order, two siblings
+// followed at once each lock their own row and then wait on the other's.
 func (s *Session) ConsumeEmailReclaim(ctx context.Context, tokenHash string, now time.Time) (string, error) {
 	var email string
 	err := s.tx.QueryRowContext(ctx,
+		`SELECT "email" FROM public."EmailReclaim" WHERE "tokenHash" = $1`, tokenHash).Scan(&email)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("%w: no live reclaim link with that token", ErrNotFound)
+	}
+	if err != nil {
+		return "", fmt.Errorf("accounts: reading a reclaim link: %w", err)
+	}
+	if err := s.LockReclaimAddress(ctx, email); err != nil {
+		return "", err
+	}
+	err = s.tx.QueryRowContext(ctx,
 		`UPDATE public."EmailReclaim" SET "consumedAt" = $2
 		  WHERE "tokenHash" = $1 AND "consumedAt" IS NULL AND "expiresAt" > $2
 		 RETURNING "email"`,
@@ -127,27 +191,35 @@ func (s *Session) ConsumeEmailReclaim(ctx context.Context, tokenHash string, now
 //   - Anything else -- a confirmed account, a case pair, an account that owns something -- is
 //     left exactly as it is, and the address is not free.
 //
-// The holder is read under `FOR UPDATE`, so a confirmation landing concurrently is serialised
-// against this: either it commits first and this sees a confirmed account, or this deletes the
-// account first and the confirmation finds nothing to confirm.
-func (s *Session) ReleaseUnverifiedForReclaim(ctx context.Context, email string) (bool, error) {
+// A deleted account's authorization epoch is bumped, in this transaction, so an access token issued
+// to it before the reclaim -- one it should never have had -- is refused from the commit on. The
+// replacement has a new id, so no such token could reach it anyway.
+//
+// # Locks, and a confirmation racing this
+//
+// The holder is found unlocked, then its confirmation links are locked, then its `User` row, and
+// the "unconfirmed and clean" test is made again under that last lock. That is `GET /auth/verify`'s
+// order (it spends the link, then stamps the account), so the two serialise rather than deadlock:
+// either the confirmation commits first and this sees a confirmed account and refuses, or this
+// deletes the account first and the confirmation finds no link to spend.
+func (s *Session) ReleaseUnverifiedForReclaim(ctx context.Context, store *lifecycle.Store, email string) (bool, error) {
+	if store == nil {
+		return false, errors.New("accounts: a reclaim needs the lifecycle store to revoke the replaced account's tokens")
+	}
 	rows, err := s.tx.QueryContext(ctx,
-		`SELECT u."id", `+unverifiedClean+`
-		   FROM public."User" u WHERE lower(u."email") = lower($1) LIMIT 2 FOR UPDATE`,
+		`SELECT u."id" FROM public."User" u WHERE lower(u."email") = lower($1) LIMIT 2`,
 		NormalizeEmail(email))
 	if err != nil {
 		return false, fmt.Errorf("accounts: reading the holder of an address: %w", err)
 	}
 	var ids []string
-	var clean []bool
 	for rows.Next() {
 		var id string
-		var isClean bool
-		if err := rows.Scan(&id, &isClean); err != nil {
+		if err := rows.Scan(&id); err != nil {
 			_ = rows.Close()
 			return false, fmt.Errorf("accounts: reading the holder of an address: %w", err)
 		}
-		ids, clean = append(ids, id), append(clean, isClean)
+		ids = append(ids, id)
 	}
 	if err := rows.Close(); err != nil {
 		return false, fmt.Errorf("accounts: reading the holder of an address: %w", err)
@@ -155,11 +227,38 @@ func (s *Session) ReleaseUnverifiedForReclaim(ctx context.Context, email string)
 	switch {
 	case len(ids) == 0:
 		return true, nil
-	case len(ids) == 1 && clean[0]:
-		return s.deleteUser(ctx, ids[0], reclaimCredentials)
-	default:
+	case len(ids) > 1:
+		// A pre-00019 case pair: an operator's to resolve.
 		return false, nil
 	}
+	userID := ids[0]
+	if _, err := s.tx.ExecContext(ctx,
+		`SELECT 1 FROM public."EmailVerification" WHERE "userId" = $1 FOR UPDATE`, userID); err != nil {
+		return false, fmt.Errorf("accounts: locking an account's confirmation links: %w", err)
+	}
+	var clean bool
+	err = s.tx.QueryRowContext(ctx,
+		`SELECT `+unverifiedClean+` FROM public."User" u WHERE u."id" = $1 FOR UPDATE`,
+		userID).Scan(&clean)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Deleted between the two reads -- by the sweep, say. Free now; the insert decides.
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("accounts: locking the holder of an address: %w", err)
+	}
+	if !clean {
+		return false, nil
+	}
+	deleted, err := s.deleteUser(ctx, userID, reclaimCredentials)
+	if err != nil || !deleted {
+		return false, err
+	}
+	if _, err := store.BumpEpoch(ctx, s.tx, lifecycle.Subject{Kind: lifecycle.KindUser, ID: userID},
+		lifecycle.ReasonDeleted, lifecycle.Detail{}); err != nil {
+		return false, fmt.Errorf("accounts: revoking a replaced account's tokens: %w", err)
+	}
+	return true, nil
 }
 
 // reclaimCredentials is what a reclaim deletes along with the account, beyond its confirmation

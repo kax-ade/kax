@@ -5,11 +5,13 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/email"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 /*
@@ -19,7 +21,7 @@ somebody else made with it. See reclaim.go and internal/accounts/reclaim.go.
 
 const ownerPassword = "owner-Password-long"
 
-var reclaimLink = regexp.MustCompile(regexp.QuoteMeta(testWebBaseURL) + `/reclaim\?token=([A-Za-z0-9_-]+)`)
+var reclaimLink = regexp.MustCompile(regexp.QuoteMeta(testWebBaseURL) + `/reclaim#token=([A-Za-z0-9_-]+)`)
 
 // mailsTo waits briefly for at least `want` messages to an address and returns every one sent so
 // far. The reclaim mail is sent after the answer, off the request, so it can land a moment after
@@ -91,6 +93,16 @@ func TestTheOwnerReclaimsAnAddressFromAPendingSignUp(t *testing.T) {
 	// A session, which an unconfirmed account should not be able to get; seeded so the test
 	// proves a reclaim ends one rather than depending on there being none.
 	dbtest.SeedRefreshToken(t, h.dsn, "squat-refresh-hash", squat.UserID, "", time.Now().Add(time.Hour), false)
+	dbtest.SeedDeviceAuthRequest(t, h.dsn, "dar-squat", "dar-hash", "SQUATCOD", "approved", "cli", "", squat.UserID,
+		time.Now().Add(time.Hour))
+	epoch := int64(0)
+	squatToken, err := h.issuer.IssueAccessToken(tokens.Principal{Kind: tokens.KindUser, ID: squat.UserID, Aze: &epoch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.flooredVerifier(t).Verify(h.ctx, squatToken); err != nil {
+		t.Fatalf("the squatter's access token is refused even before the reclaim: %v", err)
+	}
 	h.registerRefused(t, address)
 
 	h.requestReclaim(t, "OWNER@victim.example")
@@ -108,6 +120,12 @@ func TestTheOwnerReclaimsAnAddressFromAPendingSignUp(t *testing.T) {
 	}
 	if n := h.rowsWhere(t, `SELECT count(*) FROM public."RefreshToken" WHERE "userId" = $1`, squat.UserID); n != 0 {
 		t.Error("the squatter's session survived the reclaim")
+	}
+	if n := h.rowsWhere(t, `SELECT count(*) FROM public."DeviceAuthRequest" WHERE "userId" = $1`, squat.UserID); n != 0 {
+		t.Error("the squatter's device sign-in survived the reclaim")
+	}
+	if _, err := h.flooredVerifier(t).Verify(h.ctx, squatToken); err == nil {
+		t.Error("the squatter's access token still verifies after the reclaim")
 	}
 	if n := h.rowsWhere(t, `SELECT count(*) FROM public."User" WHERE "email" = $1 AND "emailVerifiedAt" IS NOT NULL`, address); n != 1 {
 		t.Errorf("%d confirmed accounts hold the address after the reclaim, want 1", n)
@@ -297,6 +315,27 @@ func TestAReclaimLeavesAnAccountThatOwnsSomething(t *testing.T) {
 		t.Error("the account that owns a device is gone")
 	}
 
+	// A share names the account without a foreign key, so nothing in the database would refuse
+	// the delete: the predicate has to.
+	shared := h.register(t, "shared@example.com")
+	if shared == nil {
+		t.Fatal("registration failed")
+	}
+	h.requestReclaim(t, "shared@example.com")
+	sharedTokens := h.reclaimTokens(t, "shared@example.com", 1)
+	if len(sharedTokens) != 1 {
+		t.Fatalf("%d links, want 1", len(sharedTokens))
+	}
+	dbtest.SeedWorkspace(t, h.dsn, "w-share", "Share")
+	dbtest.SeedMachine(t, h.dsn, "m-share", "pk-m-share", "box", owning.UserID, "w-share")
+	dbtest.SeedShare(t, h.dsn, "m-share", shared.UserID, "observer")
+	if code := h.confirmReclaim(t, sharedTokens[0]); code != http.StatusConflict {
+		t.Errorf("reclaiming an account a share names answered %d, want 409", code)
+	}
+	if n := h.rowsWhere(t, `SELECT count(*) FROM public."User" WHERE "id" = $1`, shared.UserID); n != 1 {
+		t.Error("the account a share names is gone")
+	}
+
 	keyed := h.register(t, "keyed@example.com")
 	if keyed == nil {
 		t.Fatal("registration failed")
@@ -349,5 +388,118 @@ func TestAFailedReclaimSendIsLoggedWithoutTheAddress(t *testing.T) {
 	}
 	if strings.Contains(h.logs.raw(), "private@example.com") {
 		t.Errorf("the log carries the address: %s", h.logs.raw())
+	}
+}
+
+// Requests arriving together cannot mint past the per-address cap: the count and the insert are one
+// critical section per address.
+func TestConcurrentReclaimRequestsStayWithinTheCap(t *testing.T) {
+	h := newAccountHarness(t, "acct_reclaim_cap_race", harnessOptions{requireEmailVerification: true})
+	if h.register(t, "raced@example.com") == nil {
+		t.Fatal("registration failed")
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.requestReclaim(t, "raced@example.com")
+		}()
+	}
+	wg.Wait()
+	h.reclaimTokens(t, "raced@example.com", 3)
+	settle()
+	if n := h.rowsWhere(t, `SELECT count(*) FROM public."EmailReclaim" WHERE "email" = 'raced@example.com'`); n != 3 {
+		t.Errorf("%d links were minted by concurrent requests, want 3", n)
+	}
+}
+
+// Two sibling links followed at once, and a confirmation racing a reclaim, each settle into one
+// outcome -- never a 500 from a deadlock, never two accounts.
+func TestRacingReclaimsAndConfirmationsSettleCleanly(t *testing.T) {
+	h := newAccountHarness(t, "acct_reclaim_races", harnessOptions{requireEmailVerification: true})
+	for round := range 5 {
+		siblings := "siblings" + string(rune('a'+round)) + "@example.com"
+		if h.register(t, siblings) == nil {
+			t.Fatal("registration failed")
+		}
+		h.requestReclaim(t, siblings)
+		h.requestReclaim(t, siblings)
+		tokens := h.reclaimTokens(t, siblings, 2)
+		if len(tokens) != 2 {
+			t.Fatalf("%d links, want 2", len(tokens))
+		}
+		codes := make([]int, 2)
+		var wg sync.WaitGroup
+		for i := range tokens {
+			wg.Add(1)
+			go func() { defer wg.Done(); codes[i] = h.confirmReclaim(t, tokens[i]) }()
+		}
+		wg.Wait()
+		if !(codes[0] == http.StatusOK && codes[1] == http.StatusBadRequest) &&
+			!(codes[0] == http.StatusBadRequest && codes[1] == http.StatusOK) {
+			t.Errorf("round %d: two sibling links answered %v, want one 200 and one 400", round, codes)
+		}
+
+		raced := "raced" + string(rune('a'+round)) + "@example.com"
+		if h.register(t, raced) == nil {
+			t.Fatal("registration failed")
+		}
+		verifyLink := verificationTokenFrom(t, h.mailsTo(t, raced, 1)[0])
+		h.requestReclaim(t, raced)
+		link := h.reclaimTokens(t, raced, 1)
+		if len(link) != 1 {
+			t.Fatalf("%d links, want 1", len(link))
+		}
+		var verifyCode, reclaimCode int
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			verifyCode = h.request(t, http.MethodGet, "/auth/verify?token="+verifyLink, "", nil).Code
+		}()
+		go func() { defer wg.Done(); reclaimCode = h.confirmReclaim(t, link[0]) }()
+		wg.Wait()
+		// Exactly one of them wins: a confirmation first makes the reclaim a 409; a reclaim first
+		// leaves the confirmation link nothing to spend.
+		ok := (verifyCode == http.StatusOK && reclaimCode == http.StatusConflict) ||
+			(verifyCode == http.StatusBadRequest && reclaimCode == http.StatusOK)
+		if !ok {
+			t.Errorf("round %d: confirmation %d and reclaim %d raced into no single outcome", round, verifyCode, reclaimCode)
+		}
+		if n := h.rowsWhere(t, `SELECT count(*) FROM public."User" WHERE "email" = $1`, raced); n != 1 {
+			t.Errorf("round %d: %d accounts hold the address, want 1", round, n)
+		}
+	}
+}
+
+// Two accounts sharing an address up to case -- data migration 00019 left for an operator -- are
+// never reclaimed: no link is minted, and a link already minted is refused.
+func TestACasePairIsNeverReclaimed(t *testing.T) {
+	h := newAccountHarness(t, "acct_reclaim_twins", harnessOptions{requireEmailVerification: true})
+	twin := h.register(t, "twin@example.com")
+	if twin == nil {
+		t.Fatal("registration failed")
+	}
+	h.requestReclaim(t, "twin@example.com")
+	minted := h.reclaimTokens(t, "twin@example.com", 1)
+	if len(minted) != 1 {
+		t.Fatalf("%d links, want 1", len(minted))
+	}
+	// A pre-00019 twin, which today's index would refuse; this database is the test's own.
+	if _, err := h.database.Writer.ExecContext(h.ctx, `DROP INDEX public."User_email_lower_key"`); err != nil {
+		t.Fatal(err)
+	}
+	dbtest.SeedUser(t, h.dsn, "u-twin", "Twin", "Twin@example.com")
+
+	if code := h.confirmReclaim(t, minted[0]); code != http.StatusConflict {
+		t.Errorf("a link for a case pair answered %d, want 409", code)
+	}
+	h.requestReclaim(t, "twin@example.com")
+	settle()
+	if n := len(h.reclaimTokens(t, "twin@example.com", 0)); n != 1 {
+		t.Errorf("%d links in all for a case pair, want only the one minted before it existed", n)
+	}
+	if n := h.rowsWhere(t, `SELECT count(*) FROM public."User" WHERE lower("email") = 'twin@example.com'`); n != 2 {
+		t.Errorf("%d accounts share the address after the attempts, want both kept", n)
 	}
 }

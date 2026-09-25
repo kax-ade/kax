@@ -68,12 +68,13 @@ describe("following a link", () => {
   }
 
   it("sends the token with the new password, and takes the token out of the address bar", async () => {
-    window.history.replaceState(null, "", "/reclaim?token=the-token");
+    window.history.replaceState(null, "", "/reclaim#token=the-token");
     const calls = stubFetch(() => json({ ok: true }));
     const navigate = vi.fn();
     render(<Reclaim navigate={navigate} />);
 
-    await waitFor(() => expect(location.search).toBe(""));
+    await waitFor(() => expect(location.hash).toBe(""));
+    expect(location.pathname).toBe("/reclaim");
     await fill();
 
     expect((await screen.findByRole("status")).textContent).toBe("The address is yours. Log in with your new password.");
@@ -88,7 +89,7 @@ describe("following a link", () => {
   });
 
   it("says a used or expired link is one, and a confirmed account's address is taken", async () => {
-    window.history.replaceState(null, "", "/reclaim?token=spent");
+    window.history.replaceState(null, "", "/reclaim#token=spent");
     stubFetch(() => json({ error: "invalid or expired token" }, 400));
     render(<Reclaim navigate={vi.fn()} />);
     await fill();
@@ -97,7 +98,7 @@ describe("following a link", () => {
     );
     cleanup();
 
-    window.history.replaceState(null, "", "/reclaim?token=confirmed");
+    window.history.replaceState(null, "", "/reclaim#token=confirmed");
     stubFetch(() => json({ error: "email already registered" }, 409));
     render(<Reclaim navigate={vi.fn()} />);
     await fill();
@@ -107,12 +108,21 @@ describe("following a link", () => {
   });
 
   it("does not submit a password shorter than the relay's minimum", async () => {
-    window.history.replaceState(null, "", "/reclaim?token=t");
+    window.history.replaceState(null, "", "/reclaim#token=t");
     const calls = stubFetch(() => json({ ok: true }));
     render(<Reclaim navigate={vi.fn()} />);
     await fill("short");
     expect((screen.getByRole("button", { name: "Reclaim address" }) as HTMLButtonElement).disabled).toBe(true);
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("where the token is read from", () => {
+  it("ignores a token in the query string: links carry it in the fragment", () => {
+    window.history.replaceState(null, "", "/reclaim?token=from-a-log");
+    stubFetch(() => json({ ok: true }));
+    render(<Reclaim navigate={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "Email me a link" })).toBeTruthy();
   });
 });
 

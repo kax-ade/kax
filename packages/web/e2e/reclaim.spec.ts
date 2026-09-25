@@ -63,9 +63,10 @@ test("the owner of an address reclaims it from an unconfirmed sign-up", async ({
   await page.getByRole("button", { name: "Email me a link" }).click();
   await expect(page.getByRole("status")).toContainText("If an unconfirmed account uses this address");
 
-  const link = await stack.mailedLink(email, "/reclaim");
+  const link = await stack.mailedLink(email, "/reclaim#token=");
   await page.goto(link);
-  // The token is read and then taken out of the address bar.
+  // The token travels in the fragment, and is read and then taken out of the address bar.
+  expect(new URL(link).hash).toMatch(/^#token=/);
   await expect(page).toHaveURL(`${stack.origin}/reclaim`);
   expect(await wcagViolations(page)).toEqual([]);
   await page.getByLabel("Display name").fill("Owner");
@@ -110,6 +111,6 @@ test("a confirmed address is never reclaimed, and the request says nothing about
     }),
   );
   expect(answers[0]).toBe(answers[1]);
-  await expect(stack.mailedLink(email, "/reclaim")).rejects.toThrow(/no \/reclaim mail/);
+  await expect(stack.mailedLink(email, "/reclaim#token=")).rejects.toThrow(/no \/reclaim#token= mail/);
   expect((await post("/auth/login", { email, password: OWNER_PASSWORD })).status).toBe(200);
 });

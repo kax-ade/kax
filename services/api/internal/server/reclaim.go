@@ -26,12 +26,19 @@ unconfirmed one, one whose per-address cap is spent, and every request on a depl
 not require confirmation. The link goes only to the address, so the only one who learns anything
 is whoever reads that mailbox.
 
-The mail is sent **after** the answer, off the request, for the same reason. Sending it before
-answering would make "there was something to send" take an SMTP round trip longer than "there was
-not", and a send failure would be a 500 only on the first branch. Either one would turn this route
-into the oracle the uniform body exists to prevent. The cost is that a failed send is only logged.
-Whether an address is registered at all is already visible from `POST /auth/register`'s 409; this
-route adds nothing to that, and in particular never says whether an account is confirmed.
+The *work* happens after the answer, off the request, for the same reason: the lookup, the link,
+its row and the mail. Before the answer the route does exactly the same thing for every address --
+parse, and one gated no-op transaction, which is what makes it 501 before a cutover like every
+other write here. Doing any of the rest first would let its latency or its failures tell an
+eligible unconfirmed account from anything else, which is the oracle the uniform body exists to
+prevent. The cost is that a failure after the answer is only logged. Whether an address is
+registered at all is already visible from `POST /auth/register`'s 409; this route adds nothing to
+that, and in particular never says whether an account is confirmed.
+
+The background work is bounded: at most reclaimWorkers requests are processed at once, and one
+arriving beyond that is dropped with a log line. The credential bucket keeps a single client far
+below that; the bound is for many clients at once, where the choice is between dropping a request
+and letting anonymous callers queue unbounded goroutines on the database pool.
 
 # The confirm route
 
@@ -74,26 +81,56 @@ func decodeReclaimConfirmRequest(raw []byte) (reclaimConfirmRequest, error) {
 	})
 }
 
-// reclaimSendTimeout bounds the mail send that happens after the answer.
-const reclaimSendTimeout = time.Minute
+// reclaimWorkTimeout bounds the work that happens after the answer: the transaction and the send.
+const reclaimWorkTimeout = time.Minute
+
+// reclaimWorkers is how many reclaim requests are processed at once, process-wide.
+const reclaimWorkers = 16
+
+var reclaimSlots = make(chan struct{}, reclaimWorkers)
 
 func (h *accountWriteHandlers) requestReclaim(w http.ResponseWriter, r *http.Request) {
 	body, parseErr := decodeBody(r, decodeReclaimRequest)
 	verifying := h.routes.RequireEmailVerification
 
-	var address, rawToken string
-	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
+	h.write(w, r, func(context.Context, *accounts.Session) error {
+		// Nothing but the parse: see the file comment for why nothing else happens before the
+		// answer.
 		if parseErr != nil || !body.valid() {
 			return errRouteBadRequest
 		}
+		return nil
+	}, func() {
+		writeOK(w)
 		// Without required confirmation there is no unconfirmed account to take back: every
 		// account registered here was confirmed at creation.
 		if !verifying {
-			return nil
+			return
+		}
+		select {
+		case reclaimSlots <- struct{}{}:
+			go func() {
+				defer func() { <-reclaimSlots }()
+				h.processReclaim(accounts.NormalizeEmail(body.Email))
+			}()
+		default:
+			h.log.Warn("cadre-api: too many reclaim requests at once; one was dropped")
+		}
+	})
+}
+
+// processReclaim is the request's work, after its answer: mint and mail a link if the address is
+// reclaimable. Failures are logged without the address, which is personal data.
+func (h *accountWriteHandlers) processReclaim(address string) {
+	ctx, cancel := context.WithTimeout(context.Background(), reclaimWorkTimeout)
+	defer cancel()
+	var rawToken string
+	err := h.routes.Writes.Do(ctx, func(ctx context.Context, session *accounts.Session) error {
+		if err := session.LockReclaimAddress(ctx, address); err != nil {
+			return err
 		}
 		now := time.Now()
-		normalized := accounts.NormalizeEmail(body.Email)
-		reclaimable, err := session.ReclaimableAddress(ctx, normalized, now)
+		reclaimable, err := session.ReclaimableAddress(ctx, address, now)
 		if err != nil || !reclaimable {
 			return err
 		}
@@ -101,30 +138,34 @@ func (h *accountWriteHandlers) requestReclaim(w http.ResponseWriter, r *http.Req
 		if err != nil {
 			return err
 		}
-		if err := session.CreateEmailReclaim(ctx, hashBearerToken(token), normalized, now); err != nil {
+		if err := session.CreateEmailReclaim(ctx, hashBearerToken(token), address, now); err != nil {
 			return err
 		}
-		address, rawToken = normalized, token
+		rawToken = token
 		return nil
-	}, func() {
-		writeOK(w)
-		if rawToken != "" {
-			go h.sendReclaim(address, rawToken)
-		}
 	})
+	if err != nil {
+		h.log.Warn("cadre-api: a reclaim request could not be processed",
+			"error", strings.ReplaceAll(err.Error(), address, "<recipient>"))
+		return
+	}
+	if rawToken != "" {
+		h.sendReclaim(ctx, address, rawToken)
+	}
 }
 
-// sendReclaim mails the link. Off the request, so its failure is a log line rather than a status:
-// see the file comment. The address is not logged; it is personal data.
-func (h *accountWriteHandlers) sendReclaim(address, rawToken string) {
-	ctx, cancel := context.WithTimeout(context.Background(), reclaimSendTimeout)
-	defer cancel()
+// sendReclaim mails the link. The address is not logged; it is personal data.
+//
+// The token is in the URL's **fragment**, not its query string: a browser sends neither the
+// fragment to the server nor it in a `Referer`, so the link's credential does not reach an access
+// log or ride along on the page's own asset requests. The page reads it from there and removes it.
+func (h *accountWriteHandlers) sendReclaim(ctx context.Context, address, rawToken string) {
 	if h.routes.Email == nil || h.routes.WebBaseURL == "" {
 		// Unreachable through a configured deployment, as in sendVerification.
 		h.log.Error("cadre-api: no mail transport is configured, so a reclaim link was not sent")
 		return
 	}
-	link := h.routes.WebBaseURL + "/reclaim?token=" + rawToken
+	link := h.routes.WebBaseURL + "/reclaim#token=" + rawToken
 	if err := h.routes.Email.Send(ctx, email.Message{
 		To:      address,
 		Subject: "Reclaim your email address",
@@ -162,7 +203,7 @@ func (h *accountWriteHandlers) confirmReclaim(w http.ResponseWriter, r *http.Req
 		if err != nil {
 			return err
 		}
-		free, err := session.ReleaseUnverifiedForReclaim(ctx, address)
+		free, err := session.ReleaseUnverifiedForReclaim(ctx, h.routes.Lifecycle, address)
 		if err != nil {
 			return err
 		}

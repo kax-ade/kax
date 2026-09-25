@@ -146,13 +146,16 @@ func (s *Session) EmailRegistered(ctx context.Context, email string) (bool, erro
 //     even where a daylight-saving change makes 24 local hours 23 elapsed ones;
 //   - no recovery key and no root wrap. Those cascade on delete, so the savepoint in
 //     deleteUnverifiedUser would not catch them; an account that can sign in could hold them, one
-//     that never could should not, and if it somehow does it is kept.
+//     that never could should not, and if it somehow does it is kept;
+//   - named by no table that holds an account id without a foreign key (ownsNothingUnreferenced):
+//     the savepoint cannot catch those either.
 func unverifiedExpired(ttl, now int) string {
 	return fmt.Sprintf(`u."emailVerifiedAt" IS NULL AND u."recoveryPublicKey" IS NULL
 	   AND u."createdAt" <= LOCALTIMESTAMP - make_interval(secs => $%d)
 	   AND NOT EXISTS (SELECT 1 FROM public."EmailVerification" v
 	                    WHERE v."userId" = u."id" AND v."consumedAt" IS NULL AND v."expiresAt" > $%d)
-	   AND NOT EXISTS (SELECT 1 FROM public."UserRootWrap" w WHERE w."userId" = u."id")`, ttl, now)
+	   AND NOT EXISTS (SELECT 1 FROM public."UserRootWrap" w WHERE w."userId" = u."id")
+	   AND `+ownsNothingUnreferenced, ttl, now)
 }
 
 // ReleaseExpiredUnverified deletes the account holding this address if it never confirmed it and

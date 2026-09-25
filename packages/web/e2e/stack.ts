@@ -33,10 +33,11 @@ export type Stack = {
   /** The verification link the console mail transport printed for `email`, verbatim. */
   verificationLink(email: string): Promise<string>;
   /**
-   * The newest link to `path` (`/reclaim`, say) in any mail the console transport printed for
-   * `email`. For a mail whose text is more than a bare link, which `verificationLink` expects.
+   * The newest link starting `prefix` (`/reclaim#token=`, say), followed by a base64url token, in
+   * any mail the console transport printed for `email`. For a mail whose text is more than a bare
+   * link, which `verificationLink` expects.
    */
-  mailedLink(email: string, path: string): Promise<string>;
+  mailedLink(email: string, prefix: string): Promise<string>;
   /** Everything `cadre-api` has written, for a failure message. */
   log(): string;
   stop(): Promise<void>;
@@ -200,13 +201,13 @@ async function startApi(
       }
       throw new Error(`no verification mail for ${email} in cadre-api's output:\n${output}`);
     },
-    async mailedLink(email: string, path: string): Promise<string> {
+    async mailedLink(email: string, prefix: string): Promise<string> {
       // The text is JSON-quoted in the line, and a link is base64url after `token=`, so the link
       // is matched on its own rather than as the whole quoted text. The reclaim mail is sent after
       // the 200, off the request, so poll briefly.
       const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const recipient = new RegExp(`\\[email:console\\] to=${escape(email)} `);
-      const link = new RegExp(`${escape(webOrigin + path)}\\?token=[A-Za-z0-9_-]+`);
+      const link = new RegExp(`${escape(webOrigin + prefix)}[A-Za-z0-9_-]+`);
       for (let attempt = 0; attempt < 50; attempt += 1) {
         for (const message of logMessages(output).reverse()) {
           if (!recipient.test(message)) continue;
@@ -215,7 +216,7 @@ async function startApi(
         }
         await new Promise((wait) => setTimeout(wait, 100));
       }
-      throw new Error(`no ${path} mail for ${email} in cadre-api's output:\n${output}`);
+      throw new Error(`no ${prefix} mail for ${email} in cadre-api's output:\n${output}`);
     },
     async stop(): Promise<void> {
       if (child.exitCode === null) {
