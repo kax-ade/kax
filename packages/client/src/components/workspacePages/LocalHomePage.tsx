@@ -828,7 +828,7 @@ export function LocalHomePage({
             data-testid="home-projects"
             className="flex flex-col gap-3 border-t border-divider pt-3"
           >
-            <p className={EYEBROW}>{t("workspace.home.projectsHeading")}</p>
+            <p className={SECTION_LABEL}>{t("workspace.home.projectsHeading")}</p>
             <CreateProjectAction variant="outline" ariaLabel={t("workspace.home.createProjectAria")} />
             <ImportLocalSessions importer={importer} />
           </section>
