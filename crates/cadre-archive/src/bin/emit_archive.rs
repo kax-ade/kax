@@ -152,7 +152,11 @@ impl ArchiveClientLike for FakeRelay {
         Ok(())
     }
 
-    async fn post_key_wrap(&self, _session_id: &str, body: ArchiveKeyWrapPostRequest) -> Result<()> {
+    async fn post_key_wrap(
+        &self,
+        _session_id: &str,
+        body: ArchiveKeyWrapPostRequest,
+    ) -> Result<()> {
         let recipient = match body.recipient {
             ArchiveKeyWrapRecipientSchema::Owner => "owner",
             ArchiveKeyWrapRecipientSchema::Org => "org",

@@ -28,14 +28,17 @@ use cadre_protocol::generated::{ModelHarvestOutcome, Vendor};
 #[ignore = "starts the vendor CLI installed on this machine"]
 async fn a_real_claude_refresh_starts_and_files_a_list() {
     let catalog = std::sync::Arc::new(cadre_adapter::models::ModelCatalog::new());
-    let adapter = cadre_adapter::claude::ClaudeAdapter::new().with_models(std::sync::Arc::clone(&catalog));
+    let adapter =
+        cadre_adapter::claude::ClaudeAdapter::new().with_models(std::sync::Arc::clone(&catalog));
     if !adapter.probe().is_some_and(|found| found.is_available()) {
         println!("SKIPPED: no claude on this machine, so there is nothing to refresh.");
         return;
     }
 
     let outcome = adapter.refresh_models().await;
-    let harvest = catalog.harvest_of(Vendor::Claude).expect("an outcome was filed");
+    let harvest = catalog
+        .harvest_of(Vendor::Claude)
+        .expect("an outcome was filed");
     for model in catalog.for_vendor(Vendor::Claude) {
         println!("  {} — {}", model.id, model.label);
     }
@@ -47,7 +50,11 @@ async fn a_real_claude_refresh_starts_and_files_a_list() {
     );
     // The specific regression: an empty `cwd` used to make this the message every reader saw.
     assert!(
-        !harvest.detail.as_deref().unwrap_or_default().contains("could not be started"),
+        !harvest
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("could not be started"),
         "claude could not be started: {:?}",
         harvest.detail
     );
@@ -79,8 +86,14 @@ async fn the_installed_binaries_are_named_and_dated() {
         if report.version.is_some() {
             dated += 1;
             assert!(report.path.is_some(), "a version with no path: {report:?}");
-            assert!(report.detail.is_none(), "a dated build still carries a complaint: {report:?}");
+            assert!(
+                report.detail.is_none(),
+                "a dated build still carries a complaint: {report:?}"
+            );
         }
     }
-    assert!(dated > 0, "no vendor CLI on this machine could be dated at all");
+    assert!(
+        dated > 0,
+        "no vendor CLI on this machine could be dated at all"
+    );
 }

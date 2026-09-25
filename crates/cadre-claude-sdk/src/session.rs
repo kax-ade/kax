@@ -102,8 +102,8 @@ use crate::error::{ClaudeError, CwdProblem, Result};
 use crate::options::ClaudeOptions;
 use crate::permission::{PermissionCancelReason, PermissionKey, PermissionResult};
 use crate::wire::{
-    self, CanUseToolRequest, ControlOutcome, ControlRequestBody, Inbound, Message,
-    OutboundControlResponse, Outbound, UserInput,
+    self, CanUseToolRequest, ControlOutcome, ControlRequestBody, Inbound, Message, Outbound,
+    OutboundControlResponse, UserInput,
 };
 
 /// The last N bytes of the child's stderr kept for error messages.
@@ -164,7 +164,10 @@ impl Default for SessionTuning {
 
 impl From<std::time::Duration> for SessionTuning {
     fn from(close_grace: std::time::Duration) -> Self {
-        SessionTuning { close_grace, ..SessionTuning::default() }
+        SessionTuning {
+            close_grace,
+            ..SessionTuning::default()
+        }
     }
 }
 
@@ -236,7 +239,10 @@ pub enum Event {
     /// see the module docs in [`crate::wire`] for the other two halves and what each can prove.
     WireDrift { reason: String, raw: Value },
     /// The child ended. Always the last event; the stream closes immediately after.
-    Closed { status: Option<String>, stderr_tail: String },
+    Closed {
+        status: Option<String>,
+        stderr_tail: String,
+    },
 }
 
 /// The receiving half of a session's event stream.
@@ -252,7 +258,9 @@ impl std::fmt::Debug for Events {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Hand-written because `mpsc::UnboundedReceiver` is not `Debug` in a way worth printing;
         // what a reader of a log wants to know is only how far behind the consumer is.
-        f.debug_struct("Events").field("queued", &self.rx.len()).finish()
+        f.debug_struct("Events")
+            .field("queued", &self.rx.len())
+            .finish()
     }
 }
 
@@ -336,7 +344,10 @@ impl PermissionIndex {
     /// answers the CLI closed.
     fn insert(&mut self, request_id: &str, tool_use_id: &str, input: Value) -> Vec<Superseded> {
         let mut superseded = Vec::new();
-        if let Some(previous) = self.by_tool_use.insert(tool_use_id.to_string(), request_id.to_string()) {
+        if let Some(previous) = self
+            .by_tool_use
+            .insert(tool_use_id.to_string(), request_id.to_string())
+        {
             if previous != request_id {
                 if let Some(orphan) = self.by_request.remove(&previous) {
                     superseded.push(Superseded {
@@ -347,7 +358,10 @@ impl PermissionIndex {
                 }
             }
         }
-        let entry = PendingAsk { tool_use_id: tool_use_id.to_string(), input };
+        let entry = PendingAsk {
+            tool_use_id: tool_use_id.to_string(),
+            input,
+        };
         if let Some(previous) = self.by_request.insert(request_id.to_string(), entry) {
             if previous.tool_use_id != tool_use_id {
                 self.by_tool_use.remove(&previous.tool_use_id);
@@ -399,19 +413,30 @@ impl PermissionIndex {
 
     /// Remove by either id, returning `(request_id, tool_use_id)`.
     fn take(&mut self, key: &PermissionKey) -> Option<(String, String)> {
-        let Resolved { request_id, tool_use_id, .. } = self.resolve(key, false)?;
+        let Resolved {
+            request_id,
+            tool_use_id,
+            ..
+        } = self.resolve(key, false)?;
         self.by_request.remove(&request_id);
         // Only when it still points back at us. Without the check, removing one entry could evict
         // a *different* live ask's inverse — see `insert`.
-        if self.by_tool_use.get(&tool_use_id).is_some_and(|r| *r == request_id) {
+        if self
+            .by_tool_use
+            .get(&tool_use_id)
+            .is_some_and(|r| *r == request_id)
+        {
             self.by_tool_use.remove(&tool_use_id);
         }
         Some((request_id, tool_use_id))
     }
 
     fn drain(&mut self) -> Vec<(String, String)> {
-        let out: Vec<(String, String)> =
-            self.by_request.drain().map(|(request_id, ask)| (request_id, ask.tool_use_id)).collect();
+        let out: Vec<(String, String)> = self
+            .by_request
+            .drain()
+            .map(|(request_id, ask)| (request_id, ask.tool_use_id))
+            .collect();
         self.by_tool_use.clear();
         out
     }
@@ -592,7 +617,12 @@ impl std::fmt::Debug for Session {
             .field("closed", &self.inner.closed.load(Ordering::SeqCst))
             .field(
                 "pending_control",
-                &self.inner.pending_control.lock().map(|m| m.len()).unwrap_or(0),
+                &self
+                    .inner
+                    .pending_control
+                    .lock()
+                    .map(|m| m.len())
+                    .unwrap_or(0),
             )
             .finish_non_exhaustive()
     }
@@ -622,16 +652,26 @@ impl std::fmt::Debug for Session {
 /// "Permission denied" — still not the whole truth, but not the false claim that the path is absent,
 /// and telling the two apart needs more than a `stat`.
 fn spawn_failure(options: &ClaudeOptions, source: std::io::Error) -> ClaudeError {
-    let problem = options.cwd.as_ref().and_then(|cwd| match std::fs::metadata(cwd) {
-        Ok(found) if found.is_dir() => None,
-        Ok(_) => Some(CwdProblem::NotADirectory),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(CwdProblem::Missing),
-        // Could not tell. Say nothing new rather than something wrong.
-        Err(_) => None,
-    });
+    let problem = options
+        .cwd
+        .as_ref()
+        .and_then(|cwd| match std::fs::metadata(cwd) {
+            Ok(found) if found.is_dir() => None,
+            Ok(_) => Some(CwdProblem::NotADirectory),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(CwdProblem::Missing),
+            // Could not tell. Say nothing new rather than something wrong.
+            Err(_) => None,
+        });
     match (options.cwd.as_ref(), problem) {
-        (Some(cwd), Some(problem)) => ClaudeError::SpawnCwd { cwd: cwd.clone(), problem, source },
-        _ => ClaudeError::Spawn { path: options.executable.clone(), source },
+        (Some(cwd), Some(problem)) => ClaudeError::SpawnCwd {
+            cwd: cwd.clone(),
+            problem,
+            source,
+        },
+        _ => ClaudeError::Spawn {
+            path: options.executable.clone(),
+            source,
+        },
     }
 }
 
@@ -689,7 +729,9 @@ impl Session {
             cmd.creation_flags(0x0800_0000);
         }
 
-        let mut child = cmd.spawn().map_err(|source| spawn_failure(&options, source))?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|source| spawn_failure(&options, source))?;
         let stdin = child.stdin.take().expect("stdin was piped");
         let stdout = child.stdout.take().expect("stdout was piped");
         let stderr = child.stderr.take().expect("stderr was piped");
@@ -712,8 +754,11 @@ impl Session {
             // request id is recorded and the reader files the answer when it arrives, so nothing
             // is holding anything.
             let request_id = uuid::Uuid::new_v4().to_string();
-            *session.inner.auto_initialize_id.lock().expect("init id poisoned") =
-                Some(request_id.clone());
+            *session
+                .inner
+                .auto_initialize_id
+                .lock()
+                .expect("init id poisoned") = Some(request_id.clone());
             session.write_frame(&Outbound::ControlRequest {
                 request_id,
                 request: json!({"subtype": "initialize"}),
@@ -741,7 +786,10 @@ impl Session {
         W: AsyncWrite + Send + Unpin + 'static,
         R: AsyncRead + Send + Unpin + 'static,
     {
-        let SessionTuning { close_grace, control_timeout } = tuning.into();
+        let SessionTuning {
+            close_grace,
+            control_timeout,
+        } = tuning.into();
         let (to_child, to_child_rx) = mpsc::unbounded_channel::<OutFrame>();
         let (events_tx, events_rx) = mpsc::unbounded_channel::<Event>();
         let (shutdown, shutdown_rx) = watch::channel(false);
@@ -791,7 +839,12 @@ impl Session {
         // The shutdown receiver is passed in rather than read through the `Weak`, for the same
         // reason: upgrading to await it would keep `Inner` alive across exactly the suspension
         // point the `Weak` exists to avoid.
-        tokio::spawn(reader_task(stdout, Arc::downgrade(&inner), events_tx, shutdown_rx));
+        tokio::spawn(reader_task(
+            stdout,
+            Arc::downgrade(&inner),
+            events_tx,
+            shutdown_rx,
+        ));
 
         (Session { inner }, Events { rx: events_rx })
     }
@@ -848,17 +901,29 @@ impl Session {
         // the index between the resolve and the commit. Everything under it is non-blocking — two
         // map operations, a `to_string`, and a push onto an unbounded queue — so there is no await
         // point inside the hold and no second lock to order against.
-        let mut index = self.inner.permissions.lock().expect("permission index poisoned");
+        let mut index = self
+            .inner
+            .permissions
+            .lock()
+            .expect("permission index poisoned");
         // The input is only read on the one branch below that needs it, so it is only cloned there.
-        let wants_original_input =
-            matches!(result, PermissionResult::Allow { updated_input: None, .. });
-        let Resolved { request_id, tool_use_id, input } =
-            index.resolve(&key, wants_original_input).ok_or_else(|| {
-                ClaudeError::UnknownPermissionRequest(match &key {
-                    PermissionKey::Request(id) => format!("request_id {id}"),
-                    PermissionKey::ToolUse(id) => format!("tool_use_id {id}"),
-                })
-            })?;
+        let wants_original_input = matches!(
+            result,
+            PermissionResult::Allow {
+                updated_input: None,
+                ..
+            }
+        );
+        let Resolved {
+            request_id,
+            tool_use_id,
+            input,
+        } = index.resolve(&key, wants_original_input).ok_or_else(|| {
+            ClaudeError::UnknownPermissionRequest(match &key {
+                PermissionKey::Request(id) => format!("request_id {id}"),
+                PermissionKey::ToolUse(id) => format!("tool_use_id {id}"),
+            })
+        })?;
 
         // **An allow always carries `updatedInput`, even when the decision was "run it as asked".**
         // The vendor's `PermissionResult` requires the field on the allow branch and its own client
@@ -876,12 +941,13 @@ impl Session {
         // the guard is here so that if one ever is, this path is no worse than before it existed
         // (found by an outside review).
         let result = match result {
-            PermissionResult::Allow { updated_input: None, updated_permissions } => {
-                PermissionResult::Allow {
-                    updated_input: input.filter(Value::is_object),
-                    updated_permissions,
-                }
-            }
+            PermissionResult::Allow {
+                updated_input: None,
+                updated_permissions,
+            } => PermissionResult::Allow {
+                updated_input: input.filter(Value::is_object),
+                updated_permissions,
+            },
             // An explicit `updated_input` is the caller's replacement for what the model proposed
             // (`AgentSession::answer_question` is the one that uses it) and must not be overwritten.
             supplied => supplied,
@@ -920,7 +986,10 @@ impl Session {
             .lock()
             .expect("in-flight answers poisoned")
             .push(answer.clone());
-        if let Err(refused) = self.enqueue(OutFrame::Line { line, answer: Some(answer.clone()) }) {
+        if let Err(refused) = self.enqueue(OutFrame::Line {
+            line,
+            answer: Some(answer.clone()),
+        }) {
             // Nothing is committed on this path — the ask stays in the index, where teardown can
             // still withdraw it — so the in-flight record has to go with it. Leaving it would make
             // one question two withdrawals, which is the same defect as no withdrawal at all in a
@@ -936,8 +1005,11 @@ impl Session {
             // nobody is still asking. Making it exact would mean committing on a refusal — a
             // three-way `enqueue` outcome on a path reachable only through a nanosecond-wide
             // cross-thread window, i.e. a change to every write path that no test could fail first.
-            let mut in_flight =
-                self.inner.answers_in_flight.lock().expect("in-flight answers poisoned");
+            let mut in_flight = self
+                .inner
+                .answers_in_flight
+                .lock()
+                .expect("in-flight answers poisoned");
             if let Some(at) = in_flight.iter().rposition(|entry| *entry == answer) {
                 in_flight.swap_remove(at);
             }
@@ -957,16 +1029,26 @@ impl Session {
     /// Sent automatically by [`Session::spawn`] unless [`ClaudeOptions::initialize`] is off.
     /// Calling it again re-runs the handshake, which the CLI permits.
     pub async fn initialize(&self) -> Result<Value> {
-        let response = self.control_request("initialize", json!({"subtype": "initialize"})).await?;
+        let response = self
+            .control_request("initialize", json!({"subtype": "initialize"}))
+            .await?;
         let value = response.unwrap_or(Value::Null);
-        *self.inner.initialize_result.lock().expect("init lock poisoned") = Some(value.clone());
+        *self
+            .inner
+            .initialize_result
+            .lock()
+            .expect("init lock poisoned") = Some(value.clone());
         self.inner.initialize_arrived.notify_waiters();
         Ok(value)
     }
 
     /// The stored `initialize` response, if it has arrived.
     pub fn initialize_result(&self) -> Option<Value> {
-        self.inner.initialize_result.lock().expect("init lock poisoned").clone()
+        self.inner
+            .initialize_result
+            .lock()
+            .expect("init lock poisoned")
+            .clone()
     }
 
     /// The `initialize` response, waiting up to `within` for it to arrive.
@@ -1010,7 +1092,9 @@ impl Session {
     /// 2. The turn ends with `result.subtype = "error_during_execution"` and `is_error: true`.
     ///    That is the interrupt working, not a failure to report as one.
     pub async fn interrupt(&self) -> Result<InterruptReceipt> {
-        let response = self.control_request("interrupt", json!({"subtype": "interrupt"})).await?;
+        let response = self
+            .control_request("interrupt", json!({"subtype": "interrupt"}))
+            .await?;
         // Absent is fine — an older build without `interrupt_receipt_v1` answers with no body, and
         // that is an empty receipt, not a failure. Present-but-unreadable is NOT fine: coercing
         // `{"still_queued": 42}` into an empty list would report "nothing was queued" for a frame
@@ -1018,8 +1102,11 @@ impl Session {
         let still_queued = match response.as_ref().and_then(|v| v.get("still_queued")) {
             None => Vec::new(),
             Some(Value::Array(items)) => {
-                let queued: Vec<String> =
-                    items.iter().filter_map(Value::as_str).map(str::to_string).collect();
+                let queued: Vec<String> = items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect();
                 if queued.len() != items.len() {
                     return Err(ClaudeError::ControlRequestFailed {
                         subtype: "interrupt".into(),
@@ -1156,7 +1243,10 @@ impl Session {
         // last one is the one that leaked — a `timeout` around `interrupt()` dropped the receiver
         // and left the sender in the map until a response or the session's death, so a child that
         // never answers grew the map by one entry per attempt.
-        let _entry = PendingControl { inner: &self.inner, request_id: &request_id };
+        let _entry = PendingControl {
+            inner: &self.inner,
+            request_id: &request_id,
+        };
 
         self.write_frame(&Outbound::ControlRequest {
             request_id: request_id.clone(),
@@ -1186,9 +1276,9 @@ impl Session {
             }),
             // The sender is dropped only by the reader's teardown, which is the child going away
             // with this question unanswered. Never a hang, always a report.
-            Ok(Err(_)) => {
-                Err(ClaudeError::ControlRequestAbandoned { subtype: subtype.to_string() })
-            }
+            Ok(Err(_)) => Err(ClaudeError::ControlRequestAbandoned {
+                subtype: subtype.to_string(),
+            }),
             // A live child that never answered. Named down to the `request_id` because this is the
             // report somebody reads while a session appears to be doing nothing, and "timed out" on
             // its own leaves them exactly where #187 started.
@@ -1307,7 +1397,10 @@ impl Session {
         if self.inner.closed.load(Ordering::SeqCst) {
             return Err(ClaudeError::Closed);
         }
-        self.inner.to_child.send(frame).map_err(|_| ClaudeError::Closed)?;
+        self.inner
+            .to_child
+            .send(frame)
+            .map_err(|_| ClaudeError::Closed)?;
         if self.inner.closed.load(Ordering::SeqCst) {
             return Err(ClaudeError::Closed);
         }
@@ -1384,7 +1477,9 @@ async fn writer_task<W: AsyncWrite + Unpin>(
         // One occurrence, not every match: two asks can reuse one id pair, and each is a separate
         // question owed a separate withdrawal.
         if let Some(answer) = answer {
-            let mut in_flight = answers_in_flight.lock().expect("in-flight answers poisoned");
+            let mut in_flight = answers_in_flight
+                .lock()
+                .expect("in-flight answers poisoned");
             if let Some(at) = in_flight.iter().position(|entry| *entry == answer) {
                 in_flight.swap_remove(at);
             }
@@ -1555,10 +1650,7 @@ async fn reader_task<R: AsyncRead + Unpin>(
                             *inner.auto_initialize_id.lock().expect("init id poisoned") = None;
                             match outcome {
                                 ControlOutcome::Success { response, .. } => {
-                                    *inner
-                                        .initialize_result
-                                        .lock()
-                                        .expect("init lock poisoned") =
+                                    *inner.initialize_result.lock().expect("init lock poisoned") =
                                         Some(response.unwrap_or(Value::Null));
                                     // After the value is in place, never before: a waiter woken
                                     // first would re-read the mutex and find it still empty.
@@ -1604,7 +1696,8 @@ async fn reader_task<R: AsyncRead + Unpin>(
                     // Holding the lock across both makes the responder wait, so it can only observe
                     // the entry after the event is out.
                     let (superseded, delivered) = {
-                        let mut index = inner.permissions.lock().expect("permission index poisoned");
+                        let mut index =
+                            inner.permissions.lock().expect("permission index poisoned");
                         // Cloned before `ask` is moved into the event below: the index keeps the
                         // input so an allow can echo it back as `updatedInput` without the answerer
                         // having to hold on to it. See `PendingAsk`.
@@ -1774,7 +1867,10 @@ async fn teardown(weak: Weak<Inner>, events: mpsc::UnboundedSender<Event>) {
     let Some(inner) = weak.upgrade() else {
         // The session was dropped rather than closed. There are no waiters to release and no maps
         // to drain — but a caller may still hold `Events`, so it is still told the session is over.
-        let _ = events.send(Event::Closed { status: None, stderr_tail: String::new() });
+        let _ = events.send(Event::Closed {
+            status: None,
+            stderr_tail: String::new(),
+        });
         return;
     };
     inner.closed.store(true, Ordering::SeqCst);
@@ -1806,7 +1902,11 @@ async fn teardown(weak: Weak<Inner>, events: mpsc::UnboundedSender<Event>) {
     //
     // Bounded by `close_grace` for the same reason the child's wait is: a writer parked on a
     // transport that will neither flush nor fail must not be able to postpone `Closed` forever.
-    let writer_done = inner.writer_done.lock().expect("writer done poisoned").take();
+    let writer_done = inner
+        .writer_done
+        .lock()
+        .expect("writer done poisoned")
+        .take();
     if let Some(done) = writer_done {
         // Either arm is "the writer has stopped, or has stopped mattering": it returned (the sender
         // dropped, so this resolves `Err`) or it is stuck past the grace period.
@@ -1821,9 +1921,17 @@ async fn teardown(weak: Weak<Inner>, events: mpsc::UnboundedSender<Event>) {
     // The index is drained **first**: `respond_permission` moves an ask from one to the other under
     // the index's lock, so this order is what makes "in exactly one of them" true for every drain
     // rather than merely likely.
-    let orphaned = inner.permissions.lock().expect("permission index poisoned").drain();
-    let unconfirmed: Vec<(String, String)> =
-        std::mem::take(&mut *inner.answers_in_flight.lock().expect("in-flight answers poisoned"));
+    let orphaned = inner
+        .permissions
+        .lock()
+        .expect("permission index poisoned")
+        .drain();
+    let unconfirmed: Vec<(String, String)> = std::mem::take(
+        &mut *inner
+            .answers_in_flight
+            .lock()
+            .expect("in-flight answers poisoned"),
+    );
     // **Not deduplicated.** The previous round collapsed the two lists on `(request_id,
     // tool_use_id)`, which is not an identity for an ask: the CLI may reuse a `request_id` once the
     // ask it named is finished, and the index's eviction logic exists because it reuses ids. Two
@@ -1859,8 +1967,15 @@ async fn teardown(weak: Weak<Inner>, events: mpsc::UnboundedSender<Event>) {
         },
         None => None,
     };
-    let stderr_tail = inner.stderr_tail.lock().expect("stderr lock poisoned").clone();
-    let _ = events.send(Event::Closed { status, stderr_tail });
+    let stderr_tail = inner
+        .stderr_tail
+        .lock()
+        .expect("stderr lock poisoned")
+        .clone();
+    let _ = events.send(Event::Closed {
+        status,
+        stderr_tail,
+    });
 }
 
 async fn collect_stderr<R: AsyncRead + Unpin>(stderr: R, tail: Arc<Mutex<String>>) {
@@ -1885,6 +2000,9 @@ fn truncate(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_string();
     }
-    let end = (0..=max).rev().find(|i| s.is_char_boundary(*i)).unwrap_or(0);
+    let end = (0..=max)
+        .rev()
+        .find(|i| s.is_char_boundary(*i))
+        .unwrap_or(0);
     format!("{}…", &s[..end])
 }

@@ -64,7 +64,11 @@ impl Fixture {
         let out = Sink::new();
         let sink = out.clone();
         std::mem::forget(manager.on_event(move |event| sink.push(event)));
-        Self { manager, out, adapters }
+        Self {
+            manager,
+            out,
+            adapters,
+        }
     }
 
     /// A claude sdk daemon, which is what most of these cases need.
@@ -73,11 +77,16 @@ impl Fixture {
     }
 
     fn starts(&self) -> usize {
-        self.adapters.iter().map(|adapter| adapter.starts().len()).sum()
+        self.adapters
+            .iter()
+            .map(|adapter| adapter.starts().len())
+            .sum()
     }
 
     async fn spawn(&self, vendor: Vendor, extra: Value) {
-        self.manager.handle(spawn_with(vendor, None, extra), &quiet_ctx("conn", None)).await;
+        self.manager
+            .handle(spawn_with(vendor, None, extra), &quiet_ctx("conn", None))
+            .await;
     }
 }
 
@@ -92,7 +101,12 @@ fn spawn_with(vendor: Vendor, mode: Option<SessionMode>, extra: Value) -> Client
         machine_id: "m".to_string(),
         vendor,
         cwd: Some("/work".to_string()),
-        args: SpawnArgs { adapter_id: None, mode, extra, ..spawn_args() },
+        args: SpawnArgs {
+            adapter_id: None,
+            mode,
+            extra,
+            ..spawn_args()
+        },
         conversation_id: None,
         request_id: None,
         target: None,
@@ -137,7 +151,9 @@ async fn refuses_every_reserved_claude_flag_in_cli_args_whichever_spelling_a_cal
         json!(["--model", "--resume"]),
     ] {
         let fixture = Fixture::claude();
-        fixture.spawn(Vendor::Claude, json!({ "cliArgs": cli_args })).await;
+        fixture
+            .spawn(Vendor::Claude, json!({ "cliArgs": cli_args }))
+            .await;
         let errors = fixture.out.error_text();
         assert!(
             errors.contains("is reserved by the daemon"),
@@ -159,9 +175,14 @@ async fn refuses_every_reserved_claude_flag_in_cli_args_whichever_spelling_a_cal
 #[tokio::test]
 async fn refuses_before_the_adapter_is_even_resolved() {
     let fixture = Fixture::new(&[("codex-app-server", Vendor::Codex, None)]);
-    fixture.spawn(Vendor::Claude, json!({ "cliArgs": ["--resume", "x"] })).await;
+    fixture
+        .spawn(Vendor::Claude, json!({ "cliArgs": ["--resume", "x"] }))
+        .await;
     let errors = fixture.out.error_text();
-    assert!(errors.contains("--resume is reserved by the daemon"), "{errors}");
+    assert!(
+        errors.contains("--resume is reserved by the daemon"),
+        "{errors}"
+    );
     assert!(!errors.contains("no adapter"), "{errors}");
 }
 
@@ -170,8 +191,15 @@ async fn refuses_before_the_adapter_is_even_resolved() {
 #[tokio::test]
 async fn lets_everything_else_through_untouched() {
     let fixture = Fixture::claude();
-    let cli_args = json!(["--verbose", "--add-dir", "/x", "--dangerously-skip-permissions"]);
-    fixture.spawn(Vendor::Claude, json!({ "cliArgs": cli_args.clone() })).await;
+    let cli_args = json!([
+        "--verbose",
+        "--add-dir",
+        "/x",
+        "--dangerously-skip-permissions"
+    ]);
+    fixture
+        .spawn(Vendor::Claude, json!({ "cliArgs": cli_args.clone() }))
+        .await;
     assert_eq!(fixture.out.error_text(), "");
     let starts = fixture.adapters[0].starts();
     assert_eq!(starts.len(), 1);
@@ -187,7 +215,9 @@ async fn lets_everything_else_through_untouched() {
 #[tokio::test]
 async fn is_per_vendor_so_codex_config_is_not_an_identity_smuggle() {
     let fixture = Fixture::new(&[("codex-app-server", Vendor::Codex, None)]);
-    fixture.spawn(Vendor::Codex, json!({ "cliArgs": ["-c", "model=o3"] })).await;
+    fixture
+        .spawn(Vendor::Codex, json!({ "cliArgs": ["-c", "model=o3"] }))
+        .await;
     assert_eq!(fixture.out.error_text(), "");
     assert_eq!(fixture.starts(), 1);
 }
@@ -195,9 +225,15 @@ async fn is_per_vendor_so_codex_config_is_not_an_identity_smuggle() {
 /// Codex reserves nothing at all, including the spellings claude refuses.
 #[tokio::test]
 async fn codex_reserves_nothing_because_no_adapter_feeds_it_cli_args() {
-    for cli_args in [json!(["--resume", "x"]), json!(["--"]), json!(["--settings", "x"])] {
+    for cli_args in [
+        json!(["--resume", "x"]),
+        json!(["--"]),
+        json!(["--settings", "x"]),
+    ] {
         let fixture = Fixture::new(&[("codex-app-server", Vendor::Codex, None)]);
-        fixture.spawn(Vendor::Codex, json!({ "cliArgs": cli_args.clone() })).await;
+        fixture
+            .spawn(Vendor::Codex, json!({ "cliArgs": cli_args.clone() }))
+            .await;
         assert_eq!(fixture.out.error_text(), "", "{cli_args}");
         assert_eq!(fixture.starts(), 1, "{cli_args}");
     }
@@ -207,11 +243,19 @@ async fn codex_reserves_nothing_because_no_adapter_feeds_it_cli_args() {
 #[tokio::test]
 async fn refuses_persist_session_false_and_starts_nothing() {
     let fixture = Fixture::claude();
-    fixture.spawn(Vendor::Claude, json!({ "persistSession": false })).await;
+    fixture
+        .spawn(Vendor::Claude, json!({ "persistSession": false }))
+        .await;
     let errors = fixture.out.error_text();
-    assert!(errors.contains("args.persistSession is reserved by the daemon"), "{errors}");
+    assert!(
+        errors.contains("args.persistSession is reserved by the daemon"),
+        "{errors}"
+    );
     // Both durability layers named, because the loss is invisible at spawn and surfaces much later.
-    assert!(errors.contains("vault") && errors.contains("rebind"), "{errors}");
+    assert!(
+        errors.contains("vault") && errors.contains("rebind"),
+        "{errors}"
+    );
     assert_eq!(fixture.starts(), 0);
 }
 
@@ -219,7 +263,9 @@ async fn refuses_persist_session_false_and_starts_nothing() {
 #[tokio::test]
 async fn persist_session_true_is_what_the_caller_would_get_anyway() {
     let fixture = Fixture::claude();
-    fixture.spawn(Vendor::Claude, json!({ "persistSession": true })).await;
+    fixture
+        .spawn(Vendor::Claude, json!({ "persistSession": true }))
+        .await;
     assert_eq!(fixture.out.error_text(), "");
     assert_eq!(fixture.starts(), 1);
 }
@@ -251,17 +297,24 @@ async fn a_cli_args_that_is_not_an_argv_array_is_neither_scanned_nor_refused() {
 #[tokio::test]
 async fn a_refused_spawn_is_correlated_with_its_request_id() {
     let fixture = Fixture::claude();
-    let ClientCommand::SessionSpawn(mut command) =
-        spawn_with(Vendor::Claude, None, json!({ "cliArgs": ["--resume", "x"] }))
-    else {
+    let ClientCommand::SessionSpawn(mut command) = spawn_with(
+        Vendor::Claude,
+        None,
+        json!({ "cliArgs": ["--resume", "x"] }),
+    ) else {
         unreachable!("built one line above")
     };
     command.request_id = Some("req-1".to_string());
     fixture
         .manager
-        .handle(ClientCommand::SessionSpawn(command), &quiet_ctx("conn", None))
+        .handle(
+            ClientCommand::SessionSpawn(command),
+            &quiet_ctx("conn", None),
+        )
         .await;
-    let errors = fixture.out.session_events(cadre_protocol::generated::EventKind::Error);
+    let errors = fixture
+        .out
+        .session_events(cadre_protocol::generated::EventKind::Error);
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].request_id.as_deref(), Some("req-1"));
     assert_eq!(errors[0].session_id, "s-1");

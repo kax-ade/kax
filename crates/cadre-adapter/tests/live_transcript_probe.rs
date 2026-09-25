@@ -19,11 +19,18 @@ async fn tail_a_real_transcript() {
 
     let adapter = cadre_adapter::claude_tail::ClaudeTailAdapter::default();
     let mut args = serde_json::Map::new();
-    args.insert("transcriptPath".to_string(), serde_json::Value::String(path.clone()));
+    args.insert(
+        "transcriptPath".to_string(),
+        serde_json::Value::String(path.clone()),
+    );
     args.insert("pollMs".to_string(), serde_json::Value::from(250));
 
     let (session, mut events) = adapter
-        .start(SpawnOptions { cwd: "C:/".to_string(), args, ..Default::default() })
+        .start(SpawnOptions {
+            cwd: "C:/".to_string(),
+            args,
+            ..Default::default()
+        })
         .await
         .expect("adapter start");
 
@@ -60,5 +67,8 @@ async fn tail_a_real_transcript() {
     for (kind, n) in &kinds {
         println!("  {kind:>20}  {n}");
     }
-    assert!(count > 0, "the real adapter produced NOTHING from a real transcript");
+    assert!(
+        count > 0,
+        "the real adapter produced NOTHING from a real transcript"
+    );
 }

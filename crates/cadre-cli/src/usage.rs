@@ -115,18 +115,37 @@ mod tests {
     /// `usage:`, or a verb deleted while tidying.
     #[test]
     fn the_block_keeps_the_shape_the_typescript_prints() {
-        assert!(USAGE.starts_with("usage:\n"), "the first line names the block");
+        assert!(
+            USAGE.starts_with("usage:\n"),
+            "the first line names the block"
+        );
         // `.join("\n")` produces no trailing newline; `eprintln!` supplies the only one.
-        assert!(!USAGE.ends_with('\n'), "a trailing newline would print a blank line the TS omits");
+        assert!(
+            !USAGE.ends_with('\n'),
+            "a trailing newline would print a blank line the TS omits"
+        );
         for verb in [
-            "cadre --version", "cadre up ", "cadre daemon start ", "cadre daemon mirror ",
+            "cadre --version",
+            "cadre up ",
+            "cadre daemon start ",
+            "cadre daemon mirror ",
             "cadre daemon enable ",
-            "cadre login <relay-url> [", "cadre login <relay-url> --key ", "cadre bindings",
+            "cadre login <relay-url> [",
+            "cadre login <relay-url> --key ",
+            "cadre bindings",
             "cadre machine add ",
-            "cadre logout [relay-url] [", "cadre accounts list ", "cadre accounts upsert",
-            "cadre invite [", "cadre invite list ", "cadre invite revoke ",
-            "cadre workspaces [", "cadre workspaces create ",
-            "cadre ps ", "cadre attach ", "cadre spawn ", "cadre run claude ",
+            "cadre logout [relay-url] [",
+            "cadre accounts list ",
+            "cadre accounts upsert",
+            "cadre invite [",
+            "cadre invite list ",
+            "cadre invite revoke ",
+            "cadre workspaces [",
+            "cadre workspaces create ",
+            "cadre ps ",
+            "cadre attach ",
+            "cadre spawn ",
+            "cadre run claude ",
         ] {
             assert!(USAGE.contains(verb), "the usage block lost `{verb}`");
         }
@@ -149,8 +168,10 @@ mod tests {
         // **Two spaces exactly**, which is how the block indents a verb; documentation under one is
         // indented four. Trimming first would make a prose line that happens to open with "cadre "
         // indistinguishable from a command. (Raised by an independent review.)
-        let lines: Vec<&str> =
-            USAGE.lines().filter_map(|line| line.strip_prefix("  cadre ")).collect();
+        let lines: Vec<&str> = USAGE
+            .lines()
+            .filter_map(|line| line.strip_prefix("  cadre "))
+            .collect();
 
         let mut paths: Vec<String> = Vec::new();
         for line in lines {
@@ -168,7 +189,10 @@ mod tests {
                 if token.starts_with('<') || token.starts_with('[') || token.starts_with('-') {
                     break;
                 }
-                match command.get_subcommands().find(|sub| sub.get_name() == token) {
+                match command
+                    .get_subcommands()
+                    .find(|sub| sub.get_name() == token)
+                {
                     Some(found) => {
                         walked.push(token.to_string());
                         command = found;
@@ -184,7 +208,10 @@ mod tests {
                              Known here: {:?}",
                             line,
                             command.get_name(),
-                            command.get_subcommands().map(clap::Command::get_name).collect::<Vec<_>>()
+                            command
+                                .get_subcommands()
+                                .map(clap::Command::get_name)
+                                .collect::<Vec<_>>()
                         );
                         break;
                     }

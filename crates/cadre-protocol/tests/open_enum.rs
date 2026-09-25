@@ -24,7 +24,10 @@ use serde_json::json;
 
 #[test]
 fn a_known_member_decodes_to_its_own_variant() {
-    assert_eq!(serde_json::from_value::<ToolKind>(json!("read")).unwrap(), ToolKind::Read);
+    assert_eq!(
+        serde_json::from_value::<ToolKind>(json!("read")).unwrap(),
+        ToolKind::Read
+    );
     assert_eq!(
         serde_json::from_value::<ToolCallStatus>(json!("in_progress")).unwrap(),
         ToolCallStatus::InProgress
@@ -102,14 +105,20 @@ fn an_unknown_never_holds_a_member_that_has_a_variant() {
     // The converse: a member with no variant is always `Unknown`, never silently matched to a
     // near neighbour.
     assert!(!ToolKind::from("reads".to_owned()).is_known());
-    assert!(!ToolKind::from("Read".to_owned()).is_known(), "matching is case-sensitive");
+    assert!(
+        !ToolKind::from("Read".to_owned()).is_known(),
+        "matching is case-sensitive"
+    );
 }
 
 #[test]
 fn the_known_members_are_reachable_as_data() {
     assert!(ToolKind::KNOWN.contains(&"switch_mode"));
     assert_eq!(ToolKind::KNOWN.len(), 10);
-    assert_eq!(ToolCallStatus::KNOWN, &["pending", "in_progress", "completed", "failed"]);
+    assert_eq!(
+        ToolCallStatus::KNOWN,
+        &["pending", "in_progress", "completed", "failed"]
+    );
 }
 
 /// The carriers, not just the enums: an unknown value must not cost the caller the rest of the
@@ -139,7 +148,10 @@ fn an_unknown_member_does_not_cost_the_rest_of_the_message() {
     .unwrap();
     assert_eq!(error.message, "refused");
     assert_eq!(
-        error.denied.as_ref().map(cadre_protocol::generated::ModeRefusalReason::as_str),
+        error
+            .denied
+            .as_ref()
+            .map(cadre_protocol::generated::ModeRefusalReason::as_str),
         Some("vendor-requires-login")
     );
 
@@ -147,7 +159,12 @@ fn an_unknown_member_does_not_cost_the_rest_of_the_message() {
         "code": "EACCES", "message": "refused", "denied": "quota-exceeded",
     }))
     .unwrap();
-    assert_eq!(fs.denied.as_ref().map(cadre_protocol::generated::FsDenialReason::as_str), Some("quota-exceeded"));
+    assert_eq!(
+        fs.denied
+            .as_ref()
+            .map(cadre_protocol::generated::FsDenialReason::as_str),
+        Some("quota-exceeded")
+    );
 
     let span: InjectedSpan =
         serde_json::from_value(json!({ "kind": "mcp_resource", "chars": 12 })).unwrap();

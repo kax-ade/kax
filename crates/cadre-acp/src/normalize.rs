@@ -55,9 +55,10 @@ use serde_json::{json, Value};
 #[must_use]
 pub fn normalize(update: &SessionUpdate) -> Option<NormalizedEvent> {
     match update {
-        SessionUpdate::AgentMessageChunk(chunk) => {
-            Some(NormalizedEvent::new(EventKind::AssistantText, json!({ "text": text(chunk) })))
-        }
+        SessionUpdate::AgentMessageChunk(chunk) => Some(NormalizedEvent::new(
+            EventKind::AssistantText,
+            json!({ "text": text(chunk) }),
+        )),
         SessionUpdate::AgentThoughtChunk(chunk) => Some(NormalizedEvent::new(
             EventKind::AgentThoughtChunk,
             json!({ "text": text(chunk) }),
@@ -66,7 +67,10 @@ pub fn normalize(update: &SessionUpdate) -> Option<NormalizedEvent> {
             // No `userId`. CADRE's `user_message` carries who typed it, and an agent echoing its
             // own input knows nothing about that; a synthesised one would attribute a turn to a
             // person. The field is optional on the wire precisely so this case can leave it out.
-            Some(NormalizedEvent::new(EventKind::UserMessage, json!({ "text": text(chunk) })))
+            Some(NormalizedEvent::new(
+                EventKind::UserMessage,
+                json!({ "text": text(chunk) }),
+            ))
         }
         SessionUpdate::ToolCall(call) => {
             let mut payload = serde_json::Map::new();
@@ -83,7 +87,10 @@ pub fn normalize(update: &SessionUpdate) -> Option<NormalizedEvent> {
             if let Some(input) = &call.raw_input {
                 payload.insert("input".into(), input.clone());
             }
-            Some(NormalizedEvent::new(EventKind::ToolCall, Value::Object(payload)))
+            Some(NormalizedEvent::new(
+                EventKind::ToolCall,
+                Value::Object(payload),
+            ))
         }
         SessionUpdate::ToolCallUpdate(update) => Some(tool_call_update(update)),
         // **Recorded, where it used to be dropped.** See [`mode_snapshot`] for why: the snapshot
@@ -106,7 +113,10 @@ pub fn normalize(update: &SessionUpdate) -> Option<NormalizedEvent> {
                     })
                 })
                 .collect();
-            Some(NormalizedEvent::new(EventKind::Plan, json!({ "entries": entries })))
+            Some(NormalizedEvent::new(
+                EventKind::Plan,
+                json!({ "entries": entries }),
+            ))
         }
         SessionUpdate::UsageUpdate(usage) => {
             let mut payload = serde_json::Map::new();
@@ -118,7 +128,10 @@ pub fn normalize(update: &SessionUpdate) -> Option<NormalizedEvent> {
                     json!({ "amount": cost.amount, "currency": cost.currency }),
                 );
             }
-            Some(NormalizedEvent::new(EventKind::UsageUpdate, Value::Object(payload)))
+            Some(NormalizedEvent::new(
+                EventKind::UsageUpdate,
+                Value::Object(payload),
+            ))
         }
         /*
           Everything CADRE does not model **as an event**. Listed by name rather than caught with
@@ -244,18 +257,27 @@ pub fn mode_snapshot(modes: &SessionModeState) -> NormalizedEvent {
 /// would leave every tool call in a session open forever.
 fn tool_call_update(update: &ToolCallUpdate) -> NormalizedEvent {
     let fields = &update.fields;
-    let terminal = matches!(fields.status, Some(ToolCallStatus::Completed | ToolCallStatus::Failed));
+    let terminal = matches!(
+        fields.status,
+        Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
+    );
     if !terminal {
         let mut payload = serde_json::Map::new();
         payload.insert("toolCallId".into(), json!(update.tool_call_id.0.as_ref()));
-        let name = fields.title.clone().unwrap_or_else(|| update.tool_call_id.0.to_string());
+        let name = fields
+            .title
+            .clone()
+            .unwrap_or_else(|| update.tool_call_id.0.to_string());
         payload.insert("name".into(), json!(name));
         payload.insert("status".into(), wire(&fields.status));
         return NormalizedEvent::new(EventKind::ToolCall, Value::Object(payload));
     }
     let mut payload = serde_json::Map::new();
     payload.insert("toolCallId".into(), json!(update.tool_call_id.0.as_ref()));
-    payload.insert("isError".into(), json!(fields.status == Some(ToolCallStatus::Failed)));
+    payload.insert(
+        "isError".into(),
+        json!(fields.status == Some(ToolCallStatus::Failed)),
+    );
     let rendered = render_content(update);
     if !rendered.is_empty() {
         payload.insert("output".into(), json!(rendered));
@@ -303,7 +325,10 @@ fn text(chunk: &ContentChunk) -> String {
 ///
 /// `Value::Null` for an absent one, which is what CADRE's optional fields read as absent.
 fn wire<T: serde::Serialize>(value: &Option<T>) -> Value {
-    value.as_ref().and_then(|v| serde_json::to_value(v).ok()).unwrap_or(Value::Null)
+    value
+        .as_ref()
+        .and_then(|v| serde_json::to_value(v).ok())
+        .unwrap_or(Value::Null)
 }
 
 #[cfg(test)]
@@ -369,9 +394,11 @@ mod tests {
         assert_eq!(normalize(&running).unwrap().kind, EventKind::ToolCall);
 
         let done = update(
-            ToolCallUpdateFields::new().status(ToolCallStatus::Completed).content(vec![
-                ToolCallContent::Content(Content::new(ContentBlock::Text(TextContent::new("42")))),
-            ]),
+            ToolCallUpdateFields::new()
+                .status(ToolCallStatus::Completed)
+                .content(vec![ToolCallContent::Content(Content::new(
+                    ContentBlock::Text(TextContent::new("42")),
+                ))]),
         );
         let event = normalize(&done).unwrap();
         assert_eq!(event.kind, EventKind::ToolResult);
@@ -423,7 +450,11 @@ mod tests {
             SessionUpdate::UserMessageChunk(chunk("go")),
             SessionUpdate::ToolCall(call),
             update(ToolCallUpdateFields::new().status(ToolCallStatus::Completed)),
-            update(ToolCallUpdateFields::new().status(ToolCallStatus::InProgress).title("Read it")),
+            update(
+                ToolCallUpdateFields::new()
+                    .status(ToolCallStatus::InProgress)
+                    .title("Read it"),
+            ),
             SessionUpdate::Plan(Plan::new(vec![PlanEntry::new(
                 "step",
                 PlanEntryPriority::Medium,
@@ -462,7 +493,8 @@ mod tests {
             "default",
             vec![
                 AcpSessionMode::new("default", "Default").description("Prompts for approval"),
-                AcpSessionMode::new("autoEdit", "Auto Edit").description("Auto-approves edit tools"),
+                AcpSessionMode::new("autoEdit", "Auto Edit")
+                    .description("Auto-approves edit tools"),
                 AcpSessionMode::new("yolo", "YOLO").description("Auto-approves all tools"),
                 AcpSessionMode::new("plan", "Plan").description("Read-only mode"),
             ],
@@ -490,10 +522,15 @@ mod tests {
     /// otherwise describe a session that has since moved.
     #[test]
     fn a_mode_change_mid_session_is_recorded_rather_than_dropped() {
-        let event = normalize(&SessionUpdate::CurrentModeUpdate(CurrentModeUpdate::new("yolo")))
-            .expect("a mode change is not a drop any more");
+        let event = normalize(&SessionUpdate::CurrentModeUpdate(CurrentModeUpdate::new(
+            "yolo",
+        )))
+        .expect("a mode change is not a drop any more");
         assert_eq!(event.kind, EventKind::Status);
-        assert_eq!(event.data, json!({ "phase": "mode", "currentModeId": "yolo" }));
+        assert_eq!(
+            event.data,
+            json!({ "phase": "mode", "currentModeId": "yolo" })
+        );
     }
 
     /// A `status` does **not** project back out to ACP — `cadre_protocol::acp::domain` excludes
@@ -504,7 +541,10 @@ mod tests {
     fn the_mode_events_are_the_documented_exception_to_the_fixed_point() {
         for event in [
             mode_snapshot(&live_modes()),
-            normalize(&SessionUpdate::CurrentModeUpdate(CurrentModeUpdate::new("plan"))).unwrap(),
+            normalize(&SessionUpdate::CurrentModeUpdate(CurrentModeUpdate::new(
+                "plan",
+            )))
+            .unwrap(),
         ] {
             assert_eq!(event.kind, EventKind::Status);
             assert!(cadre_protocol::acp::project(1, event.kind, &event.data).is_none());
@@ -527,7 +567,10 @@ mod tests {
         assert_eq!(commands.len(), 2);
         assert_eq!(commands[0].name, "compact");
         assert_eq!(commands[0].source, SlashCommandSource::Vendor);
-        assert_eq!(commands[0].description.as_deref(), Some("Compact the context"));
+        assert_eq!(
+            commands[0].description.as_deref(),
+            Some("Compact the context")
+        );
         // Nothing CADRE refuses: a vendor command is text, and what the agent does with text is
         // the agent's business.
         assert_eq!(commands[0].refusal, None);
@@ -549,7 +592,9 @@ mod tests {
     #[test]
     fn drops_empty_prose_rather_than_rendering_a_gap() {
         let mut blank = command("x", "   ");
-        blank.input = Some(AvailableCommandInput::Unstructured(UnstructuredCommandInput::new("")));
+        blank.input = Some(AvailableCommandInput::Unstructured(
+            UnstructuredCommandInput::new(""),
+        ));
         let commands = available_commands(&AvailableCommandsUpdate::new(vec![blank]));
         assert_eq!(commands[0].description, None);
         assert_eq!(commands[0].argument_hint, None);
@@ -564,7 +609,10 @@ mod tests {
             command("compact", "Compact"),
         ]);
         let commands = available_commands(&update);
-        assert_eq!(commands.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["compact"]);
+        assert_eq!(
+            commands.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            vec!["compact"]
+        );
     }
 
     /// **It is still not an event**, and that is the decision this module's table records: a command
@@ -572,9 +620,10 @@ mod tests {
     /// where no renderer has anything to do with it.
     #[test]
     fn the_update_produces_no_event_of_its_own() {
-        let update = SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(vec![
-            command("compact", "Compact"),
-        ]));
+        let update =
+            SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(vec![command(
+                "compact", "Compact",
+            )]));
         assert!(normalize(&update).is_none());
     }
 }

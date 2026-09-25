@@ -13,9 +13,9 @@
 //! asserted on one type each, which is what this file does.
 
 use cadre_protocol::generated::{
-    AgentPtyTarget, ArchiveContentsResponse, ArchiveUnwrapMaterial, ClientCommand, DaemonInfoResult,
-    McpServerConfig, PathStyle, PtyOutput, SessionAttach, SessionEventEvent, SessionSummary,
-    SpawnArgs, Turn, UplinkHello, WorkspaceArchiveSettingsRequest,
+    AgentPtyTarget, ArchiveContentsResponse, ArchiveUnwrapMaterial, ClientCommand,
+    DaemonInfoResult, McpServerConfig, PathStyle, PtyOutput, SessionAttach, SessionEventEvent,
+    SessionSummary, SpawnArgs, Turn, UplinkHello, WorkspaceArchiveSettingsRequest,
 };
 use serde_json::json;
 
@@ -56,7 +56,10 @@ fn a_narrower_command_does_not_deserialise_as_a_wider_sibling() {
     let as_attach: SessionAttach = serde_json::from_value(detach.clone())
         .expect("a detach frame satisfies SessionAttach's shape; that is the whole problem");
     assert_eq!(as_attach.session_id, "s1");
-    assert_eq!(as_attach.from_seq, 0, "and it silently picks up the fromSeq default");
+    assert_eq!(
+        as_attach.from_seq, 0,
+        "and it silently picks up the fromSeq default"
+    );
 
     // The dispatcher, which reads `type` instead of trying arms:
     match serde_json::from_value::<ClientCommand>(detach).expect("dispatches") {
@@ -74,7 +77,10 @@ fn an_unknown_discriminant_is_rejected() {
 
     let error = serde_json::from_value::<ClientCommand>(json!({"sessionId": "s1"}))
         .expect_err("no arm of ClientCommand leaves `type` optional");
-    assert!(error.to_string().contains("missing string `type`"), "{error}");
+    assert!(
+        error.to_string().contains("missing string `type`"),
+        "{error}"
+    );
 }
 
 /// A discriminant that is present but not a string must not be read as an absent one.
@@ -117,14 +123,21 @@ fn the_three_unknown_key_policies_behave_as_derived() {
     }))
     .expect("an unknown key must not break forward compatibility");
     let echoed = serde_json::to_value(&summary).expect("serialises");
-    assert!(echoed.get("surprise").is_none(), "strip must not echo the key back out");
+    assert!(
+        echoed.get("surprise").is_none(),
+        "strip must not echo the key back out"
+    );
 
     // Passthrough (`z.passthrough()`, 1 type): accept, and keep.
     let args: SpawnArgs = serde_json::from_value(json!({"model": "opus", "surprise": [1, 2]}))
         .expect("SpawnArgs passes unmodelled adapter arguments through");
     assert_eq!(args.extra.get("surprise"), Some(&json!([1, 2])));
     let echoed = serde_json::to_value(&args).expect("serialises");
-    assert_eq!(echoed.get("surprise"), Some(&json!([1, 2])), "passthrough must round-trip");
+    assert_eq!(
+        echoed.get("surprise"),
+        Some(&json!([1, 2])),
+        "passthrough must round-trip"
+    );
 }
 
 /// `.nullable().optional()` keeps absent and `null` apart, which a plain `Option` cannot.
@@ -138,7 +151,10 @@ fn an_explicit_null_survives_a_round_trip_as_null() {
     let parsed: WorkspaceArchiveSettingsRequest =
         serde_json::from_value(with_null.clone()).expect("null is allowed here");
     assert_eq!(parsed.org_recovery_public_key, Some(None));
-    assert_eq!(serde_json::to_value(&parsed).expect("serialises"), with_null);
+    assert_eq!(
+        serde_json::to_value(&parsed).expect("serialises"),
+        with_null
+    );
 
     let absent = json!({"recoveryMode": "guardians"});
     let parsed: WorkspaceArchiveSettingsRequest =
@@ -171,7 +187,10 @@ fn an_optional_non_nullable_field_rejects_an_explicit_null() {
         serde_json::from_value(session_summary(&json!({}))).expect("optional means omittable");
     assert_eq!(absent.model, None);
     assert!(
-        serde_json::to_value(&absent).expect("serialises").get("model").is_none(),
+        serde_json::to_value(&absent)
+            .expect("serialises")
+            .get("model")
+            .is_none(),
         "an absent optional must not materialise as null"
     );
 
@@ -179,15 +198,18 @@ fn an_optional_non_nullable_field_rejects_an_explicit_null() {
         serde_json::from_value(session_summary(&json!({"model": "opus"}))).expect("a value");
     assert_eq!(present.model.as_deref(), Some("opus"));
     assert_eq!(
-        serde_json::to_value(&present).expect("serialises").get("model"),
+        serde_json::to_value(&present)
+            .expect("serialises")
+            .get("model"),
         Some(&json!("opus"))
     );
 
     // The exception the same rule produces, and the reason it is a rule rather than a blanket
     // "reject null": the two `z.unknown()` sites accept `null` because their schema is `{}`, so
     // for them `null` is a value and survives the round trip instead of being dropped.
-    let event: SessionEventEvent = serde_json::from_value(json!({"kind": "assistant_text", "data": null}))
-        .expect("`{}` is z.unknown(), and null is one of the things it is");
+    let event: SessionEventEvent =
+        serde_json::from_value(json!({"kind": "assistant_text", "data": null}))
+            .expect("`{}` is z.unknown(), and null is one of the things it is");
     assert_eq!(event.data, Some(json!(null)));
     assert_eq!(
         serde_json::to_value(&event).expect("serialises"),
@@ -239,9 +261,7 @@ fn a_required_nullable_field_distinguishes_null_from_absent() {
 /// inside an array would otherwise have its dispatch asserted nowhere.
 #[test]
 fn an_array_of_unions_dispatches_every_element() {
-    let material = |kind: &str| {
-        json!({"kind": kind, "boxed": "b", "nonce": "n", "senderPublicKey": "pk", "keyId": 1})
-    };
+    let material = |kind: &str| json!({"kind": kind, "boxed": "b", "nonce": "n", "senderPublicKey": "pk", "keyId": 1});
     let response = |unwraps: serde_json::Value| {
         json!({
             "archive": {
@@ -254,12 +274,24 @@ fn an_array_of_unions_dispatches_every_element() {
         })
     };
 
-    let parsed: ArchiveContentsResponse =
-        serde_json::from_value(response(json!([material("owner"), material("grant"), material("org")])))
-            .expect("three arms, three elements");
-    assert!(matches!(parsed.unwraps[0], ArchiveUnwrapMaterial::ArchiveUnwrapOwner(_)));
-    assert!(matches!(parsed.unwraps[1], ArchiveUnwrapMaterial::ArchiveUnwrapGrant(_)));
-    assert!(matches!(parsed.unwraps[2], ArchiveUnwrapMaterial::ArchiveUnwrapOrg(_)));
+    let parsed: ArchiveContentsResponse = serde_json::from_value(response(json!([
+        material("owner"),
+        material("grant"),
+        material("org")
+    ])))
+    .expect("three arms, three elements");
+    assert!(matches!(
+        parsed.unwraps[0],
+        ArchiveUnwrapMaterial::ArchiveUnwrapOwner(_)
+    ));
+    assert!(matches!(
+        parsed.unwraps[1],
+        ArchiveUnwrapMaterial::ArchiveUnwrapGrant(_)
+    ));
+    assert!(matches!(
+        parsed.unwraps[2],
+        ArchiveUnwrapMaterial::ArchiveUnwrapOrg(_)
+    ));
 
     // And a bad tag inside the array is an error for the whole array, not a dropped element.
     let error = serde_json::from_value::<ArchiveContentsResponse>(response(json!([
@@ -280,7 +312,9 @@ fn daemon_info(path_style: Option<serde_json::Value>) -> serde_json::Value {
         "bindings": [{"bindingId": "b1", "relayUrl": "https://relay", "machineId": "m1"}],
     });
     if let Some(value) = path_style {
-        base.as_object_mut().expect("object").insert("pathStyle".to_owned(), value);
+        base.as_object_mut()
+            .expect("object")
+            .insert("pathStyle".to_owned(), value);
     }
     base
 }
@@ -302,14 +336,23 @@ fn an_unknown_path_style_degrades_instead_of_failing_the_message() {
     for style in [json!("plan9"), json!(null), json!(7), json!({})] {
         let parsed: DaemonInfoResult = serde_json::from_value(daemon_info(Some(style.clone())))
             .unwrap_or_else(|e| panic!("pathStyle {style} must not fail the message: {e}"));
-        assert_eq!(parsed.path_style, None, "pathStyle {style} should degrade to `did not say`");
-        assert_eq!(parsed.url, "http://127.0.0.1:2", "the rest of the message must survive");
+        assert_eq!(
+            parsed.path_style, None,
+            "pathStyle {style} should degrade to `did not say`"
+        );
+        assert_eq!(
+            parsed.url, "http://127.0.0.1:2",
+            "the rest of the message must survive"
+        );
         assert_eq!(parsed.capabilities.len(), 1);
         assert_eq!(parsed.bindings.len(), 1);
         // Dropped on the way back out, as zod's strip leaves it — not echoed as a value this
         // build invented.
         assert!(
-            serde_json::to_value(&parsed).expect("serialises").get("pathStyle").is_none(),
+            serde_json::to_value(&parsed)
+                .expect("serialises")
+                .get("pathStyle")
+                .is_none(),
             "a degraded pathStyle must not materialise on the wire"
         );
     }
@@ -321,7 +364,10 @@ fn an_unknown_path_style_degrades_instead_of_failing_the_message() {
     }))
     .expect("an unknown style must not cost the session list");
     assert_eq!(hello.path_style, None);
-    assert_eq!(hello.capabilities, vec![cadre_protocol::generated::Vendor::Claude]);
+    assert_eq!(
+        hello.capabilities,
+        vec![cadre_protocol::generated::Vendor::Claude]
+    );
 
     // Degrading is not "accept anything": a style this build knows still arrives whole, and
     // absence is still absence.
@@ -354,20 +400,33 @@ fn an_unknown_path_style_degrades_instead_of_failing_the_message() {
 #[test]
 fn a_json_integer_above_2_pow_53_keeps_its_digits() {
     let sent = "9007199254740993"; // 2^53 + 1: not representable as an f64
-    let text =
-        format!(r#"{{"type":"pty.output","sessionId":"s1","seq":{sent},"dataB64":""}}"#);
+    let text = format!(r#"{{"type":"pty.output","sessionId":"s1","seq":{sent},"dataB64":""}}"#);
     let parsed: PtyOutput = serde_json::from_str(&text).expect("an i64 holds it");
-    assert_eq!(parsed.seq.to_string(), sent, "the digits must survive the parse");
+    assert_eq!(
+        parsed.seq.to_string(),
+        sent,
+        "the digits must survive the parse"
+    );
     // What JavaScript would have handed on instead, so the size of the difference is on the record.
-    assert_eq!(parsed.seq - 1, 9_007_199_254_740_992, "one below is the nearest double");
+    assert_eq!(
+        parsed.seq - 1,
+        9_007_199_254_740_992,
+        "one below is the nearest double"
+    );
     // And it survives the way back out, so the exact value is what a Rust peer forwards.
     assert!(
-        serde_json::to_string(&parsed).expect("serialises").contains(sent),
+        serde_json::to_string(&parsed)
+            .expect("serialises")
+            .contains(sent),
         "the re-serialised message must still carry the value that was sent"
     );
     // The f64 route is the one that loses it — the same failure in Rust, reached by asking for the
     // wrong type. `as` is the point of the test rather than a lint to silence.
     #[allow(clippy::cast_precision_loss)]
     let through_f64 = parsed.seq as f64;
-    assert_ne!(through_f64.to_string(), sent, "an f64 cannot hold it here either");
+    assert_ne!(
+        through_f64.to_string(),
+        sent,
+        "an f64 cannot hold it here either"
+    );
 }

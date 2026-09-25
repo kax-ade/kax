@@ -32,6 +32,9 @@ fn a_temp_file_from_an_exited_child_is_swept_and_a_live_ones_is_kept() {
 
     let report = cadred::harden::harden_state_dir(dir.path());
 
-    assert!(!stale.exists(), "an exited child's temp file survived: {report:?}");
+    assert!(
+        !stale.exists(),
+        "an exited child's temp file survived: {report:?}"
+    );
     assert!(mine.exists(), "this process's own temp file was removed");
 }

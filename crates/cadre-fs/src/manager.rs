@@ -354,7 +354,11 @@ impl FsManager {
 
     /// Diagnostics and tests: `(buffered bytes, chunk count)` of one assembling transfer.
     #[must_use]
-    pub fn pending_write_stats(&self, connection_id: &str, request_id: &str) -> Option<(usize, usize)> {
+    pub fn pending_write_stats(
+        &self,
+        connection_id: &str,
+        request_id: &str,
+    ) -> Option<(usize, usize)> {
         let key = pending_key(connection_id, request_id);
         let table = self.inner.pending_writes.lock().unwrap();
         table.get(&key).map(|p| (p.bytes, p.chunks.len()))
@@ -476,7 +480,10 @@ impl FsManager {
                         .command
                         .as_ref()
                         .map_or(String::new(), |c| c.path.clone());
-                    reject(pending, fs_denial(FsDenialReason::TooLarge, Some(&path), "EFBIG"));
+                    reject(
+                        pending,
+                        fs_denial(FsDenialReason::TooLarge, Some(&path), "EFBIG"),
+                    );
                 }
             }
         }
@@ -571,7 +578,13 @@ impl FsManager {
                             } // else: dangling
                         }
                     }
-                    items.push(FsEntry { name, path: child, is_dir, size: None, mtime: None });
+                    items.push(FsEntry {
+                        name,
+                        path: child,
+                        is_dir,
+                        size: None,
+                        mtime: None,
+                    });
                 }
             }
         }
@@ -641,7 +654,12 @@ impl FsManager {
         if self.inner.flavor != Flavor::Windows {
             return done(
                 home,
-                vec![FsRoot { name: "/".into(), path: "/".into(), kind: None, id: None }],
+                vec![FsRoot {
+                    name: "/".into(),
+                    path: "/".into(),
+                    kind: None,
+                    id: None,
+                }],
                 None,
             );
         }
@@ -649,7 +667,12 @@ impl FsManager {
         for letter in "CDEFGHIJKLMNOPQRSTUVWXYZAB".chars() {
             let path = format!("{letter}:\\");
             if self.inner.drive_probe.present(&path).await {
-                present.push(FsRoot { name: path.clone(), path, kind: None, id: None });
+                present.push(FsRoot {
+                    name: path.clone(),
+                    path,
+                    kind: None,
+                    id: None,
+                });
             }
         }
         done(home, present, None)
@@ -672,7 +695,10 @@ impl FsManager {
                 r#type: FsStatResult::TYPE.to_string(),
             })
         };
-        if let Some(d) = self.refuse_path(&command.path, &absolute, FsAccess::Read, ctx).await {
+        if let Some(d) = self
+            .refuse_path(&command.path, &absolute, FsAccess::Read, ctx)
+            .await
+        {
             return done(None, Some(d));
         }
         let link = match tokio::fs::symlink_metadata(&absolute).await {
@@ -695,7 +721,8 @@ impl FsManager {
                 size: meta.len() as f64,
                 is_dir: meta.is_dir(),
                 mtime: system_time_ms(meta.modified().ok()),
-                ctime: system_time_ms(meta.created().ok()).or_else(|| system_time_ms(meta.modified().ok())),
+                ctime: system_time_ms(meta.created().ok())
+                    .or_else(|| system_time_ms(meta.modified().ok())),
                 is_symlink: is_symlink.then_some(true),
             }),
             None,
@@ -707,7 +734,12 @@ impl FsManager {
     /// The bytes never travel as base64-in-JSON — condition 1 of D1. The terminal text frame is
     /// what carries the metadata and, more importantly, the *structured error*: a failed read has
     /// no payload to attach one to.
-    async fn read_file(&self, command: &FsReadFileCmd, ctx: &dyn ReplyContext, handle: &RequestHandle) {
+    async fn read_file(
+        &self,
+        command: &FsReadFileCmd,
+        ctx: &dyn ReplyContext,
+        handle: &RequestHandle,
+    ) {
         let absolute = absolute_or_echo(self.inner.flavor, &command.path);
         let finish = |error: Option<FsError>, ok: Option<(u64, i64, Option<f64>)>| {
             if handle.cancelled() {
@@ -729,13 +761,20 @@ impl FsManager {
                 r#type: FsReadFileResult::TYPE.to_string(),
             }));
         };
-        if let Some(d) = self.refuse_path(&command.path, &absolute, FsAccess::Read, ctx).await {
+        if let Some(d) = self
+            .refuse_path(&command.path, &absolute, FsAccess::Read, ctx)
+            .await
+        {
             finish(Some(d), None);
             return;
         }
         if !ctx.supports_binary() {
             finish(
-                Some(fs_denial(FsDenialReason::NoBinaryChannel, Some(&absolute), "ENOTSUP")),
+                Some(fs_denial(
+                    FsDenialReason::NoBinaryChannel,
+                    Some(&absolute),
+                    "ENOTSUP",
+                )),
                 None,
             );
             return;
@@ -756,7 +795,10 @@ impl FsManager {
                     // fix. One extra `metadata` call, on the failure path only, restores the
                     // answer. Adding the backup-semantics flag instead would open directories for
                     // real, which is a capability this code has no use for.
-                    let error = if tokio::fs::metadata(&absolute).await.is_ok_and(|m| m.is_dir()) {
+                    let error = if tokio::fs::metadata(&absolute)
+                        .await
+                        .is_ok_and(|m| m.is_dir())
+                    {
                         errno(
                             "EISDIR",
                             format!("EISDIR: illegal operation on a directory, read '{absolute}'"),
@@ -790,7 +832,11 @@ impl FsManager {
         }
         if meta.len() > self.inner.max_read_bytes {
             finish(
-                Some(fs_denial(FsDenialReason::TooLarge, Some(&absolute), "EFBIG")),
+                Some(fs_denial(
+                    FsDenialReason::TooLarge,
+                    Some(&absolute),
+                    "EFBIG",
+                )),
                 None,
             );
             return;
@@ -809,13 +855,24 @@ impl FsManager {
         }
         if bytes.len() as u64 > self.inner.max_read_bytes {
             finish(
-                Some(fs_denial(FsDenialReason::TooLarge, Some(&absolute), "EFBIG")),
+                Some(fs_denial(
+                    FsDenialReason::TooLarge,
+                    Some(&absolute),
+                    "EFBIG",
+                )),
                 None,
             );
             return;
         }
         let chunks = self.send_chunks(command, &bytes, ctx);
-        finish(None, Some((bytes.len() as u64, chunks, system_time_ms(meta.modified().ok()))));
+        finish(
+            None,
+            Some((
+                bytes.len() as u64,
+                chunks,
+                system_time_ms(meta.modified().ok()),
+            )),
+        );
     }
 
     /// Split a payload into `chunk_bytes` frames, `seq`-numbered, the last marked `final`. A single
@@ -924,16 +981,18 @@ impl FsManager {
             return;
         };
         let error = fs_denial(FsDenialReason::Incomplete, Some(&command.path), "ETIMEDOUT");
-        pending.ctx.reply(DaemonEvent::FsWriteFileResult(FsWriteFileResult {
-            request_id: command.request_id.clone(),
-            machine_id: command.machine_id.clone(),
-            path: absolute_or_echo(self.inner.flavor, &command.path),
-            bytes: None,
-            mtime: None,
-            error: Some(flatten(&error)),
-            error_detail: Some(error),
-            r#type: FsWriteFileResult::TYPE.to_string(),
-        }));
+        pending
+            .ctx
+            .reply(DaemonEvent::FsWriteFileResult(FsWriteFileResult {
+                request_id: command.request_id.clone(),
+                machine_id: command.machine_id.clone(),
+                path: absolute_or_echo(self.inner.flavor, &command.path),
+                bytes: None,
+                mtime: None,
+                error: Some(flatten(&error)),
+                error_detail: Some(error),
+                r#type: FsWriteFileResult::TYPE.to_string(),
+            }));
     }
 
     /// Remove an entry and release everything it holds. The returned value still carries the
@@ -1005,7 +1064,10 @@ impl FsManager {
             reply(Some(error), None);
             return;
         }
-        if let Some(d) = self.refuse_path(&command.path, &absolute, FsAccess::Write, ctx).await {
+        if let Some(d) = self
+            .refuse_path(&command.path, &absolute, FsAccess::Write, ctx)
+            .await
+        {
             reply(Some(d), None);
             return;
         }
@@ -1080,7 +1142,10 @@ impl FsManager {
                 r#type: FsMkdirResult::TYPE.to_string(),
             })
         };
-        if let Some(d) = self.refuse_path(&command.path, &absolute, FsAccess::Write, ctx).await {
+        if let Some(d) = self
+            .refuse_path(&command.path, &absolute, FsAccess::Write, ctx)
+            .await
+        {
             return done(Some(d));
         }
         let created = if command.recursive == Some(false) {
@@ -1106,7 +1171,10 @@ impl FsManager {
                 r#type: FsDeleteResult::TYPE.to_string(),
             })
         };
-        if let Some(d) = self.refuse_path(&command.path, &absolute, FsAccess::Write, ctx).await {
+        if let Some(d) = self
+            .refuse_path(&command.path, &absolute, FsAccess::Write, ctx)
+            .await
+        {
             return done(Some(d));
         }
         let link = match tokio::fs::symlink_metadata(&absolute).await {
@@ -1147,9 +1215,15 @@ impl FsManager {
         };
         // Both ends are writes, and both are checked: a move is a delete at one path and a create
         // at the other, so a grant covering only one of them is not a grant to move between them.
-        let denial = match self.refuse_path(&command.from, &from, FsAccess::Write, ctx).await {
+        let denial = match self
+            .refuse_path(&command.from, &from, FsAccess::Write, ctx)
+            .await
+        {
             Some(d) => Some(d),
-            None => self.refuse_path(&command.to, &to, FsAccess::Write, ctx).await,
+            None => {
+                self.refuse_path(&command.to, &to, FsAccess::Write, ctx)
+                    .await
+            }
         };
         if let Some(d) = denial {
             return done(Some(d));
@@ -1431,7 +1505,8 @@ async fn fill_stats(entries: &mut [FsEntry], links: &[String], follow_links: boo
             } else {
                 tokio::fs::metadata(&path).await
             };
-            meta.ok().map(|m| (m.len() as f64, system_time_ms(m.modified().ok())))
+            meta.ok()
+                .map(|m| (m.len() as f64, system_time_ms(m.modified().ok())))
         }
     }))
     .await;
@@ -1444,7 +1519,9 @@ async fn fill_stats(entries: &mut [FsEntry], links: &[String], follow_links: boo
 }
 
 fn system_time_ms(t: Option<SystemTime>) -> Option<f64> {
-    t?.duration_since(UNIX_EPOCH).ok().map(|d| d.as_millis() as f64)
+    t?.duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis() as f64)
 }
 
 /// Stand-in for `String.prototype.localeCompare`.

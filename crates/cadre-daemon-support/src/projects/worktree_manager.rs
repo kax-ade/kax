@@ -89,8 +89,13 @@ impl WorktreeManager {
         // and that is a stamp for the `worktree.lifecycle{created}` event to carry, not a claim
         // about work done in a directory that has existed for a millisecond.
         let sessions = self.sessions.query();
-        self.to_worktree_info(project, &worktree, std::slice::from_ref(&worktree), &sessions)
-            .await
+        self.to_worktree_info(
+            project,
+            &worktree,
+            std::slice::from_ref(&worktree),
+            &sessions,
+        )
+        .await
     }
 
     /// # Errors

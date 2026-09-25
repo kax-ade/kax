@@ -150,8 +150,13 @@ pub async fn fetch_machines(
     relay_url: &str,
     token: &str,
 ) -> Result<Vec<MachineInfo>, String> {
-    let body =
-        get_json(http, &relay_path(relay_url, "/machines"), token, "relay machines failed").await?;
+    let body = get_json(
+        http,
+        &relay_path(relay_url, "/machines"),
+        token,
+        "relay machines failed",
+    )
+    .await?;
     decode_machines(body)
 }
 
@@ -217,7 +222,10 @@ pub async fn resolve_session_machine(
     for machine in &ordered {
         let url = relay_path(
             relay_url,
-            &format!("/machines/{}/sessions", encode_uri_component(&machine.machine_id)),
+            &format!(
+                "/machines/{}/sessions",
+                encode_uri_component(&machine.machine_id)
+            ),
         );
         let body = get_json(
             http,
@@ -227,7 +235,10 @@ pub async fn resolve_session_machine(
         )
         .await?;
         let sessions = decode_registry_sessions(body)?;
-        if sessions.iter().any(|session| session.session_id == session_id) {
+        if sessions
+            .iter()
+            .any(|session| session.session_id == session_id)
+        {
             return Ok(Some(SessionMachine {
                 machine_id: machine.machine_id.clone(),
                 name: machine.name.clone(),
@@ -256,11 +267,19 @@ mod tests {
 
     impl StubRelay {
         fn new(routes: Vec<(&'static str, u16, Value)>) -> Self {
-            Self { routes, calls: Mutex::new(Vec::new()) }
+            Self {
+                routes,
+                calls: Mutex::new(Vec::new()),
+            }
         }
 
         fn urls(&self) -> Vec<String> {
-            self.calls.lock().expect("calls").iter().map(|(url, _)| url.clone()).collect()
+            self.calls
+                .lock()
+                .expect("calls")
+                .iter()
+                .map(|(url, _)| url.clone())
+                .collect()
         }
     }
 
@@ -272,14 +291,24 @@ mod tests {
                 .iter()
                 .find(|(name, _)| name == "authorization")
                 .map(|(_, value)| value.clone());
-            self.calls.lock().expect("calls").push((request.url.clone(), auth));
+            self.calls
+                .lock()
+                .expect("calls")
+                .push((request.url.clone(), auth));
             let (_, status, body) = self
                 .routes
                 .iter()
                 .find(|(suffix, _, _)| request.url.ends_with(suffix))
                 .unwrap_or(&("", 200, Value::Null));
-            let body = if body.is_null() { serde_json::json!([]) } else { body.clone() };
-            Ok(HttpResponse { status: *status, body: serde_json::to_vec(&body).expect("body") })
+            let body = if body.is_null() {
+                serde_json::json!([])
+            } else {
+                body.clone()
+            };
+            Ok(HttpResponse {
+                status: *status,
+                body: serde_json::to_vec(&body).expect("body"),
+            })
         }
     }
 
@@ -299,19 +328,28 @@ mod tests {
             ]),
         )]);
         // The trailing slash is the test's, and it is load-bearing: `relayPath` strips exactly one.
-        let machines = fetch_machines(&stub, "http://relay.test/", "tok").await.expect("machines");
+        let machines = fetch_machines(&stub, "http://relay.test/", "tok")
+            .await
+            .expect("machines");
 
         assert_eq!(machines.len(), 2);
         assert_eq!(machines[0].machine_id, "m-1");
         assert_eq!(machines[0].name, "alpha");
         assert!(machines[0].online);
         assert_eq!(machines[0].last_seen_at, TIMESTAMP);
-        assert_eq!(machines[0].capabilities, Vec::<Vendor>::new(), "absent capabilities default to []");
+        assert_eq!(
+            machines[0].capabilities,
+            Vec::<Vendor>::new(),
+            "absent capabilities default to []"
+        );
         assert_eq!(machines[1].capabilities, vec![Vendor::Codex]);
 
         assert_eq!(
             stub.calls.lock().expect("calls").clone(),
-            vec![("http://relay.test/machines".to_string(), Some("Bearer tok".to_string()))]
+            vec![(
+                "http://relay.test/machines".to_string(),
+                Some("Bearer tok".to_string())
+            )]
         );
     }
 
@@ -322,7 +360,11 @@ mod tests {
     #[tokio::test]
     async fn a_session_on_an_offline_machine_resolves_and_says_the_machine_is_offline() {
         let stub = StubRelay::new(vec![
-            ("/machines", 200, serde_json::json!([machine("m-off", "the-nas", false)])),
+            (
+                "/machines",
+                200,
+                serde_json::json!([machine("m-off", "the-nas", false)]),
+            ),
             (
                 "/machines/m-off/sessions",
                 200,
@@ -338,7 +380,10 @@ mod tests {
             .expect("the registry still holds the row");
         assert_eq!(owner.machine_id, "m-off");
         assert!(!owner.online, "and the caller must be able to see that");
-        assert_eq!(owner.name, "the-nas", "named, so a refusal can say which machine to start");
+        assert_eq!(
+            owner.name, "the-nas",
+            "named, so a refusal can say which machine to start"
+        );
     }
 
     /// `fanout.test.ts`: "resolves a session owner by checking online machines before offline".
@@ -348,7 +393,10 @@ mod tests {
             (
                 "/machines",
                 200,
-                serde_json::json!([machine("m-off", "offline", false), machine("m-on", "online", true)]),
+                serde_json::json!([
+                    machine("m-off", "offline", false),
+                    machine("m-on", "online", true)
+                ]),
             ),
             (
                 "/machines/m-on/sessions",
@@ -362,14 +410,20 @@ mod tests {
         let owner = resolve_session_machine(&stub, "http://relay.test", "tok", "s-target")
             .await
             .expect("lookup");
-        assert_eq!(owner.as_ref().map(|found| found.machine_id.as_str()), Some("m-on"));
+        assert_eq!(
+            owner.as_ref().map(|found| found.machine_id.as_str()),
+            Some("m-on")
+        );
         // The `online` flag travels with the answer now, because "machine B" is not actionable on
         // its own — see `SessionMachine`.
         assert_eq!(owner.map(|found| found.online), Some(true));
         // The offline machine is never asked, because the online one answered first.
         assert_eq!(
             stub.urls(),
-            vec!["http://relay.test/machines", "http://relay.test/machines/m-on/sessions"]
+            vec![
+                "http://relay.test/machines",
+                "http://relay.test/machines/m-on/sessions"
+            ]
         );
     }
 
@@ -383,8 +437,9 @@ mod tests {
             200,
             serde_json::json!([machine("m-a", "alpha", true), machine("m-b", "beta", false)]),
         )]);
-        let owner =
-            resolve_session_machine(&stub, "http://relay.test", "tok", "missing").await.expect("lookup");
+        let owner = resolve_session_machine(&stub, "http://relay.test", "tok", "missing")
+            .await
+            .expect("lookup");
         assert_eq!(owner, None);
         assert_eq!(
             stub.urls(),
@@ -399,8 +454,14 @@ mod tests {
     /// `fanout.test.ts`: "throws on relay errors" — the message, verbatim.
     #[tokio::test]
     async fn a_relay_error_is_reported_with_the_status_the_typescript_names() {
-        let stub = StubRelay::new(vec![("/machines", 500, serde_json::json!({ "error": "nope" }))]);
-        let err = fetch_machines(&stub, "http://relay.test", "tok").await.expect_err("500");
+        let stub = StubRelay::new(vec![(
+            "/machines",
+            500,
+            serde_json::json!({ "error": "nope" }),
+        )]);
+        let err = fetch_machines(&stub, "http://relay.test", "tok")
+            .await
+            .expect_err("500");
         assert_eq!(err, "relay machines failed: 500");
     }
 
@@ -423,8 +484,9 @@ mod tests {
                 machine("m-on-2", "on two", true),
             ]),
         )]);
-        let owner =
-            resolve_session_machine(&stub, "http://relay.test", "tok", "missing").await.expect("lookup");
+        let owner = resolve_session_machine(&stub, "http://relay.test", "tok", "missing")
+            .await
+            .expect("lookup");
         assert_eq!(owner, None);
         assert_eq!(
             stub.urls(),
@@ -444,7 +506,11 @@ mod tests {
     #[tokio::test]
     async fn a_refused_session_listing_names_the_machine_and_aborts_the_lookup() {
         let stub = StubRelay::new(vec![
-            ("/machines", 200, serde_json::json!([machine("m-a", "alpha", true)])),
+            (
+                "/machines",
+                200,
+                serde_json::json!([machine("m-a", "alpha", true)]),
+            ),
             ("/machines/m-a/sessions", 403, serde_json::json!({})),
         ]);
         let err = resolve_session_machine(&stub, "http://relay.test", "tok", "s-1")
@@ -470,7 +536,9 @@ mod tests {
             serde_json::json!(true),
         ] {
             let mut row = machine("m-1", "alpha", true);
-            row.as_object_mut().expect("object").insert("pathStyle".into(), odd.clone());
+            row.as_object_mut()
+                .expect("object")
+                .insert("pathStyle".into(), odd.clone());
             let stub = StubRelay::new(vec![("/machines", 200, Value::Array(vec![row]))]);
             let machines = fetch_machines(&stub, "http://relay.test", "tok")
                 .await
@@ -486,9 +554,13 @@ mod tests {
     async fn a_path_style_this_build_understands_is_kept() {
         for (wire, want) in [("windows", PathStyle::Windows), ("posix", PathStyle::Posix)] {
             let mut row = machine("m-1", "alpha", true);
-            row.as_object_mut().expect("object").insert("pathStyle".into(), Value::String(wire.into()));
+            row.as_object_mut()
+                .expect("object")
+                .insert("pathStyle".into(), Value::String(wire.into()));
             let stub = StubRelay::new(vec![("/machines", 200, Value::Array(vec![row]))]);
-            let machines = fetch_machines(&stub, "http://relay.test", "tok").await.expect("machines");
+            let machines = fetch_machines(&stub, "http://relay.test", "tok")
+                .await
+                .expect("machines");
             assert_eq!(machines[0].path_style, Some(want));
         }
     }
@@ -513,10 +585,19 @@ mod tests {
                 "lastSeenAt": TIMESTAMP, "pathStyle": style,
             })
         };
-        for odd in [serde_json::json!("plan9"), serde_json::json!(123), serde_json::json!(null)] {
-            let parsed = serde_json::from_value::<MachineInfo>(row(odd.clone()))
-                .unwrap_or_else(|err| panic!("the generated type must degrade {odd}, not refuse it: {err}"));
-            assert_eq!(parsed.path_style, None, "{odd} must degrade to absent, not to a value");
+        for odd in [
+            serde_json::json!("plan9"),
+            serde_json::json!(123),
+            serde_json::json!(null),
+        ] {
+            let parsed =
+                serde_json::from_value::<MachineInfo>(row(odd.clone())).unwrap_or_else(|err| {
+                    panic!("the generated type must degrade {odd}, not refuse it: {err}")
+                });
+            assert_eq!(
+                parsed.path_style, None,
+                "{odd} must degrade to absent, not to a value"
+            );
         }
     }
 
@@ -524,9 +605,13 @@ mod tests {
     #[tokio::test]
     async fn an_unknown_key_is_dropped_rather_than_refused() {
         let mut row = machine("m-1", "alpha", true);
-        row.as_object_mut().expect("object").insert("somethingNew".into(), serde_json::json!(1));
+        row.as_object_mut()
+            .expect("object")
+            .insert("somethingNew".into(), serde_json::json!(1));
         let stub = StubRelay::new(vec![("/machines", 200, Value::Array(vec![row]))]);
-        let machines = fetch_machines(&stub, "http://relay.test", "tok").await.expect("machines");
+        let machines = fetch_machines(&stub, "http://relay.test", "tok")
+            .await
+            .expect("machines");
         assert_eq!(machines.len(), 1);
     }
 
@@ -549,10 +634,14 @@ mod tests {
         ];
         for (key, value) in cases {
             let mut row = machine("m-1", "alpha", true);
-            row.as_object_mut().expect("object").insert(key.into(), value.clone());
+            row.as_object_mut()
+                .expect("object")
+                .insert(key.into(), value.clone());
             let stub = StubRelay::new(vec![("/machines", 200, Value::Array(vec![row]))]);
             assert!(
-                fetch_machines(&stub, "http://relay.test", "tok").await.is_err(),
+                fetch_machines(&stub, "http://relay.test", "tok")
+                    .await
+                    .is_err(),
                 "{key}={value} must refuse, as zod does"
             );
         }
@@ -563,13 +652,23 @@ mod tests {
     #[tokio::test]
     async fn a_present_but_empty_adapters_is_kept_apart_from_an_absent_one() {
         let mut row = machine("m-1", "alpha", true);
-        row.as_object_mut().expect("object").insert("adapters".into(), serde_json::json!([]));
+        row.as_object_mut()
+            .expect("object")
+            .insert("adapters".into(), serde_json::json!([]));
         let stub = StubRelay::new(vec![("/machines", 200, Value::Array(vec![row]))]);
-        let present = fetch_machines(&stub, "http://relay.test", "tok").await.expect("machines");
+        let present = fetch_machines(&stub, "http://relay.test", "tok")
+            .await
+            .expect("machines");
         assert_eq!(present[0].adapters, Some(Vec::new()));
 
-        let stub = StubRelay::new(vec![("/machines", 200, Value::Array(vec![machine("m-1", "a", true)]))]);
-        let absent = fetch_machines(&stub, "http://relay.test", "tok").await.expect("machines");
+        let stub = StubRelay::new(vec![(
+            "/machines",
+            200,
+            Value::Array(vec![machine("m-1", "a", true)]),
+        )]);
+        let absent = fetch_machines(&stub, "http://relay.test", "tok")
+            .await
+            .expect("machines");
         assert_eq!(absent[0].adapters, None);
     }
 
@@ -589,14 +688,24 @@ mod tests {
     #[tokio::test]
     async fn an_empty_machine_id_is_accepted_here_where_zod_refuses_the_whole_response() {
         let stub = StubRelay::new(vec![
-            ("/machines", 200, serde_json::json!([machine("", "nameless", true)])),
+            (
+                "/machines",
+                200,
+                serde_json::json!([machine("", "nameless", true)]),
+            ),
             ("/machines//sessions", 200, serde_json::json!([])),
         ]);
-        let machines = fetch_machines(&stub, "http://relay.test", "tok").await.expect("machines");
-        assert_eq!(machines[0].machine_id, "", "zod would have refused this row and the array");
+        let machines = fetch_machines(&stub, "http://relay.test", "tok")
+            .await
+            .expect("machines");
+        assert_eq!(
+            machines[0].machine_id, "",
+            "zod would have refused this row and the array"
+        );
 
-        let owner =
-            resolve_session_machine(&stub, "http://relay.test", "tok", "s-1").await.expect("lookup");
+        let owner = resolve_session_machine(&stub, "http://relay.test", "tok", "s-1")
+            .await
+            .expect("lookup");
         assert_eq!(owner, None);
         assert_eq!(
             stub.urls().last().map(String::as_str),
@@ -614,7 +723,9 @@ mod tests {
             200,
             serde_json::json!([machine("m-1", "alpha", true), { "machineId": "m-2" }]),
         )]);
-        assert!(fetch_machines(&stub, "http://relay.test", "tok").await.is_err());
+        assert!(fetch_machines(&stub, "http://relay.test", "tok")
+            .await
+            .is_err());
     }
 
     /// **The second looseness**, and the one a pattern-match would get backwards.
@@ -627,11 +738,31 @@ mod tests {
     #[tokio::test]
     async fn a_legacy_class_is_migrated_to_a_state_including_the_unrecognised_case() {
         let cases: [(Value, &str, SessionState); 5] = [
-            (serde_json::json!("human-started"), "running", SessionState::Occupied),
-            (serde_json::json!("human-started"), "ended", SessionState::Dead),
-            (serde_json::json!("app-managed"), "running", SessionState::Alive),
-            (serde_json::json!("whatever"), "running", SessionState::Alive),
-            (serde_json::json!("app-managed"), "ended", SessionState::Dead),
+            (
+                serde_json::json!("human-started"),
+                "running",
+                SessionState::Occupied,
+            ),
+            (
+                serde_json::json!("human-started"),
+                "ended",
+                SessionState::Dead,
+            ),
+            (
+                serde_json::json!("app-managed"),
+                "running",
+                SessionState::Alive,
+            ),
+            (
+                serde_json::json!("whatever"),
+                "running",
+                SessionState::Alive,
+            ),
+            (
+                serde_json::json!("app-managed"),
+                "ended",
+                SessionState::Dead,
+            ),
         ];
         for (class, status, want) in cases {
             let row = serde_json::json!({
@@ -661,9 +792,9 @@ mod tests {
         };
         assert!(decode_registry_sessions(row(serde_json::json!({ "state": "zombie" }))).is_err());
         assert_eq!(
-            decode_registry_sessions(row(serde_json::json!({})))
-                .expect("neither state nor class")[0]
-                .state,
+            decode_registry_sessions(row(serde_json::json!({}))).expect("neither state nor class")
+                [0]
+            .state,
             SessionState::Dead,
             "the .default(\"dead\") applies only when there is no class to migrate"
         );
@@ -680,9 +811,18 @@ mod tests {
 
     #[test]
     fn one_trailing_slash_is_stripped_and_only_one() {
-        assert_eq!(relay_path("http://relay.test", "/machines"), "http://relay.test/machines");
-        assert_eq!(relay_path("http://relay.test/", "/machines"), "http://relay.test/machines");
-        assert_eq!(relay_path("http://relay.test//", "/machines"), "http://relay.test//machines");
+        assert_eq!(
+            relay_path("http://relay.test", "/machines"),
+            "http://relay.test/machines"
+        );
+        assert_eq!(
+            relay_path("http://relay.test/", "/machines"),
+            "http://relay.test/machines"
+        );
+        assert_eq!(
+            relay_path("http://relay.test//", "/machines"),
+            "http://relay.test//machines"
+        );
     }
 
     #[test]

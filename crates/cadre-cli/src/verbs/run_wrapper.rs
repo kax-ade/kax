@@ -55,7 +55,7 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use cadre_protocol::generated::{
     ClientCommand, ClientHello, DaemonEvent, EventKind, PtyAttach, PtyDetach, PtyInput,
-    SessionLifecycleChange, SessionSpawn, SessionState, SessionMode, SpawnArgs, TurnAcquire,
+    SessionLifecycleChange, SessionMode, SessionSpawn, SessionState, SpawnArgs, TurnAcquire,
     TurnRelease, Vendor,
 };
 use cadre_transport::host::BinaryFrameMessage;
@@ -208,7 +208,11 @@ impl Wrapper {
 
     /// `outcome ??= result; settle?.()` — first outcome wins, and every later one is discarded.
     fn finish(&self, result: WrapperOutcome) {
-        self.state.lock().expect("wrapper state").outcome.get_or_insert(result);
+        self.state
+            .lock()
+            .expect("wrapper state")
+            .outcome
+            .get_or_insert(result);
         // `notify_one` rather than `notify_waiters`: it stores a permit when nobody is waiting yet,
         // which is the case for a spawn refused before `await finished` is reached.
         self.finished.notify_one();
@@ -422,7 +426,12 @@ pub async fn run_wrapped(options: RunWrappedOptions) -> WrapperOutcome {
         endpoint,
         stderr,
     } = options;
-    let WrapperTerminal { cols, rows, sink, bytes: mut keys } = terminal;
+    let WrapperTerminal {
+        cols,
+        rows,
+        sink,
+        bytes: mut keys,
+    } = terminal;
 
     let wrapper = Arc::new(Wrapper {
         client: Arc::clone(&client),
@@ -437,8 +446,7 @@ pub async fn run_wrapped(options: RunWrappedOptions) -> WrapperOutcome {
     });
 
     let events = Arc::clone(&wrapper);
-    let subscription =
-        client.on_event(Arc::new(move |event: &DaemonEvent| events.on_event(event)));
+    let subscription = client.on_event(Arc::new(move |event: &DaemonEvent| events.on_event(event)));
     let painter = Arc::clone(&sink);
     let binary_subscription = client.on_binary(Arc::new(move |frame: &BinaryFrameMessage| {
         if frame.header.r#type != PTY_OUTPUT_BINARY_TYPE {
@@ -450,12 +458,16 @@ pub async fn run_wrapped(options: RunWrappedOptions) -> WrapperOutcome {
     // wrapper must report rather than hang on.
     let closes = Arc::clone(&wrapper);
     let close_subscription = client.on_close(Arc::new(move |_: &TransportCloseInfo| {
-        closes.finish(WrapperOutcome::DaemonGone { session_id: closes.session_id() });
+        closes.finish(WrapperOutcome::DaemonGone {
+            session_id: closes.session_id(),
+        });
     }));
 
     sink.set_raw(true);
     let outcome = match client.connect().await {
-        Err(err) => WrapperOutcome::Failed { message: err.to_string() },
+        Err(err) => WrapperOutcome::Failed {
+            message: err.to_string(),
+        },
         Ok(()) => {
             wrapper.send(&ClientCommand::ClientHello(ClientHello {
                 name: name.clone(),
@@ -545,7 +557,9 @@ async fn pump(wrapper: &Wrapper, keys: &mut dyn TerminalBytes) {
         // nothing to buffer them *for*. A TUI has not drawn its prompt yet, so replaying them into
         // it afterwards would type into whatever it puts on screen first — a trust dialog, a model
         // picker — which is worse than losing them.
-        let Some(session_id) = wrapper.session_id() else { continue };
+        let Some(session_id) = wrapper.session_id() else {
+            continue;
+        };
         for piece in chunk.chunks(MAX_INPUT_BYTES) {
             wrapper.send(&ClientCommand::PtyInput(PtyInput {
                 data_b64: base64::engine::general_purpose::STANDARD.encode(piece),
@@ -588,7 +602,12 @@ fn spawn_args(
     if !cli_args.is_empty() {
         extra.insert(
             "cliArgs".to_string(),
-            Value::Array(cli_args.iter().map(|arg| Value::String(arg.clone())).collect()),
+            Value::Array(
+                cli_args
+                    .iter()
+                    .map(|arg| Value::String(arg.clone()))
+                    .collect(),
+            ),
         );
     }
     SpawnArgs {
@@ -668,7 +687,9 @@ fn decode_forgiving_base64(text: &str) -> Vec<u8> {
     if filtered.len() % 4 == 1 {
         filtered.pop();
     }
-    base64::engine::general_purpose::STANDARD_NO_PAD.decode(&filtered).unwrap_or_default()
+    base64::engine::general_purpose::STANDARD_NO_PAD
+        .decode(&filtered)
+        .unwrap_or_default()
 }
 
 /// The exit code for an outcome, and the line that explains it.
@@ -690,9 +711,10 @@ fn decode_forgiving_base64(text: &str) -> Vec<u8> {
 #[must_use]
 pub fn describe_outcome(outcome: &WrapperOutcome) -> DescribedOutcome {
     match outcome {
-        WrapperOutcome::Exited { exit_code, .. } => {
-            DescribedOutcome { exit_code: *exit_code, message: None }
-        }
+        WrapperOutcome::Exited { exit_code, .. } => DescribedOutcome {
+            exit_code: *exit_code,
+            message: None,
+        },
         WrapperOutcome::Detached { session_id } => DescribedOutcome {
             exit_code: 0,
             message: Some(format!(
@@ -707,9 +729,10 @@ pub fn describe_outcome(outcome: &WrapperOutcome) -> DescribedOutcome {
                     .to_string(),
             ),
         },
-        WrapperOutcome::Failed { message } => {
-            DescribedOutcome { exit_code: 1, message: Some(format!("error: {message}")) }
-        }
+        WrapperOutcome::Failed { message } => DescribedOutcome {
+            exit_code: 1,
+            message: Some(format!("error: {message}")),
+        },
     }
 }
 
@@ -750,7 +773,10 @@ mod tests {
 
     impl FakeTransport {
         fn with_binary() -> Self {
-            Self { with_binary: true, ..Self::default() }
+            Self {
+                with_binary: true,
+                ..Self::default()
+            }
         }
 
         fn sent(&self) -> Vec<Value> {
@@ -765,7 +791,10 @@ mod tests {
         }
 
         fn commands(&self, r#type: &str) -> Vec<Value> {
-            self.sent().into_iter().filter(|c| c["type"] == json!(r#type)).collect()
+            self.sent()
+                .into_iter()
+                .filter(|c| c["type"] == json!(r#type))
+                .collect()
         }
 
         fn emit(&self, event: &DaemonEvent) {
@@ -839,7 +868,10 @@ mod tests {
             self.events.lock().expect("events").push((id, handler));
             let events = Arc::clone(&self.events);
             Subscription::new(move || {
-                events.lock().expect("events").retain(|(found, _)| *found != id);
+                events
+                    .lock()
+                    .expect("events")
+                    .retain(|(found, _)| *found != id);
             })
         }
 
@@ -887,7 +919,10 @@ mod tests {
 
     impl TerminalSink for FakeSink {
         fn write(&self, data: &[u8]) {
-            self.painted.lock().expect("painted").extend_from_slice(data);
+            self.painted
+                .lock()
+                .expect("painted")
+                .extend_from_slice(data);
         }
 
         fn set_raw(&self, raw: bool) {
@@ -940,7 +975,11 @@ mod tests {
 
     impl Harness {
         fn key(&self, bytes: &[u8]) {
-            self.keys.as_ref().expect("keys").send(bytes.to_vec()).expect("send");
+            self.keys
+                .as_ref()
+                .expect("keys")
+                .send(bytes.to_vec())
+                .expect("send");
         }
 
         fn errs(&self) -> Vec<String> {
@@ -977,7 +1016,10 @@ mod tests {
                 cols: size.0,
                 rows: size.1,
                 sink: Arc::clone(&sink) as Arc<dyn TerminalSink>,
-                bytes: Box::new(QueueBytes { rx, closed: Arc::clone(&closed_source) }),
+                bytes: Box::new(QueueBytes {
+                    rx,
+                    closed: Arc::clone(&closed_source),
+                }),
             },
             user_id: "u".to_string(),
             name: "U".to_string(),
@@ -990,7 +1032,13 @@ mod tests {
             }),
         };
         let run = tokio::spawn(run_wrapped(options));
-        Harness { sink, keys: Some(tx), closed_source, errs, run }
+        Harness {
+            sink,
+            keys: Some(tx),
+            closed_source,
+            errs,
+            run,
+        }
     }
 
     /// The daemon's summary for a session, as `session.lifecycle` carries it.
@@ -1015,7 +1063,7 @@ mod tests {
                 // A session this wrapper just spawned has said nothing yet, so there is nothing to
                 // derive a title from.
                 title: None,
-        title_pending: None,
+                title_pending: None,
                 endpoint: None,
                 last_seq: -1,
                 machine_id: "cli".to_string(),
@@ -1043,7 +1091,10 @@ mod tests {
 
     fn status(session_id: &str, data: Value, request_id: Option<&str>) -> DaemonEvent {
         DaemonEvent::SessionEvent(SessionEvent {
-            event: SessionEventEvent { data: Some(data), kind: EventKind::Status },
+            event: SessionEventEvent {
+                data: Some(data),
+                kind: EventKind::Status,
+            },
             request_id: request_id.map(str::to_string),
             seq: 0,
             session_id: session_id.to_string(),
@@ -1137,7 +1188,12 @@ mod tests {
         // keyboard in the window between spawn and the human typing.
         assert_eq!(
             client.types(),
-            vec!["client.hello", "session.spawn", "turn.acquire", "pty.attach"]
+            vec![
+                "client.hello",
+                "session.spawn",
+                "turn.acquire",
+                "pty.attach"
+            ]
         );
 
         exited(&client, "s-1", 0);
@@ -1230,7 +1286,9 @@ mod tests {
         // as several frames rather than one that never reaches the process. The payload is
         // *reconstructed* and compared, not merely counted: equal-length frames in the wrong
         // order, or with bytes substituted, would satisfy a length assertion and corrupt the paste.
-        let paste: Vec<u8> = (0..70 * 1024).map(|at| u8::try_from(at % 251).unwrap_or(0)).collect();
+        let paste: Vec<u8> = (0..70 * 1024)
+            .map(|at| u8::try_from(at % 251).unwrap_or(0))
+            .collect();
         harness.key(&paste);
         wait_for(|| client.commands("pty.input").len() >= 4, "split paste").await;
         let split: Vec<Value> = client.commands("pty.input").split_off(2);
@@ -1279,14 +1337,20 @@ mod tests {
         exited(&client, "s-1", 7);
         assert_eq!(
             harness.outcome().await,
-            WrapperOutcome::Exited { session_id: "s-1".to_string(), exit_code: 7 }
+            WrapperOutcome::Exited {
+                session_id: "s-1".to_string(),
+                exit_code: 7
+            }
         );
         assert_eq!(
             describe_outcome(&WrapperOutcome::Exited {
                 session_id: "s-1".to_string(),
                 exit_code: 7,
             }),
-            DescribedOutcome { exit_code: 7, message: None }
+            DescribedOutcome {
+                exit_code: 7,
+                message: None
+            }
         );
     }
 
@@ -1307,7 +1371,10 @@ mod tests {
         ));
         assert_eq!(
             harness.outcome().await,
-            WrapperOutcome::Exited { session_id: "s-1".to_string(), exit_code: 0 }
+            WrapperOutcome::Exited {
+                session_id: "s-1".to_string(),
+                exit_code: 0
+            }
         );
     }
 
@@ -1328,7 +1395,12 @@ mod tests {
         // Only the byte on its own — which is how a keypress arrives — detaches.
         harness.key(&[0x1d]);
         let outcome = harness.outcome().await;
-        assert_eq!(outcome, WrapperOutcome::Detached { session_id: "s-1".to_string() });
+        assert_eq!(
+            outcome,
+            WrapperOutcome::Detached {
+                session_id: "s-1".to_string()
+            }
+        );
         let forwarded: Vec<u8> = client
             .commands("pty.input")
             .iter()
@@ -1342,7 +1414,10 @@ mod tests {
         assert!(!client.types().contains(&"session.stop".to_string()));
         let described = describe_outcome(&outcome);
         assert_eq!(described.exit_code, 0);
-        assert!(described.message.expect("message").contains("cadre attach s-1"));
+        assert!(described
+            .message
+            .expect("message")
+            .contains("cadre attach s-1"));
     }
 
     /// `run.test.ts`: "ignores a spawn that is not the one it asked for, and the exit of a session
@@ -1381,7 +1456,10 @@ mod tests {
         exited(&client, "ours", 0);
         assert_eq!(
             harness.outcome().await,
-            WrapperOutcome::Exited { session_id: "ours".to_string(), exit_code: 0 }
+            WrapperOutcome::Exited {
+                session_id: "ours".to_string(),
+                exit_code: 0
+            }
         );
     }
 
@@ -1409,7 +1487,11 @@ mod tests {
         };
         client.emit(&turn(Some(("other", "Dana"))));
         let errs = Arc::clone(&harness.errs);
-        wait_for(|| errs.lock().expect("errs").len() == 1, "the contested-lease line").await;
+        wait_for(
+            || errs.lock().expect("errs").len() == 1,
+            "the contested-lease line",
+        )
+        .await;
         assert!(harness.errs()[0].contains("Dana holds the keyboard"));
         // Our own hold is not news, and neither is a free keyboard.
         client.emit(&turn(Some(("u", "U"))));
@@ -1432,7 +1514,9 @@ mod tests {
         harness.keys = None;
         assert_eq!(
             harness.outcome().await,
-            WrapperOutcome::Detached { session_id: "s-1".to_string() }
+            WrapperOutcome::Detached {
+                session_id: "s-1".to_string()
+            }
         );
     }
 
@@ -1472,7 +1556,9 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 sink: Arc::clone(&sink) as Arc<dyn TerminalSink>,
-                bytes: Box::new(PendingBytes { closed: Arc::clone(&closed) }),
+                bytes: Box::new(PendingBytes {
+                    closed: Arc::clone(&closed),
+                }),
             },
             user_id: "u".to_string(),
             name: "U".to_string(),
@@ -1519,7 +1605,10 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 sink: Arc::clone(&sink) as Arc<dyn TerminalSink>,
-                bytes: Box::new(QueueBytes { rx, closed: Arc::new(AtomicUsize::new(0)) }),
+                bytes: Box::new(QueueBytes {
+                    rx,
+                    closed: Arc::new(AtomicUsize::new(0)),
+                }),
             },
             user_id: "u".to_string(),
             name: "U".to_string(),
@@ -1530,10 +1619,17 @@ mod tests {
             stderr: Arc::new(|_: &str| {}),
         }));
         wait_for(|| client.commands("session.spawn").len() == 1, "spawn").await;
-        client.emit(&error_event("s-1", "no adapter for vendor claude in mode pty", None));
+        client.emit(&error_event(
+            "s-1",
+            "no adapter for vendor claude in mode pty",
+            None,
+        ));
         let outcome = run.await.expect("join");
 
-        assert!(matches!(outcome, WrapperOutcome::Failed { .. }), "{outcome:?}");
+        assert!(
+            matches!(outcome, WrapperOutcome::Failed { .. }),
+            "{outcome:?}"
+        );
         assert!(
             client.commands("pty.attach").is_empty(),
             "a session offered during cleanup must not be adopted"
@@ -1557,7 +1653,9 @@ mod tests {
         let outcome = harness.outcome().await;
         assert_eq!(
             outcome,
-            WrapperOutcome::DaemonGone { session_id: Some("s-1".to_string()) }
+            WrapperOutcome::DaemonGone {
+                session_id: Some("s-1".to_string())
+            }
         );
         let described = describe_outcome(&outcome);
         assert_eq!(described.exit_code, i64::from(EXIT_DAEMON_GONE));
@@ -1584,7 +1682,10 @@ mod tests {
         // **outcome guard** in `adopt` rather than the unsubscribe that follows it — a wrapper
         // that adopted here would send `turn.acquire` for a session it is about to abandon.
         spawned(&client, "s-1", ".");
-        assert!(client.commands("pty.attach").is_empty(), "a settled outcome refuses adoption");
+        assert!(
+            client.commands("pty.attach").is_empty(),
+            "a settled outcome refuses adoption"
+        );
 
         let outcome = harness.outcome().await;
         assert_eq!(
@@ -1616,7 +1717,10 @@ mod tests {
         wait_for(|| errs.lock().expect("errs").len() == 1, "stderr line").await;
         assert!(harness.errs()[0].contains("holds the turn"));
         exited(&client, "s-1", 0);
-        assert!(matches!(harness.outcome().await, WrapperOutcome::Exited { .. }));
+        assert!(matches!(
+            harness.outcome().await,
+            WrapperOutcome::Exited { .. }
+        ));
     }
 
     /// `run.test.ts`: "restores the terminal even when connect throws".
@@ -1668,8 +1772,15 @@ mod tests {
             Some(&ours),
         ));
         client.emit(&status("s-ours", json!({ "phase": "spawned" }), None));
-        wait_for(|| client.commands("pty.attach").len() == 1, "attach to our own session").await;
-        assert_eq!(client.commands("pty.attach")[0]["sessionId"], json!("s-ours"));
+        wait_for(
+            || client.commands("pty.attach").len() == 1,
+            "attach to our own session",
+        )
+        .await;
+        assert_eq!(
+            client.commands("pty.attach")[0]["sessionId"],
+            json!("s-ours")
+        );
         exited(&client, "s-ours", 0);
         assert!(matches!(
             harness.outcome().await,
@@ -1726,7 +1837,11 @@ mod tests {
             .as_str()
             .expect("a requestId is sent")
             .to_string();
-        client.emit(&error_event("s-minted", "--from-pr is reserved by the daemon", Some(&ours)));
+        client.emit(&error_event(
+            "s-minted",
+            "--from-pr is reserved by the daemon",
+            Some(&ours),
+        ));
         assert_eq!(
             harness.outcome().await,
             WrapperOutcome::Failed {
@@ -1742,7 +1857,11 @@ mod tests {
         let mut harness = start(Arc::clone(&client), "/work", (80, 24));
         wait_for(|| client.commands("session.spawn").len() == 1, "spawn").await;
         spawned(&client, "s-1", "/work");
-        wait_for(|| client.commands("pty.attach").len() == 1, "attach via the fallback").await;
+        wait_for(
+            || client.commands("pty.attach").len() == 1,
+            "attach via the fallback",
+        )
+        .await;
         exited(&client, "s-1", 0);
         assert!(matches!(
             harness.outcome().await,
@@ -1784,7 +1903,10 @@ mod tests {
             client.emit(&status("s-1", payload.clone(), None));
             assert_eq!(
                 harness.outcome().await,
-                WrapperOutcome::Exited { session_id: "s-1".to_string(), exit_code: want },
+                WrapperOutcome::Exited {
+                    session_id: "s-1".to_string(),
+                    exit_code: want
+                },
                 "{payload}"
             );
         }
@@ -1814,13 +1936,18 @@ mod tests {
     /// constant is exactly how a binary path goes quietly dark.
     #[test]
     fn the_binary_frame_type_matches_the_one_the_daemon_sends() {
-        assert_eq!(PTY_OUTPUT_BINARY_TYPE, cadre_daemon::pty::PTY_OUTPUT_BINARY_TYPE);
+        assert_eq!(
+            PTY_OUTPUT_BINARY_TYPE,
+            cadre_daemon::pty::PTY_OUTPUT_BINARY_TYPE
+        );
     }
 
     #[test]
     fn every_outcome_has_the_exit_code_and_the_sentence_the_typescript_prints() {
         assert_eq!(
-            describe_outcome(&WrapperOutcome::Detached { session_id: "s-9".to_string() }),
+            describe_outcome(&WrapperOutcome::Detached {
+                session_id: "s-9".to_string()
+            }),
             DescribedOutcome {
                 exit_code: 0,
                 message: Some(
@@ -1840,8 +1967,13 @@ mod tests {
             }
         );
         assert_eq!(
-            describe_outcome(&WrapperOutcome::Failed { message: "boom".to_string() }),
-            DescribedOutcome { exit_code: 1, message: Some("error: boom".to_string()) }
+            describe_outcome(&WrapperOutcome::Failed {
+                message: "boom".to_string()
+            }),
+            DescribedOutcome {
+                exit_code: 1,
+                message: Some("error: boom".to_string())
+            }
         );
     }
 }

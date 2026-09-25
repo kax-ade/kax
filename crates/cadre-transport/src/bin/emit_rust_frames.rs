@@ -37,11 +37,13 @@ fn header(
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut out, b| {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{b:02x}");
-        out
-    })
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut out, b| {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{b:02x}");
+            out
+        })
 }
 
 fn main() {
@@ -63,7 +65,11 @@ fn main() {
         header("fs.readFile.chunk", "r-1", Some(0), Some(true)),
         vec![0, 1, 2, 253, 254, 255],
     );
-    push("empty_payload", header("fs.readFile.chunk", "r-1", Some(0), Some(true)), Vec::new());
+    push(
+        "empty_payload",
+        header("fs.readFile.chunk", "r-1", Some(0), Some(true)),
+        Vec::new(),
+    );
     push("minimal_header", header("x", "r", None, None), vec![0x41]);
     push(
         "non_ascii_header",
@@ -75,7 +81,11 @@ fn main() {
         header("fs.readFile.chunk", "q\"\\\n\t\u{1}\u{1f}", None, None),
         vec![2],
     );
-    push("shell_without_session", header("shell.output", "r-2", Some(3), None), vec![3, 4]);
+    push(
+        "shell_without_session",
+        header("shell.output", "r-2", Some(3), None),
+        vec![3, 4],
+    );
     {
         let mut all = header("pty.snapshot", "r-9", Some(7), Some(false));
         all.machine_id = Some("m-1".to_owned());
@@ -95,7 +105,6 @@ fn main() {
 
     println!(
         "{}",
-        serde_json::to_string_pretty(&serde_json::json!({ "frames": cases }))
-            .expect("serializes")
+        serde_json::to_string_pretty(&serde_json::json!({ "frames": cases })).expect("serializes")
     );
 }

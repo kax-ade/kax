@@ -59,52 +59,136 @@ fn event(kind: &str, data: Option<Value>) -> SessionEvent {
 fn format_event_matches_the_typescript_line_for_line() {
     let cases: &[(&str, Option<Value>, &str)] = &[
         // --- the six rows `format.test.ts` itself asserts ---
-        ("assistant_text", Some(serde_json::json!({ "text": "hello" })), "hello"),
-        ("tool_call", Some(serde_json::json!({ "name": "Bash" })), "⚙ Bash"),
-        ("tool_result", Some(serde_json::json!({ "toolCallId": "t-1" })), "✓ t-1"),
-        ("permission_request", Some(serde_json::json!({ "tool": "Bash" })), "? Bash"),
-        ("status", Some(serde_json::json!({ "phase": "spawned" })), "· spawned"),
-        ("error", Some(serde_json::json!({ "message": "boom" })), "✖ boom"),
+        (
+            "assistant_text",
+            Some(serde_json::json!({ "text": "hello" })),
+            "hello",
+        ),
+        (
+            "tool_call",
+            Some(serde_json::json!({ "name": "Bash" })),
+            "⚙ Bash",
+        ),
+        (
+            "tool_result",
+            Some(serde_json::json!({ "toolCallId": "t-1" })),
+            "✓ t-1",
+        ),
+        (
+            "permission_request",
+            Some(serde_json::json!({ "tool": "Bash" })),
+            "? Bash",
+        ),
+        (
+            "status",
+            Some(serde_json::json!({ "phase": "spawned" })),
+            "· spawned",
+        ),
+        (
+            "error",
+            Some(serde_json::json!({ "message": "boom" })),
+            "✖ boom",
+        ),
         // --- the arms it does not reach ---
-        ("transcript_line", Some(serde_json::json!({ "text": "line" })), "line"),
+        (
+            "transcript_line",
+            Some(serde_json::json!({ "text": "line" })),
+            "line",
+        ),
         (
             "permission_withdrawn",
             Some(serde_json::json!({ "requestId": "r-1", "reason": "the client left" })),
             "↩ r-1 withdrawn: the client left",
         ),
         // --- the three kinds that fall to `default` ---
-        ("user_message", Some(serde_json::json!({})), "· user_message"),
-        ("approval_resolved", Some(serde_json::json!({})), "· approval_resolved"),
-        ("binding_changed", Some(serde_json::json!({})), "· binding_changed"),
+        (
+            "user_message",
+            Some(serde_json::json!({})),
+            "· user_message",
+        ),
+        (
+            "approval_resolved",
+            Some(serde_json::json!({})),
+            "· approval_resolved",
+        ),
+        (
+            "binding_changed",
+            Some(serde_json::json!({})),
+            "· binding_changed",
+        ),
         // --- every `?? fallback`, reached by omitting the field ---
         ("assistant_text", Some(serde_json::json!({})), ""),
         ("tool_call", Some(serde_json::json!({})), "⚙ tool"),
         ("tool_result", Some(serde_json::json!({})), "✓ "),
-        ("permission_request", Some(serde_json::json!({})), "? permission"),
+        (
+            "permission_request",
+            Some(serde_json::json!({})),
+            "? permission",
+        ),
         ("status", Some(serde_json::json!({})), "· status"),
         ("error", Some(serde_json::json!({})), "✖ error"),
-        ("permission_withdrawn", Some(serde_json::json!({})), "↩  withdrawn: it can no longer be answered"),
+        (
+            "permission_withdrawn",
+            Some(serde_json::json!({})),
+            "↩  withdrawn: it can no longer be answered",
+        ),
         // --- `data` absent, null, or not an object: indexed anyway, never refused ---
         ("tool_call", None, "⚙ tool"),
         ("tool_call", Some(Value::Null), "⚙ tool"),
-        ("tool_call", Some(serde_json::json!("a bare string")), "⚙ tool"),
+        (
+            "tool_call",
+            Some(serde_json::json!("a bare string")),
+            "⚙ tool",
+        ),
         ("tool_call", Some(serde_json::json!(42)), "⚙ tool"),
         ("tool_call", Some(serde_json::json!(true)), "⚙ tool"),
         ("tool_call", Some(serde_json::json!([1, 2, 3])), "⚙ tool"),
         // --- `String(x)` on a field of the wrong type ---
         ("tool_call", Some(serde_json::json!({ "name": 42 })), "⚙ 42"),
-        ("tool_call", Some(serde_json::json!({ "name": 1.5 })), "⚙ 1.5"),
-        ("tool_call", Some(serde_json::json!({ "name": true })), "⚙ true"),
-        ("tool_call", Some(serde_json::json!({ "name": false })), "⚙ false"),
-        ("tool_call", Some(serde_json::json!({ "name": { "a": 1 } })), "⚙ [object Object]"),
-        ("tool_call", Some(serde_json::json!({ "name": ["a", "b"] })), "⚙ a,b"),
-        ("tool_call", Some(serde_json::json!({ "name": ["a", null, "b"] })), "⚙ a,,b"),
+        (
+            "tool_call",
+            Some(serde_json::json!({ "name": 1.5 })),
+            "⚙ 1.5",
+        ),
+        (
+            "tool_call",
+            Some(serde_json::json!({ "name": true })),
+            "⚙ true",
+        ),
+        (
+            "tool_call",
+            Some(serde_json::json!({ "name": false })),
+            "⚙ false",
+        ),
+        (
+            "tool_call",
+            Some(serde_json::json!({ "name": { "a": 1 } })),
+            "⚙ [object Object]",
+        ),
+        (
+            "tool_call",
+            Some(serde_json::json!({ "name": ["a", "b"] })),
+            "⚙ a,b",
+        ),
+        (
+            "tool_call",
+            Some(serde_json::json!({ "name": ["a", null, "b"] })),
+            "⚙ a,,b",
+        ),
         ("tool_call", Some(serde_json::json!({ "name": [] })), "⚙ "),
         // --- `??` is nullish, not falsy ---
         ("status", Some(serde_json::json!({ "phase": 0 })), "· 0"),
-        ("status", Some(serde_json::json!({ "phase": false })), "· false"),
+        (
+            "status",
+            Some(serde_json::json!({ "phase": false })),
+            "· false",
+        ),
         ("status", Some(serde_json::json!({ "phase": "" })), "· "),
-        ("status", Some(serde_json::json!({ "phase": null })), "· status"),
+        (
+            "status",
+            Some(serde_json::json!({ "phase": null })),
+            "· status",
+        ),
     ];
 
     assert_eq!(cases.len(), 36, "the measurement covered 36 inputs");

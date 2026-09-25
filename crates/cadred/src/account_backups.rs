@@ -83,7 +83,9 @@ pub fn prune_old_account_backups(config_dir: &Path) -> PruneReport {
     let found = match backup_candidates(config_dir) {
         Ok(found) => found,
         Err(err) => {
-            report.errors.push(format!("could not list {} ({err})", config_dir.display()));
+            report
+                .errors
+                .push(format!("could not list {} ({err})", config_dir.display()));
             return report;
         }
     };
@@ -139,13 +141,20 @@ pub fn log_lines(report: &PruneReport) -> Vec<crate::harden::HardenLogLine> {
             lines.push(info(format!(
                 "pruned {} older accounts.bak-* director{} of this account's root keys, keeping {}",
                 report.removed.len(),
-                if report.removed.len() == 1 { "y" } else { "ies" },
+                if report.removed.len() == 1 {
+                    "y"
+                } else {
+                    "ies"
+                },
                 kept.display()
             )));
         }
     }
     for path in &report.removed {
-        lines.push(info(format!("removed the older account backup {}", path.display())));
+        lines.push(info(format!(
+            "removed the older account backup {}",
+            path.display()
+        )));
     }
     for path in &report.retained {
         lines.push(info(format!(
@@ -164,7 +173,10 @@ pub fn log_lines(report: &PruneReport) -> Vec<crate::harden::HardenLogLine> {
 }
 
 fn info(message: String) -> crate::harden::HardenLogLine {
-    crate::harden::HardenLogLine { warning: false, message }
+    crate::harden::HardenLogLine {
+        warning: false,
+        message,
+    }
 }
 
 /// One `accounts.bak-<digits>` directory and the number it is ordered by.
@@ -199,7 +211,10 @@ fn backup_candidates(config_dir: &Path) -> std::io::Result<Vec<Candidate>> {
         if stamp.len() > 1 && stamp.starts_with('0') {
             continue;
         }
-        found.push(Candidate { path: entry.path(), stamp: stamp.to_string() });
+        found.push(Candidate {
+            path: entry.path(),
+            stamp: stamp.to_string(),
+        });
     }
     Ok(found)
 }
@@ -242,7 +257,10 @@ impl Covered {
     /// The same root is held elsewhere, or a newer copy of the same account is.
     fn covers(&self, record: &RootRecord) -> bool {
         self.roots.contains(&record.root)
-            || record.account.as_ref().is_some_and(|account| self.accounts.contains(account))
+            || record
+                .account
+                .as_ref()
+                .is_some_and(|account| self.accounts.contains(account))
     }
 }
 
@@ -281,7 +299,11 @@ fn scan(dir: &Path) -> Scan {
             continue;
         };
         let text = |field: &str| {
-            value.get(field).and_then(serde_json::Value::as_str).filter(|v| !v.is_empty()).map(str::to_string)
+            value
+                .get(field)
+                .and_then(serde_json::Value::as_str)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
         };
         let account = match (text("relayUrl"), text("userId")) {
             (Some(relay), Some(user)) => Some(format!("{}|{user}", relay.trim_end_matches('/'))),
@@ -289,7 +311,10 @@ fn scan(dir: &Path) -> Scan {
         };
         for field in ["usk", "recoverySecretKey"] {
             if let Some(root) = text(field) {
-                let record = RootRecord { root, account: account.clone() };
+                let record = RootRecord {
+                    root,
+                    account: account.clone(),
+                };
                 if !found.records.contains(&record) {
                     found.records.push(record);
                 }
@@ -426,8 +451,14 @@ mod tests {
         let report = prune_old_account_backups(root);
         assert_eq!(report.kept.as_deref(), Some(intact.as_path()));
         assert!(report.removed.is_empty(), "removed {:?}", report.removed);
-        assert!(intact.exists(), "the only backup holding a root was deleted");
-        assert!(empty.exists(), "a folder with no root holds no secret and is not this code's to delete");
+        assert!(
+            intact.exists(),
+            "the only backup holding a root was deleted"
+        );
+        assert!(
+            empty.exists(),
+            "a folder with no root holds no secret and is not this code's to delete"
+        );
         assert!(junk.exists());
     }
 
@@ -447,8 +478,15 @@ mod tests {
         assert_eq!(report.removed, vec![duplicate.clone()]);
         assert!(unique.exists(), "the only copy of a root was deleted");
         assert!(!duplicate.exists());
-        let text: Vec<String> = log_lines(&report).into_iter().map(|line| line.message).collect();
-        assert!(text.iter().any(|line| line.contains("20260101") && line.contains("found in no newer backup")), "{text:?}");
+        let text: Vec<String> = log_lines(&report)
+            .into_iter()
+            .map(|line| line.message)
+            .collect();
+        assert!(
+            text.iter()
+                .any(|line| line.contains("20260101") && line.contains("found in no newer backup")),
+            "{text:?}"
+        );
     }
 
     /// A root reset: the newest copy holds root B for the same account an older backup holds root A
@@ -480,9 +518,15 @@ mod tests {
         backup(root, "accounts.bak-20260901", "root-1");
 
         let report = prune_old_account_backups(root);
-        assert!(unreadable.exists(), "a backup holding an unreadable record was deleted");
+        assert!(
+            unreadable.exists(),
+            "a backup holding an unreadable record was deleted"
+        );
         assert_eq!(report.retained, vec![unreadable]);
-        assert!(!debris_only.exists(), "a .DS_Store must not keep an otherwise covered backup");
+        assert!(
+            !debris_only.exists(),
+            "a .DS_Store must not keep an otherwise covered backup"
+        );
     }
 
     /// The live store counts as "elsewhere": a root that is in `accounts/` is safe even when the
@@ -496,7 +540,10 @@ mod tests {
         backup(root, "accounts.bak-20260901", "root-1");
 
         let report = prune_old_account_backups(root);
-        assert!(!old.exists(), "a root held by accounts/ is not lost by removing its old copy");
+        assert!(
+            !old.exists(),
+            "a root held by accounts/ is not lost by removing its old copy"
+        );
         assert!(report.retained.is_empty());
     }
 
@@ -511,11 +558,18 @@ mod tests {
         std::os::unix::fs::symlink(&real, root.join("accounts.bak-20260901")).unwrap();
 
         let report = prune_old_account_backups(root);
-        assert_eq!(report.kept.as_deref(), Some(kept.as_path()), "the link must not be the survivor");
+        assert_eq!(
+            report.kept.as_deref(),
+            Some(kept.as_path()),
+            "the link must not be the survivor"
+        );
         assert!(kept.exists());
         assert!(!oldest.exists());
         assert!(real.exists(), "a symlink was followed into the live store");
-        assert!(root.join("accounts.bak-20260901").exists(), "the link itself was removed");
+        assert!(
+            root.join("accounts.bak-20260901").exists(),
+            "the link itself was removed"
+        );
     }
 
     #[test]
@@ -527,8 +581,14 @@ mod tests {
         backup(root, "accounts.bak-01", "root-1");
 
         let _ = prune_old_account_backups(root);
-        assert!(root.join("accounts.bak-20260901-2").exists(), "a collision suffix is not a timestamp");
-        assert!(root.join("accounts.bak-01").exists(), "a leading zero is not a timestamp");
+        assert!(
+            root.join("accounts.bak-20260901-2").exists(),
+            "a collision suffix is not a timestamp"
+        );
+        assert!(
+            root.join("accounts.bak-01").exists(),
+            "a leading zero is not a timestamp"
+        );
     }
 
     #[test]
@@ -541,7 +601,15 @@ mod tests {
         let lines = log_lines(&prune_old_account_backups(root));
         let text: Vec<&str> = lines.iter().map(|line| line.message.as_str()).collect();
         assert!(lines.iter().all(|line| !line.warning), "{text:?}");
-        assert!(text.iter().any(|line| line.contains("accounts.bak-20260101")), "{text:?}");
-        assert!(text.iter().any(|line| line.contains(&newest.display().to_string())), "{text:?}");
+        assert!(
+            text.iter()
+                .any(|line| line.contains("accounts.bak-20260101")),
+            "{text:?}"
+        );
+        assert!(
+            text.iter()
+                .any(|line| line.contains(&newest.display().to_string())),
+            "{text:?}"
+        );
     }
 }

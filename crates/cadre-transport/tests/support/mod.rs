@@ -11,9 +11,7 @@ use cadre_protocol::generated::{
     ClientCommand, ClientHello, DaemonEvent, EventKind, SessionEvent, SessionEventEvent,
     SessionInput,
 };
-use cadre_transport::{
-    BinaryFrameMessage, EventHandler, ReplyContext, SessionHost, Subscription,
-};
+use cadre_transport::{BinaryFrameMessage, EventHandler, ReplyContext, SessionHost, Subscription};
 
 /// Poll until `cond` holds, or panic after `ms`.
 ///
@@ -56,12 +54,21 @@ impl FakeSessionHost {
 
     #[must_use]
     pub fn binary_echo() -> Arc<Self> {
-        Arc::new(Self { binary: true, echo: true, ..Self::default() })
+        Arc::new(Self {
+            binary: true,
+            echo: true,
+            ..Self::default()
+        })
     }
 
     pub fn emit(&self, event: &DaemonEvent) {
-        let handlers: Vec<EventHandler> =
-            self.handlers.lock().unwrap().iter().map(|(_, h)| Arc::clone(h)).collect();
+        let handlers: Vec<EventHandler> = self
+            .handlers
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, h)| Arc::clone(h))
+            .collect();
         for handler in handlers {
             handler(event);
         }
@@ -104,7 +111,10 @@ impl SessionHost for FakeSessionHost {
     }
 
     fn on_disconnect(&self, connection_id: &str) {
-        self.disconnects.lock().unwrap().push(connection_id.to_owned());
+        self.disconnects
+            .lock()
+            .unwrap()
+            .push(connection_id.to_owned());
     }
 
     fn handles_binary(&self) -> bool {

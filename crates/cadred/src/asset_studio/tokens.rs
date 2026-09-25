@@ -74,7 +74,9 @@ pub struct DownloadTokens {
 
 impl std::fmt::Debug for DownloadTokens {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DownloadTokens").field("live", &self.live()).finish()
+        f.debug_struct("DownloadTokens")
+            .field("live", &self.live())
+            .finish()
     }
 }
 
@@ -94,11 +96,21 @@ fn unknown() -> StudioError {
 pub fn clean_name(value: &str) -> String {
     let kept: String = value
         .chars()
-        .map(|c| if matches!(c, '\r' | '\n' | '"' | '\\' | '/') { '-' } else { c })
+        .map(|c| {
+            if matches!(c, '\r' | '\n' | '"' | '\\' | '/') {
+                '-'
+            } else {
+                c
+            }
+        })
         .filter(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | ' ' | '-'))
         .take(120)
         .collect();
-    if kept.is_empty() { "asset-download".to_string() } else { kept }
+    if kept.is_empty() {
+        "asset-download".to_string()
+    } else {
+        kept
+    }
 }
 
 impl DownloadTokens {
@@ -113,7 +125,9 @@ impl DownloadTokens {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, DownloadRecord>> {
-        self.records.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.records
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Mint (or reuse) a capability for `facts`, refusing anything past `max_bytes`.
@@ -126,7 +140,10 @@ impl DownloadTokens {
         now_ms: i64,
     ) -> StudioResult<DownloadToken> {
         if facts.byte_length > max_bytes {
-            return Err(StudioError::recoverable("DOWNLOAD_INVALID", "Download is unavailable."));
+            return Err(StudioError::recoverable(
+                "DOWNLOAD_INVALID",
+                "Download is unavailable.",
+            ));
         }
         let filename = clean_name(&facts.filename);
         let expires_at_ms = now_ms + self.ttl_ms;
@@ -134,7 +151,9 @@ impl DownloadTokens {
         records.retain(|_, r| r.expires_at_ms > now_ms);
         let existing = records
             .iter_mut()
-            .find(|(_, r)| r.caller == *caller && r.workspace == workspace && r.target == facts.target)
+            .find(|(_, r)| {
+                r.caller == *caller && r.workspace == workspace && r.target == facts.target
+            })
             .map(|(token, r)| {
                 r.byte_length = facts.byte_length;
                 r.filename = filename.clone();
@@ -169,12 +188,23 @@ impl DownloadTokens {
     }
 
     /// Look one up for `caller`. Shape, expiry and ownership are all checked here.
-    pub fn redeem(&self, token: &str, caller: &TokenCaller, now_ms: i64) -> StudioResult<DownloadRecord> {
-        if token.len() != 32 || !token.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
+    pub fn redeem(
+        &self,
+        token: &str,
+        caller: &TokenCaller,
+        now_ms: i64,
+    ) -> StudioResult<DownloadRecord> {
+        if token.len() != 32
+            || !token
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        {
             return Err(unknown());
         }
         let mut records = self.lock();
-        let Some(record) = records.get(token) else { return Err(unknown()) };
+        let Some(record) = records.get(token) else {
+            return Err(unknown());
+        };
         if record.expires_at_ms <= now_ms {
             records.remove(token);
             return Err(unknown());
@@ -194,7 +224,8 @@ impl DownloadTokens {
     }
 
     pub fn drop_connection(&self, connection_id: &str) {
-        self.lock().retain(|_, r| r.caller.connection_id != connection_id);
+        self.lock()
+            .retain(|_, r| r.caller.connection_id != connection_id);
     }
 
     pub fn revoke_all(&self) {
@@ -208,9 +239,16 @@ impl DownloadTokens {
 }
 
 /// Hold the caps, dropping the earliest-expiring (least recently re-minted) record first.
-fn evict(records: &mut HashMap<String, DownloadRecord>, caller: &TokenCaller, per_caller: usize, total: usize) {
+fn evict(
+    records: &mut HashMap<String, DownloadRecord>,
+    caller: &TokenCaller,
+    per_caller: usize,
+    total: usize,
+) {
     let same = |r: &DownloadRecord| {
-        r.caller.connection_id == caller.connection_id && r.caller.session_id == caller.session_id && r.caller.workspace == caller.workspace
+        r.caller.connection_id == caller.connection_id
+            && r.caller.session_id == caller.session_id
+            && r.caller.workspace == caller.workspace
     };
     let oldest = |records: &HashMap<String, DownloadRecord>, mine: bool| {
         records
@@ -268,18 +306,35 @@ mod tests {
     #[test]
     fn a_token_round_trips_for_its_caller_only_until_it_expires() {
         let tokens = DownloadTokens::with_limits(1_000, 8, 8);
-        let issued = tokens.issue(&caller("c1"), "/ws", &facts("v1"), 100, 0).unwrap();
+        let issued = tokens
+            .issue(&caller("c1"), "/ws", &facts("v1"), 100, 0)
+            .unwrap();
         assert_eq!(issued.token.len(), 32);
-        assert!(!serde_json::to_string(&issued).unwrap().contains("/ws"), "no path leaks");
+        assert!(
+            !serde_json::to_string(&issued).unwrap().contains("/ws"),
+            "no path leaks"
+        );
         let record = tokens.redeem(&issued.token, &caller("c1"), 500).unwrap();
         assert_eq!(record.workspace, "/ws");
         assert_eq!(record.target["versionId"], "v1");
-        assert!(tokens.redeem(&issued.token, &caller("c2"), 500).is_err(), "another connection");
+        assert!(
+            tokens.redeem(&issued.token, &caller("c2"), 500).is_err(),
+            "another connection"
+        );
         let mut other_run = caller("c1");
         other_run.service_epoch = 2;
-        assert!(tokens.redeem(&issued.token, &other_run, 500).is_err(), "another service run");
-        assert!(tokens.redeem("nope", &caller("c1"), 500).is_err(), "malformed");
-        assert!(tokens.redeem(&issued.token, &caller("c1"), 1_000).is_err(), "expired");
+        assert!(
+            tokens.redeem(&issued.token, &other_run, 500).is_err(),
+            "another service run"
+        );
+        assert!(
+            tokens.redeem("nope", &caller("c1"), 500).is_err(),
+            "malformed"
+        );
+        assert!(
+            tokens.redeem(&issued.token, &caller("c1"), 1_000).is_err(),
+            "expired"
+        );
         assert_eq!(tokens.live(), 0);
     }
 
@@ -289,7 +344,9 @@ mod tests {
         let mut project = caller("c1");
         project.session_id = None;
         project.workspace = "/game-a".into();
-        let token = tokens.issue(&project, "/game-a", &facts("v1"), 100, 0).unwrap();
+        let token = tokens
+            .issue(&project, "/game-a", &facts("v1"), 100, 0)
+            .unwrap();
         let mut other = project.clone();
         other.workspace = "/game-b".into();
         assert!(tokens.redeem(&token.token, &other, 100).is_err());
@@ -302,15 +359,28 @@ mod tests {
     #[test]
     fn re_minting_reuses_and_a_disconnect_or_ceiling_refuses() {
         let tokens = DownloadTokens::with_limits(1_000, 2, 8);
-        let first = tokens.issue(&caller("c1"), "/ws", &facts("v1"), 100, 0).unwrap();
-        let again = tokens.issue(&caller("c1"), "/ws", &facts("v1"), 100, 10).unwrap();
+        let first = tokens
+            .issue(&caller("c1"), "/ws", &facts("v1"), 100, 0)
+            .unwrap();
+        let again = tokens
+            .issue(&caller("c1"), "/ws", &facts("v1"), 100, 10)
+            .unwrap();
         assert_eq!(first.token, again.token);
         assert_eq!(tokens.live(), 1);
-        tokens.issue(&caller("c1"), "/ws", &facts("v2"), 100, 20).unwrap();
-        tokens.issue(&caller("c1"), "/ws", &facts("v3"), 100, 30).unwrap();
+        tokens
+            .issue(&caller("c1"), "/ws", &facts("v2"), 100, 20)
+            .unwrap();
+        tokens
+            .issue(&caller("c1"), "/ws", &facts("v3"), 100, 30)
+            .unwrap();
         assert_eq!(tokens.live(), 2, "the per-caller cap evicts the oldest");
         assert!(tokens.redeem(&first.token, &caller("c1"), 40).is_err());
-        assert!(tokens.issue(&caller("c1"), "/ws", &facts("v4"), 5, 0).is_err(), "past the ceiling");
+        assert!(
+            tokens
+                .issue(&caller("c1"), "/ws", &facts("v4"), 5, 0)
+                .is_err(),
+            "past the ceiling"
+        );
         tokens.drop_connection("c1");
         assert_eq!(tokens.live(), 0);
     }

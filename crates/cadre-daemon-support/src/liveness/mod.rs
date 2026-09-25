@@ -97,8 +97,12 @@ pub struct LiveSessionEntry {
 /// conversation it covers report **no occupant**, which reads `dead`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RegistrySnapshot {
-    Unknown { reason: String },
-    Known { live: HashMap<String, LiveSessionEntry> },
+    Unknown {
+        reason: String,
+    },
+    Known {
+        live: HashMap<String, LiveSessionEntry>,
+    },
 }
 
 impl RegistrySnapshot {

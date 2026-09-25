@@ -60,7 +60,10 @@ impl std::fmt::Debug for TranscriptNormalizeOptions {
 impl TranscriptNormalizeOptions {
     #[must_use]
     pub fn raw(raw_unknown_lines: bool) -> Self {
-        Self { raw_unknown_lines, on_unknown: None }
+        Self {
+            raw_unknown_lines,
+            on_unknown: None,
+        }
     }
 
     /// Replace the reporter. Tests use it to *count* drops, which the warn-once default cannot do.
@@ -96,7 +99,9 @@ pub fn human_turn(full: &str, extract: impl Fn(&str) -> HumanInput) -> Vec<Norma
         // `injected_input` is unreachable today — an emptied payload always matched a rule — but
         // the fallback is the difference between an unforeseen vendor form becoming an unnamed
         // aside and it vanishing off the wire entirely.
-        let phase = injected.first().map_or("injected_input", |s| s.kind.as_str());
+        let phase = injected
+            .first()
+            .map_or("injected_input", |s| s.kind.as_str());
         let mut data = json!({ "phase": phase, "detail": full });
         // A task notification is the end of a background shell's or an async subagent's life, and
         // the one record naming the call it closes. Parsed here, once, so no client re-reads the
@@ -113,7 +118,10 @@ pub fn human_turn(full: &str, extract: impl Fn(&str) -> HumanInput) -> Vec<Norma
     // the human typed without any of it being injected context, and the markup it replaced still
     // has to reach the wire.
     if text == full {
-        return vec![NormalizedEvent::new(EventKind::UserMessage, json!({ "text": text }))];
+        return vec![NormalizedEvent::new(
+            EventKind::UserMessage,
+            json!({ "text": text }),
+        )];
     }
     vec![NormalizedEvent::new(
         EventKind::UserMessage,
@@ -165,7 +173,11 @@ pub fn vendor_timestamp(rec: &Value) -> Option<String> {
     if parsed.timestamp_subsec_nanos() >= 1_000_000_000 {
         return None;
     }
-    Some(parsed.to_utc().to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+    Some(
+        parsed
+            .to_utc()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+    )
 }
 
 /// Say that every event a record produced happened at that record's instant.
@@ -178,7 +190,10 @@ pub fn vendor_timestamp(rec: &Value) -> Option<String> {
 #[must_use]
 pub fn stamped(events: Vec<NormalizedEvent>, occurred_at: Option<String>) -> Vec<NormalizedEvent> {
     let Some(at) = occurred_at else { return events };
-    events.into_iter().map(|event| event.at(Some(at.clone()))).collect()
+    events
+        .into_iter()
+        .map(|event| event.at(Some(at.clone())))
+        .collect()
 }
 
 /// Report an unrecognized record type **once per process**, not once per record: a transcript holds
@@ -187,10 +202,14 @@ pub fn stamped(events: Vec<NormalizedEvent>, occurred_at: Option<String>) -> Vec
 fn warn_once(scope: &str, kind: &str) {
     static WARNED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
     let id = format!("{scope} {kind}");
-    let mut guard = WARNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut guard = WARNED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let seen = guard.get_or_insert_with(HashSet::new);
     if seen.insert(id) {
-        eprintln!("[cadre/adapter] {scope}: unrecognized transcript record type {kind:?} (dropped)");
+        eprintln!(
+            "[cadre/adapter] {scope}: unrecognized transcript record type {kind:?} (dropped)"
+        );
     }
 }
 
@@ -249,7 +268,10 @@ mod tests {
         let events = human_turn(full, extract_claude_human_input);
         assert_eq!(events[0].data["text"], json!("hello"));
         assert_eq!(events[0].data["fullText"], json!(full));
-        assert_eq!(events[0].data["injected"][0]["kind"], json!("system_reminder"));
+        assert_eq!(
+            events[0].data["injected"][0]["kind"],
+            json!("system_reminder")
+        );
     }
 
     #[test]
@@ -287,9 +309,13 @@ mod tests {
 
     #[test]
     fn a_notification_missing_a_tag_omits_that_field() {
-        let full = "<task-notification><task-id>a1</task-id><status>killed</status></task-notification>";
+        let full =
+            "<task-notification><task-id>a1</task-id><status>killed</status></task-notification>";
         let events = human_turn(full, extract_claude_human_input);
-        assert_eq!(events[0].data["task"], json!({ "taskId": "a1", "status": "killed" }));
+        assert_eq!(
+            events[0].data["task"],
+            json!({ "taskId": "a1", "status": "killed" })
+        );
     }
 
     #[test]
@@ -372,8 +398,14 @@ mod tests {
     /// which is exactly why it needs a test rather than a comment: nothing else would ever hit it.
     #[test]
     fn a_leap_second_is_refused_because_the_wire_refuses_it() {
-        assert_eq!(vendor_timestamp(&json!({ "timestamp": "2016-12-31T23:59:60.000Z" })), None);
-        assert_eq!(vendor_timestamp(&json!({ "timestamp": "2016-12-31T23:59:60Z" })), None);
+        assert_eq!(
+            vendor_timestamp(&json!({ "timestamp": "2016-12-31T23:59:60.000Z" })),
+            None
+        );
+        assert_eq!(
+            vendor_timestamp(&json!({ "timestamp": "2016-12-31T23:59:60Z" })),
+            None
+        );
         // The ordinary second either side is untouched.
         assert_eq!(
             vendor_timestamp(&json!({ "timestamp": "2016-12-31T23:59:59.000Z" })).as_deref(),

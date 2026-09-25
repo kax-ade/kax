@@ -135,7 +135,11 @@ pub trait MirrorTitleStore: Send + Sync {
     ///
     /// Whatever the write failed with. Losing one is survivable — the title stays in memory for this
     /// daemon's life and is re-derived on the next boot — so callers log rather than fail.
-    async fn put(&self, record: &MirrorTitleRecord, cap: usize) -> Result<(), MirrorTitleStoreError>;
+    async fn put(
+        &self,
+        record: &MirrorTitleRecord,
+        cap: usize,
+    ) -> Result<(), MirrorTitleStoreError>;
 
     /// Forget these sessions' titles. Ids that are not in the table are not an error.
     ///
@@ -190,7 +194,10 @@ impl Default for MirrorTitleSet {
 impl MirrorTitleSet {
     #[must_use]
     pub fn with_cap(cap: usize) -> Self {
-        Self { titles: std::collections::HashMap::new(), cap }
+        Self {
+            titles: std::collections::HashMap::new(),
+            cap,
+        }
     }
 
     /// Hydrate from the table, trimming to `cap` if it holds more.
@@ -241,7 +248,9 @@ impl MirrorTitleSet {
     /// module exists to remove.
     #[must_use]
     pub fn title(&self, session_id: &str) -> Option<&str> {
-        self.titles.get(session_id).map(|record| record.title.as_str())
+        self.titles
+            .get(session_id)
+            .map(|record| record.title.as_str())
     }
 
     /// The size this session's title was derived at, for seeding the mirror's own memo.
@@ -308,7 +317,11 @@ mod tests {
         set.insert(record("s-new", "2026-08-27T00:00:02.000Z"));
 
         assert_eq!(set.len(), 2);
-        assert_eq!(set.title("s-old"), None, "the oldest derivation was the one dropped");
+        assert_eq!(
+            set.title("s-old"),
+            None,
+            "the oldest derivation was the one dropped"
+        );
         assert!(set.title("s-mid").is_some());
         assert!(set.title("s-new").is_some());
     }
@@ -332,7 +345,10 @@ mod tests {
 
         assert_eq!(set.len(), 2);
         assert_eq!(set.title("s-1"), Some("grew 9"));
-        assert!(set.title("s-2").is_some(), "the neighbour survived ten re-derivations");
+        assert!(
+            set.title("s-2").is_some(),
+            "the neighbour survived ten re-derivations"
+        );
     }
 
     /// `forget` ignores an id it has never seen, so a failed table delete retried next boot — over a
@@ -341,7 +357,11 @@ mod tests {
     fn forgetting_an_absent_session_is_not_an_error() {
         let mut set = MirrorTitleSet::with_cap(8);
         set.insert(record("s-1", "a"));
-        set.forget(&["s-nope".to_string(), "s-1".to_string(), "s-nope".to_string()]);
+        set.forget(&[
+            "s-nope".to_string(),
+            "s-1".to_string(),
+            "s-nope".to_string(),
+        ]);
         assert!(set.is_empty());
     }
 

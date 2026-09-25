@@ -87,7 +87,9 @@ pub(crate) fn live_session_running(
         return false;
     }
     // An unparseable timestamp is not evidence of anything; fall back to the pid alone.
-    let Some(started_at) = crate::session::parse_ms(&row.started_at) else { return true };
+    let Some(started_at) = crate::session::parse_ms(&row.started_at) else {
+        return true;
+    };
     started_at >= probe.booted_at_ms()
 }
 
@@ -133,8 +135,12 @@ impl Inner {
     pub(crate) async fn retire_pty(&self, session_id: &str, native_session_id: Option<&str>) {
         let recorded = self.with_state(|state| state.pty_sessions.remove(session_id));
         let Some(recorded) = recorded else { return };
-        let Some(store) = self.deps.conversations.clone() else { return };
-        let Some(live) = store.as_live_sessions() else { return };
+        let Some(store) = self.deps.conversations.clone() else {
+            return;
+        };
+        let Some(live) = store.as_live_sessions() else {
+            return;
+        };
         let mut names = vec![recorded];
         if let Some(late) = native_session_id.filter(|late| *late != names[0]) {
             names.push(late.to_string());
@@ -186,7 +192,9 @@ impl SessionManager {
             {
                 return false;
             }
-            state.captures.insert(session_id.to_string(), Arc::clone(&loop_));
+            state
+                .captures
+                .insert(session_id.to_string(), Arc::clone(&loop_));
             true
         });
         if started {
@@ -197,7 +205,9 @@ impl SessionManager {
     /// Stop the loop **and run one final pass**, so the last turn is not lost to a race with
     /// teardown. [`CaptureLoop::stop`] is what guarantees the two do not overlap.
     pub(crate) async fn stop_capture(&self, session_id: &str) {
-        let loop_ = self.inner.with_state(|state| state.captures.remove(session_id));
+        let loop_ = self
+            .inner
+            .with_state(|state| state.captures.remove(session_id));
         let Some(loop_) = loop_ else { return };
         loop_.stop().await;
     }
@@ -209,8 +219,12 @@ impl SessionManager {
     /// is why the final pass runs before that deletion rather than after it — a pass that ran after
     /// would silently copy nothing.
     async fn capture_pass(&self, session_id: &str) {
-        let Some(vault) = self.inner.deps.vault.clone() else { return };
-        let Some(locate) = self.inner.deps.locate_transcript.clone() else { return };
+        let Some(vault) = self.inner.deps.vault.clone() else {
+            return;
+        };
+        let Some(locate) = self.inner.deps.locate_transcript.clone() else {
+            return;
+        };
         let plan = self.inner.with_state(|state| {
             let live = state.conversation_of.get(session_id)?;
             let summary = state.summaries.get(session_id)?;
@@ -228,8 +242,13 @@ impl SessionManager {
                 summary.machine_id.clone(),
             ))
         });
-        let Some((conversation_id, native_id, vendor, machine_id)) = plan else { return };
-        let Some(path) = locate.locate(vendor, session_id, native_id.as_deref()).await else {
+        let Some((conversation_id, native_id, vendor, machine_id)) = plan else {
+            return;
+        };
+        let Some(path) = locate
+            .locate(vendor, session_id, native_id.as_deref())
+            .await
+        else {
             return;
         };
         // Settled here rather than at the call site: `??=` in the TypeScript writes it back onto the
@@ -255,7 +274,9 @@ impl SessionManager {
             eprintln!("[daemon] capturing {session_id} failed: {err}");
             return;
         }
-        let Some(store) = self.inner.deps.conversations.clone() else { return };
+        let Some(store) = self.inner.deps.conversations.clone() else {
+            return;
+        };
         let record = ArtifactRecord {
             conversation_id,
             vendor,
@@ -282,20 +303,37 @@ impl SessionManager {
     ///
     /// Called on the T1 path **before** `adapter.start`, which is the seam that matters: the vendor
     /// deleted the file, so `--resume` would fail; CADRE puts it back and then resumes unchanged.
-    pub(crate) async fn restore_transcript(&self, vendor: Vendor, session_id: &str, native_id: &str) {
-        let Some(vault) = self.inner.deps.vault.clone() else { return };
-        let Some(locate) = self.inner.deps.locate_transcript.clone() else { return };
-        let Some(dest) = self.inner.deps.vendor_transcript_path.clone() else { return };
+    pub(crate) async fn restore_transcript(
+        &self,
+        vendor: Vendor,
+        session_id: &str,
+        native_id: &str,
+    ) {
+        let Some(vault) = self.inner.deps.vault.clone() else {
+            return;
+        };
+        let Some(locate) = self.inner.deps.locate_transcript.clone() else {
+            return;
+        };
+        let Some(dest) = self.inner.deps.vendor_transcript_path.clone() else {
+            return;
+        };
         // A located path means the vendor still has it; nothing to restore, and
         // `TranscriptVault::restore` would refuse to clobber it anyway.
-        if locate.locate(vendor, session_id, Some(native_id)).await.is_some() {
+        if locate
+            .locate(vendor, session_id, Some(native_id))
+            .await
+            .is_some()
+        {
             return;
         }
         let cwd = self
             .inner
             .with_state(|state| state.conversation_of.get(session_id).map(|c| c.cwd.clone()))
             .unwrap_or_default();
-        let Some(dest) = dest.path_for(vendor, native_id, &cwd) else { return };
+        let Some(dest) = dest.path_for(vendor, native_id, &cwd) else {
+            return;
+        };
         if let Err(err) = vault.restore(vendor, native_id, &dest).await {
             eprintln!("[daemon] restoring {native_id} failed: {err}");
         }
@@ -318,8 +356,12 @@ impl SessionManager {
         if binding.mode != SessionMode::Pty || args.contains_key("transcriptPath") {
             return;
         }
-        let Some(paths) = self.inner.deps.vendor_transcript_path.as_ref() else { return };
-        let Some(path) = paths.path_for(vendor, native_id, cwd) else { return };
+        let Some(paths) = self.inner.deps.vendor_transcript_path.as_ref() else {
+            return;
+        };
+        let Some(path) = paths.path_for(vendor, native_id, cwd) else {
+            return;
+        };
         args.insert(
             "transcriptPath".to_string(),
             Value::String(path.to_string_lossy().into_owned()),
@@ -358,7 +400,9 @@ impl SessionManager {
         native_id: &str,
         known: Option<String>,
     ) -> Option<String> {
-        let Some(store) = self.inner.deps.conversations.clone() else { return known };
+        let Some(store) = self.inner.deps.conversations.clone() else {
+            return known;
+        };
         let found = match store.conversation_for_native_id(native_id).await {
             Ok(found) => found,
             Err(err) => {
@@ -405,7 +449,9 @@ impl SessionManager {
     /// never fatal — the process is already gone, and a row that would not write is not a reason to
     /// leave a session half-retired.
     pub(crate) async fn close_binding_for(&self, conversation_id: &str, session_id: &str) {
-        let Some(store) = self.inner.deps.conversations.clone() else { return };
+        let Some(store) = self.inner.deps.conversations.clone() else {
+            return;
+        };
         let at = (self.inner.deps.now)();
         if let Err(err) = store.close_binding(conversation_id, &at).await {
             self.inner
@@ -451,14 +497,18 @@ impl SessionManager {
             // even where nothing durable does.
             self.inner.with_state(|state| {
                 if pty.is_some() {
-                    state.pty_sessions.insert(session_id.to_string(), native_session_id.clone());
+                    state
+                        .pty_sessions
+                        .insert(session_id.to_string(), native_session_id.clone());
                 } else {
                     state.pty_sessions.remove(session_id);
                 }
             });
             return;
         };
-        let Some(live) = store.as_live_sessions() else { return };
+        let Some(live) = store.as_live_sessions() else {
+            return;
+        };
         let replaced = self.inner.with_state(|state| match &pty {
             Some(_) => state
                 .pty_sessions
@@ -508,8 +558,11 @@ impl SessionManager {
     /// See the module header for why a survivor is refused rather than adopted, and why a read
     /// failure fails open.
     pub async fn reconcile_live_sessions(&self) -> Vec<LiveSessionRecord> {
-        self.inner.with_state(|state| state.foreign_live_ptys.clear());
-        let Some(store) = self.inner.deps.conversations.clone() else { return Vec::new() };
+        self.inner
+            .with_state(|state| state.foreign_live_ptys.clear());
+        let Some(store) = self.inner.deps.conversations.clone() else {
+            return Vec::new();
+        };
         if store.as_live_sessions().is_none() {
             return Vec::new();
         }
@@ -586,7 +639,10 @@ impl SessionManager {
     /// minutes in, and this one keeps refusing to resume that conversation until it is itself
     /// restarted. A row whose process has since gone is dropped here, so the refusal lasts exactly
     /// as long as the process does.
-    pub(crate) fn foreign_pty_still_running(&self, native_session_id: &str) -> Option<LiveSessionRecord> {
+    pub(crate) fn foreign_pty_still_running(
+        &self,
+        native_session_id: &str,
+    ) -> Option<LiveSessionRecord> {
         let row = self
             .inner
             .with_state(|state| state.foreign_live_ptys.get(native_session_id).cloned())?;

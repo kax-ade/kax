@@ -12,12 +12,10 @@ mod common;
 use std::sync::{Arc, Mutex};
 
 use cadre_daemon::testing::{seq_ids, FakeAdapter, FakeAdapterOptions};
-use cadre_daemon::{
-    AdapterRegistry, Deps, ResolvedTarget, SessionManager, SpawnTargetResolver,
-};
+use cadre_daemon::{AdapterRegistry, Deps, ResolvedTarget, SessionManager, SpawnTargetResolver};
 use cadre_protocol::generated::{
-    ClientCommand, DaemonEvent, SessionLifecycleChange, SessionRename, SessionSpawn, SessionSummary,
-    SpawnTarget, SpawnTargetWorktreeExisting, Vendor,
+    ClientCommand, DaemonEvent, SessionLifecycleChange, SessionRename, SessionSpawn,
+    SessionSummary, SpawnTarget, SpawnTargetWorktreeExisting, Vendor,
 };
 use common::{ctx, spawn_args, Sink};
 
@@ -94,7 +92,11 @@ fn build(refusal: Option<&str>) -> Harness {
     let out = Sink::new();
     let sink = out.clone();
     std::mem::forget(manager.on_event(move |event| sink.push(event)));
-    Harness { manager, out, resolver }
+    Harness {
+        manager,
+        out,
+        resolver,
+    }
 }
 
 fn spawn(cwd: Option<&str>, target: Option<SpawnTarget>) -> ClientCommand {
@@ -122,9 +124,13 @@ async fn resolves_target_spawns_names_legacy_cwd_spawns_and_renames_sessions() {
     let h = build(None);
     let owner = ctx("conn", Some(("u", "U")), &h.out);
 
-    h.manager.handle(spawn(None, Some(worktree("wt-1"))), &owner).await;
+    h.manager
+        .handle(spawn(None, Some(worktree("wt-1"))), &owner)
+        .await;
 
-    let created = h.created("s-1").expect("a created lifecycle for the target spawn");
+    let created = h
+        .created("s-1")
+        .expect("a created lifecycle for the target spawn");
     assert_eq!(created.cwd, "/wt");
     assert_eq!(created.project_id.as_deref(), Some("prj-1"));
     assert_eq!(created.worktree_id.as_deref(), Some("wt-1"));
@@ -135,7 +141,9 @@ async fn resolves_target_spawns_names_legacy_cwd_spawns_and_renames_sessions() {
 
     h.manager.handle(spawn(Some("/p"), None), &owner).await;
 
-    let legacy = h.created("s-2").expect("a created lifecycle for the cwd spawn");
+    let legacy = h
+        .created("s-2")
+        .expect("a created lifecycle for the cwd spawn");
     assert_eq!(legacy.cwd, "/p");
     assert_eq!(legacy.name, "p");
     // A cwd spawn never consults the resolver, whatever one is configured.
@@ -165,7 +173,9 @@ async fn reports_the_resolvers_own_refusal_rather_than_the_missing_cwd_one() {
     let h = build(Some("no worktree wt-9"));
     let owner = ctx("conn", Some(("u", "U")), &h.out);
 
-    h.manager.handle(spawn(None, Some(worktree("wt-9"))), &owner).await;
+    h.manager
+        .handle(spawn(None, Some(worktree("wt-9"))), &owner)
+        .await;
 
     assert_eq!(h.out.errors(), vec!["no worktree wt-9".to_string()]);
     assert_eq!(h.manager.list_session_summaries(), Vec::new());
@@ -191,8 +201,16 @@ async fn refuses_a_target_spawn_on_a_daemon_with_no_resolver() {
     let sink = out.clone();
     std::mem::forget(manager.on_event(move |event| sink.push(event)));
 
-    manager.handle(spawn(None, Some(worktree("wt-1"))), &ctx("conn", None, &out)).await;
+    manager
+        .handle(
+            spawn(None, Some(worktree("wt-1"))),
+            &ctx("conn", None, &out),
+        )
+        .await;
 
-    assert_eq!(out.errors(), vec!["spawn requires cwd or target".to_string()]);
+    assert_eq!(
+        out.errors(),
+        vec!["spawn requires cwd or target".to_string()]
+    );
     assert_eq!(adapter.starts().len(), 0);
 }

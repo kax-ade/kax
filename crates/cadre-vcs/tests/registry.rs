@@ -39,11 +39,14 @@ impl VcsProvider for FakeGit {
         &FAKE_GIT_CAPABILITIES
     }
     async fn detect_root(&self, path: &Path) -> cadre_vcs::Result<Option<DetectResult>> {
-        Ok(path.to_string_lossy().contains("repo").then(|| DetectResult {
-            root: PathBuf::from("/repo"),
-            config: None,
-            default_ref: Some("main".to_string()),
-        }))
+        Ok(path
+            .to_string_lossy()
+            .contains("repo")
+            .then(|| DetectResult {
+                root: PathBuf::from("/repo"),
+                config: None,
+                default_ref: Some("main".to_string()),
+            }))
     }
     async fn default_ref(
         &self,
@@ -130,12 +133,18 @@ fn resolves_by_kind() {
 #[tokio::test]
 async fn detect_returns_the_first_matching_provider_excluding_none() {
     let registry = registry();
-    let hit = registry.detect(Path::new("/some/repo/dir")).await.expect("detect");
+    let hit = registry
+        .detect(Path::new("/some/repo/dir"))
+        .await
+        .expect("detect");
     assert_eq!(hit.provider.kind(), "git");
     assert_eq!(hit.detect.root, PathBuf::from("/repo"));
     assert!(hit.errors.is_empty());
 
-    let miss = registry.detect(Path::new("/plain/dir")).await.expect("detect");
+    let miss = registry
+        .detect(Path::new("/plain/dir"))
+        .await
+        .expect("detect");
     assert_eq!(miss.provider.kind(), "none");
     assert_eq!(miss.detect.root, PathBuf::from("/plain/dir"));
 }
@@ -149,7 +158,9 @@ async fn detect_without_a_none_provider_is_an_error() {
         .await
         .expect_err("nothing can claim this path");
     assert!(
-        error.to_string().contains("none VCS provider is not registered"),
+        error
+            .to_string()
+            .contains("none VCS provider is not registered"),
         "{error}"
     );
 }
@@ -179,16 +190,38 @@ async fn the_none_provider_claims_everything_and_does_nothing() {
         .expect("none claims every path");
     assert_eq!(detected.root, PathBuf::from("/any/dir"));
 
-    let status = provider.status(Path::new("/d"), None, None).await.expect("status");
+    let status = provider
+        .status(Path::new("/d"), None, None)
+        .await
+        .expect("status");
     assert_eq!(status.state, WorktreeState::Clean);
     assert_eq!(status.changed_files, 0);
-    assert!(provider.list_worktrees(Path::new("/d"), None).await.expect("list").is_empty());
-    assert!(provider.file_statuses(Path::new("/d"), None).await.expect("files").is_empty());
-    assert_eq!(provider.health(Path::new("/d"), None).await.expect("health"), VcsHealth::Ok);
+    assert!(provider
+        .list_worktrees(Path::new("/d"), None)
+        .await
+        .expect("list")
+        .is_empty());
+    assert!(provider
+        .file_statuses(Path::new("/d"), None)
+        .await
+        .expect("files")
+        .is_empty());
+    assert_eq!(
+        provider
+            .health(Path::new("/d"), None)
+            .await
+            .expect("health"),
+        VcsHealth::Ok
+    );
 
     let error = provider
         .current_ref(Path::new("/d"), None)
         .await
         .expect_err("there is no ref without a VCS");
-    assert!(error.to_string().contains("none provider has no VCS operations"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("none provider has no VCS operations"),
+        "{error}"
+    );
 }

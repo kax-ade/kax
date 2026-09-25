@@ -64,7 +64,14 @@ pub struct AvailabilityProbe {
 impl std::fmt::Debug for AvailabilityProbe {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AvailabilityProbe")
-            .field("memo", &self.resolved.lock().ok().and_then(|m| m.as_ref().map(|(_, p)| p.clone())))
+            .field(
+                "memo",
+                &self
+                    .resolved
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.as_ref().map(|(_, p)| p.clone())),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -113,7 +120,10 @@ impl AvailabilityProbe {
     pub fn resolved(&self) -> Result<String, String> {
         // A poisoned lock here would mean a previous `resolve` panicked; the memo is an
         // optimisation, so recovering it and continuing is strictly better than propagating.
-        let mut memo = self.resolved.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut memo = self
+            .resolved
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let generation = crate::path_search::configured_generation();
         if let Some((seen, path)) = memo.as_ref() {
             if *seen == generation && (self.still_there)(path) {
@@ -149,13 +159,21 @@ mod tests {
 
         assert_eq!(probe.check(), AdapterAvailability::Available);
         assert_eq!(probe.check(), AdapterAvailability::Available);
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "the second check must use the memo");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "the second check must use the memo"
+        );
 
         // The file stops answering — an uninstall, or a version manager switching. The memo has to
         // go, or the daemon advertises a program that is no longer there.
         alive.store(false, Ordering::SeqCst);
         assert_eq!(probe.check(), AdapterAvailability::Available);
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "a dropped memo must re-run the full search");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "a dropped memo must re-run the full search"
+        );
     }
 
     #[test]
@@ -178,7 +196,11 @@ mod tests {
             Some(crate::path_search::ConfiguredExecutable::Search),
         );
         assert_eq!(probe.check(), AdapterAvailability::Available);
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "a changed method must re-resolve");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "a changed method must re-resolve"
+        );
         crate::path_search::set_configured_executable("CADRE_AVAILABILITY_TEST_PATH", None);
     }
 
@@ -200,11 +222,15 @@ mod tests {
 
         assert_eq!(
             probe.check(),
-            AdapterAvailability::Unavailable { reason: "not found".into() }
+            AdapterAvailability::Unavailable {
+                reason: "not found".into()
+            }
         );
         assert_eq!(
             probe.check(),
-            AdapterAvailability::Unavailable { reason: "not found".into() }
+            AdapterAvailability::Unavailable {
+                reason: "not found".into()
+            }
         );
         assert_eq!(probe.check(), AdapterAvailability::Available);
         assert_eq!(calls.load(Ordering::SeqCst), 3);

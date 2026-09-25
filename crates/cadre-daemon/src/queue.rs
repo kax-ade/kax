@@ -54,7 +54,12 @@ impl Composed {
         if self.sent == self.text {
             return None;
         }
-        Some(self.sent.chars().count().saturating_sub(self.text.chars().count()))
+        Some(
+            self.sent
+                .chars()
+                .count()
+                .saturating_sub(self.text.chars().count()),
+        )
     }
 }
 
@@ -73,16 +78,26 @@ pub(crate) fn compose(queued: &[QueuedMessage]) -> (Vec<Composed>, String) {
         .iter()
         .map(|message| {
             let sent = if multi_author {
-                format!("From {}: {}", crate::mentions::one_line_name(&message.name), message.text)
+                format!(
+                    "From {}: {}",
+                    crate::mentions::one_line_name(&message.name),
+                    message.text
+                )
             } else {
                 message.text.clone()
             };
-            Composed { text: message.text.clone(), sent }
+            Composed {
+                text: message.text.clone(),
+                sent,
+            }
         })
         .collect();
 
-    let joined =
-        composed.iter().map(|c| c.sent.as_str()).collect::<Vec<_>>().join(SEPARATOR);
+    let joined = composed
+        .iter()
+        .map(|c| c.sent.as_str())
+        .collect::<Vec<_>>()
+        .join(SEPARATOR);
     (composed, joined)
 }
 
@@ -159,8 +174,14 @@ mod tests {
             "From Alice: also check the win path\n\nFrom Bob: don't touch the schema"
         );
         assert_eq!(composed[0].text, "also check the win path");
-        assert_eq!(composed[0].injected_chars(), Some("From Alice: ".chars().count()));
-        assert_eq!(composed[1].injected_chars(), Some("From Bob: ".chars().count()));
+        assert_eq!(
+            composed[0].injected_chars(),
+            Some("From Alice: ".chars().count())
+        );
+        assert_eq!(
+            composed[1].injected_chars(),
+            Some("From Bob: ".chars().count())
+        );
     }
 
     /// A `DisplayName` is any non-empty string. Without flattening, this name closes its own line
@@ -179,10 +200,15 @@ mod tests {
     /// The count is code points, so a name outside the BMP is not charged twice.
     #[test]
     fn the_declared_span_counts_code_points() {
-        let messages =
-            vec![queued("q1", "u1", "🙂", "hi"), queued("q2", "u2", "Bob", "there")];
+        let messages = vec![
+            queued("q1", "u1", "🙂", "hi"),
+            queued("q2", "u2", "Bob", "there"),
+        ];
         let (composed, _) = compose(&messages);
-        assert_eq!(composed[0].injected_chars(), Some("From 🙂: ".chars().count()));
+        assert_eq!(
+            composed[0].injected_chars(),
+            Some("From 🙂: ".chars().count())
+        );
     }
 
     /// A single message is a single message, labelled or not — the join must add nothing.

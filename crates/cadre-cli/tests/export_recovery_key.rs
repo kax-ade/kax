@@ -49,7 +49,11 @@ fn the_binary_exports_the_active_accounts_root_owner_only() {
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    std::io::Write::write_all(upsert.stdin.as_mut().unwrap(), account.to_string().as_bytes()).unwrap();
+    std::io::Write::write_all(
+        upsert.stdin.as_mut().unwrap(),
+        account.to_string().as_bytes(),
+    )
+    .unwrap();
     drop(upsert.stdin.take());
     assert!(upsert.wait().unwrap().success());
 
@@ -62,7 +66,10 @@ fn the_binary_exports_the_active_accounts_root_owner_only() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "export failed: {stderr}");
-    assert!(stderr.contains("IS your account"), "the warning must be printed: {stderr}");
+    assert!(
+        stderr.contains("IS your account"),
+        "the warning must be printed: {stderr}"
+    );
     // The key goes into the file and nowhere else -- not stdout, not stderr.
     assert!(!String::from_utf8_lossy(&run.stdout).contains(&root.secret_key));
     assert!(!stderr.contains(&root.secret_key));
@@ -74,11 +81,17 @@ fn the_binary_exports_the_active_accounts_root_owner_only() {
         .map(str::trim)
         .expect("a Recovery key line");
     assert_eq!(key, root.secret_key);
-    assert!(cadre_crypto::signing_key_matches_public_key(key, &root.public_key));
+    assert!(cadre_crypto::signing_key_matches_public_key(
+        key,
+        &root.public_key
+    ));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        assert_eq!(std::fs::metadata(&out).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&out).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     // A second run without --force refuses and leaves the file alone.

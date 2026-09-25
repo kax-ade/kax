@@ -87,7 +87,9 @@ impl ShellBridge {
         channel: Arc<dyn cadre_daemon::PtyChannel>,
         options: PtyBridgeOptions,
     ) -> Self {
-        Self { bridge: PtyBridge::new(PtyTarget::shell(terminal_id), channel, options) }
+        Self {
+            bridge: PtyBridge::new(PtyTarget::shell(terminal_id), channel, options),
+        }
     }
 }
 
@@ -222,17 +224,24 @@ pub fn create_shell_manager(
         Arc::new(move |requester: &cadre_shell::ShellRequester| {
             rule(&cadre_fs::FsRequester {
                 connection_id: requester.connection_id.clone(),
-                identity: requester.identity.as_ref().map(|id| cadre_fs::CallerIdentity {
-                    user_id: id.user_id.clone(),
-                    name: id.name.clone(),
-                }),
+                identity: requester
+                    .identity
+                    .as_ref()
+                    .map(|id| cadre_fs::CallerIdentity {
+                        user_id: id.user_id.clone(),
+                        name: id.name.clone(),
+                    }),
             })
         })
     };
     let cwd_for_project = {
         let projects = Arc::clone(projects);
         move |project_id: &str| {
-            projects.list_projects().into_iter().find(|p| p.project_id == project_id).map(|p| p.path)
+            projects
+                .list_projects()
+                .into_iter()
+                .find(|p| p.project_id == project_id)
+                .map(|p| p.path)
         }
     };
     ShellManager::builder(role_for, shell_bytes_factory(timers))
@@ -241,9 +250,13 @@ pub fn create_shell_manager(
         // default is the daemon's working directory, which is `cadre up`'s cwd — a directory the
         // person who opened the panel has no reason to expect.
         .default_cwd(Arc::new(|| {
-            cadre_daemon_support::home::home_dir().to_string_lossy().into_owned()
+            cadre_daemon_support::home::home_dir()
+                .to_string_lossy()
+                .into_owned()
         }))
-        .registry(Arc::new(ShellProcessRegistry::new(state_dir.join("shells.json"))))
+        .registry(Arc::new(ShellProcessRegistry::new(
+            state_dir.join("shells.json"),
+        )))
         .build()
 }
 
@@ -266,14 +279,21 @@ mod tests {
     // more place the two shapes differ, and the reason `BridgedPty` exists at all.
     impl std::fmt::Debug for FakePty {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.debug_struct("FakePty").field("size", &*self.size.lock().unwrap()).finish()
+            f.debug_struct("FakePty")
+                .field("size", &*self.size.lock().unwrap())
+                .finish()
         }
     }
 
     impl FakePty {
         fn emit(&self, chunk: &[u8]) {
-            let listeners: Vec<Arc<DataListener>> =
-                self.listeners.lock().unwrap().iter().map(Arc::clone).collect();
+            let listeners: Vec<Arc<DataListener>> = self
+                .listeners
+                .lock()
+                .unwrap()
+                .iter()
+                .map(Arc::clone)
+                .collect();
             for listener in listeners {
                 listener(chunk);
             }
@@ -319,7 +339,10 @@ mod tests {
             Arc::new(Self::default())
         }
         fn binary() -> Arc<Self> {
-            Arc::new(Self { accepts_binary: true, ..Self::default() })
+            Arc::new(Self {
+                accepts_binary: true,
+                ..Self::default()
+            })
         }
     }
 
@@ -333,7 +356,10 @@ mod tests {
         // Recorded unconditionally, on purpose: a bridge that sent a frame to a sink that said `no`
         // must be caught here rather than absorbed by a guard this test wrote.
         fn send_binary(&self, header: &BinaryFrameHeader, payload: &[u8]) {
-            self.raw.lock().unwrap().push((header.clone(), payload.to_vec()));
+            self.raw
+                .lock()
+                .unwrap()
+                .push((header.clone(), payload.to_vec()));
         }
     }
 
@@ -365,7 +391,11 @@ mod tests {
         let seen = sink.seen.lock().unwrap();
         let names: Vec<&str> = seen.iter().map(event_name).collect();
         // Attach hands back the screen and the current activity edge before any delta.
-        assert_eq!(names, vec!["shell.snapshot", "shell.activity", "shell.output"], "{names:?}");
+        assert_eq!(
+            names,
+            vec!["shell.snapshot", "shell.activity", "shell.output"],
+            "{names:?}"
+        );
         let DaemonEvent::ShellOutput(output) = seen.last().expect("an output frame") else {
             panic!("{:?}", seen.last())
         };
@@ -405,7 +435,10 @@ mod tests {
         let types: Vec<&str> = raw.iter().map(|(h, _)| h.r#type.as_str()).collect();
         assert_eq!(types, vec!["shell.snapshot", "shell.output"], "{types:?}");
         let (header, payload) = raw.last().expect("an output frame");
-        assert_eq!(payload, b"hello\r\n", "the payload must cross raw, not base64");
+        assert_eq!(
+            payload, b"hello\r\n",
+            "the payload must cross raw, not base64"
+        );
         assert_eq!(header.request_id, "shell:t-4");
         assert_eq!(header.session_id, None);
         // Accepted by the transport's own header check, which is the thing that would otherwise drop
@@ -421,7 +454,10 @@ mod tests {
         );
         assert!(
             cadre_transport::from_binary_envelope(cadre_transport::to_binary_envelope(
-                BinaryFrameHeader { session_id: Some("t-4".into()), ..header.clone() },
+                BinaryFrameHeader {
+                    session_id: Some("t-4".into()),
+                    ..header.clone()
+                },
                 payload
             ))
             .is_none(),
@@ -464,7 +500,11 @@ mod tests {
         pty.emit(b"first");
         assert_eq!(bytes.retained_bytes(), 5);
         bytes.clear_ring();
-        assert_eq!(bytes.retained_bytes(), 0, "the retained window must be readable as a number");
+        assert_eq!(
+            bytes.retained_bytes(),
+            0,
+            "the retained window must be readable as a number"
+        );
         bytes.dispose();
     }
 
@@ -493,7 +533,12 @@ mod tests {
         let names: Vec<&str> = sink.seen.lock().unwrap().iter().map(event_name).collect();
         assert_eq!(
             names,
-            vec!["shell.snapshot", "shell.activity", "shell.output", "shell.output"],
+            vec![
+                "shell.snapshot",
+                "shell.activity",
+                "shell.output",
+                "shell.output"
+            ],
             "{names:?}"
         );
     }
@@ -513,7 +558,9 @@ mod tests {
 
     fn base64_decode(text: &str) -> Vec<u8> {
         use base64::Engine as _;
-        base64::engine::general_purpose::STANDARD.decode(text).expect("base64")
+        base64::engine::general_purpose::STANDARD
+            .decode(text)
+            .expect("base64")
     }
 
     /* ---------------------------------------------------------------- *
@@ -606,8 +653,8 @@ mod tests {
     /// independent reason.) So the role refusal lives in `cadre-shell`'s own tests, where the
     /// resolver is injected, and no end-to-end suite can provoke it.
     #[tokio::test]
-    async fn a_relay_caller_is_refused_for_locality_and_a_local_one_is_owner_whatever_the_share_says()
-    {
+    async fn a_relay_caller_is_refused_for_locality_and_a_local_one_is_owner_whatever_the_share_says(
+    ) {
         let state_dir = std::env::temp_dir().join(format!(
             "cadred-shell-role-{}-{}",
             std::process::id(),
@@ -620,8 +667,8 @@ mod tests {
         let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(Arc::new(
             crate::adapters::create_adapter_registry(),
         )));
-        let projects =
-            Arc::new(ProjectManager::new(cadre_daemon_support::projects::ProjectManagerDeps {
+        let projects = Arc::new(ProjectManager::new(
+            cadre_daemon_support::projects::ProjectManagerDeps {
                 vcs: Arc::new(cadre_vcs::VcsRegistry::new()),
                 store: Arc::new(cadre_daemon_support::projects::JsonProjectStore::new(
                     state_dir.join("state.json"),
@@ -629,7 +676,8 @@ mod tests {
                 worktree_root: Some(state_dir.join("worktrees")),
                 new_id: cadre_daemon_support::projects::uuid_ids(),
                 create_watcher: cadre_daemon_support::projects::default_create_watcher(),
-            }));
+            },
+        ));
         let shells = create_shell_manager(
             &projects,
             &manager,
@@ -659,11 +707,19 @@ mod tests {
         // Over a loopback socket that grant is not consulted at all: the connection id is the
         // transport server's uuid, so `local_owner_role_resolver` answers `owner`. This is the
         // sentence "a local test connection is an owner by construction", as an assertion.
-        let local = ask(&shells, "9f1c8f3e-0d2b-4a44-9a1e-2c0a5f6b7c8d", "u-collab", true);
+        let local = ask(
+            &shells,
+            "9f1c8f3e-0d2b-4a44-9a1e-2c0a5f6b7c8d",
+            "u-collab",
+            true,
+        );
         // Whatever the machine, the one refusal that must never appear is the *locality* one: that
         // is this half of the claim, and it is what a role-or-locality regression would produce.
         assert!(
-            !local.refusals().iter().any(|refusal| refusal.contains("local-only")),
+            !local
+                .refusals()
+                .iter()
+                .any(|refusal| refusal.contains("local-only")),
             "a loopback caller was refused for locality: {:?}",
             local.refusals()
         );
@@ -689,7 +745,11 @@ mod tests {
                 local.refusals()
             );
         } else {
-            assert!(local.allowed(), "a loopback collaborator was refused: {:?}", local.refusals());
+            assert!(
+                local.allowed(),
+                "a loopback collaborator was refused: {:?}",
+                local.refusals()
+            );
         }
 
         // The caller issue #212 proposed building a relay for, in its production shape. It is

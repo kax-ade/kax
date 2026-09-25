@@ -24,16 +24,16 @@ mod common;
 
 use std::sync::Arc;
 
-use common::archive::{
-    FailingForkRestorer, FixedLocate, RecordingArchiveClient, RecordingForkRestorer, TempDir,
-    TestArchiveEnv,
-};
-use common::{spawn_args, Sink};
 use cadre_daemon::testing::{FakeAdapter, FakeAdapterOptions};
 use cadre_daemon::{
     AdapterRegistry, Deps, ForkContext, ForkRestorer, SessionKeyStore, SessionManager,
 };
 use cadre_protocol::generated::{ArchiveVendorSchema, SessionForkEvent, Vendor};
+use common::archive::{
+    FailingForkRestorer, FixedLocate, RecordingArchiveClient, RecordingForkRestorer, TempDir,
+    TestArchiveEnv,
+};
+use common::{spawn_args, Sink};
 use serde_json::Value;
 
 const T: &str = "2026-06-09T00:00:00.000Z";
@@ -76,7 +76,13 @@ fn build(
     let out = Sink::new();
     let sink = out.clone();
     std::mem::forget(manager.on_event(move |event| sink.push(event)));
-    Built { manager, adapter, client, out, _dir: dir }
+    Built {
+        manager,
+        adapter,
+        client,
+        out,
+        _dir: dir,
+    }
 }
 
 fn event(vendor: ArchiveVendorSchema, new_session_id: &str, cwd: Option<&str>) -> SessionForkEvent {
@@ -103,24 +109,40 @@ fn ctx(binding: Option<&str>) -> ForkContext {
 async fn restores_a_claude_archive_and_resumes_the_new_id() {
     let dir = TempDir::new("cadre-fork-restored");
     let restorer = RecordingForkRestorer::writing(dir.join("restored.jsonl"));
-    let b = build(Vendor::Claude, "claude", Some(Arc::clone(&restorer) as Arc<_>), true);
+    let b = build(
+        Vendor::Claude,
+        "claude",
+        Some(Arc::clone(&restorer) as Arc<_>),
+        true,
+    );
     let fork = event(ArchiveVendorSchema::Claude, "s-new", Some("C:\\repo"));
 
-    b.manager.handle_session_fork(&fork, &ctx(Some("b-1"))).await;
+    b.manager
+        .handle_session_fork(&fork, &ctx(Some("b-1")))
+        .await;
 
     let seen = restorer.seen();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].0, fork, "the event verbatim");
-    assert_eq!((seen[0].1.as_str(), seen[0].2.as_str()), ("m-1", "machine-secret"));
+    assert_eq!(
+        (seen[0].1.as_str(), seen[0].2.as_str()),
+        ("m-1", "machine-secret")
+    );
 
     let starts = b.adapter.starts();
     assert_eq!(starts.len(), 1);
     assert_eq!(starts[0].cwd, "C:\\repo");
     // A fork is the one resume that branches on purpose, so `forkSession` belongs here and nowhere
     // else; the new id is both what is resumed and what the transcript will be stemmed on.
-    assert_eq!(starts[0].args.get("resume"), Some(&Value::String("s-new".to_string())));
+    assert_eq!(
+        starts[0].args.get("resume"),
+        Some(&Value::String("s-new".to_string()))
+    );
     assert_eq!(starts[0].args.get("forkSession"), Some(&Value::Bool(true)));
-    assert_eq!(starts[0].args.get("sessionId"), Some(&Value::String("s-new".to_string())));
+    assert_eq!(
+        starts[0].args.get("sessionId"),
+        Some(&Value::String("s-new".to_string()))
+    );
     // The relay binding the fork arrived on owns the session, so the forwarder for that binding
     // publishes it.
     assert_eq!(
@@ -147,7 +169,10 @@ async fn restores_the_archive_before_starting_the_agent() {
     // is the only ordering this can be asserted from outside.
     assert!(!restored.exists());
     b.manager
-        .handle_session_fork(&event(ArchiveVendorSchema::Claude, "s-new", Some("C:\\repo")), &ctx(None))
+        .handle_session_fork(
+            &event(ArchiveVendorSchema::Claude, "s-new", Some("C:\\repo")),
+            &ctx(None),
+        )
         .await;
 
     assert!(restored.exists(), "the transcript was written");
@@ -159,16 +184,27 @@ async fn restores_the_archive_before_starting_the_agent() {
 async fn uses_the_codex_resume_thread_id() {
     let dir = TempDir::new("cadre-fork-codex");
     let restorer = RecordingForkRestorer::writing(dir.join("restored.jsonl"));
-    let b = build(Vendor::Codex, "codex-app-server", Some(restorer as Arc<_>), true);
+    let b = build(
+        Vendor::Codex,
+        "codex-app-server",
+        Some(restorer as Arc<_>),
+        true,
+    );
     let id = "11111111-2222-4333-8444-555555555555";
 
     b.manager
-        .handle_session_fork(&event(ArchiveVendorSchema::Codex, id, Some("C:\\repo")), &ctx(None))
+        .handle_session_fork(
+            &event(ArchiveVendorSchema::Codex, id, Some("C:\\repo")),
+            &ctx(None),
+        )
         .await;
 
     let starts = b.adapter.starts();
     assert_eq!(starts.len(), 1);
-    assert_eq!(starts[0].args.get("resumeThreadId"), Some(&Value::String(id.to_string())));
+    assert_eq!(
+        starts[0].args.get("resumeThreadId"),
+        Some(&Value::String(id.to_string()))
+    );
     // Codex resumes a *thread*: the Claude spelling would name a file that does not exist for it.
     assert!(!starts[0].args.contains_key("resume"));
     assert!(!starts[0].args.contains_key("forkSession"));
@@ -182,7 +218,10 @@ async fn archives_the_restored_session_with_its_parent() {
     let b = build(Vendor::Claude, "claude", Some(restorer as Arc<_>), true);
 
     b.manager
-        .handle_session_fork(&event(ArchiveVendorSchema::Claude, "s-new", Some("C:\\repo")), &ctx(None))
+        .handle_session_fork(
+            &event(ArchiveVendorSchema::Claude, "s-new", Some("C:\\repo")),
+            &ctx(None),
+        )
         .await;
     b.manager.await_archiver_start("s-new").await;
 
@@ -198,14 +237,29 @@ async fn archives_the_restored_session_with_its_parent() {
 async fn refuses_a_fork_with_no_cwd() {
     let dir = TempDir::new("cadre-fork-nocwd");
     let restorer = RecordingForkRestorer::writing(dir.join("restored.jsonl"));
-    let b = build(Vendor::Claude, "claude", Some(Arc::clone(&restorer) as Arc<_>), true);
+    let b = build(
+        Vendor::Claude,
+        "claude",
+        Some(Arc::clone(&restorer) as Arc<_>),
+        true,
+    );
 
     b.manager
-        .handle_session_fork(&event(ArchiveVendorSchema::Claude, "s-new", None), &ctx(None))
+        .handle_session_fork(
+            &event(ArchiveVendorSchema::Claude, "s-new", None),
+            &ctx(None),
+        )
         .await;
 
-    assert!(b.out.error_text().contains("fork restore requires cwd"), "{}", b.out.error_text());
-    assert!(restorer.seen().is_empty(), "nothing was downloaded for a fork that cannot land");
+    assert!(
+        b.out.error_text().contains("fork restore requires cwd"),
+        "{}",
+        b.out.error_text()
+    );
+    assert!(
+        restorer.seen().is_empty(),
+        "nothing was downloaded for a fork that cannot land"
+    );
     assert!(b.adapter.starts().is_empty());
     b.manager.stop_all().await;
 }
@@ -217,11 +271,16 @@ async fn refuses_a_fork_with_no_archive_client() {
     let b = build(Vendor::Claude, "claude", Some(restorer as Arc<_>), false);
 
     b.manager
-        .handle_session_fork(&event(ArchiveVendorSchema::Claude, "s-new", Some("C:\\repo")), &ctx(None))
+        .handle_session_fork(
+            &event(ArchiveVendorSchema::Claude, "s-new", Some("C:\\repo")),
+            &ctx(None),
+        )
         .await;
 
     assert!(
-        b.out.error_text().contains("archive fork requires archive client"),
+        b.out
+            .error_text()
+            .contains("archive fork requires archive client"),
         "{}",
         b.out.error_text()
     );
@@ -239,10 +298,17 @@ async fn reports_a_failed_restore_and_starts_nothing() {
     );
 
     b.manager
-        .handle_session_fork(&event(ArchiveVendorSchema::Claude, "s-new", Some("C:\\repo")), &ctx(None))
+        .handle_session_fork(
+            &event(ArchiveVendorSchema::Claude, "s-new", Some("C:\\repo")),
+            &ctx(None),
+        )
         .await;
 
-    assert!(b.out.error_text().contains("no grant unwrap"), "{}", b.out.error_text());
+    assert!(
+        b.out.error_text().contains("no grant unwrap"),
+        "{}",
+        b.out.error_text()
+    );
     // A partially-restored transcript resumed by a CLI is worse than a failed restore, because the
     // user cannot tell.
     assert!(b.adapter.starts().is_empty());
@@ -255,7 +321,12 @@ async fn reports_a_failed_restore_and_starts_nothing() {
 async fn ignores_a_fork_for_a_session_it_already_runs() {
     let dir = TempDir::new("cadre-fork-repeat");
     let restorer = RecordingForkRestorer::writing(dir.join("restored.jsonl"));
-    let b = build(Vendor::Claude, "claude", Some(Arc::clone(&restorer) as Arc<_>), true);
+    let b = build(
+        Vendor::Claude,
+        "claude",
+        Some(Arc::clone(&restorer) as Arc<_>),
+        true,
+    );
     let fork = event(ArchiveVendorSchema::Claude, "s-new", Some("C:\\repo"));
 
     b.manager.handle_session_fork(&fork, &ctx(None)).await;
@@ -275,7 +346,12 @@ async fn ignores_a_fork_for_a_session_it_already_runs() {
 async fn two_concurrent_forks_for_one_id_restore_and_start_once() {
     let dir = TempDir::new("cadre-fork-concurrent");
     let restorer = RecordingForkRestorer::writing(dir.join("restored.jsonl"));
-    let b = build(Vendor::Claude, "claude", Some(Arc::clone(&restorer) as Arc<_>), true);
+    let b = build(
+        Vendor::Claude,
+        "claude",
+        Some(Arc::clone(&restorer) as Arc<_>),
+        true,
+    );
     let fork = event(ArchiveVendorSchema::Claude, "s-new", Some("C:\\repo"));
 
     let first = b.manager.clone();
@@ -296,15 +372,26 @@ async fn two_concurrent_forks_for_one_id_restore_and_start_once() {
 async fn a_refused_fork_can_be_retried() {
     let dir = TempDir::new("cadre-fork-retry");
     let restorer = RecordingForkRestorer::writing(dir.join("restored.jsonl"));
-    let b = build(Vendor::Claude, "claude", Some(Arc::clone(&restorer) as Arc<_>), true);
+    let b = build(
+        Vendor::Claude,
+        "claude",
+        Some(Arc::clone(&restorer) as Arc<_>),
+        true,
+    );
 
     // Refused: no cwd.
     b.manager
-        .handle_session_fork(&event(ArchiveVendorSchema::Claude, "s-new", None), &ctx(None))
+        .handle_session_fork(
+            &event(ArchiveVendorSchema::Claude, "s-new", None),
+            &ctx(None),
+        )
         .await;
     // The same id, now with somewhere to land.
     b.manager
-        .handle_session_fork(&event(ArchiveVendorSchema::Claude, "s-new", Some("C:\\repo")), &ctx(None))
+        .handle_session_fork(
+            &event(ArchiveVendorSchema::Claude, "s-new", Some("C:\\repo")),
+            &ctx(None),
+        )
         .await;
 
     assert_eq!(restorer.seen().len(), 1);
@@ -319,11 +406,16 @@ async fn refuses_a_fork_with_no_restorer() {
     let b = build(Vendor::Claude, "claude", None, true);
 
     b.manager
-        .handle_session_fork(&event(ArchiveVendorSchema::Claude, "s-new", Some("C:\\repo")), &ctx(None))
+        .handle_session_fork(
+            &event(ArchiveVendorSchema::Claude, "s-new", Some("C:\\repo")),
+            &ctx(None),
+        )
         .await;
 
     assert!(
-        b.out.error_text().contains("archive fork requires a fork restorer"),
+        b.out
+            .error_text()
+            .contains("archive fork requires a fork restorer"),
         "{}",
         b.out.error_text()
     );
@@ -340,7 +432,10 @@ async fn builds_the_fork_command_line_from_daemon_owned_keys_only() {
     let b = build(Vendor::Claude, "claude", Some(restorer as Arc<_>), true);
 
     b.manager
-        .handle_session_fork(&event(ArchiveVendorSchema::Claude, "s-new", Some("C:\\repo")), &ctx(None))
+        .handle_session_fork(
+            &event(ArchiveVendorSchema::Claude, "s-new", Some("C:\\repo")),
+            &ctx(None),
+        )
         .await;
 
     let starts = b.adapter.starts();

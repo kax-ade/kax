@@ -92,7 +92,9 @@ impl SessionApprovals {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Answer an open question.
@@ -265,7 +267,10 @@ impl SessionApprovals {
         self.withdraw(
             &request.request_id,
             &cadre_protocol::generated::PermissionWithdrawalCause::Expired,
-            &format!("nobody answered within {seconds}s, so {} was refused", request.tool),
+            &format!(
+                "nobody answered within {seconds}s, so {} was refused",
+                request.tool
+            ),
         );
         // Said out loud in the session's own log, because the alternative is a tool that failed for
         // reasons visible only inside the TUI's error line. The spike found no durable operator
@@ -338,7 +343,9 @@ pub const MAX_DECIDER_CHARS: usize = 32;
 /// attacker's partial control.
 #[must_use]
 pub fn describe_decider(by: Option<&ApprovalDecider>) -> String {
-    let Some(by) = by else { return "a CADRE reviewer".to_string() };
+    let Some(by) = by else {
+        return "a CADRE reviewer".to_string();
+    };
     let name = clamp(&by.name);
     let id = clamp(&by.user_id);
     if name.is_empty() && id.is_empty() {
@@ -407,11 +414,21 @@ mod tests {
         assert_eq!(raised.data["requestId"], json!("t-1"));
 
         approvals
-            .respond("t-1", true, Some(&ApprovalDecider { user_id: "u1".into(), name: "Alice".into() }))
+            .respond(
+                "t-1",
+                true,
+                Some(&ApprovalDecider {
+                    user_id: "u1".into(),
+                    name: "Alice".into(),
+                }),
+            )
             .unwrap();
         let decision = pending.await.unwrap();
         assert!(decision.allow);
-        assert_eq!(decision.reason, "CADRE: Alice (u1) approved this tool call in CADRE");
+        assert_eq!(
+            decision.reason,
+            "CADRE: Alice (u1) approved this tool call in CADRE"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -426,12 +443,19 @@ mod tests {
         let asked = Arc::clone(&approvals);
         let pending = tokio::spawn(async move { asked.decide(request("t-1")).await });
         // Let the request be raised before the clock moves.
-        assert_eq!(events.recv().await.unwrap().kind, EventKind::PermissionRequest);
+        assert_eq!(
+            events.recv().await.unwrap().kind,
+            EventKind::PermissionRequest
+        );
 
         tokio::time::advance(Duration::from_millis(600_001)).await;
         let decision = pending.await.unwrap();
         assert!(!decision.allow, "expiry must deny");
-        assert!(decision.reason.contains("no one answered within 600s"), "{}", decision.reason);
+        assert!(
+            decision.reason.contains("no one answered within 600s"),
+            "{}",
+            decision.reason
+        );
 
         // …and the prompt is taken away from everyone still looking at it, with an operator-visible
         // account of what happened.
@@ -440,7 +464,10 @@ mod tests {
         assert_eq!(withdrawn.data["cause"], json!("expired"));
         let reported = events.recv().await.unwrap();
         assert_eq!(reported.kind, EventKind::Error);
-        assert!(reported.data["message"].as_str().unwrap().contains("Attach to this session"));
+        assert!(reported.data["message"]
+            .as_str()
+            .unwrap()
+            .contains("Attach to this session"));
     }
 
     #[tokio::test]
@@ -461,12 +488,19 @@ mod tests {
 
         let asked = Arc::clone(&approvals);
         let first = tokio::spawn(async move { asked.decide(request("t-1")).await });
-        assert_eq!(events.recv().await.unwrap().kind, EventKind::PermissionRequest);
+        assert_eq!(
+            events.recv().await.unwrap().kind,
+            EventKind::PermissionRequest
+        );
 
         // In flight: a second copy of the same id must not raise a second prompt.
         let replay = approvals.decide(request("t-1")).await;
         assert!(!replay.allow);
-        assert!(replay.reason.contains("already answered"), "{}", replay.reason);
+        assert!(
+            replay.reason.contains("already answered"),
+            "{}",
+            replay.reason
+        );
 
         approvals.respond("t-1", true, None).unwrap();
         assert!(first.await.unwrap().allow);
@@ -484,12 +518,17 @@ mod tests {
 
         let asked = Arc::clone(&approvals);
         let pending = tokio::spawn(async move { asked.decide(request("t-1")).await });
-        assert_eq!(events.recv().await.unwrap().kind, EventKind::PermissionRequest);
+        assert_eq!(
+            events.recv().await.unwrap().kind,
+            EventKind::PermissionRequest
+        );
 
         approvals.close("the terminal session ended before anyone could answer");
         let decision = pending.await.unwrap();
         assert!(!decision.allow);
-        assert!(decision.reason.starts_with("CADRE: the terminal session ended"));
+        assert!(decision
+            .reason
+            .starts_with("CADRE: the terminal session ended"));
 
         let withdrawn = events.recv().await.unwrap();
         assert_eq!(withdrawn.kind, EventKind::PermissionWithdrawn);
@@ -527,7 +566,10 @@ mod tests {
 
     #[test]
     fn a_long_name_is_clamped_to_a_label() {
-        let long = ApprovalDecider { user_id: String::new(), name: "a".repeat(200) };
+        let long = ApprovalDecider {
+            user_id: String::new(),
+            name: "a".repeat(200),
+        };
         let described = describe_decider(Some(&long));
         assert_eq!(described.chars().count(), MAX_DECIDER_CHARS);
         assert!(described.ends_with('…'));
@@ -536,20 +578,29 @@ mod tests {
     #[test]
     fn a_namespaced_id_loses_its_colon_and_that_is_deliberate() {
         // Precision is not this string's job: the audit record carries `userId` verbatim.
-        let by = ApprovalDecider { user_id: "slack:carol".into(), name: String::new() };
+        let by = ApprovalDecider {
+            user_id: "slack:carol".into(),
+            name: String::new(),
+        };
         assert_eq!(describe_decider(Some(&by)), "slackcarol");
     }
 
     #[test]
     fn an_anonymous_decision_still_names_a_reviewer() {
         assert_eq!(describe_decider(None), "a CADRE reviewer");
-        let empty = ApprovalDecider { user_id: "!!!".into(), name: "***".into() };
+        let empty = ApprovalDecider {
+            user_id: "!!!".into(),
+            name: "***".into(),
+        };
         assert_eq!(describe_decider(Some(&empty)), "a CADRE reviewer");
     }
 
     #[test]
     fn allow_and_deny_carry_the_same_marker_so_the_outcome_is_not_inferable_from_the_shape() {
-        let by = ApprovalDecider { user_id: "u1".into(), name: "Alice".into() };
+        let by = ApprovalDecider {
+            user_id: "u1".into(),
+            name: "Alice".into(),
+        };
         assert!(prefixed(&allow_reason(Some(&by))).starts_with("CADRE: Alice (u1) "));
         assert!(prefixed(&deny_reason(Some(&by))).starts_with("CADRE: Alice (u1) "));
     }

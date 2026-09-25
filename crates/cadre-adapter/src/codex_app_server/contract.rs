@@ -284,11 +284,25 @@ pub struct Claim {
 
 impl Claim {
     const fn reads(at: At, path: &'static str, shape: Shape, site: &'static str) -> Self {
-        Self { at, path, use_: Use::Reads, shape, literals: &[], site }
+        Self {
+            at,
+            path,
+            use_: Use::Reads,
+            shape,
+            literals: &[],
+            site,
+        }
     }
 
     const fn writes(at: At, path: &'static str, shape: Shape, site: &'static str) -> Self {
-        Self { at, path, use_: Use::Writes, shape, literals: &[], site }
+        Self {
+            at,
+            path,
+            use_: Use::Writes,
+            shape,
+            literals: &[],
+            site,
+        }
     }
 
     const fn writes_one_of(
@@ -297,7 +311,14 @@ impl Claim {
         literals: &'static [&'static str],
         site: &'static str,
     ) -> Self {
-        Self { at, path, use_: Use::Writes, shape: Shape::Text, literals, site }
+        Self {
+            at,
+            path,
+            use_: Use::Writes,
+            shape: Shape::Text,
+            literals,
+            site,
+        }
     }
 }
 
@@ -889,7 +910,11 @@ mod tests {
         // divergence excused against the other.
         let mut seen = BTreeSet::new();
         for spec in CONTRACT {
-            assert!(seen.insert(spec.method), "{} is declared twice", spec.method);
+            assert!(
+                seen.insert(spec.method),
+                "{} is declared twice",
+                spec.method
+            );
         }
     }
 
@@ -900,7 +925,10 @@ mod tests {
         // answered by an adapter no gate is checking.
         let declared: BTreeSet<&str> = CONTRACT.iter().map(|s| s.method).collect();
         for method in super::super::APPROVAL_METHODS {
-            assert!(declared.contains(method), "{method} is answered but not declared in CONTRACT");
+            assert!(
+                declared.contains(method),
+                "{method} is answered but not declared in CONTRACT"
+            );
         }
     }
 
@@ -908,10 +936,15 @@ mod tests {
     fn every_approval_method_is_a_server_request_that_writes_a_result() {
         // The shape the two reply dialects depend on. A claim recorded at `At::Params` here would
         // check the question rather than our answer, and the answer is the half that has been wrong.
-        for spec in CONTRACT.iter().filter(|s| super::super::is_approval_method(s.method)) {
+        for spec in CONTRACT
+            .iter()
+            .filter(|s| super::super::is_approval_method(s.method))
+        {
             assert_eq!(spec.role, Role::ServerRequest, "{}", spec.method);
             assert!(
-                spec.claims.iter().any(|c| c.at == At::Result && c.use_ == Use::Writes),
+                spec.claims
+                    .iter()
+                    .any(|c| c.at == At::Result && c.use_ == Use::Writes),
                 "{} declares no written result",
                 spec.method
             );
@@ -945,7 +978,11 @@ mod tests {
     fn no_divergence_is_listed_twice() {
         let mut seen = BTreeSet::new();
         for divergence in KNOWN_DIVERGENCES {
-            assert!(seen.insert(divergence.key()), "{} is listed twice", divergence.key());
+            assert!(
+                seen.insert(divergence.key()),
+                "{} is listed twice",
+                divergence.key()
+            );
         }
     }
 

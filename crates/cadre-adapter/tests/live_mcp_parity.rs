@@ -18,8 +18,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use cadre_adapter::claude::{ambient_mcp_servers, ClaudeHome};
 use cadre_adapter::claude::ambient_mcp::RealFiles;
+use cadre_adapter::claude::{ambient_mcp_servers, ClaudeHome};
 
 #[test]
 #[ignore = "runs the real Claude Code CLI, which connects to every configured MCP server"]
@@ -27,15 +27,27 @@ fn the_reader_names_the_servers_claude_mcp_list_names() {
     let cwd = std::env::current_dir().expect("cwd");
     let env: BTreeMap<String, String> = std::env::vars().collect();
     let home = ClaudeHome::from_env(&env);
-    let ours: BTreeSet<String> =
-        ambient_mcp_servers(&RealFiles, &home, &cwd, &env, cfg!(windows)).servers.keys().cloned().collect();
+    let ours: BTreeSet<String> = ambient_mcp_servers(&RealFiles, &home, &cwd, &env, cfg!(windows))
+        .servers
+        .keys()
+        .cloned()
+        .collect();
 
-    let output = std::process::Command::new(if cfg!(windows) { "claude.cmd" } else { "claude" })
-        .args(["mcp", "list"])
-        .current_dir(&cwd)
-        .output()
-        .or_else(|_| std::process::Command::new("claude").args(["mcp", "list"]).current_dir(&cwd).output())
-        .expect("`claude mcp list` should run; is the CLI installed?");
+    let output = std::process::Command::new(if cfg!(windows) {
+        "claude.cmd"
+    } else {
+        "claude"
+    })
+    .args(["mcp", "list"])
+    .current_dir(&cwd)
+    .output()
+    .or_else(|_| {
+        std::process::Command::new("claude")
+            .args(["mcp", "list"])
+            .current_dir(&cwd)
+            .output()
+    })
+    .expect("`claude mcp list` should run; is the CLI installed?");
     let text = String::from_utf8_lossy(&output.stdout);
     // `name: command - ✔ Connected`; the name never contains `: ` and the health lines are the
     // only ones with the ` - ` separator. Everything else the CLI prints (warnings, the
@@ -43,10 +55,16 @@ fn the_reader_names_the_servers_claude_mcp_list_names() {
     let theirs: BTreeSet<String> = text
         .lines()
         .filter(|line| line.contains(" - "))
-        .filter_map(|line| line.split_once(": ").map(|(name, _)| name.trim().to_string()))
+        .filter_map(|line| {
+            line.split_once(": ")
+                .map(|(name, _)| name.trim().to_string())
+        })
         .collect();
 
-    assert!(!theirs.is_empty(), "`claude mcp list` named no servers; its output was:\n{text}");
+    assert!(
+        !theirs.is_empty(),
+        "`claude mcp list` named no servers; its output was:\n{text}"
+    );
     assert_eq!(
         ours, theirs,
         "\nthe reader and the CLI disagree for {}:\n  only CADRE reads: {:?}\n  only the CLI lists: {:?}\nCLI output:\n{text}",

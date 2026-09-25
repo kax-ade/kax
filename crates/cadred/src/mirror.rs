@@ -28,8 +28,8 @@ use std::sync::Arc;
 
 use cadre_daemon::SessionManager;
 use cadre_daemon_support::mirror::{
-    CachedLocate, DeferredMirror, MirrorAdapter, MirrorDiscovery, MirrorDiscoveryOptions, MirrorLocation,
-    MirrorLocator, MirrorManager, MirrorSource, MirrorStartOptions, MirrorStatus,
+    CachedLocate, DeferredMirror, MirrorAdapter, MirrorDiscovery, MirrorDiscoveryOptions,
+    MirrorLocation, MirrorLocator, MirrorManager, MirrorSource, MirrorStartOptions, MirrorStatus,
 };
 use cadre_protocol::generated::{SessionStatus, Vendor};
 
@@ -39,13 +39,17 @@ pub type Tail = cadre_daemon::StartedAgent;
 /// `~/.claude/projects`.
 #[must_use]
 pub fn claude_projects_root() -> std::path::PathBuf {
-    cadre_daemon_support::home::home_dir().join(".claude").join("projects")
+    cadre_daemon_support::home::home_dir()
+        .join(".claude")
+        .join("projects")
 }
 
 /// `~/.codex/sessions`.
 #[must_use]
 pub fn codex_sessions_root() -> std::path::PathBuf {
-    cadre_daemon_support::home::home_dir().join(".codex").join("sessions")
+    cadre_daemon_support::home::home_dir()
+        .join(".codex")
+        .join("sessions")
 }
 
 /// [`MirrorManager`] over the real session manager.
@@ -83,7 +87,9 @@ impl MirrorManager<Tail> for ManagerMirrors {
     }
 
     async fn remember_title(&self, session_id: &str, title: &str, size: u64, cwd: &str) {
-        self.0.remember_mirror_title(session_id, title, size, cwd).await;
+        self.0
+            .remember_mirror_title(session_id, title, size, cwd)
+            .await;
     }
 
     fn derived_size(&self, session_id: &str) -> Option<u64> {
@@ -118,7 +124,15 @@ impl MirrorManager<Tail> for ManagerMirrors {
         modified_ms: i64,
         located: Option<&MirrorLocation>,
     ) {
-        self.0.remember_mirror_entry(&path.display().to_string(), vendor, size, modified_ms, located).await;
+        self.0
+            .remember_mirror_entry(
+                &path.display().to_string(),
+                vendor,
+                size,
+                modified_ms,
+                located,
+            )
+            .await;
     }
 
     fn cached_paths(&self) -> Vec<String> {
@@ -142,17 +156,21 @@ impl MirrorManager<Tail> for ManagerMirrors {
             Arc::new(move |start_offset| {
                 let factory = Arc::clone(&factory);
                 Box::pin(async move {
-                    factory(start_offset).await.map_err(cadre_daemon::AgentError::new)
+                    factory(start_offset)
+                        .await
+                        .map_err(cadre_daemon::AgentError::new)
                 })
             }),
             mirror.resume_id,
             mirror.binding_id,
             Some(mirror.modified_at),
             mirror.started_at,
-            mirror.parent_session_id.map(|native| cadre_daemon::MirrorParent {
-                native_id: native,
-                tool_call_id: mirror.parent_tool_call_id,
-            }),
+            mirror
+                .parent_session_id
+                .map(|native| cadre_daemon::MirrorParent {
+                    native_id: native,
+                    tool_call_id: mirror.parent_tool_call_id,
+                }),
             // Discovery decided this from the transcript's mtime before the row was built — see
             // `DeferredMirror::status`. Widening the two-variant seam to the three-variant wire
             // enum is the same total mapping `mark_status` makes above.
@@ -248,7 +266,11 @@ impl MirrorAdapter<Tail> for TailStarter {
             args.insert("startOffset".to_string(), serde_json::Value::from(offset));
         }
         self.adapter
-            .start(cadre_daemon::SpawnOptions { cwd: options.cwd, args, ..Default::default() })
+            .start(cadre_daemon::SpawnOptions {
+                cwd: options.cwd,
+                args,
+                ..Default::default()
+            })
             .await
             .map_err(|e| e.to_string())
     }
@@ -325,7 +347,10 @@ pub fn publish_scope(
 ) -> Option<cadre_daemon_support::mirror::PublishScope> {
     projects.map(|projects| {
         Arc::new(move |cwd: &str| {
-            projects.list_projects().iter().any(|project| within(&project.path, cwd))
+            projects
+                .list_projects()
+                .iter()
+                .any(|project| within(&project.path, cwd))
         }) as cadre_daemon_support::mirror::PublishScope
     })
 }
@@ -416,7 +441,10 @@ mod tests {
             now_ms: None,
         }));
         discovery.scan_once().await;
-        assert!(manager.is_deferred_mirror(session_id), "discovery adopted nothing");
+        assert!(
+            manager.is_deferred_mirror(session_id),
+            "discovery adopted nothing"
+        );
 
         // Every event this viewer is sent, as JSON — the payload shape is not what is under test,
         // only whether the appended words arrive at all.
@@ -461,7 +489,10 @@ mod tests {
                 &ctx,
             )
             .await;
-        assert!(!manager.is_deferred_mirror(session_id), "the tailer never materialised");
+        assert!(
+            !manager.is_deferred_mirror(session_id),
+            "the tailer never materialised"
+        );
 
         // **Wait for the backfill first, and that wait is what makes this test about live append.**
         // Appending immediately races the tailer's first poll: the line lands before the window is
@@ -471,14 +502,19 @@ mod tests {
             events.iter().any(|e| e.contains("started outside cadre"))
         })
         .await;
-        assert!(backfilled, "the mirror delivered no backfill, so nothing is caught up yet");
+        assert!(
+            backfilled,
+            "the mirror delivered no backfill, so nothing is caught up yet"
+        );
 
         // Claude writes its next turn, exactly as it does while a human watches.
         const MARKER: &str = "APPENDED-WHILE-WATCHING";
         {
             use std::io::Write as _;
-            let mut file =
-                std::fs::OpenOptions::new().append(true).open(&transcript).expect("append");
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&transcript)
+                .expect("append");
             writeln!(
                 file,
                 "{{\"uuid\":\"u-2\",\"parentUuid\":\"u-1\",\"cwd\":\"C:/work\",\
@@ -533,8 +569,11 @@ mod tests {
         };
         let transcript = projects.join(format!("{watched}.jsonl"));
         std::fs::write(&transcript, line("u-1", "first turn")).expect("transcript");
-        std::fs::write(projects.join(format!("{other}.jsonl")), line("v-1", "another"))
-            .expect("other transcript");
+        std::fs::write(
+            projects.join(format!("{other}.jsonl")),
+            line("v-1", "another"),
+        )
+        .expect("other transcript");
 
         let mut deps =
             cadre_daemon::Deps::new(Arc::new(crate::adapters::create_adapter_registry()));
@@ -626,8 +665,10 @@ mod tests {
         const MARKER: &str = "APPENDED-AFTER-REOPEN";
         {
             use std::io::Write as _;
-            let mut file =
-                std::fs::OpenOptions::new().append(true).open(&transcript).expect("append");
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&transcript)
+                .expect("append");
             write!(file, "{}", line("u-2", MARKER)).expect("append");
         }
 
@@ -710,7 +751,10 @@ mod tests {
                 &ctx,
             )
             .await;
-        assert!(!manager.is_deferred_mirror(session_id), "the tailer never materialised");
+        assert!(
+            !manager.is_deferred_mirror(session_id),
+            "the tailer never materialised"
+        );
 
         // A sweep while somebody is reading must leave it alone — the cap is not a reason to stop
         // tailing a conversation that is on screen.
@@ -776,7 +820,11 @@ mod tests {
 
         assert_eq!(discovery.tracked_len(), 1, "discovery tracked nothing");
         let summaries = manager.list_session_summaries();
-        assert_eq!(summaries.len(), 1, "the manager holds no mirror: {summaries:?}");
+        assert_eq!(
+            summaries.len(),
+            1,
+            "the manager holds no mirror: {summaries:?}"
+        );
         assert_eq!(summaries[0].session_id, session_id);
         assert!(
             manager.is_deferred_mirror(session_id),
@@ -831,7 +879,10 @@ mod tests {
         )
         .expect("transcript");
         std::fs::write(
-            projects.join(session_id).join("subagents").join("agent-a1d1f8561a527f516.jsonl"),
+            projects
+                .join(session_id)
+                .join("subagents")
+                .join("agent-a1d1f8561a527f516.jsonl"),
             format!(
                 "{{\"parentUuid\":null,\"isSidechain\":true,\"agentId\":\"a1d1f8561a527f516\",\
                  \"sessionId\":\"{session_id}\",\"cwd\":\"C:/work\",\"type\":\"user\"}}\n"
@@ -839,7 +890,10 @@ mod tests {
         )
         .expect("subagent transcript");
         std::fs::write(
-            projects.join(session_id).join("subagents").join("agent-a1d1f8561a527f516.meta.json"),
+            projects
+                .join(session_id)
+                .join("subagents")
+                .join("agent-a1d1f8561a527f516.meta.json"),
             "{\"agentType\":\"Explore\",\"description\":\"Map the UI\",\"toolUseId\":\"toolu_01\"}",
         )
         .expect("sidecar");
@@ -862,10 +916,16 @@ mod tests {
         let mut ids: Vec<&str> = summaries.iter().map(|s| s.session_id.as_str()).collect();
         ids.sort_unstable();
         assert_eq!(ids, vec![session_id, "agent-a1d1f8561a527f516"]);
-        let child = summaries.iter().find(|s| s.session_id == "agent-a1d1f8561a527f516").unwrap();
+        let child = summaries
+            .iter()
+            .find(|s| s.session_id == "agent-a1d1f8561a527f516")
+            .unwrap();
         assert_eq!(child.parent_session_id.as_deref(), Some(session_id));
         assert_eq!(child.parent_tool_call_id.as_deref(), Some("toolu_01"));
-        let parent = summaries.iter().find(|s| s.session_id == session_id).unwrap();
+        let parent = summaries
+            .iter()
+            .find(|s| s.session_id == session_id)
+            .unwrap();
         assert_eq!(parent.parent_session_id, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -892,7 +952,8 @@ mod tests {
     /// measured. The tailer being retired is the shipping one, which is the half that was broken.
     #[tokio::test]
     async fn taking_over_a_discovered_mirror_awakens_it_rather_than_hanging() {
-        let dir = std::env::temp_dir().join(format!("cadred-mirror-takeover-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("cadred-mirror-takeover-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let projects = dir.join("projects").join("C--work");
         std::fs::create_dir_all(&projects).expect("root");
@@ -939,7 +1000,10 @@ mod tests {
             now_ms: None,
         }));
         discovery.scan_once().await;
-        assert!(manager.is_deferred_mirror(session_id), "discovery adopted nothing");
+        assert!(
+            manager.is_deferred_mirror(session_id),
+            "discovery adopted nothing"
+        );
         assert_eq!(
             manager.state_of(session_id),
             cadre_protocol::generated::SessionState::Occupied,
@@ -970,7 +1034,10 @@ mod tests {
                 &ctx,
             )
             .await;
-        assert!(!manager.is_deferred_mirror(session_id), "the tailer never materialised");
+        assert!(
+            !manager.is_deferred_mirror(session_id),
+            "the tailer never materialised"
+        );
 
         let took = tokio::time::timeout(
             std::time::Duration::from_secs(20),

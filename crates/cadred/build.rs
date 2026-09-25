@@ -113,10 +113,16 @@ fn watched_paths() -> Vec<(&'static str, PathBuf)> {
     // symbolic ref and needs none (the `HEAD` file holds the sha itself); a packed branch has no
     // file here at all, which is what `refs-dir` below is for.
     if let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"]) {
-        watch("branch-ref", git(&["rev-parse", "--git-path", reference.trim()]));
+        watch(
+            "branch-ref",
+            git(&["rev-parse", "--git-path", reference.trim()]),
+        );
     }
     watch("refs-dir", git(&["rev-parse", "--git-path", "refs/heads"]));
-    watch("packed-refs", git(&["rev-parse", "--git-path", "packed-refs"]));
+    watch(
+        "packed-refs",
+        git(&["rev-parse", "--git-path", "packed-refs"]),
+    );
     paths
 }
 
@@ -126,7 +132,11 @@ fn watched_paths() -> Vec<(&'static str, PathBuf)> {
 /// caller does the same thing for all of them: stamp nothing.
 fn git(args: &[&str]) -> Option<String> {
     let dir = std::env::var("CARGO_MANIFEST_DIR").ok()?;
-    let out = Command::new("git").args(args).current_dir(dir).output().ok()?;
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }

@@ -82,7 +82,11 @@ pub struct Version {
 impl Version {
     #[must_use]
     pub const fn new(major: u64, minor: u64, patch: u64) -> Self {
-        Self { major, minor, patch }
+        Self {
+            major,
+            minor,
+            patch,
+        }
     }
 
     /// The first `<digits>.<digits>.<digits>` in a line, or `None`.
@@ -231,7 +235,12 @@ impl VersionReport {
             (Some(_), Some(_)) => Drift::Behind,
             _ => Drift::Unknown,
         };
-        Self { vendor, found, recorded_against, drift }
+        Self {
+            vendor,
+            found,
+            recorded_against,
+            drift,
+        }
     }
 
     /// The one channel this fact travels on: a `status` event at session start.
@@ -318,7 +327,10 @@ fn host_stamp(path: &str) -> Option<Stamp> {
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_millis() as i128);
-    Some(Stamp { len: meta.len(), modified_ms: modified })
+    Some(Stamp {
+        len: meta.len(),
+        modified_ms: modified,
+    })
 }
 
 /// Why a `--version` run produced no line, and whether that is evidence against the program.
@@ -337,11 +349,17 @@ pub struct RunFailure {
 
 impl RunFailure {
     fn failed(reason: String) -> Self {
-        Self { reason, inconclusive: false }
+        Self {
+            reason,
+            inconclusive: false,
+        }
     }
 
     fn inconclusive(reason: String) -> Self {
-        Self { reason, inconclusive: true }
+        Self {
+            reason,
+            inconclusive: true,
+        }
     }
 }
 
@@ -358,7 +376,11 @@ fn starts_with_shebang(path: &str) -> bool {
 fn not_a_program(err: &std::io::Error) -> bool {
     // ENOEXEC on every Unix this ships on; ERROR_BAD_EXE_FORMAT (193) on Windows.
     let code = err.raw_os_error();
-    if cfg!(windows) { code == Some(193) } else { code == Some(8) }
+    if cfg!(windows) {
+        code == Some(193)
+    } else {
+        code == Some(8)
+    }
 }
 
 async fn host_run(path: &str) -> Result<String, RunFailure> {
@@ -416,7 +438,12 @@ async fn host_run(path: &str) -> Result<String, RunFailure> {
         });
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let line = stdout.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
+    let line = stdout
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     Ok(line)
 }
 
@@ -506,7 +533,10 @@ impl VersionProbe {
     #[must_use]
     pub fn memoised(&self, executable: &str) -> Option<VendorVersion> {
         let stamp = (self.stamp)(executable)?;
-        let memo = self.memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let memo = self
+            .memo
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (seen, answer) = memo.get(executable)?;
         (*seen == Some(stamp)).then(|| answer.clone())
     }
@@ -520,7 +550,10 @@ impl VersionProbe {
     pub async fn of(&self, executable: &str) -> VendorVersion {
         let stamp = (self.stamp)(executable);
         if let Some(stamp) = stamp {
-            let memo = self.memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let memo = self
+                .memo
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some((seen, answer)) = memo.get(executable) {
                 if *seen == Some(stamp) {
                     return answer.clone();
@@ -532,7 +565,10 @@ impl VersionProbe {
                 Some(version) => VendorVersion::Known { raw, version },
                 None => VendorVersion::Unreadable { raw },
             },
-            Err(RunFailure { reason, inconclusive: true }) => VendorVersion::Inconclusive { reason },
+            Err(RunFailure {
+                reason,
+                inconclusive: true,
+            }) => VendorVersion::Inconclusive { reason },
             Err(RunFailure { reason, .. }) => VendorVersion::Unavailable { reason },
         };
         // A negative answer is memoised here, unlike in `AvailabilityProbe`, and the asymmetry is
@@ -564,7 +600,11 @@ pub const CLAUDE_RECORDED_AGAINST: &str = cadre_claude_sdk::wire::RECORDED_AGAIN
 
 /// `claude --version`, compared against the recording.
 pub async fn claude_version(executable: &str) -> VersionReport {
-    VersionReport::new("claude", version_probe().of(executable).await, CLAUDE_RECORDED_AGAINST)
+    VersionReport::new(
+        "claude",
+        version_probe().of(executable).await,
+        CLAUDE_RECORDED_AGAINST,
+    )
 }
 
 /// `codex --version`, compared against the recording.
@@ -583,7 +623,12 @@ mod tests {
     use std::sync::Arc;
 
     fn stamped(len: u64) -> impl Fn(&str) -> Option<Stamp> + Send + Sync + 'static {
-        move |_| Some(Stamp { len, modified_ms: 0 })
+        move |_| {
+            Some(Stamp {
+                len,
+                modified_ms: 0,
+            })
+        }
     }
 
     #[test]
@@ -591,8 +636,14 @@ mod tests {
         // They do not agree on a format and never will: `codex-cli 0.147.0` versus
         // `2.1.218 (Claude Code)`. One scan for the first three-part number is the only rule that
         // covers both without a per-vendor regex to keep true.
-        assert_eq!(Version::find_in("codex-cli 0.147.0"), Some(Version::new(0, 147, 0)));
-        assert_eq!(Version::find_in("2.1.218 (Claude Code)"), Some(Version::new(2, 1, 218)));
+        assert_eq!(
+            Version::find_in("codex-cli 0.147.0"),
+            Some(Version::new(0, 147, 0))
+        );
+        assert_eq!(
+            Version::find_in("2.1.218 (Claude Code)"),
+            Some(Version::new(2, 1, 218))
+        );
     }
 
     #[test]
@@ -606,8 +657,11 @@ mod tests {
     #[tokio::test]
     async fn the_recorded_build_reports_no_drift() {
         let probe = VersionProbe::scripted(|_| Ok("codex-cli 0.147.0".into()), stamped(1));
-        let report =
-            VersionReport::new("codex", probe.of("/usr/bin/codex").await, "codex-cli 0.147.0");
+        let report = VersionReport::new(
+            "codex",
+            probe.of("/usr/bin/codex").await,
+            "codex-cli 0.147.0",
+        );
         assert_eq!(report.drift, Drift::Recorded);
     }
 
@@ -616,8 +670,11 @@ mod tests {
         // The property the whole module rests on: an unrecognised version is *normal* after a
         // vendor update and must not break a working session. Asserted as a value, not a failure.
         let probe = VersionProbe::scripted(|_| Ok("codex-cli 0.150.1".into()), stamped(1));
-        let report =
-            VersionReport::new("codex", probe.of("/usr/bin/codex").await, "codex-cli 0.147.0");
+        let report = VersionReport::new(
+            "codex",
+            probe.of("/usr/bin/codex").await,
+            "codex-cli 0.147.0",
+        );
         assert_eq!(report.drift, Drift::Ahead);
         assert_eq!(report.found.version(), Some(Version::new(0, 150, 1)));
     }
@@ -627,8 +684,11 @@ mod tests {
         // Not the same problem: behind means a shape we model may not exist yet, ahead means one we
         // model may have moved. Collapsing both to "mismatch" loses the half that says which.
         let probe = VersionProbe::scripted(|_| Ok("codex-cli 0.133.0".into()), stamped(1));
-        let report =
-            VersionReport::new("codex", probe.of("/usr/bin/codex").await, "codex-cli 0.147.0");
+        let report = VersionReport::new(
+            "codex",
+            probe.of("/usr/bin/codex").await,
+            "codex-cli 0.147.0",
+        );
         assert_eq!(report.drift, Drift::Behind);
     }
 
@@ -637,8 +697,11 @@ mod tests {
         // Issue #754: "check it at spawn with a clear message". `behind` alone is a verdict a person
         // has to decode; the sentence names both builds and the action.
         let probe = VersionProbe::scripted(|_| Ok("codex-cli 0.133.0".into()), stamped(1));
-        let report =
-            VersionReport::new("codex", probe.of("/usr/bin/codex").await, "codex-cli 0.147.0");
+        let report = VersionReport::new(
+            "codex",
+            probe.of("/usr/bin/codex").await,
+            "codex-cli 0.147.0",
+        );
         // `reason`, not `detail`: only `reason` and `message` are drawn inline on the row.
         let detail = report.status_event()["reason"].as_str().map(str::to_owned);
         let detail = detail.expect("an unsupported build carries a sentence");
@@ -654,8 +717,11 @@ mod tests {
         for line in ["codex-cli 0.147.0", "codex-cli 0.150.1"] {
             let owned = line.to_owned();
             let probe = VersionProbe::scripted(move |_| Ok(owned.clone()), stamped(1));
-            let report =
-                VersionReport::new("codex", probe.of("/usr/bin/codex").await, "codex-cli 0.147.0");
+            let report = VersionReport::new(
+                "codex",
+                probe.of("/usr/bin/codex").await,
+                "codex-cli 0.147.0",
+            );
             assert!(report.status_event().get("reason").is_none(), "{line}");
         }
     }
@@ -669,7 +735,10 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/vendor-versions.md"),
         )
         .expect("docs/vendor-versions.md states the supported vendor range");
-        for recorded in [CLAUDE_RECORDED_AGAINST, crate::codex_app_server::contract::RECORDED_AGAINST] {
+        for recorded in [
+            CLAUDE_RECORDED_AGAINST,
+            crate::codex_app_server::contract::RECORDED_AGAINST,
+        ] {
             let minimum = Version::find_in(recorded).expect("a recording names a version");
             assert!(
                 doc.contains(&format!("`{minimum}`")),
@@ -681,18 +750,29 @@ mod tests {
     #[tokio::test]
     async fn unparsable_output_is_kept_verbatim_rather_than_discarded() {
         let probe = VersionProbe::scripted(|_| Ok("banana".into()), stamped(1));
-        let report =
-            VersionReport::new("codex", probe.of("/usr/bin/codex").await, "codex-cli 0.147.0");
+        let report = VersionReport::new(
+            "codex",
+            probe.of("/usr/bin/codex").await,
+            "codex-cli 0.147.0",
+        );
         assert_eq!(report.drift, Drift::Unknown);
-        assert_eq!(report.found, VendorVersion::Unreadable { raw: "banana".into() });
+        assert_eq!(
+            report.found,
+            VendorVersion::Unreadable {
+                raw: "banana".into()
+            }
+        );
         assert_eq!(report.status_event()["raw"], json!("banana"));
     }
 
     #[tokio::test]
     async fn a_binary_that_cannot_be_run_yields_a_reason_and_not_an_error() {
         let probe = VersionProbe::scripted(|_| Err("no such file".into()), stamped(1));
-        let report =
-            VersionReport::new("codex", probe.of("/usr/bin/codex").await, "codex-cli 0.147.0");
+        let report = VersionReport::new(
+            "codex",
+            probe.of("/usr/bin/codex").await,
+            "codex-cli 0.147.0",
+        );
         assert_eq!(report.drift, Drift::Unknown);
         assert_eq!(report.status_event()["reason"], json!("no such file"));
         // No `version` key at all, rather than a reassuring empty string.
@@ -712,9 +792,17 @@ mod tests {
         );
         probe.of("/usr/bin/codex").await;
         probe.of("/usr/bin/codex").await;
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "the second ask must use the memo");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "the second ask must use the memo"
+        );
         probe.of("/usr/bin/claude").await;
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "a different executable is a different fact");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "a different executable is a different fact"
+        );
     }
 
     #[tokio::test]
@@ -735,14 +823,22 @@ mod tests {
                     "2.2.0 (Claude Code)".to_string()
                 })
             },
-            move |_| Some(Stamp { len: on_disk.load(Ordering::SeqCst) as u64, modified_ms: 0 }),
+            move |_| {
+                Some(Stamp {
+                    len: on_disk.load(Ordering::SeqCst) as u64,
+                    modified_ms: 0,
+                })
+            },
         );
         assert_eq!(
             probe.of("/usr/bin/claude").await.version(),
             Some(Version::new(2, 1, 218))
         );
         size.store(11, Ordering::SeqCst);
-        assert_eq!(probe.of("/usr/bin/claude").await.version(), Some(Version::new(2, 2, 0)));
+        assert_eq!(
+            probe.of("/usr/bin/claude").await.version(),
+            Some(Version::new(2, 2, 0))
+        );
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
@@ -763,7 +859,11 @@ mod tests {
         );
         probe.of("codex").await;
         probe.of("codex").await;
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "an unstampable path must not be memoised");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "an unstampable path must not be memoised"
+        );
     }
 
     #[tokio::test]
@@ -771,9 +871,12 @@ mod tests {
         // All three or none: a version with nothing to compare it against answers the wrong
         // question, and a verdict without the numbers cannot be argued with.
         let probe = VersionProbe::scripted(|_| Ok("codex-cli 0.150.1".into()), stamped(1));
-        let event =
-            VersionReport::new("codex", probe.of("/usr/bin/codex").await, "codex-cli 0.147.0")
-                .status_event();
+        let event = VersionReport::new(
+            "codex",
+            probe.of("/usr/bin/codex").await,
+            "codex-cli 0.147.0",
+        )
+        .status_event();
         assert_eq!(event["phase"], json!("vendor_version"));
         assert_eq!(event["vendor"], json!("codex"));
         assert_eq!(event["version"], json!("0.150.1"));
@@ -786,10 +889,13 @@ mod tests {
     async fn the_real_binaries_answer_the_real_probe() {
         // The only test here that can notice the vendor changing its `--version` format. Gated the
         // same way `cadre-claude-sdk`'s live test is, and for the same reason.
-        for (var, vendor) in
-            [("CADRE_CODEX_PATH", "codex"), ("CADRE_CLAUDE_PATH", "claude")]
-        {
-            let Ok(path) = std::env::var(var) else { continue };
+        for (var, vendor) in [
+            ("CADRE_CODEX_PATH", "codex"),
+            ("CADRE_CLAUDE_PATH", "claude"),
+        ] {
+            let Ok(path) = std::env::var(var) else {
+                continue;
+            };
             let found = VersionProbe::new().of(&path).await;
             assert!(
                 matches!(found, VendorVersion::Known { .. }),

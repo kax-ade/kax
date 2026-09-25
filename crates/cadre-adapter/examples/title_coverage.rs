@@ -18,7 +18,10 @@ async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let home = dirs_home();
     let roots: Vec<PathBuf> = if args.is_empty() {
-        vec![home.join(".claude").join("projects"), home.join(".codex").join("sessions")]
+        vec![
+            home.join(".claude").join("projects"),
+            home.join(".codex").join("sessions"),
+        ]
     } else {
         args.iter().map(PathBuf::from).collect()
     };
@@ -34,9 +37,13 @@ async fn main() {
         let (mut located, mut vendor, mut prompt, mut none) = (0u32, 0u32, 0u32, 0u32);
         for path in &files {
             let is_session = if claude {
-                cadre_adapter::claude_tail::locate_claude(path).await.is_some()
+                cadre_adapter::claude_tail::locate_claude(path)
+                    .await
+                    .is_some()
             } else {
-                cadre_adapter::codex_tail::locate_codex(path).await.is_some()
+                cadre_adapter::codex_tail::locate_codex(path)
+                    .await
+                    .is_some()
             };
             if !is_session {
                 continue;
@@ -63,7 +70,13 @@ async fn main() {
                 }
             }
         }
-        let pct = |n: u32| if located == 0 { 0.0 } else { f64::from(n) * 100.0 / f64::from(located) };
+        let pct = |n: u32| {
+            if located == 0 {
+                0.0
+            } else {
+                f64::from(n) * 100.0 / f64::from(located)
+            }
+        };
         println!("{}", root.display());
         println!("  files walked      {}", files.len());
         println!("  located sessions  {located}");
@@ -77,8 +90,13 @@ async fn main() {
 /// Whether the file's tail window holds an `ai-title`. Duplicated from the private tier so the
 /// example can attribute a title without widening the crate's surface for a measurement.
 async fn vendor_titled(path: &Path) -> bool {
-    for line in cadre_adapter::mirror::title::tail_lines(path, cadre_adapter::mirror::title::TAIL_BUDGET).await {
-        let Ok(record) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+    for line in
+        cadre_adapter::mirror::title::tail_lines(path, cadre_adapter::mirror::title::TAIL_BUDGET)
+            .await
+    {
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
         if record.get("type") == Some(&serde_json::json!("ai-title")) {
             return true;
         }
@@ -87,7 +105,9 @@ async fn vendor_titled(path: &Path) -> bool {
 }
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {

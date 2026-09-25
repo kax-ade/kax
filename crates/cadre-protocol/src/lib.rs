@@ -62,6 +62,10 @@ pub mod acp;
 pub mod binding;
 pub mod builtin_models;
 pub mod codegen;
+// Skipped by rustfmt because `tests/generated_fresh.rs` byte-compares this file against a fresh
+// run of the generator: formatting it would make the committed file disagree with its own source.
+// Style changes belong in `codegen.rs`, as that file's header says.
+#[rustfmt::skip]
 pub mod generated;
 pub mod legacy;
 pub mod lifecycle;

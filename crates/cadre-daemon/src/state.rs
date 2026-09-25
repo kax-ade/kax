@@ -18,13 +18,11 @@ use cadre_protocol::binding::{permission_mode_grants_all, redact_endpoint};
 use cadre_protocol::generated::{
     ApprovalResolvedData, ApprovalResolvedDataDecision, ApprovalResolvedDataScope, BindingSpec,
     DaemonEvent, EventKind, InjectedSpanKind, McpServerConfig, MentionState,
-    PermissionWithdrawalCause,
-    PermissionWithdrawnData,
-    Presence, PresenceViewer, QueueEntry, QueueState, Role, SessionActivityState, SessionCommands,
-    SessionEvent, SlashCommand,
-    SessionEventEvent, SessionLifecycle,
-    SessionLifecycleChange, SessionMode, SessionOccupant, SessionOccupantKind, SessionState,
-    SessionStatus, SessionSummary, StateUpdateData, StopReason, Turn, Vendor, Viewer,
+    PermissionWithdrawalCause, PermissionWithdrawnData, Presence, PresenceViewer, QueueEntry,
+    QueueState, Role, SessionActivityState, SessionCommands, SessionEvent, SessionEventEvent,
+    SessionLifecycle, SessionLifecycleChange, SessionMode, SessionOccupant, SessionOccupantKind,
+    SessionState, SessionStatus, SessionSummary, SlashCommand, StateUpdateData, StopReason, Turn,
+    Vendor, Viewer,
 };
 use cadre_protocol::lifecycle::{LifecycleInput, Operation};
 use serde_json::{json, Value};
@@ -111,8 +109,13 @@ pub(crate) enum Outgoing {
 pub(crate) enum PtyOp {
     /// Replace whatever terminal this session had. `channel: None` means "it now has none", which is
     /// what an `sdk` binding replacing a `pty` one is.
-    Install { session_id: String, channel: Option<Arc<dyn crate::adapter::PtyChannel>> },
-    Dispose { session_id: String },
+    Install {
+        session_id: String,
+        channel: Option<Arc<dyn crate::adapter::PtyChannel>>,
+    },
+    Dispose {
+        session_id: String,
+    },
 }
 
 /// The durable work a finished session still owes, handed **out** of the state lock.
@@ -135,7 +138,10 @@ pub(crate) struct Finished {
 /// Builds the tailer for a deferred mirror. `start_offset` resumes an evicted tailer exactly, so a
 /// re-attach does not re-emit lines the client already saw.
 pub type MirrorFactory = Arc<
-    dyn Fn(Option<u64>) -> futures::future::BoxFuture<'static, Result<StartedAgent, crate::adapter::AgentError>>
+    dyn Fn(
+            Option<u64>,
+        )
+            -> futures::future::BoxFuture<'static, Result<StartedAgent, crate::adapter::AgentError>>
         + Send
         + Sync,
 >;
@@ -285,7 +291,10 @@ impl AskedShape {
             });
         }
         Some(Self {
-            allow_notes: data.get("allowNotes").and_then(Value::as_bool).unwrap_or(false),
+            allow_notes: data
+                .get("allowNotes")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             questions: out,
         })
     }
@@ -294,7 +303,12 @@ impl AskedShape {
     ///
     /// Every rule refuses rather than sanitises. A sanitised answer is one the person did not give,
     /// delivered under their name.
-    pub fn refuse(&self, answered: bool, answers: &[AnswerItem], notes: Option<&str>) -> Option<String> {
+    pub fn refuse(
+        &self,
+        answered: bool,
+        answers: &[AnswerItem],
+        notes: Option<&str>,
+    ) -> Option<String> {
         if notes.is_some_and(|n| !n.is_empty()) && !self.allow_notes {
             return Some("this question does not carry notes".into());
         }
@@ -332,7 +346,10 @@ impl AskedShape {
             }
             let has_other = item.other.as_deref().is_some_and(|o| !o.is_empty());
             if has_other && !question.allow_other {
-                return Some(format!("question {} does not accept a custom answer", question.id));
+                return Some(format!(
+                    "question {} does not accept a custom answer",
+                    question.id
+                ));
             }
             // **A single-select takes one answer, and a custom answer is one.** Allowing both left
             // the adapter to send the option and drop the custom text while the audit event
@@ -420,7 +437,12 @@ pub(crate) struct ArmedAutomation {
 
 impl ArmedAutomation {
     fn new(automation: Automation) -> Self {
-        Self { automation, cancel_fire: None, next_fire_at: None, generation: 0 }
+        Self {
+            automation,
+            cancel_fire: None,
+            next_fire_at: None,
+            generation: 0,
+        }
     }
 
     /// Disarm whatever is pending, and invalidate any fire already in flight for it.
@@ -449,7 +471,9 @@ pub(crate) struct OrderedMap<V> {
 
 impl<V> Default for OrderedMap<V> {
     fn default() -> Self {
-        Self { entries: Vec::new() }
+        Self {
+            entries: Vec::new(),
+        }
     }
 }
 
@@ -459,7 +483,10 @@ impl<V> OrderedMap<V> {
     }
 
     pub fn get_mut(&mut self, key: &str) -> Option<&mut V> {
-        self.entries.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v)
+        self.entries
+            .iter_mut()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v)
     }
 
     pub fn contains_key(&self, key: &str) -> bool {
@@ -693,7 +720,8 @@ pub(crate) struct State {
     pub pty_sessions: HashMap<String, String>,
     /// PTYs from an **earlier** daemon that are still running, keyed by native session id. Read by
     /// the spawn gate; see [`crate::durability`].
-    pub foreign_live_ptys: HashMap<String, cadre_daemon_support::conversation::store::LiveSessionRecord>,
+    pub foreign_live_ptys:
+        HashMap<String, cadre_daemon_support::conversation::store::LiveSessionRecord>,
 
     /// What a *person* chose about each session: the name they typed (`session.rename`) and whether
     /// they filed it away (`session.setDone`, design D2/D9). One mechanism for one class of data —
@@ -841,7 +869,8 @@ impl State {
     }
 
     pub fn reply(&mut self, ctx: &ReplyContext, event: DaemonEvent) {
-        self.out.push(Outgoing::Reply(Arc::clone(&ctx.reply), event));
+        self.out
+            .push(Outgoing::Reply(Arc::clone(&ctx.reply), event));
     }
 
     /// Queue a terminal channel change for after the guard drops. See [`Outgoing::Pty`].
@@ -850,12 +879,16 @@ impl State {
         session_id: &str,
         channel: Option<Arc<dyn crate::adapter::PtyChannel>>,
     ) {
-        self.out
-            .push(Outgoing::Pty(PtyOp::Install { session_id: session_id.to_string(), channel }));
+        self.out.push(Outgoing::Pty(PtyOp::Install {
+            session_id: session_id.to_string(),
+            channel,
+        }));
     }
 
     pub fn dispose_pty(&mut self, session_id: &str) {
-        self.out.push(Outgoing::Pty(PtyOp::Dispose { session_id: session_id.to_string() }));
+        self.out.push(Outgoing::Pty(PtyOp::Dispose {
+            session_id: session_id.to_string(),
+        }));
     }
 
     /// Take or renew the turn lease for this writer, or say who is holding it (§7.2 R3).
@@ -1070,8 +1103,14 @@ impl State {
             .keys()
             .into_iter()
             .find(|id| {
-                self.summaries.get(id).is_some_and(|summary| summary.vendor == vendor)
-                    && self.sessions.get(id).and_then(|session| session.vendor_session_id()).as_deref()
+                self.summaries
+                    .get(id)
+                    .is_some_and(|summary| summary.vendor == vendor)
+                    && self
+                        .sessions
+                        .get(id)
+                        .and_then(|session| session.vendor_session_id())
+                        .as_deref()
                         == Some(native_id)
             })
             .unwrap_or_else(|| native_id.to_string())
@@ -1268,7 +1307,9 @@ impl State {
         change: SessionLifecycleChange,
         request_id: Option<String>,
     ) {
-        let Some(summary) = self.publishable(session_id) else { return };
+        let Some(summary) = self.publishable(session_id) else {
+            return;
+        };
         self.emit(DaemonEvent::SessionLifecycle(SessionLifecycle {
             r#type: SessionLifecycle::TYPE.to_string(),
             session_id: session_id.to_string(),
@@ -1327,7 +1368,11 @@ impl State {
         if self.default_roles.contains_key(user_id) {
             return true;
         }
-        if self.roles.get(session_id).is_some_and(|m| m.contains_key(user_id)) {
+        if self
+            .roles
+            .get(session_id)
+            .is_some_and(|m| m.contains_key(user_id))
+        {
             return true;
         }
         self.connections
@@ -1341,7 +1386,9 @@ impl State {
     /// count on a broadcast roster was the wrong shape and why a map every client filters is the
     /// right one.
     pub fn emit_mention_state(&mut self, session_id: &str) {
-        let Some(session) = self.sessions.get(session_id) else { return };
+        let Some(session) = self.sessions.get(session_id) else {
+            return;
+        };
         let pending = session.pending_mentions();
         self.emit(DaemonEvent::MentionState(MentionState {
             r#type: MentionState::TYPE.to_string(),
@@ -1394,7 +1441,8 @@ impl State {
         // "the" connection — the id would have been correct and the display name arbitrary. The
         // spawn path now carries the caller's own `Viewer` instead (`StartParams::owner`).
         if permission_mode_grants_all(binding.permission_mode.as_ref()) {
-            self.permission_mode_by.insert(session_id.to_string(), who.clone());
+            self.permission_mode_by
+                .insert(session_id.to_string(), who.clone());
         } else {
             self.permission_mode_by.remove(session_id);
         }
@@ -1439,7 +1487,11 @@ impl State {
                 avatar: None,
             });
         }
-        Presence { r#type: Presence::TYPE.to_string(), session_id: session_id.to_string(), viewers }
+        Presence {
+            r#type: Presence::TYPE.to_string(),
+            session_id: session_id.to_string(),
+            viewers,
+        }
     }
 
     pub fn emit_presence(&mut self, session_id: &str) {
@@ -1448,7 +1500,9 @@ impl State {
     }
 
     pub fn has_viewers(&self, session_id: &str) -> bool {
-        self.connections.values().any(|c| c.sessions.contains(session_id))
+        self.connections
+            .values()
+            .any(|c| c.sessions.contains(session_id))
     }
 
     // ----------------------------------------------------------------- turns
@@ -1496,7 +1550,12 @@ impl State {
         };
         self.turns.insert(
             session_id.to_string(),
-            TurnLease { holder, connection_id: connection_id.to_string(), cancel, expires_at },
+            TurnLease {
+                holder,
+                connection_id: connection_id.to_string(),
+                cancel,
+                expires_at,
+            },
         );
     }
 
@@ -1567,7 +1626,8 @@ impl State {
     ) {
         self.summaries.insert(session_id.to_string(), summary);
         if let Some(binding_id) = binding_id {
-            self.session_bindings.insert(session_id.to_string(), binding_id);
+            self.session_bindings
+                .insert(session_id.to_string(), binding_id);
         }
         // The terminal channel, if this agent has one — queued **before** the `created` lifecycle
         // below, so a client that reacts to `created` with a `pty.attach` finds a bridge rather than
@@ -1583,7 +1643,11 @@ impl State {
             session_id.to_string(),
             Arc::clone(&started.session),
             epoch,
-            SessionOptions { start_seq, seed, ..SessionOptions::default() },
+            SessionOptions {
+                start_seq,
+                seed,
+                ..SessionOptions::default()
+            },
         );
         self.sessions.insert(session_id.to_string(), session);
         if resumed.is_none() {
@@ -1628,9 +1692,11 @@ impl State {
                         // Awaited, not spawned: two flushes of one session must not overlap, and
                         // the next event of the stream can wait for a send this stream's own
                         // settle asked for.
-                        crate::manager::SessionManager { inner: Arc::clone(&inner) }
-                            .run_due_flushes()
-                            .await;
+                        crate::manager::SessionManager {
+                            inner: Arc::clone(&inner),
+                        }
+                        .run_due_flushes()
+                        .await;
                     }
                     Err(err) => {
                         status = SessionStatus::Error;
@@ -1646,7 +1712,8 @@ impl State {
                 }
             }
             let Some(inner) = me.upgrade() else { return };
-            let finished = inner.with_state(|state| state.finish_session(&session_id, epoch, status));
+            let finished =
+                inner.with_state(|state| state.finish_session(&session_id, epoch, status));
             // **Issue #248: the durable half of the teardown, on the one path that had none.** A CLI
             // that exits on its own — `/exit`, or a crash — reaches `finish_session` and nothing
             // else, so before this the `live_session` row outlived the process it described until an
@@ -1663,15 +1730,24 @@ impl State {
             // lands late reds all three of `durability.rs`'s self-exit tests, including the
             // successor's (`an_awakening_after_a_self_exit_keeps_the_row_of_the_binding_that_replaced_it`).
             if let Some(finished) = finished {
-                inner.retire_pty(&session_id, finished.late_native_id.as_deref()).await;
+                inner
+                    .retire_pty(&session_id, finished.late_native_id.as_deref())
+                    .await;
             }
             inner.pump_finished(&session_id, epoch);
         });
     }
 
-    fn on_agent_event(&mut self, session_id: &str, epoch: u64, event: crate::adapter::NormalizedEvent) {
+    fn on_agent_event(
+        &mut self,
+        session_id: &str,
+        epoch: u64,
+        event: crate::adapter::NormalizedEvent,
+    ) {
         let now = self.now();
-        let Some(session) = self.sessions.get_mut(session_id) else { return };
+        let Some(session) = self.sessions.get_mut(session_id) else {
+            return;
+        };
         if session.epoch != epoch {
             return;
         }
@@ -1798,7 +1874,9 @@ impl State {
                       which is the guard that makes any decision auditable.
                     */
                     auto_allow = permission_mode_grants_all(
-                        self.summaries.get(session_id).and_then(|s| s.permission_mode.as_ref()),
+                        self.summaries
+                            .get(session_id)
+                            .and_then(|s| s.permission_mode.as_ref()),
                     )
                     .then(|| self.permission_mode_by.get(session_id).cloned())
                     .flatten()
@@ -1834,8 +1912,7 @@ impl State {
             EventKind::AgentQuestion if alive => {
                 if let Some(request_id) = request_id {
                     self.track_pending_request(session_id, &request_id);
-                    if let Some(shape) =
-                        event.event.data.as_ref().and_then(AskedShape::from_event)
+                    if let Some(shape) = event.event.data.as_ref().and_then(AskedShape::from_event)
                     {
                         self.asked_questions
                             .entry(session_id.to_string())
@@ -1885,7 +1962,11 @@ impl State {
         // history, and a mirror backfilling a transcript would be driven to `running` by a message
         // from last Tuesday and left there, because a transcript file records no "and then it
         // finished". A mirror is never `Alive` — see [`Self::state_of`].
-        let update = if alive { self.observe(session_id, &event) } else { None };
+        let update = if alive {
+            self.observe(session_id, &event)
+        } else {
+            None
+        };
         // Depth is bounded at two. The `state_update` below re-enters this function, and
         // `Lifecycle::apply` classifies `EventKind::StateUpdate` as `Ignore`, so it produces no
         // further edge. Asserted rather than trusted: the failure mode is not a wrong answer, it is
@@ -1925,7 +2006,10 @@ impl State {
         let data = event.event.data.as_ref().unwrap_or(&no_data);
         self.stream_session_mut(session_id)?
             .lifecycle
-            .apply(LifecycleInput::Observed { kind: event.event.kind, data })
+            .apply(LifecycleInput::Observed {
+                kind: event.event.kind,
+                data,
+            })
     }
 
     /// Feed one operation the agent **accepted**, and publish the edge it produces.
@@ -1935,8 +2019,13 @@ impl State {
     /// `cadre_adapter::contract::AgentOperation::lifecycle_input`, which is the same mapping from
     /// the adapter's side.
     pub fn note_operation(&mut self, session_id: &str, operation: Operation<'_>) {
-        let Some(session) = self.stream_session_mut(session_id) else { return };
-        let Some(update) = session.lifecycle.apply(LifecycleInput::Operation(operation)) else {
+        let Some(session) = self.stream_session_mut(session_id) else {
+            return;
+        };
+        let Some(update) = session
+            .lifecycle
+            .apply(LifecycleInput::Operation(operation))
+        else {
             return;
         };
         self.publish_state(session_id, &update);
@@ -1989,7 +2078,10 @@ impl State {
         }
         // Nothing waiting is the ordinary case, and it must add no work: this runs on every turn
         // boundary of every session.
-        if !self.stream_session_mut(session_id).is_some_and(|s| !s.interrupting && !s.queued().is_empty()) {
+        if !self
+            .stream_session_mut(session_id)
+            .is_some_and(|s| !s.interrupting && !s.queued().is_empty())
+        {
             return;
         }
         // Deduplicated because two edges could in principle arm the same session before the pump
@@ -2046,7 +2138,9 @@ impl State {
     /// conversation state, and a colleague who could not see a pending message would be surprised
     /// by a turn nobody appeared to send.
     pub fn emit_queue_state(&mut self, session_id: &str) {
-        let Some(event) = self.queue_state(session_id) else { return };
+        let Some(event) = self.queue_state(session_id) else {
+            return;
+        };
         self.emit(DaemonEvent::QueueState(event));
     }
 
@@ -2057,7 +2151,9 @@ impl State {
     /// answers a question ("what is waiting?") whose honest answer is sometimes "nothing" — and a
     /// reconnecting client that received silence could not tell that from an older daemon.
     pub fn reply_queue_state(&mut self, ctx: &ReplyContext, session_id: &str) {
-        let Some(event) = self.queue_state(session_id) else { return };
+        let Some(event) = self.queue_state(session_id) else {
+            return;
+        };
         self.reply(ctx, DaemonEvent::QueueState(event));
     }
 
@@ -2089,7 +2185,9 @@ impl State {
     /// can change `can_set_model` — a session restarted onto another adapter — and a menu left
     /// showing `/model` as refused would be exactly what this event exists to correct.
     pub fn emit_session_commands(&mut self, session_id: &str, fallback: &[SlashCommand]) {
-        let Some((event, revision)) = self.session_commands(session_id, fallback) else { return };
+        let Some((event, revision)) = self.session_commands(session_id, fallback) else {
+            return;
+        };
         /*
           **Recorded here and not on the reply**, and the asymmetry is the point: this is the only
           path that tells *everyone*. Recording on a reply would mark a list published because one
@@ -2116,7 +2214,9 @@ impl State {
         session_id: &str,
         fallback: &[SlashCommand],
     ) {
-        let Some((event, _revision)) = self.session_commands(session_id, fallback) else { return };
+        let Some((event, _revision)) = self.session_commands(session_id, fallback) else {
+            return;
+        };
         // The revision is **not** recorded: see `emit_session_commands`. This told one connection.
         self.reply(ctx, DaemonEvent::SessionCommands(event));
     }
@@ -2135,24 +2235,31 @@ impl State {
     ) -> Option<(SessionCommands, u64)> {
         let session = self.sessions.get(session_id)?;
         let (live, revision) = session.agent.vendor_commands_snapshot();
-        let vendor = if revision == 0 { fallback.to_vec() } else { live };
-        Some((SessionCommands {
-            r#type: SessionCommands::TYPE.to_string(),
-            session_id: session_id.to_string(),
-            /*
-              Both halves asked of the **live agent** rather than remembered, so neither can go
-              stale behind a rebind. `rebind.rs` reads `can_set_model` off the same handle for the
-              same reason: these are properties of the process running now, not of the conversation.
+        let vendor = if revision == 0 {
+            fallback.to_vec()
+        } else {
+            live
+        };
+        Some((
+            SessionCommands {
+                r#type: SessionCommands::TYPE.to_string(),
+                session_id: session_id.to_string(),
+                /*
+                  Both halves asked of the **live agent** rather than remembered, so neither can go
+                  stale behind a rebind. `rebind.rs` reads `can_set_model` off the same handle for the
+                  same reason: these are properties of the process running now, not of the conversation.
 
-              The vendor's list is empty until its agent has said — a handshake that has not landed,
-              an agent that advertises none — and the merge then yields CADRE's own, which are the
-              ones this daemon can promise the behaviour of anyway.
-            */
-            commands: crate::commands_registry::merge(
-                crate::commands_registry::cadre_commands(session.agent.can_set_model()),
-                vendor,
-            ),
-        }, revision))
+                  The vendor's list is empty until its agent has said — a handshake that has not landed,
+                  an agent that advertises none — and the merge then yields CADRE's own, which are the
+                  ones this daemon can promise the behaviour of anyway.
+                */
+                commands: crate::commands_registry::merge(
+                    crate::commands_registry::cadre_commands(session.agent.can_set_model()),
+                    vendor,
+                ),
+            },
+            revision,
+        ))
     }
 
     /// Whichever session object owns the stream now, matching [`Self::emit_in_stream`]'s order.
@@ -2255,7 +2362,10 @@ impl State {
     // ------------------------------------------------------------- approvals
 
     pub fn track_pending_request(&mut self, session_id: &str, request_id: &str) {
-        let open = self.pending_requests.entry(session_id.to_string()).or_default();
+        let open = self
+            .pending_requests
+            .entry(session_id.to_string())
+            .or_default();
         if !open.iter().any(|id| id == request_id) {
             open.push(request_id.to_string());
         }
@@ -2287,7 +2397,9 @@ impl State {
     }
 
     pub fn is_resolved(&self, session_id: &str, request_id: &str) -> bool {
-        self.resolved.get(session_id).is_some_and(|m| m.contains_key(request_id))
+        self.resolved
+            .get(session_id)
+            .is_some_and(|m| m.contains_key(request_id))
     }
 
     /// Withdraw every question this session is still holding, and say so in its own stream.
@@ -2309,7 +2421,11 @@ impl State {
         cause: &PermissionWithdrawalCause,
         reason: &str,
     ) {
-        let open = self.pending_requests.get(session_id).cloned().unwrap_or_default();
+        let open = self
+            .pending_requests
+            .get(session_id)
+            .cloned()
+            .unwrap_or_default();
         for request_id in open {
             self.retire_pending_request(session_id, &request_id);
             let data = permission_withdrawn_json(&PermissionWithdrawnData {
@@ -2357,7 +2473,9 @@ impl State {
         scope: crate::adapter::ApprovalScope,
         by: Viewer,
     ) -> bool {
-        let Some(session) = self.sessions.get(session_id) else { return false };
+        let Some(session) = self.sessions.get(session_id) else {
+            return false;
+        };
         let agent = Arc::clone(&session.agent);
         let epoch = session.epoch;
         if !self.is_pending(session_id, request_id) {
@@ -2370,7 +2488,11 @@ impl State {
         let ts = (self.deps.now)();
         per_session.insert(
             request_id.to_string(),
-            ResolvedEntry { by: by.clone(), decision, ts },
+            ResolvedEntry {
+                by: by.clone(),
+                decision,
+                ts,
+            },
         );
         if let Some(open) = self.pending_requests.get_mut(session_id) {
             open.retain(|id| id != request_id);
@@ -2414,7 +2536,10 @@ impl State {
         let me = self.me.clone();
         let session_id = session_id.to_string();
         let request_id = request_id.to_string();
-        let decider = ApprovalDecider { user_id: by.user_id.clone(), name: by.name.clone() };
+        let decider = ApprovalDecider {
+            user_id: by.user_id.clone(),
+            name: by.name.clone(),
+        };
         tokio::spawn(async move {
             let result = agent
                 .respond_permission(&request_id, decision, scope, Some(decider))
@@ -2450,7 +2575,9 @@ impl State {
         notes: Option<String>,
         by: Viewer,
     ) -> bool {
-        let Some(session) = self.sessions.get(session_id) else { return false };
+        let Some(session) = self.sessions.get(session_id) else {
+            return false;
+        };
         let agent = Arc::clone(&session.agent);
         let epoch = session.epoch;
         if !self.is_pending(session_id, request_id) {
@@ -2477,7 +2604,11 @@ impl State {
                 // The settled-set's marker, not a claim that anybody permitted anything: a skip is
                 // recorded as `Deny` because that is what reaches the vendor. Nothing reads this
                 // field for a question — `question_answered` below is the record.
-                decision: if answered { Decision::Allow } else { Decision::Deny },
+                decision: if answered {
+                    Decision::Allow
+                } else {
+                    Decision::Deny
+                },
                 ts,
             },
         );
@@ -2496,7 +2627,10 @@ impl State {
         data.insert("requestId".into(), json!(request_id));
         data.insert("userId".into(), json!(by.user_id));
         data.insert("name".into(), json!(by.name));
-        data.insert("outcome".into(), json!(if answered { "answered" } else { "skipped" }));
+        data.insert(
+            "outcome".into(),
+            json!(if answered { "answered" } else { "skipped" }),
+        );
         data.insert(
             "answers".into(),
             Value::Array(
@@ -2609,7 +2743,9 @@ impl State {
         }
         // The session is already gone: `stop()` cleared the audit map and nobody is listening, so
         // there is no standing claim left to retract.
-        let Some(session) = self.sessions.get(session_id) else { return };
+        let Some(session) = self.sessions.get(session_id) else {
+            return;
+        };
         let replaced = session.epoch != epoch;
         let ended = self
             .summaries
@@ -2635,7 +2771,8 @@ impl State {
                     PermissionWithdrawalCause::SessionEnded
                 },
                 reason: if replaced {
-                    "the conversation was rebound before this decision reached the agent".to_string()
+                    "the conversation was rebound before this decision reached the agent"
+                        .to_string()
                 } else {
                     "the session ended before this decision reached the agent".to_string()
                 },
@@ -2685,7 +2822,9 @@ impl State {
         session_id: &str,
         want: crate::automation::LoopStatus,
     ) -> bool {
-        let Some(entry) = self.automation.get_mut(session_id) else { return false };
+        let Some(entry) = self.automation.get_mut(session_id) else {
+            return false;
+        };
         if !entry.automation.request_status(want) {
             return false;
         }
@@ -2697,7 +2836,9 @@ impl State {
 
     /// The engine stopped owning this session, or owns it again. Pauses, never resumes.
     pub fn automation_ownership_changed(&mut self, session_id: &str, ours: bool) {
-        let Some(entry) = self.automation.get_mut(session_id) else { return };
+        let Some(entry) = self.automation.get_mut(session_id) else {
+            return;
+        };
         let moved = if ours {
             entry.automation.regained_session()
         } else {
@@ -2714,7 +2855,9 @@ impl State {
 
     /// A fire's prompt reached the agent. Commits the exhaustion clear and republishes.
     pub fn note_fire_sent(&mut self, session_id: &str) {
-        let Some(entry) = self.automation.get_mut(session_id) else { return };
+        let Some(entry) = self.automation.get_mut(session_id) else {
+            return;
+        };
         entry.automation.note_fire_sent();
         self.publish_loop(session_id);
     }
@@ -2735,8 +2878,12 @@ impl State {
         if self.session_is_busy(session_id) {
             return;
         }
-        let Some(entry) = self.automation.get_mut(session_id) else { return };
-        let crate::automation::Action::Arm(delay) = entry.automation.on_idle() else { return };
+        let Some(entry) = self.automation.get_mut(session_id) else {
+            return;
+        };
+        let crate::automation::Action::Arm(delay) = entry.automation.on_idle() else {
+            return;
+        };
         // Re-arming supersedes anything pending, including a fire already in flight. Bumped before
         // the new timer is built so the number the callback captures is the new one.
         entry.disarm();
@@ -2751,7 +2898,9 @@ impl State {
                 tokio::spawn(async move { inner.fire_loop(id, generation).await });
             }),
         );
-        let Some(entry) = self.automation.get_mut(session_id) else { return };
+        let Some(entry) = self.automation.get_mut(session_id) else {
+            return;
+        };
         entry.cancel_fire = Some(cancel);
         entry.next_fire_at = Some(due);
         self.publish_loop(session_id);
@@ -2767,8 +2916,12 @@ impl State {
 
     /// Put the loop's whole state on the session's numbered stream.
     pub fn publish_loop(&mut self, session_id: &str) {
-        let Some(entry) = self.automation.get(session_id) else { return };
-        let Some(l) = entry.automation.loop_.as_ref() else { return };
+        let Some(entry) = self.automation.get(session_id) else {
+            return;
+        };
+        let Some(l) = entry.automation.loop_.as_ref() else {
+            return;
+        };
         let data = l.to_event_data(entry.next_fire_at.as_deref());
         self.emit_in_stream(session_id, EventKind::Loop, data);
     }
@@ -2778,7 +2931,8 @@ impl State {
         let base = chrono::DateTime::parse_from_rfc3339(&self.now())
             .map(|dt| dt.with_timezone(&chrono::Utc))
             .unwrap_or_else(|_| chrono::Utc::now());
-        (base + chrono::Duration::seconds(secs)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        (base + chrono::Duration::seconds(secs))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
     }
 
     fn schedule_escalation(
@@ -2812,8 +2966,13 @@ impl State {
                 tokio::spawn(async move { inner.escalate(ctx).await });
             }),
         );
-        self.escalations
-            .insert(key, Escalation { session_id: session_id.to_string(), cancel_timer });
+        self.escalations.insert(
+            key,
+            Escalation {
+                session_id: session_id.to_string(),
+                cancel_timer,
+            },
+        );
     }
 
     pub fn cancel_escalation(&mut self, session_id: &str, request_id: &str) {
@@ -2900,7 +3059,10 @@ pub(crate) fn apply_binding(
     // nobody is being asked about look different in every window rather than only in the one that
     // switched the gate off. See `SessionSummary.permissionMode`.
     summary.permission_mode.clone_from(&binding.permission_mode);
-    summary.endpoint = binding.endpoint.as_deref().map(|e| redact_endpoint(e).into_owned());
+    summary.endpoint = binding
+        .endpoint
+        .as_deref()
+        .map(|e| redact_endpoint(e).into_owned());
 }
 
 /// A binding safe to broadcast, archive or persist.
@@ -2925,7 +3087,9 @@ pub(crate) fn redact_binding(binding: &BindingSpec) -> BindingSpec {
 /// it owns, and a transcript's mtime can be restored or corrected under it. A row that walks
 /// backwards is worse than one that is a minute stale, so the later value always wins.
 pub(crate) fn advance_modified(summary: &mut SessionSummary, modified_at: &str) {
-    let Some(at) = parse_ms(modified_at) else { return };
+    let Some(at) = parse_ms(modified_at) else {
+        return;
+    };
     if let Some(current) = summary.modified_at.as_deref().and_then(parse_ms) {
         if at <= current {
             return;
@@ -2949,7 +3113,10 @@ pub(crate) fn vendor_name(vendor: Vendor) -> &'static str {
 
 /// The last path component of `cwd`, for a session's default display name.
 pub(crate) fn basename(path: &str) -> String {
-    path.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(path).to_string()
+    path.rsplit(['/', '\\'])
+        .find(|s| !s.is_empty())
+        .unwrap_or(path)
+        .to_string()
 }
 
 /// Who is issuing this command.
@@ -2969,10 +3136,18 @@ pub(crate) fn identity_of(ctx: &ReplyContext, asserted_user_id: Option<&str>) ->
         return identity.clone();
     }
     if let Some(user_id) = asserted_user_id.filter(|id| !id.is_empty()) {
-        return Viewer { user_id: user_id.to_string(), name: user_id.to_string(), avatar: None };
+        return Viewer {
+            user_id: user_id.to_string(),
+            name: user_id.to_string(),
+            avatar: None,
+        };
     }
     let short: String = ctx.connection_id.chars().take(8).collect();
-    Viewer { user_id: format!("anon-{short}"), name: "anonymous".to_string(), avatar: None }
+    Viewer {
+        user_id: format!("anon-{short}"),
+        name: "anonymous".to_string(),
+        avatar: None,
+    }
 }
 
 /// The summary of a conversation **discovery** found rather than CADRE started.
@@ -3019,9 +3194,7 @@ pub(crate) fn discovered_summary(
         // skewed or was set back, and preferring `now` there would reinstate the discovery instant
         // for exactly the transcripts whose own dating is least trustworthy. `startedAt <=
         // modifiedAt` still holds, which is the ordering a client can actually check.
-        started_at: discovered_started_at
-            .or(modified_at)
-            .unwrap_or(now),
+        started_at: discovered_started_at.or(modified_at).unwrap_or(now),
         last_seq: -1,
         // Placeholders: both axes are overwritten by the derivation on every emit. `occupied` rather
         // than `dead` because if one ever *did* escape underived, the cautious value is the one that
@@ -3161,28 +3334,43 @@ mod asked_shape_tests {
     #[test]
     fn an_ordinary_answer_is_accepted() {
         let shape = shape();
-        assert_eq!(shape.refuse(true, &[item("q0", &["q0o0"], None)], None), None);
-        assert_eq!(shape.refuse(true, &[item("q1", &["q1o0", "q1o1"], None)], None), None);
+        assert_eq!(
+            shape.refuse(true, &[item("q0", &["q0o0"], None)], None),
+            None
+        );
+        assert_eq!(
+            shape.refuse(true, &[item("q1", &["q1o0", "q1o1"], None)], None),
+            None
+        );
         // Partial: answering one of two questions is allowed, because one unanswerable question
         // must not block the ones a person can answer.
-        assert_eq!(shape.refuse(true, &[item("q1", &["q1o0"], None)], Some("note")), None);
+        assert_eq!(
+            shape.refuse(true, &[item("q1", &["q1o0"], None)], Some("note")),
+            None
+        );
         // Notes alone, with nothing selected -- "none of these is right, here is what I want".
         assert_eq!(shape.refuse(true, &[], Some("use Entra ID")), None);
     }
 
     #[test]
     fn a_question_that_was_never_asked_is_refused() {
-        assert!(shape().refuse(true, &[item("q9", &[], None)], None).is_some());
+        assert!(shape()
+            .refuse(true, &[item("q9", &[], None)], None)
+            .is_some());
     }
 
     #[test]
     fn an_option_that_was_never_offered_is_refused() {
-        assert!(shape().refuse(true, &[item("q0", &["q1o0"], None)], None).is_some());
+        assert!(shape()
+            .refuse(true, &[item("q0", &["q1o0"], None)], None)
+            .is_some());
     }
 
     #[test]
     fn a_single_select_takes_one_option() {
-        assert!(shape().refuse(true, &[item("q0", &["q0o0", "q0o1"], None)], None).is_some());
+        assert!(shape()
+            .refuse(true, &[item("q0", &["q0o0", "q0o1"], None)], None)
+            .is_some());
     }
 
     #[test]
@@ -3198,14 +3386,21 @@ mod asked_shape_tests {
     fn a_single_select_will_not_take_an_option_and_a_custom_answer() {
         // The adapter can send only one of them, so accepting both would record something the
         // vendor never saw.
-        assert!(shape().refuse(true, &[item("q0", &["q0o0"], Some("Entra"))], None).is_some());
+        assert!(shape()
+            .refuse(true, &[item("q0", &["q0o0"], Some("Entra"))], None)
+            .is_some());
         // Either alone is fine.
-        assert_eq!(shape().refuse(true, &[item("q0", &[], Some("Entra"))], None), None);
+        assert_eq!(
+            shape().refuse(true, &[item("q0", &[], Some("Entra"))], None),
+            None
+        );
     }
 
     #[test]
     fn a_custom_answer_needs_the_question_to_offer_one() {
-        assert!(shape().refuse(true, &[item("q1", &[], Some("SCIM"))], None).is_some());
+        assert!(shape()
+            .refuse(true, &[item("q1", &[], Some("SCIM"))], None)
+            .is_some());
     }
 
     #[test]
@@ -3220,7 +3415,9 @@ mod asked_shape_tests {
         // Only the denial reaches the agent, so anything attached here would be recorded under a
         // person's name having never been delivered.
         assert_eq!(shape().refuse(false, &[], None), None);
-        assert!(shape().refuse(false, &[item("q0", &["q0o0"], None)], None).is_some());
+        assert!(shape()
+            .refuse(false, &[item("q0", &["q0o0"], None)], None)
+            .is_some());
         assert!(shape().refuse(false, &[], Some("because")).is_some());
     }
 

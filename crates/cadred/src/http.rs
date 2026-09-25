@@ -123,7 +123,11 @@ impl DaemonHttpTransport {
     /// A caller-chosen trust policy — a self-signed development relay, or bundled roots only.
     #[must_use]
     pub fn with_policy(tls: TlsPolicy) -> Self {
-        Self { tls, resolved: OnceLock::new(), proxies: Arc::new(EnvProxyConfig) }
+        Self {
+            tls,
+            resolved: OnceLock::new(),
+            proxies: Arc::new(EnvProxyConfig),
+        }
     }
 
     /// Read proxy settings from somewhere other than the environment. Tests only.
@@ -192,12 +196,18 @@ fn parse(url: &str) -> Result<Target, String> {
             authority.split(':').next().unwrap_or(authority),
         ),
     };
-    let path = if path.is_empty() { "/".to_string() } else { path.to_string() };
+    let path = if path.is_empty() {
+        "/".to_string()
+    } else {
+        path.to_string()
+    };
     // A request target is interpolated into the request line, so it is exactly as dangerous as a
     // header value: a space or a CRLF in it ends the line early and whatever follows becomes HTTP
     // syntax of the sender's choosing.
     if path.chars().any(char::is_whitespace) {
-        return Err(format!("{url} has a path containing whitespace, which cannot be sent"));
+        return Err(format!(
+            "{url} has a path containing whitespace, which cannot be sent"
+        ));
     }
     Ok(Target {
         // A URL with no explicit port is 443 for https and 80 for http. Spelled out because
@@ -227,7 +237,11 @@ fn refuse_proxied(url: &str, secure: bool, proxies: &dyn ProxyConfig) -> Result<
     let as_websocket = format!("{}://{rest}", if secure { "wss" } else { "ws" });
     match refuse_unreachable_url_with(&as_websocket, proxies) {
         Ok(()) => Ok(()),
-        Err(TlsError::ProxyUnsupported { host, variable, proxy }) => Err(format!(
+        Err(TlsError::ProxyUnsupported {
+            host,
+            variable,
+            proxy,
+        }) => Err(format!(
             "{host} must be reached through the proxy in {variable} ({proxy}), and cadred's HTTP \
              transport has no proxy support: it dials the origin directly. Unset {variable}, or \
              add {host} to NO_PROXY if the direct route is intended."
@@ -322,15 +336,25 @@ impl DaemonHttpTransport {
         let invalid = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, what);
         let target = parse(url).map_err(invalid)?;
         refuse_proxied(url, target.secure, self.proxies.as_ref()).map_err(invalid)?;
-        let request = HttpRequest { method: "GET", url: url.to_string(), headers: Vec::new(), body: None };
+        let request = HttpRequest {
+            method: "GET",
+            url: url.to_string(),
+            headers: Vec::new(),
+            body: None,
+        };
         let response = tokio::time::timeout(
             limits.timeout,
             self.connect_and_exchange(&target, &request, limits.max_bytes),
         )
         .await
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, format!("{url} timed out")))??;
+        .map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::TimedOut, format!("{url} timed out"))
+        })??;
         if !response.ok() {
-            return Err(std::io::Error::other(format!("{url} answered HTTP {}", response.status)));
+            return Err(std::io::Error::other(format!(
+                "{url} answered HTTP {}",
+                response.status
+            )));
         }
         Ok(response.body)
     }
@@ -363,8 +387,8 @@ impl DaemonHttpTransport {
         // to `IpAddr` and is verified against an IP SAN, and `::1` — which is not a DNS name at all —
         // does the same. Passing `server_name` with its brackets stripped is what makes the second
         // of those work; `[::1]` would reach neither branch.
-        let server_name =
-            rustls_pki_types::ServerName::try_from(target.server_name.clone()).map_err(|err| {
+        let server_name = rustls_pki_types::ServerName::try_from(target.server_name.clone())
+            .map_err(|err| {
                 std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
                     format!(
@@ -457,7 +481,9 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     let split = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "no header terminator"))?;
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "no header terminator")
+        })?;
     let head = String::from_utf8_lossy(&raw[..split]);
     let status = head
         .lines()
@@ -465,7 +491,10 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse::<u16>().ok())
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "no status line"))?;
-    Ok(HttpResponse { status, body: decode_body(&head, &raw[split + 4..], clean_eof)? })
+    Ok(HttpResponse {
+        status,
+        body: decode_body(&head, &raw[split + 4..], clean_eof)?,
+    })
 }
 
 /// The response body, framed the way the *response* says rather than the way the request asked for.
@@ -487,25 +516,35 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
 /// 3. Neither — EOF is the frame, which is what the original code assumed universally.
 fn decode_body(head: &str, body: &[u8], clean_eof: bool) -> std::io::Result<Vec<u8>> {
     let header = |name: &str| -> std::io::Result<Option<String>> {
-        let mut values = head.lines()
+        let mut values = head
+            .lines()
             .skip(1)
             .filter_map(|line| line.split_once(':'))
             .filter(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.trim().to_ascii_lowercase());
         let first = values.next();
         if values.any(|value| name == "transfer-encoding" || Some(&value) != first.as_ref()) {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "conflicting HTTP framing headers"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "conflicting HTTP framing headers",
+            ));
         }
         Ok(first)
     };
     let encoding = header("transfer-encoding")?;
     let length = header("content-length")?;
     if encoding.is_some() && length.is_some() {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "conflicting HTTP framing headers"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "conflicting HTTP framing headers",
+        ));
     }
     if let Some(encoding) = encoding {
         if encoding != "chunked" {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "unsupported transfer encoding"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "unsupported transfer encoding",
+            ));
         }
         return decode_chunked(body);
     }
@@ -516,7 +555,10 @@ fn decode_body(head: &str, body: &[u8], clean_eof: bool) -> std::io::Result<Vec<
         if body.len() < length {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
-                format!("the response promised {length} bytes and delivered {}", body.len()),
+                format!(
+                    "the response promised {length} bytes and delivered {}",
+                    body.len()
+                ),
             ));
         }
         return Ok(body[..length].to_vec());
@@ -531,10 +573,14 @@ fn decode_body(head: &str, body: &[u8], clean_eof: bool) -> std::io::Result<Vec<
 }
 
 fn decode_chunked(mut body: &[u8]) -> std::io::Result<Vec<u8>> {
-    let malformed = || std::io::Error::new(std::io::ErrorKind::InvalidData, "malformed chunked body");
+    let malformed =
+        || std::io::Error::new(std::io::ErrorKind::InvalidData, "malformed chunked body");
     let mut out = Vec::new();
     loop {
-        let line_end = body.windows(2).position(|w| w == b"\r\n").ok_or_else(malformed)?;
+        let line_end = body
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .ok_or_else(malformed)?;
         let line = std::str::from_utf8(&body[..line_end]).map_err(|_| malformed())?;
         // A chunk size may carry `;ext=value` extensions, which are ignored.
         let size = usize::from_str_radix(line.split(';').next().unwrap_or(line).trim(), 16)
@@ -548,7 +594,10 @@ fn decode_chunked(mut body: &[u8]) -> std::io::Result<Vec<u8>> {
             return Err(malformed());
         }
         out.extend_from_slice(body.get(..size).ok_or_else(malformed)?);
-        body = body.get(size..).and_then(|tail| tail.strip_prefix(b"\r\n")).ok_or_else(malformed)?;
+        body = body
+            .get(size..)
+            .and_then(|tail| tail.strip_prefix(b"\r\n"))
+            .ok_or_else(malformed)?;
     }
 }
 
@@ -566,7 +615,8 @@ mod tests {
             }
             seen.extend_from_slice(&buffer[..read]);
             if let Some(end) = seen.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
-                let length = String::from_utf8_lossy(&seen[..end]).lines()
+                let length = String::from_utf8_lossy(&seen[..end])
+                    .lines()
                     .filter_map(|line| line.split_once(':'))
                     .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
                     .map(|(_, value)| value.trim().parse::<usize>().expect("content length"))
@@ -578,8 +628,12 @@ mod tests {
         }
     }
 
-    async fn serve(response: &'static [u8]) -> (std::net::SocketAddr, tokio::task::JoinHandle<Vec<u8>>) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    async fn serve(
+        response: &'static [u8],
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<Vec<u8>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let addr = listener.local_addr().expect("addr");
         let handle = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.expect("accept");
@@ -594,7 +648,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_post_carries_its_headers_and_body_and_reads_the_status_back() {
-        let (addr, server) = serve(b"HTTP/1.1 201 Created\r\ncontent-type: application/json\r\n\r\n{\"ok\":true}").await;
+        let (addr, server) =
+            serve(b"HTTP/1.1 201 Created\r\ncontent-type: application/json\r\n\r\n{\"ok\":true}")
+                .await;
         let response = DaemonHttpTransport::new()
             .send(HttpRequest {
                 method: "POST",
@@ -608,8 +664,14 @@ mod tests {
         assert!(response.ok());
         assert_eq!(response.text(), "{\"ok\":true}");
         let request = String::from_utf8(server.await.expect("server")).expect("utf8");
-        assert!(request.starts_with("POST /relay/v1/auth HTTP/1.1\r\n"), "{request}");
-        assert!(request.contains("\r\nauthorization: Bearer abc\r\n"), "{request}");
+        assert!(
+            request.starts_with("POST /relay/v1/auth HTTP/1.1\r\n"),
+            "{request}"
+        );
+        assert!(
+            request.contains("\r\nauthorization: Bearer abc\r\n"),
+            "{request}"
+        );
         assert!(request.contains("\r\ncontent-length: 7\r\n"), "{request}");
         assert!(request.contains("\r\nconnection: close\r\n"), "{request}");
     }
@@ -620,7 +682,12 @@ mod tests {
         // a server that could not be reached, or a permanent refusal gets retried forever.
         let (addr, _server) = serve(b"HTTP/1.1 500 Internal Server Error\r\n\r\nboom").await;
         let response = DaemonHttpTransport::new()
-            .send(HttpRequest { method: "GET", url: format!("http://{addr}/x"), headers: vec![], body: None })
+            .send(HttpRequest {
+                method: "GET",
+                url: format!("http://{addr}/x"),
+                headers: vec![],
+                body: None,
+            })
             .await
             .expect("a 500 is Ok(response)");
         assert_eq!(response.status, 500);
@@ -638,7 +705,12 @@ mod tests {
         )
         .await;
         let response = DaemonHttpTransport::new()
-            .send(HttpRequest { method: "GET", url: format!("http://{addr}/x"), headers: vec![], body: None })
+            .send(HttpRequest {
+                method: "GET",
+                url: format!("http://{addr}/x"),
+                headers: vec![],
+                body: None,
+            })
             .await
             .expect("exchange");
         assert_eq!(response.text(), "{\"ok\":true}");
@@ -648,9 +720,15 @@ mod tests {
     async fn a_body_shorter_than_its_content_length_is_a_failure_and_not_a_short_reply() {
         // A connection cut mid-body. Returning the prefix would report a malformed relay reply for
         // a reply that was never fully sent — a permanent-looking error from a transient fault.
-        let (addr, _server) = serve(b"HTTP/1.1 200 OK\r\ncontent-length: 40\r\n\r\n{\"ok\":true}").await;
+        let (addr, _server) =
+            serve(b"HTTP/1.1 200 OK\r\ncontent-length: 40\r\n\r\n{\"ok\":true}").await;
         let err = DaemonHttpTransport::new()
-            .send(HttpRequest { method: "GET", url: format!("http://{addr}/x"), headers: vec![], body: None })
+            .send(HttpRequest {
+                method: "GET",
+                url: format!("http://{addr}/x"),
+                headers: vec![],
+                body: None,
+            })
             .await
             .expect_err("a truncated body must not look complete");
         assert!(err.to_string().contains("promised 40 bytes"), "{err}");
@@ -661,7 +739,12 @@ mod tests {
         let (addr, _server) =
             serve(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\ntrue-and-then-some").await;
         let response = DaemonHttpTransport::new()
-            .send(HttpRequest { method: "GET", url: format!("http://{addr}/x"), headers: vec![], body: None })
+            .send(HttpRequest {
+                method: "GET",
+                url: format!("http://{addr}/x"),
+                headers: vec![],
+                body: None,
+            })
             .await
             .expect("exchange");
         assert_eq!(response.text(), "true");
@@ -697,7 +780,10 @@ mod tests {
         // otherwise and handed `TcpStream::connect` an address with no port at all.
         let target = parse("http://[::1]/x").expect("parse");
         assert_eq!(target.authority, "[::1]:80");
-        assert_eq!(parse("http://[::1]:9000/x").expect("parse").authority, "[::1]:9000");
+        assert_eq!(
+            parse("http://[::1]:9000/x").expect("parse").authority,
+            "[::1]:9000"
+        );
     }
 
     #[test]
@@ -717,7 +803,12 @@ mod tests {
         assert_eq!(target.authority, "relay.example.com:443");
         assert_eq!(target.host_header, "relay.example.com");
         assert_eq!(target.server_name, "relay.example.com");
-        assert_eq!(parse("https://relay.example.com:8443/x").expect("parse").authority, "relay.example.com:8443");
+        assert_eq!(
+            parse("https://relay.example.com:8443/x")
+                .expect("parse")
+                .authority,
+            "relay.example.com:8443"
+        );
         // `[::1]` is the correct `Host:` and `::1` is the correct `ServerName`; one value for both
         // produces a refusal naming a host nobody wrote.
         let six = parse("https://[::1]:9443/x").expect("parse");
@@ -729,7 +820,12 @@ mod tests {
     fn a_scheme_that_is_neither_http_nor_https_is_still_refused_by_name() {
         // The loud refusal is the property being kept. `wss://` is the one a reader will try,
         // because a binding's `relayUrl` is also what the WebSocket uplink dials.
-        for url in ["wss://relay.example.com/x", "ws://relay.example.com", "file:///etc/passwd", "relay.example.com"] {
+        for url in [
+            "wss://relay.example.com/x",
+            "ws://relay.example.com",
+            "file:///etc/passwd",
+            "relay.example.com",
+        ] {
             let err = parse(url).expect_err("{url} must be refused");
             assert!(err.contains("http:// or https://"), "{err}");
         }
@@ -745,13 +841,21 @@ mod tests {
         struct Fake(&'static [(&'static str, &'static str)]);
         impl ProxyConfig for Fake {
             fn get(&self, name: &str) -> Option<String> {
-                self.0.iter().find(|(k, _)| *k == name).map(|(_, v)| (*v).to_owned())
+                self.0
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| (*v).to_owned())
             }
         }
         let https = Arc::new(Fake(&[("HTTPS_PROXY", "http://corp-proxy:3128")]));
         let err = DaemonHttpTransport::new()
             .with_proxies(https.clone())
-            .send(HttpRequest { method: "GET", url: "https://relay.example.com/x".into(), headers: vec![], body: None })
+            .send(HttpRequest {
+                method: "GET",
+                url: "https://relay.example.com/x".into(),
+                headers: vec![],
+                body: None,
+            })
             .await
             .expect_err("a proxied host must be refused");
         let message = err.to_string();
@@ -765,7 +869,12 @@ mod tests {
         // with an https proxy would stop.
         let plain = DaemonHttpTransport::new()
             .with_proxies(https)
-            .send(HttpRequest { method: "GET", url: "http://relay.example.com/x".into(), headers: vec![], body: None })
+            .send(HttpRequest {
+                method: "GET",
+                url: "http://relay.example.com/x".into(),
+                headers: vec![],
+                body: None,
+            })
             .await;
         assert!(
             !plain.is_err_and(|e| e.to_string().contains("HTTPS_PROXY")),
@@ -786,7 +895,12 @@ mod tests {
         let (addr, _server) = serve(b"HTTP/1.1 200 OK\r\n\r\nok").await;
         let response = DaemonHttpTransport::new()
             .with_proxies(Arc::new(All))
-            .send(HttpRequest { method: "GET", url: format!("http://{addr}/x"), headers: vec![], body: None })
+            .send(HttpRequest {
+                method: "GET",
+                url: format!("http://{addr}/x"),
+                headers: vec![],
+                body: None,
+            })
             .await
             .expect("loopback is exempt from every proxy");
         assert_eq!(response.text(), "ok");
@@ -820,7 +934,11 @@ mod tests {
 
     /// A CA, and an end-entity for `localhost` signed by it. Generated per test rather than
     /// committed, so nothing here can expire in the repository.
-    fn certificate_authority() -> (String, Vec<rustls_pki_types::CertificateDer<'static>>, rustls_pki_types::PrivateKeyDer<'static>) {
+    fn certificate_authority() -> (
+        String,
+        Vec<rustls_pki_types::CertificateDer<'static>>,
+        rustls_pki_types::PrivateKeyDer<'static>,
+    ) {
         certificate_for("localhost")
     }
 
@@ -829,15 +947,18 @@ mod tests {
     /// exercise the branch it claims to.
     fn certificate_for(
         name: &str,
-    ) -> (String, Vec<rustls_pki_types::CertificateDer<'static>>, rustls_pki_types::PrivateKeyDer<'static>) {
+    ) -> (
+        String,
+        Vec<rustls_pki_types::CertificateDer<'static>>,
+        rustls_pki_types::PrivateKeyDer<'static>,
+    ) {
         let ca_key = rcgen::KeyPair::generate().expect("ca keypair");
         let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("ca params");
         ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         let ca = ca_params.self_signed(&ca_key).expect("self-sign");
 
         let key = rcgen::KeyPair::generate().expect("leaf keypair");
-        let params =
-            rcgen::CertificateParams::new(vec![name.to_owned()]).expect("leaf params");
+        let params = rcgen::CertificateParams::new(vec![name.to_owned()]).expect("leaf params");
         let leaf = params.signed_by(&key, &ca, &ca_key).expect("sign");
         (
             ca.pem(),
@@ -875,7 +996,9 @@ mod tests {
         .with_single_cert(chain, key)
         .expect("server config");
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let handle = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.expect("accept");
@@ -941,7 +1064,9 @@ mod tests {
         let transport = DaemonHttpTransport::with_policy(
             // The escape hatch `cadre_transport::tls` provides, and the only one there is:
             // verification stays fully on, this test's CA is simply also trusted.
-            TlsPolicy::platform().trusting_additional_root_pem(&ca_pem).expect("pin the test CA"),
+            TlsPolicy::platform()
+                .trusting_additional_root_pem(&ca_pem)
+                .expect("pin the test CA"),
         );
         let response = transport
             .send(HttpRequest {
@@ -956,9 +1081,15 @@ mod tests {
         assert_eq!(response.text(), "{\"ok\":true}");
         // The request crossed the tunnel whole, headers and body — not merely "a handshake happened".
         let request = String::from_utf8(server.await.expect("server")).expect("utf8");
-        assert!(request.starts_with("POST /relay/v1/auth HTTP/1.1\r\n"), "{request}");
+        assert!(
+            request.starts_with("POST /relay/v1/auth HTTP/1.1\r\n"),
+            "{request}"
+        );
         assert!(request.contains("\r\nhost: localhost:"), "{request}");
-        assert!(request.contains("\r\nauthorization: Bearer abc\r\n"), "{request}");
+        assert!(
+            request.contains("\r\nauthorization: Bearer abc\r\n"),
+            "{request}"
+        );
         assert!(request.contains("\r\nconnection: close\r\n"), "{request}");
     }
 
@@ -974,9 +1105,16 @@ mod tests {
         )
         .await;
         let response = DaemonHttpTransport::with_policy(
-            TlsPolicy::platform().trusting_additional_root_pem(&ca_pem).expect("pin"),
+            TlsPolicy::platform()
+                .trusting_additional_root_pem(&ca_pem)
+                .expect("pin"),
         )
-        .send(HttpRequest { method: "GET", url: format!("https://localhost:{port}/x"), headers: vec![], body: None })
+        .send(HttpRequest {
+            method: "GET",
+            url: format!("https://localhost:{port}/x"),
+            headers: vec![],
+            body: None,
+        })
         .await
         .expect("exchange");
         assert_eq!(response.text(), "{\"ok\":true}");
@@ -995,16 +1133,27 @@ mod tests {
         let (port, server) = serve_tls(chain, key, b"HTTP/1.1 200 OK\r\n\r\nleaked").await;
         // The platform store, with this test's CA deliberately **not** pinned.
         let err = DaemonHttpTransport::new()
-            .send(HttpRequest { method: "GET", url: format!("https://localhost:{port}/x"), headers: vec![], body: None })
+            .send(HttpRequest {
+                method: "GET",
+                url: format!("https://localhost:{port}/x"),
+                headers: vec![],
+                body: None,
+            })
             .await
             .expect_err("an unknown issuer must be refused");
         let message = err.to_string();
-        assert!(message.contains(&format!("https://localhost:{port}/x")), "{message}");
+        assert!(
+            message.contains(&format!("https://localhost:{port}/x")),
+            "{message}"
+        );
         assert!(
             message.to_lowercase().contains("certificate"),
             "the refusal must name the certificate: {message}"
         );
-        assert!(server.await.expect("server").is_empty(), "bytes reached the server after a refused handshake");
+        assert!(
+            server.await.expect("server").is_empty(),
+            "bytes reached the server after a refused handshake"
+        );
     }
 
     /// An `https://` URL addressed by **IP literal** verifies against the certificate's IP SAN.
@@ -1019,9 +1168,16 @@ mod tests {
         let (ca_pem, chain, key) = certificate_for("127.0.0.1");
         let (port, _server) = serve_tls(chain, key, b"HTTP/1.1 200 OK\r\n\r\nip").await;
         let response = DaemonHttpTransport::with_policy(
-            TlsPolicy::platform().trusting_additional_root_pem(&ca_pem).expect("pin"),
+            TlsPolicy::platform()
+                .trusting_additional_root_pem(&ca_pem)
+                .expect("pin"),
         )
-        .send(HttpRequest { method: "GET", url: format!("https://127.0.0.1:{port}/x"), headers: vec![], body: None })
+        .send(HttpRequest {
+            method: "GET",
+            url: format!("https://127.0.0.1:{port}/x"),
+            headers: vec![],
+            body: None,
+        })
         .await
         .expect("an IP-literal https URL must connect");
         assert_eq!(response.text(), "ip");
@@ -1036,9 +1192,15 @@ mod tests {
     #[test]
     fn the_trust_decision_is_resolved_once_and_reused() {
         let transport = DaemonHttpTransport::new();
-        let first = transport.trust().expect("this machine has a trust store").config();
+        let first = transport
+            .trust()
+            .expect("this machine has a trust store")
+            .config();
         let second = transport.trust().expect("resolved").config();
-        assert!(Arc::ptr_eq(&first, &second), "the trust decision was resolved twice");
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "the trust decision was resolved twice"
+        );
         assert!(!first.crypto_provider().cipher_suites.is_empty());
     }
 }

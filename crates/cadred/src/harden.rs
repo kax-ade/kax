@@ -58,7 +58,10 @@ impl HardenReport {
     /// was nothing to do.
     #[must_use]
     pub fn log_lines(&self, dir: &Path) -> Vec<HardenLogLine> {
-        let info = |message: String| HardenLogLine { warning: false, message };
+        let info = |message: String| HardenLogLine {
+            warning: false,
+            message,
+        };
         let mut lines = Vec::new();
         if self.acl_applied {
             lines.push(info(format!(
@@ -218,7 +221,10 @@ fn is_uuid_temp(name: &str) -> bool {
     if before.is_empty() {
         return false;
     }
-    let hex = |s: &str| s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let hex = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
     match id.len() {
         32 => hex(id),
         36 => {
@@ -359,8 +365,12 @@ mod tests {
 
     #[test]
     fn uuid_named_temp_files_are_recognised() {
-        assert!(is_uuid_temp(".daemon.error.0123456789abcdef0123456789abcdef.tmp"));
-        assert!(is_uuid_temp("state.3f2b1c4d-0000-4a1b-8c2d-0123456789ab.tmp"));
+        assert!(is_uuid_temp(
+            ".daemon.error.0123456789abcdef0123456789abcdef.tmp"
+        ));
+        assert!(is_uuid_temp(
+            "state.3f2b1c4d-0000-4a1b-8c2d-0123456789ab.tmp"
+        ));
         for name in [
             "0123456789abcdef0123456789abcdef.tmp",
             "notes.tmp",
@@ -377,8 +387,12 @@ mod tests {
     #[test]
     fn a_uuid_temp_file_is_swept_only_once_it_is_old() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let old = dir.path().join(".daemon.error.0123456789abcdef0123456789abcdef.tmp");
-        let fresh = dir.path().join(".daemon.error.fedcba9876543210fedcba9876543210.tmp");
+        let old = dir
+            .path()
+            .join(".daemon.error.0123456789abcdef0123456789abcdef.tmp");
+        let fresh = dir
+            .path()
+            .join(".daemon.error.fedcba9876543210fedcba9876543210.tmp");
         std::fs::write(&old, "{}").expect("write");
         std::fs::write(&fresh, "{}").expect("write");
         let two_hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
@@ -391,14 +405,20 @@ mod tests {
         harden_state_dir_with(dir.path(), &|_| true);
 
         assert!(!old.exists(), "an hour-old UUID temp file survived");
-        assert!(fresh.exists(), "a fresh one may be mid-write and must be kept");
+        assert!(
+            fresh.exists(),
+            "a fresh one may be mid-write and must be kept"
+        );
     }
 
     #[test]
     fn a_missing_directory_is_nothing_to_do() {
         let dir = tempfile::tempdir().expect("tempdir");
         let report = harden_state_dir_with(&dir.path().join("never-created"), &|_| false);
-        assert!(!report.changed_anything() && report.errors.is_empty(), "{report:?}");
+        assert!(
+            !report.changed_anything() && report.errors.is_empty(),
+            "{report:?}"
+        );
     }
 
     /// `CADRE_CONFIG_DIR=~` is a typo away, and must not strip group bits from a whole home.
@@ -425,7 +445,9 @@ mod tests {
         assert!(lines[1].message.contains("from 644 to 600"), "{lines:?}");
         let warnings: Vec<bool> = lines.iter().map(|l| l.warning).collect();
         assert_eq!(warnings, [false, false, false, true], "{lines:?}");
-        assert!(HardenReport::default().log_lines(Path::new("/s")).is_empty());
+        assert!(HardenReport::default()
+            .log_lines(Path::new("/s"))
+            .is_empty());
     }
 
     /// Acceptance: "No `*.tmp` survives a daemon restart" — for a writer that is gone. One whose
@@ -443,8 +465,14 @@ mod tests {
 
         assert!(!dir.path().join("fence.json.111.tmp").exists());
         assert!(!dir.path().join("accounts/a.json.111.3.tmp").exists());
-        assert!(dir.path().join("fence.json.222.tmp").exists(), "a live writer's file");
-        assert!(dir.path().join("notes.tmp").exists(), "not a shape this daemon writes");
+        assert!(
+            dir.path().join("fence.json.222.tmp").exists(),
+            "a live writer's file"
+        );
+        assert!(
+            dir.path().join("notes.tmp").exists(),
+            "not a shape this daemon writes"
+        );
         assert_eq!(report.swept.len(), 2, "{report:?}");
     }
 
@@ -509,7 +537,10 @@ mod tests {
             assert_eq!(report.tightened.len(), 6, "{:?}", report.tightened);
 
             let again = harden_state_dir_with(&root, &|_| true);
-            assert!(!again.changed_anything(), "a second start changes nothing: {again:?}");
+            assert!(
+                !again.changed_anything(),
+                "a second start changes nothing: {again:?}"
+            );
         }
 
         #[test]

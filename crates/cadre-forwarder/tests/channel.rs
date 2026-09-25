@@ -161,7 +161,10 @@ impl PeerChannel for StubChannel {
             return Err(ChannelError::Closed);
         }
         if wire.len() > self.accepts_up_to {
-            return Err(ChannelError::TooLarge { bytes: wire.len(), limit: self.accepts_up_to });
+            return Err(ChannelError::TooLarge {
+                bytes: wire.len(),
+                limit: self.accepts_up_to,
+            });
         }
         self.sent.lock().expect("sent mutex").push(wire.to_owned());
         Ok(())
@@ -187,7 +190,10 @@ fn session_list() -> serde_json::Value {
 
 /// The session ids carried by a recorded reply, as an ordering marker.
 fn marker_of(value: &serde_json::Value) -> String {
-    value["sessions"][0]["sessionId"].as_str().unwrap_or_default().to_owned()
+    value["sessions"][0]["sessionId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
 }
 
 /// Poll until `predicate`, or fail loudly. The same discipline `StubRelay::wait_for` uses: a fixed
@@ -219,18 +225,26 @@ fn ask(h: &Harness, machine_id: &str, key: &str, user: &str, marker: &str) {
 #[tokio::test]
 async fn a_targeted_reply_rides_an_open_channel_instead_of_the_relay() {
     let h = harness("m-ride", vec![], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     let channel = StubChannel::new(true, 65_535);
-    h.forwarder.attach_channel("u-a", Arc::clone(&channel) as Arc<dyn PeerChannel>);
+    h.forwarder
+        .attach_channel("u-a", Arc::clone(&channel) as Arc<dyn PeerChannel>);
 
     ask(&h, "m-ride", &key, "u-a", "s-ride");
 
     wait_until("the reply on the channel", || !channel.sent().is_empty()).await;
     let frame: RelayFrame =
         serde_json::from_str(&channel.sent()[0]).expect("the channel carries a relay.frame");
-    assert_eq!(frame.target_user_id.as_deref(), Some("u-a"), "still addressed, as on the floor");
+    assert_eq!(
+        frame.target_user_id.as_deref(),
+        Some("u-a"),
+        "still addressed, as on the floor"
+    );
     assert_eq!(marker_of(&open_frame(&frame, &key)), "s-ride");
     assert!(
         h.relay.recorded().frames().is_empty(),
@@ -245,23 +259,45 @@ async fn a_targeted_reply_rides_an_open_channel_instead_of_the_relay() {
 #[tokio::test]
 async fn a_reply_takes_the_floor_until_the_channel_opens() {
     let h = harness("m-open", vec![], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     let channel = StubChannel::new(false, 65_535);
-    h.forwarder.attach_channel("u-a", Arc::clone(&channel) as Arc<dyn PeerChannel>);
+    h.forwarder
+        .attach_channel("u-a", Arc::clone(&channel) as Arc<dyn PeerChannel>);
 
     ask(&h, "m-open", &key, "u-a", "s-before");
-    let recorded = h.relay.wait_for("the pre-open reply on the floor", |r| !r.frames().is_empty()).await;
-    assert_eq!(marker_of(&open_frame(&recorded.frames()[0], &key)), "s-before");
-    assert!(channel.sent().is_empty(), "a closed channel carries nothing");
+    let recorded = h
+        .relay
+        .wait_for("the pre-open reply on the floor", |r| {
+            !r.frames().is_empty()
+        })
+        .await;
+    assert_eq!(
+        marker_of(&open_frame(&recorded.frames()[0], &key)),
+        "s-before"
+    );
+    assert!(
+        channel.sent().is_empty(),
+        "a closed channel carries nothing"
+    );
 
     channel.set_open(true);
     ask(&h, "m-open", &key, "u-a", "s-after");
-    wait_until("the post-open reply on the channel", || !channel.sent().is_empty()).await;
+    wait_until("the post-open reply on the channel", || {
+        !channel.sent().is_empty()
+    })
+    .await;
     let frame: RelayFrame = serde_json::from_str(&channel.sent()[0]).expect("a relay.frame");
     assert_eq!(marker_of(&open_frame(&frame, &key)), "s-after");
-    assert_eq!(h.relay.recorded().frames().len(), 1, "only the pre-open reply crossed the relay");
+    assert_eq!(
+        h.relay.recorded().frames().len(),
+        1,
+        "only the pre-open reply crossed the relay"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -276,11 +312,15 @@ async fn a_reply_takes_the_floor_until_the_channel_opens() {
 #[tokio::test]
 async fn a_frame_queued_for_a_channel_that_closes_mid_flight_still_reaches_the_relay() {
     let h = harness("m-close", vec![], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     let channel = StubChannel::new(true, 65_535);
-    h.forwarder.attach_channel("u-a", Arc::clone(&channel) as Arc<dyn PeerChannel>);
+    h.forwarder
+        .attach_channel("u-a", Arc::clone(&channel) as Arc<dyn PeerChannel>);
 
     // Stall the pump *inside* `send`, so the frame is committed to the channel before it dies.
     let gate = channel.gate.lock().await;
@@ -323,18 +363,27 @@ async fn a_frame_queued_for_a_channel_that_closes_mid_flight_still_reaches_the_r
 #[tokio::test]
 async fn a_frame_the_channel_refuses_is_delivered_over_the_relay_instead() {
     let h = harness("m-refuse", vec![], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     // Advertises 65535, accepts 8 bytes: every frame is refused.
     let channel = StubChannel::lying(65_535, 8);
-    h.forwarder.attach_channel("u-a", Arc::clone(&channel) as Arc<dyn PeerChannel>);
+    h.forwarder
+        .attach_channel("u-a", Arc::clone(&channel) as Arc<dyn PeerChannel>);
 
     ask(&h, "m-refuse", &key, "u-a", "s-refused");
 
-    let recorded =
-        h.relay.wait_for("the refused frame on the floor", |r| !r.frames().is_empty()).await;
-    assert_eq!(marker_of(&open_frame(&recorded.frames()[0], &key)), "s-refused");
+    let recorded = h
+        .relay
+        .wait_for("the refused frame on the floor", |r| !r.frames().is_empty())
+        .await;
+    assert_eq!(
+        marker_of(&open_frame(&recorded.frames()[0], &key)),
+        "s-refused"
+    );
     assert!(channel.sent().is_empty(), "the channel took nothing");
     assert!(
         h.logs
@@ -355,11 +404,15 @@ async fn a_frame_the_channel_refuses_is_delivered_over_the_relay_instead() {
 #[tokio::test]
 async fn frames_for_one_user_keep_their_order_across_a_path_switch() {
     let h = harness("m-order", vec![], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     let channel = StubChannel::new(true, 65_535);
-    h.forwarder.attach_channel("u-a", Arc::clone(&channel) as Arc<dyn PeerChannel>);
+    h.forwarder
+        .attach_channel("u-a", Arc::clone(&channel) as Arc<dyn PeerChannel>);
 
     let gate = channel.gate.lock().await;
     ask(&h, "m-order", &key, "u-a", "s-first");
@@ -372,16 +425,25 @@ async fn frames_for_one_user_keep_their_order_across_a_path_switch() {
     channel.set_open(false);
     ask(&h, "m-order", &key, "u-a", "s-second");
     // The second reply must be sitting in the same queue behind the first, not already at the relay.
-    wait_until("the second command to be handled", || h.host.commands().len() == 2).await;
+    wait_until("the second command to be handled", || {
+        h.host.commands().len() == 2
+    })
+    .await;
     assert!(
         h.relay.recorded().frames().is_empty(),
         "the second frame must wait behind the first rather than overtaking it on the floor"
     );
 
     drop(gate);
-    let recorded = h.relay.wait_for("both frames on the floor", |r| r.frames().len() == 2).await;
-    let markers: Vec<String> =
-        recorded.frames().iter().map(|frame| marker_of(&open_frame(frame, &key))).collect();
+    let recorded = h
+        .relay
+        .wait_for("both frames on the floor", |r| r.frames().len() == 2)
+        .await;
+    let markers: Vec<String> = recorded
+        .frames()
+        .iter()
+        .map(|frame| marker_of(&open_frame(frame, &key)))
+        .collect();
     assert_eq!(markers, vec!["s-first".to_owned(), "s-second".to_owned()]);
 }
 
@@ -393,11 +455,15 @@ async fn frames_for_one_user_keep_their_order_across_a_path_switch() {
 #[tokio::test]
 async fn an_overflowing_queue_falls_back_to_the_relay_rather_than_dropping() {
     let h = harness("m-flood", vec![], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     let channel = StubChannel::new(true, 65_535);
-    h.forwarder.attach_channel("u-a", Arc::clone(&channel) as Arc<dyn PeerChannel>);
+    h.forwarder
+        .attach_channel("u-a", Arc::clone(&channel) as Arc<dyn PeerChannel>);
 
     let total = CHANNEL_QUEUE_DEPTH + 44;
     let gate = channel.gate.lock().await;
@@ -405,18 +471,27 @@ async fn an_overflowing_queue_falls_back_to_the_relay_rather_than_dropping() {
     for _ in 0..total {
         deliver(&h, "m-flood", &key, session_list(), Some("u-a"));
     }
-    wait_until("every command to be handled", || h.host.commands().len() == total).await;
+    wait_until("every command to be handled", || {
+        h.host.commands().len() == total
+    })
+    .await;
 
     // The overflow reaches the floor while the channel is still stalled on the first frame — a
     // bounded wait rather than an instantaneous read, because `send_frame` is a queue push and the
     // socket flush is a task away.
-    h.relay.wait_for("the overflow on the floor", |r| !r.frames().is_empty()).await;
+    h.relay
+        .wait_for("the overflow on the floor", |r| !r.frames().is_empty())
+        .await;
     assert!(
         channel.sent().is_empty(),
         "the channel is still stalled: everything at the relay overflowed rather than raced ahead"
     );
     assert!(
-        h.logs.lock().expect("logs").iter().any(|line| line.contains("queue is full")),
+        h.logs
+            .lock()
+            .expect("logs")
+            .iter()
+            .any(|line| line.contains("queue is full")),
         "the overflow is reported"
     );
 
@@ -446,12 +521,16 @@ async fn an_overflowing_queue_falls_back_to_the_relay_rather_than_dropping() {
 #[tokio::test]
 async fn a_reply_too_large_for_the_channel_is_split_against_the_channels_ceiling() {
     let h = harness("m-split", vec![], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     let limit = 65_535;
     let channel = StubChannel::new(true, limit);
-    h.forwarder.attach_channel("u-a", Arc::clone(&channel) as Arc<dyn PeerChannel>);
+    h.forwarder
+        .attach_channel("u-a", Arc::clone(&channel) as Arc<dyn PeerChannel>);
 
     // 120 KiB, chosen against the two budgets rather than picked round: the default 262144 ceiling
     // leaves a 131072-byte chunk width, so an encoded frame under that is *one* message there;
@@ -485,7 +564,10 @@ async fn a_reply_too_large_for_the_channel_is_split_against_the_channels_ceiling
     )
     .expect("a 128 KiB frame splits against a 64 KiB ceiling")
     .len();
-    assert!(expected > 1, "the fixture must be oversized *for the channel*");
+    assert!(
+        expected > 1,
+        "the fixture must be oversized *for the channel*"
+    );
     // ...and not for the relay, which is what makes this test about the channel's ceiling.
     assert_eq!(
         cadre_webrtc::chunking::chunk_binary_frame(
@@ -502,7 +584,10 @@ async fn a_reply_too_large_for_the_channel_is_split_against_the_channels_ceiling
     *h.host.echo_binary.lock().expect("echo") = Some((header, payload.clone()));
     deliver(&h, "m-split", &key, session_list(), Some("u-a"));
 
-    wait_until("every chunk on the channel", || channel.sent().len() >= expected).await;
+    wait_until("every chunk on the channel", || {
+        channel.sent().len() >= expected
+    })
+    .await;
     let mut reassembler = BinaryChunkReassembler::new(&ChunkReassemblerLimits::default());
     let mut restored = Vec::new();
     for wire in channel.sent() {
@@ -521,9 +606,16 @@ async fn a_reply_too_large_for_the_channel_is_split_against_the_channels_ceiling
             restored.push(whole);
         }
     }
-    assert_eq!(restored.len(), 1, "the group reassembles into exactly one frame");
+    assert_eq!(
+        restored.len(),
+        1,
+        "the group reassembles into exactly one frame"
+    );
     assert_eq!(restored[0].payload.as_ref(), payload.as_slice());
-    assert!(h.relay.recorded().frames().is_empty(), "no chunk needed the floor");
+    assert!(
+        h.relay.recorded().frames().is_empty(),
+        "no chunk needed the floor"
+    );
 }
 
 /// A reply to a user whose channel is **closed** is not split against that channel's ceiling.
@@ -536,11 +628,15 @@ async fn a_reply_too_large_for_the_channel_is_split_against_the_channels_ceiling
 #[tokio::test]
 async fn a_large_reply_to_a_closed_channel_is_not_split_against_the_channels_ceiling() {
     let h = harness("m-nosplit", vec![], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     let channel = StubChannel::new(false, 65_535);
-    h.forwarder.attach_channel("u-a", Arc::clone(&channel) as Arc<dyn PeerChannel>);
+    h.forwarder
+        .attach_channel("u-a", Arc::clone(&channel) as Arc<dyn PeerChannel>);
 
     let payload: Vec<u8> = (0..120u32 * 1024)
         .map(|i| u8::try_from(i.wrapping_mul(31) % 256).unwrap_or(0))
@@ -561,12 +657,19 @@ async fn a_large_reply_to_a_closed_channel_is_not_split_against_the_channels_cei
     *h.host.echo_binary.lock().expect("echo") = Some((header, payload));
     deliver(&h, "m-nosplit", &key, session_list(), Some("u-a"));
 
-    let recorded = h.relay.wait_for("the reply on the floor", |r| !r.frames().is_empty()).await;
+    let recorded = h
+        .relay
+        .wait_for("the reply on the floor", |r| !r.frames().is_empty())
+        .await;
     // A settling wait: if a split had happened, the other three chunks would arrive right behind
     // this one, and asserting immediately would pass by racing them.
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     let frames = h.relay.recorded().frames();
-    assert_eq!(frames.len(), 1, "the closed channel's ceiling must not shrink the floor's frames");
+    assert_eq!(
+        frames.len(),
+        1,
+        "the closed channel's ceiling must not shrink the floor's frames"
+    );
     assert_eq!(
         open_frame(&frames[0], &key)["header"]["requestId"],
         "r-nosplit",
@@ -585,11 +688,15 @@ async fn a_large_reply_to_a_closed_channel_is_not_split_against_the_channels_cei
 #[tokio::test]
 async fn a_frame_is_not_offered_to_a_channel_the_uplink_already_knows_is_closed() {
     let h = harness("m-noffer", vec![], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     let channel = StubChannel::new(true, 65_535);
-    h.forwarder.attach_channel("u-a", Arc::clone(&channel) as Arc<dyn PeerChannel>);
+    h.forwarder
+        .attach_channel("u-a", Arc::clone(&channel) as Arc<dyn PeerChannel>);
 
     let gate = channel.gate.lock().await;
     ask(&h, "m-noffer", &key, "u-a", "s-inflight");
@@ -599,15 +706,27 @@ async fn a_frame_is_not_offered_to_a_channel_the_uplink_already_knows_is_closed(
     .await;
     // Queued behind it while the channel is still believed open, so `allow_channel` is set.
     ask(&h, "m-noffer", &key, "u-a", "s-behind");
-    wait_until("the second reply to be queued", || h.host.commands().len() == 2).await;
+    wait_until("the second reply to be queued", || {
+        h.host.commands().len() == 2
+    })
+    .await;
 
     channel.set_open(false);
     drop(gate);
 
-    let recorded = h.relay.wait_for("both frames on the floor", |r| r.frames().len() == 2).await;
-    let markers: Vec<String> =
-        recorded.frames().iter().map(|frame| marker_of(&open_frame(frame, &key))).collect();
-    assert_eq!(markers, vec!["s-inflight".to_owned(), "s-behind".to_owned()]);
+    let recorded = h
+        .relay
+        .wait_for("both frames on the floor", |r| r.frames().len() == 2)
+        .await;
+    let markers: Vec<String> = recorded
+        .frames()
+        .iter()
+        .map(|frame| marker_of(&open_frame(frame, &key)))
+        .collect();
+    assert_eq!(
+        markers,
+        vec!["s-inflight".to_owned(), "s-behind".to_owned()]
+    );
     assert_eq!(
         channel.entered.load(Ordering::SeqCst),
         1,
@@ -624,17 +743,28 @@ async fn a_frame_is_not_offered_to_a_channel_the_uplink_already_knows_is_closed(
 #[tokio::test]
 async fn a_second_channel_for_one_user_replaces_and_closes_the_first() {
     let h = harness("m-replace", vec![], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     let first = StubChannel::new(true, 65_535);
     let second = StubChannel::new(true, 65_535);
-    h.forwarder.attach_channel("u-a", Arc::clone(&first) as Arc<dyn PeerChannel>);
-    h.forwarder.attach_channel("u-a", Arc::clone(&second) as Arc<dyn PeerChannel>);
+    h.forwarder
+        .attach_channel("u-a", Arc::clone(&first) as Arc<dyn PeerChannel>);
+    h.forwarder
+        .attach_channel("u-a", Arc::clone(&second) as Arc<dyn PeerChannel>);
 
     ask(&h, "m-replace", &key, "u-a", "s-second-path");
-    wait_until("the reply on the replacement channel", || !second.sent().is_empty()).await;
-    assert!(first.sent().is_empty(), "the replaced channel carries nothing more");
+    wait_until("the reply on the replacement channel", || {
+        !second.sent().is_empty()
+    })
+    .await;
+    assert!(
+        first.sent().is_empty(),
+        "the replaced channel carries nothing more"
+    );
     wait_until("the replaced channel to be closed", || {
         first.closed.load(Ordering::SeqCst)
     })
@@ -651,12 +781,16 @@ async fn a_second_channel_for_one_user_replaces_and_closes_the_first() {
 #[tokio::test]
 async fn a_channel_swap_keeps_a_users_frames_in_one_queue() {
     let h = harness("m-swap", vec![], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     let first = StubChannel::new(true, 65_535);
     let second = StubChannel::new(true, 65_535);
-    h.forwarder.attach_channel("u-a", Arc::clone(&first) as Arc<dyn PeerChannel>);
+    h.forwarder
+        .attach_channel("u-a", Arc::clone(&first) as Arc<dyn PeerChannel>);
 
     let gate = first.gate.lock().await;
     ask(&h, "m-swap", &key, "u-a", "s-before-swap");
@@ -665,15 +799,22 @@ async fn a_channel_swap_keeps_a_users_frames_in_one_queue() {
     })
     .await;
     ask(&h, "m-swap", &key, "u-a", "s-after-swap");
-    wait_until("the second reply to be queued", || h.host.commands().len() == 2).await;
+    wait_until("the second reply to be queued", || {
+        h.host.commands().len() == 2
+    })
+    .await;
 
     // The re-offer lands while the first frame is still in flight.
-    h.forwarder.attach_channel("u-a", Arc::clone(&second) as Arc<dyn PeerChannel>);
+    h.forwarder
+        .attach_channel("u-a", Arc::clone(&second) as Arc<dyn PeerChannel>);
     // ...and a reply produced *after* the swap is the one that would overtake: with a queue per
     // channel it goes onto the replacement's empty queue and leaves at once, ahead of both frames
     // still stuck on the old one.
     ask(&h, "m-swap", &key, "u-a", "s-after-attach");
-    wait_until("the third reply to be queued", || h.host.commands().len() == 3).await;
+    wait_until("the third reply to be queued", || {
+        h.host.commands().len() == 3
+    })
+    .await;
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert!(
         second.sent().is_empty(),
@@ -725,7 +866,10 @@ async fn an_offer_superseded_during_its_ice_fetch_does_not_take_over() {
         options.peer_factory = Some(factory as Arc<dyn PeerFactory>);
     })
     .await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
     h.rest.gate_first_ice.store(true, Ordering::SeqCst);
 
@@ -743,19 +887,28 @@ async fn an_offer_superseded_during_its_ice_fetch_does_not_take_over() {
     };
 
     // The first offer stalls in the ICE fetch...
-    h.relay.push("signal", serde_json::to_value(offer("p-1")).expect("serializes"));
+    h.relay.push(
+        "signal",
+        serde_json::to_value(offer("p-1")).expect("serializes"),
+    );
     wait_until("the first exchange to reach the ICE fetch", || {
         h.rest.ice_calls.load(Ordering::SeqCst) == 1
     })
     .await;
     // ...and the second runs to completion behind its back.
-    h.relay.push("signal", serde_json::to_value(offer("p-2")).expect("serializes"));
+    h.relay.push(
+        "signal",
+        serde_json::to_value(offer("p-2")).expect("serializes"),
+    );
     wait_until("the second exchange to build its peer", || {
         peers.made.lock().expect("made mutex").len() == 1
     })
     .await;
     let second = peers.made.lock().expect("made mutex")[0].clone();
-    second.events.send(PeerEvent::ChannelOpen).expect("the path is listening");
+    second
+        .events
+        .send(PeerEvent::ChannelOpen)
+        .expect("the path is listening");
 
     // Now let the superseded exchange finish.
     h.rest.ice_gate.notify_waiters();
@@ -772,7 +925,10 @@ async fn an_offer_superseded_during_its_ice_fetch_does_not_take_over() {
         !second.sent.lock().expect("sent mutex").is_empty()
     })
     .await;
-    assert!(h.relay.recorded().frames().is_empty(), "the reply did not fall back to the relay");
+    assert!(
+        h.relay.recorded().frames().is_empty(),
+        "the reply did not fall back to the relay"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -795,9 +951,13 @@ async fn an_offer_superseded_during_its_ice_fetch_does_not_take_over() {
 #[tokio::test]
 async fn on_daemon_event_neither_awaits_nor_spawns() {
     let h = harness("m-sync", vec![summary("s-1")], |_| {}).await;
-    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
-    h.forwarder
-        .attach_channel("u-a", StubChannel::new(true, 65_535) as Arc<dyn PeerChannel>);
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
+    h.forwarder.attach_channel(
+        "u-a",
+        StubChannel::new(true, 65_535) as Arc<dyn PeerChannel>,
+    );
 
     let forwarder = h.forwarder.clone();
     // A lifecycle change, because it is the heaviest synchronous path there is: it mints a session
@@ -841,7 +1001,10 @@ async fn on_daemon_event_neither_awaits_nor_spawns() {
 #[tokio::test]
 async fn a_frame_arriving_on_a_channel_is_attributed_to_the_channel_bound_user() {
     let h = harness("m-inbound", vec![], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     let sealed = cadre_crypto::secretbox_seal(&session_list().to_string(), &key).expect("seal");
@@ -857,7 +1020,10 @@ async fn a_frame_arriving_on_a_channel_is_attributed_to_the_channel_bound_user()
 
     h.forwarder.dispatch_channel_frame("u-bound", &wire).await;
 
-    assert_eq!(h.host.connection_ids(), vec!["relay:m-inbound:u-bound".to_owned()]);
+    assert_eq!(
+        h.host.connection_ids(),
+        vec!["relay:m-inbound:u-bound".to_owned()]
+    );
     assert_eq!(
         h.host.identities()[0].clone().expect("an identity").user_id,
         "u-bound",
@@ -869,7 +1035,10 @@ async fn a_frame_arriving_on_a_channel_is_attributed_to_the_channel_bound_user()
 #[tokio::test]
 async fn a_channel_frame_for_another_machine_is_dropped() {
     let h = harness("m-inbound2", vec![], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     let sealed = cadre_crypto::secretbox_seal(&session_list().to_string(), &key).expect("seal");
@@ -917,7 +1086,10 @@ impl RtcDataPeer for FakePeer {
         sdp: &str,
         kind: DescriptionKind,
     ) -> Result<(), PeerError> {
-        self.accepted.lock().expect("accepted mutex").push((sdp.to_owned(), kind));
+        self.accepted
+            .lock()
+            .expect("accepted mutex")
+            .push((sdp.to_owned(), kind));
         // The real answerer emits its answer here; `webrtc-rs` needs an explicit `create_answer`
         // and libdatachannel does it on its own, so the fake stands in for both.
         let _ = self.events.send(PeerEvent::LocalDescription {
@@ -931,7 +1103,10 @@ impl RtcDataPeer for FakePeer {
         candidate: &str,
         _sdp_mid: Option<&str>,
     ) -> Result<(), PeerError> {
-        self.candidates.lock().expect("candidates mutex").push(candidate.to_owned());
+        self.candidates
+            .lock()
+            .expect("candidates mutex")
+            .push(candidate.to_owned());
         Ok(())
     }
     async fn selected_candidate_pair(&self) -> Option<CandidatePair> {
@@ -964,7 +1139,10 @@ impl PeerFactory for FakeFactory {
     fn create(
         &self,
         _options: PeerOptions,
-    ) -> (Arc<dyn RtcDataPeer>, tokio::sync::mpsc::UnboundedReceiver<PeerEvent>) {
+    ) -> (
+        Arc<dyn RtcDataPeer>,
+        tokio::sync::mpsc::UnboundedReceiver<PeerEvent>,
+    ) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let peer = Arc::new(FakePeer {
             sent: Mutex::new(Vec::new()),
@@ -973,7 +1151,10 @@ impl PeerFactory for FakeFactory {
             candidates: Mutex::new(Vec::new()),
             gone: AtomicBool::new(false),
         });
-        self.made.lock().expect("made mutex").push(Arc::clone(&peer));
+        self.made
+            .lock()
+            .expect("made mutex")
+            .push(Arc::clone(&peer));
         (peer, rx)
     }
 }
@@ -993,7 +1174,10 @@ async fn an_offer_is_answered_and_the_resulting_channel_carries_the_next_reply()
         options.peer_factory = Some(factory as Arc<dyn PeerFactory>);
     })
     .await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     let offer = SignalMessage {
@@ -1008,7 +1192,10 @@ async fn an_offer_is_answered_and_the_resulting_channel_carries_the_next_reply()
             sdp: "v=0 offer".to_owned(),
         }),
     };
-    h.relay.push("signal", serde_json::to_value(&offer).expect("a signal serializes"));
+    h.relay.push(
+        "signal",
+        serde_json::to_value(&offer).expect("a signal serializes"),
+    );
 
     // The answer goes back over the relay, addressed to the offerer the relay stamped.
     let recorded = h
@@ -1035,7 +1222,10 @@ async fn an_offer_is_answered_and_the_resulting_channel_carries_the_next_reply()
     assert!(h.host.log.lock().expect("log").signals.is_empty());
 
     let peer = peers.made.lock().expect("made mutex")[0].clone();
-    assert_eq!(peer.accepted.lock().expect("accepted")[0].1, DescriptionKind::Offer);
+    assert_eq!(
+        peer.accepted.lock().expect("accepted")[0].1,
+        DescriptionKind::Offer
+    );
 
     // A candidate for the same exchange reaches the path it belongs to. This is the `signalBuses`
     // half of `onSignal` — everything that is not an offer is routed to the bus of the exchange in
@@ -1055,7 +1245,10 @@ async fn an_offer_is_answered_and_the_resulting_channel_carries_the_next_reply()
             sdp_m_line_index: None,
         }),
     };
-    h.relay.push("signal", serde_json::to_value(&ice).expect("a signal serializes"));
+    h.relay.push(
+        "signal",
+        serde_json::to_value(&ice).expect("a signal serializes"),
+    );
     wait_until("the candidate to reach the peer", || {
         !peer.candidates.lock().expect("candidates").is_empty()
     })
@@ -1063,10 +1256,14 @@ async fn an_offer_is_answered_and_the_resulting_channel_carries_the_next_reply()
 
     // Before the channel opens, replies are on the floor.
     ask(&h, "m-signal", &key, "u-a", "s-before-open");
-    h.relay.wait_for("the pre-open reply", |r| !r.frames().is_empty()).await;
+    h.relay
+        .wait_for("the pre-open reply", |r| !r.frames().is_empty())
+        .await;
 
     // ...and after it opens they ride the channel.
-    peer.events.send(PeerEvent::ChannelOpen).expect("the path is listening");
+    peer.events
+        .send(PeerEvent::ChannelOpen)
+        .expect("the path is listening");
     ask(&h, "m-signal", &key, "u-a", "s-after-open");
     wait_until("the reply on the data channel", || {
         !peer.sent.lock().expect("sent mutex").is_empty()
@@ -1075,7 +1272,11 @@ async fn an_offer_is_answered_and_the_resulting_channel_carries_the_next_reply()
     let wire = peer.sent.lock().expect("sent mutex")[0].clone();
     let frame: RelayFrame = serde_json::from_str(&wire).expect("a relay.frame");
     assert_eq!(marker_of(&open_frame(&frame, &key)), "s-after-open");
-    assert_eq!(h.relay.recorded().frames().len(), 1, "only the pre-open reply took the floor");
+    assert_eq!(
+        h.relay.recorded().frames().len(),
+        1,
+        "only the pre-open reply took the floor"
+    );
 
     // A command arriving on the channel is dispatched, attributed to the bound user.
     let sealed = cadre_crypto::secretbox_seal(&session_list().to_string(), &key).expect("seal");
@@ -1087,8 +1288,13 @@ async fn an_offer_is_answered_and_the_resulting_channel_carries_the_next_reply()
         "ciphertext": sealed.ciphertext,
     })
     .to_string();
-    peer.events.send(PeerEvent::Message(inbound)).expect("the path is listening");
-    wait_until("the channel command to be dispatched", || h.host.commands().len() == 3).await;
+    peer.events
+        .send(PeerEvent::Message(inbound))
+        .expect("the path is listening");
+    wait_until("the channel command to be dispatched", || {
+        h.host.commands().len() == 3
+    })
+    .await;
     assert_eq!(
         h.host.connection_ids().last().map(String::as_str),
         Some("relay:m-signal:u-a"),
@@ -1119,7 +1325,10 @@ async fn a_send_that_races_the_channel_closing_falls_back_to_the_relay_floor() {
         options.peer_factory = Some(factory as Arc<dyn PeerFactory>);
     })
     .await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let key = machine_key(&recorded, &h.rest.owner.secret_key);
 
     h.relay.push(
@@ -1138,9 +1347,14 @@ async fn a_send_that_races_the_channel_closing_falls_back_to_the_relay_floor() {
         })
         .expect("a signal serializes"),
     );
-    wait_until("the peer to be built", || !peers.made.lock().expect("made mutex").is_empty()).await;
+    wait_until("the peer to be built", || {
+        !peers.made.lock().expect("made mutex").is_empty()
+    })
+    .await;
     let peer = peers.made.lock().expect("made mutex")[0].clone();
-    peer.events.send(PeerEvent::ChannelOpen).expect("the path is listening");
+    peer.events
+        .send(PeerEvent::ChannelOpen)
+        .expect("the path is listening");
 
     // A frame that really rides the channel first, so the assertion below cannot pass merely because
     // the openness mirror had not come up yet — a different bug with the same symptom.
@@ -1158,7 +1372,9 @@ async fn a_send_that_races_the_channel_closing_falls_back_to_the_relay_floor() {
 
     let recorded = h
         .relay
-        .wait_for("the raced frame on the floor", |r| r.frames().len() > floor_before)
+        .wait_for("the raced frame on the floor", |r| {
+            r.frames().len() > floor_before
+        })
         .await;
     let frame = recorded.frames().last().cloned().expect("a floored frame");
     assert_eq!(

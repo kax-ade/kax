@@ -54,7 +54,9 @@ struct LiveBytes {
 
 impl std::fmt::Debug for LiveBytes {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LiveBytes").field("terminal_id", &self.terminal_id).finish_non_exhaustive()
+        f.debug_struct("LiveBytes")
+            .field("terminal_id", &self.terminal_id)
+            .finish_non_exhaustive()
     }
 }
 
@@ -65,7 +67,10 @@ impl ShellBytes for LiveBytes {
         sinks.push((connection_id.to_string(), sink));
     }
     fn detach(&self, connection_id: &str) {
-        self.sinks.lock().unwrap().retain(|(id, _)| id != connection_id);
+        self.sinks
+            .lock()
+            .unwrap()
+            .retain(|(id, _)| id != connection_id);
     }
     fn write(&self, data: &[u8]) {
         self.channel.write(data);
@@ -123,8 +128,13 @@ fn live_factory() -> ShellBytesFactory {
                 seq: bytes.seq.fetch_add(1, Ordering::SeqCst) as i64,
                 data_b64: base64::engine::general_purpose::STANDARD.encode(chunk),
             });
-            let sinks: Vec<Arc<dyn ShellSink>> =
-                bytes.sinks.lock().unwrap().iter().map(|(_, s)| Arc::clone(s)).collect();
+            let sinks: Vec<Arc<dyn ShellSink>> = bytes
+                .sinks
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, s)| Arc::clone(s))
+                .collect();
             for sink in sinks {
                 sink.send(&event);
             }
@@ -145,19 +155,28 @@ impl ReplyChannel for Screen {
             DaemonEvent::ShellOutput(o) => &o.data_b64,
             DaemonEvent::ShellSnapshot(s) => &s.data_b64,
             DaemonEvent::ShellError(e) => {
-                self.0.lock().unwrap().push_str(&format!("\n[shell.error] {}\n", e.message));
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push_str(&format!("\n[shell.error] {}\n", e.message));
                 return;
             }
             _ => return,
         };
         if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
-            self.0.lock().unwrap().push_str(&String::from_utf8_lossy(&bytes));
+            self.0
+                .lock()
+                .unwrap()
+                .push_str(&String::from_utf8_lossy(&bytes));
         }
     }
 }
 
 fn target(terminal_id: &str) -> ShellPtyTarget {
-    ShellPtyTarget { kind: ShellPtyTarget::KIND.to_string(), terminal_id: terminal_id.to_string() }
+    ShellPtyTarget {
+        kind: ShellPtyTarget::KIND.to_string(),
+        terminal_id: terminal_id.to_string(),
+    }
 }
 
 /// `\r` is what a terminal sends for Return; `\n` alone leaves `cmd.exe` waiting.
@@ -189,15 +208,25 @@ fn build(registry_path: Option<std::path::PathBuf>) -> Live {
         true,
         Arc::clone(&screen) as Arc<dyn ReplyChannel>,
     ));
-    ctx.set_identity(CallerIdentity { user_id: "u-live".to_string(), name: "live".to_string() });
+    ctx.set_identity(CallerIdentity {
+        user_id: "u-live".to_string(),
+        name: "live".to_string(),
+    });
     let mut builder = ShellManager::builder(Arc::new(|_| Some(Role::Owner)), live_factory())
         .is_elevated(Arc::new(|| false))
         .spawn(Arc::new(RealShellProcess::spawn))
-        .default_cwd(Arc::new(|| std::env::temp_dir().to_string_lossy().into_owned()));
+        .default_cwd(Arc::new(|| {
+            std::env::temp_dir().to_string_lossy().into_owned()
+        }));
     if let Some(path) = &registry_path {
         builder = builder.registry(Arc::new(crate::registry::ShellProcessRegistry::new(path)));
     }
-    Live { manager: builder.build(), ctx, screen, registry_path }
+    Live {
+        manager: builder.build(),
+        ctx,
+        screen,
+        registry_path,
+    }
 }
 
 impl Live {
@@ -226,8 +255,11 @@ impl Live {
         impl ReplyChannel for Ids {
             fn reply(&self, event: &DaemonEvent) {
                 if let DaemonEvent::ShellListResult(result) = event {
-                    *self.0.lock().unwrap() =
-                        result.terminals.iter().map(|t| t.terminal_id.clone()).collect();
+                    *self.0.lock().unwrap() = result
+                        .terminals
+                        .iter()
+                        .map(|t| t.terminal_id.clone())
+                        .collect();
                 }
             }
         }
@@ -236,7 +268,10 @@ impl Live {
             true,
             Arc::new(Ids(Arc::clone(&ids))) as Arc<dyn ReplyChannel>,
         ));
-        ctx.set_identity(CallerIdentity { user_id: "u-live".to_string(), name: "live".to_string() });
+        ctx.set_identity(CallerIdentity {
+            user_id: "u-live".to_string(),
+            name: "live".to_string(),
+        });
         self.manager.handle(
             &ClientCommand::ShellList(cadre_protocol::generated::ShellList {
                 r#type: cadre_protocol::generated::ShellList::TYPE.to_string(),
@@ -245,7 +280,12 @@ impl Live {
             &ctx,
         );
         let found = ids.lock().unwrap().clone();
-        assert_eq!(found.len(), 1, "expected exactly one live terminal, screen was: {}", self.text());
+        assert_eq!(
+            found.len(),
+            1,
+            "expected exactly one live terminal, screen was: {}",
+            self.text()
+        );
         found[0].clone()
     }
 
@@ -323,7 +363,10 @@ async fn a_real_shell_runs_a_command_gives_the_output_back_resizes_and_closes() 
      * the marker would have had to be spelled differently per platform anyway. `node` computes it
      * identically on both, and the quoting works unchanged in `cmd.exe` and in a POSIX shell.
      */
-    live.send(&terminal_id, r#"node -e "console.log('CADRE' + 'SHELL' + 'OK')""#);
+    live.send(
+        &terminal_id,
+        r#"node -e "console.log('CADRE' + 'SHELL' + 'OK')""#,
+    );
     assert!(
         live.wait_for(|screen| screen.contains("CADRESHELLOK"), 60_000),
         "the shell produced: {}",
@@ -342,7 +385,14 @@ async fn a_real_shell_runs_a_command_gives_the_output_back_resizes_and_closes() 
         &live.ctx,
     );
     let before = live.text().len();
-    live.send(&terminal_id, if cfg!(windows) { "mode con" } else { "stty size" });
+    live.send(
+        &terminal_id,
+        if cfg!(windows) {
+            "mode con"
+        } else {
+            "stty size"
+        },
+    );
     let saw = live.wait_for(
         |screen| {
             let fresh = &screen[before.min(screen.len())..];
@@ -354,7 +404,11 @@ async fn a_real_shell_runs_a_command_gives_the_output_back_resizes_and_closes() 
         },
         30_000,
     );
-    assert!(saw, "the resize did not reach the child; screen was: {}", live.text());
+    assert!(
+        saw,
+        "the resize did not reach the child; screen was: {}",
+        live.text()
+    );
 
     live.manager.handle(
         &ClientCommand::ShellClose(ShellClose {
@@ -395,7 +449,10 @@ async fn closing_a_real_shell_takes_its_descendants_with_it() {
     let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
     let child_pid: u32 = digits.parse().expect("a pid");
     assert!(child_pid > 0);
-    assert!(alive(child_pid), "the descendant should be running before the close");
+    assert!(
+        alive(child_pid),
+        "the descendant should be running before the close"
+    );
 
     live.manager.handle(
         &ClientCommand::ShellClose(ShellClose {
@@ -443,7 +500,10 @@ async fn real_shells_die_with_the_daemon_and_the_crash_record_goes_with_them() {
     }
     assert!(!alive(pid), "a shell outlived the daemon that started it");
     // The record is removed as part of retiring, so a restart has nothing to reconcile.
-    assert_eq!(std::fs::read_to_string(&path).expect("the registry file"), "[]");
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("the registry file"),
+        "[]"
+    );
 
     // …and a shell opened after the daemon has begun stopping is refused rather than started.
     live.manager.handle(
@@ -458,5 +518,9 @@ async fn real_shells_die_with_the_daemon_and_the_crash_record_goes_with_them() {
         &live.ctx,
     );
     assert_eq!(live.manager.count(), 0);
-    assert!(live.text().contains("shutting down"), "screen was: {}", live.text());
+    assert!(
+        live.text().contains("shutting down"),
+        "screen was: {}",
+        live.text()
+    );
 }

@@ -54,10 +54,15 @@ fn latest(out: &Sink) -> Vec<(String, Option<SlashCommandRefusal>)> {
 /// **replied to the asker** rather than broadcast — so a quiet context is exactly a client that
 /// heard nothing, which is what the first run of this file measured.
 async fn attached(can_set_model: bool) -> Harness {
-    let h = Harness::build(HarnessOptions { can_set_model, ..HarnessOptions::default() });
+    let h = Harness::build(HarnessOptions {
+        can_set_model,
+        ..HarnessOptions::default()
+    });
     h.spawn(&quiet_ctx("c-a", Some(ALICE))).await;
     h.out.clear();
-    h.manager.handle(attach(), &ctx("c-a", Some(ALICE), &h.out)).await;
+    h.manager
+        .handle(attach(), &ctx("c-a", Some(ALICE), &h.out))
+        .await;
     h
 }
 
@@ -67,7 +72,11 @@ async fn attached(can_set_model: bool) -> Harness {
 const CADRE_ROWS: [&str; 6] = ["goal", "loop", "model", "diff", "review", "mcp"];
 
 fn cadre_rows(names: &[String]) -> Vec<&str> {
-    names.iter().take(CADRE_ROWS.len()).map(String::as_str).collect()
+    names
+        .iter()
+        .take(CADRE_ROWS.len())
+        .map(String::as_str)
+        .collect()
 }
 
 /// The advertisement has no seq, so a `fromSeq` walk never reaches it. Without the replay a client
@@ -77,7 +86,10 @@ async fn an_attach_is_told_what_the_session_offers() {
     let h = attached(true).await;
     let names: Vec<String> = latest(&h.out).into_iter().map(|(name, _)| name).collect();
     assert_eq!(cadre_rows(&names), CADRE_ROWS);
-    assert!(names.contains(&"compact".to_string()), "the vendor's built-ins did not follow");
+    assert!(
+        names.contains(&"compact".to_string()),
+        "the vendor's built-ins did not follow"
+    );
 }
 
 /// The uniformity claim, asserted on the wire rather than only in the registry: what a client is
@@ -87,15 +99,17 @@ async fn an_attach_is_told_what_the_session_offers() {
 async fn the_same_commands_are_offered_whatever_the_adapter_can_do() {
     let with = attached(true).await;
     let without = attached(false).await;
-    let names = |h: &Harness| -> Vec<String> {
-        latest(&h.out).into_iter().map(|(name, _)| name).collect()
-    };
+    let names =
+        |h: &Harness| -> Vec<String> { latest(&h.out).into_iter().map(|(name, _)| name).collect() };
     /*
       **The denominator, asserted first.** Comparing the two lists is vacuously true when both are
       empty, which is exactly what a daemon that advertised nothing produces — measured, by deleting
       the replay and watching this case stay green while its four neighbours went red.
     */
-    assert!(!names(&with).is_empty(), "nothing was advertised, so the comparison proves nothing");
+    assert!(
+        !names(&with).is_empty(),
+        "nothing was advertised, so the comparison proves nothing"
+    );
     assert_eq!(names(&with), names(&without));
 }
 
@@ -106,7 +120,10 @@ async fn model_is_refused_rather_than_withheld_where_the_agent_cannot_switch() {
     let h = attached(false).await;
     let refusals = latest(&h.out);
     assert_eq!(
-        refusals.iter().find(|(name, _)| name == "model").map(|(_, refusal)| refusal.clone()),
+        refusals
+            .iter()
+            .find(|(name, _)| name == "model")
+            .map(|(_, refusal)| refusal.clone()),
         Some(Some(SlashCommandRefusal::VendorLacksCapability)),
     );
     for (name, refusal) in refusals.iter().filter(|(name, _)| name != "model") {
@@ -127,11 +144,27 @@ async fn the_wire_carries_no_prose_for_a_cadre_command() {
         })
         .expect("advertised");
     // The vendor's rows carry the vendor's prose, which is theirs to write; only CADRE's are bare.
-    let ours: Vec<_> = advertisement.commands.iter().filter(|c| c.source == SlashCommandSource::Cadre).collect();
-    assert_eq!(ours.len(), CADRE_ROWS.len(), "the denominator: every CADRE row is under test");
+    let ours: Vec<_> = advertisement
+        .commands
+        .iter()
+        .filter(|c| c.source == SlashCommandSource::Cadre)
+        .collect();
+    assert_eq!(
+        ours.len(),
+        CADRE_ROWS.len(),
+        "the denominator: every CADRE row is under test"
+    );
     for command in ours {
-        assert_eq!(command.description, None, "{} carried a description", command.name);
-        assert_eq!(command.argument_hint, None, "{} carried a hint", command.name);
+        assert_eq!(
+            command.description, None,
+            "{} carried a description",
+            command.name
+        );
+        assert_eq!(
+            command.argument_hint, None,
+            "{} carried a hint",
+            command.name
+        );
     }
 }
 
@@ -140,7 +173,9 @@ async fn the_wire_carries_no_prose_for_a_cadre_command() {
 #[tokio::test]
 async fn every_attach_gets_its_own_answer() {
     let h = attached(true).await;
-    h.manager.handle(attach(), &ctx("c-b", Some(("u-b", "Bob")), &h.out)).await;
+    h.manager
+        .handle(attach(), &ctx("c-b", Some(("u-b", "Bob")), &h.out))
+        .await;
     assert_eq!(advertisements(&h.out).len(), 2);
 }
 
@@ -152,7 +187,10 @@ async fn every_attach_gets_its_own_answer() {
 /// `available_commands_update` whenever it likes. So a test that advertised before the session
 /// registered would prove nothing about the case that actually happens.
 async fn advertising(names: &[&str]) -> Harness {
-    let h = Harness::build(HarnessOptions { can_set_model: true, ..HarnessOptions::default() });
+    let h = Harness::build(HarnessOptions {
+        can_set_model: true,
+        ..HarnessOptions::default()
+    });
     h.spawn(&quiet_ctx("c-a", Some(ALICE))).await;
     h.out.clear();
     h.adapter.advertise_commands(names);
@@ -165,7 +203,10 @@ async fn advertising(names: &[&str]) -> Harness {
 /// timer, and not a broadcast on a schedule nobody asked for.
 async fn tick(h: &Harness) {
     let queue = h.adapter.last_session().expect("one session").queue();
-    queue.push(NormalizedEvent::new(EventKind::AssistantText, json!({ "text": "." })));
+    queue.push(NormalizedEvent::new(
+        EventKind::AssistantText,
+        json!({ "text": "." }),
+    ));
     h.settle().await;
 }
 
@@ -174,7 +215,10 @@ async fn a_list_learned_after_the_spawn_is_broadcast_when_the_agent_next_speaks(
     let h = advertising(&["compact", "rewind"]).await;
     tick(&h).await;
     let names: Vec<String> = latest(&h.out).into_iter().map(|(name, _)| name).collect();
-    assert_eq!(names, vec!["goal", "loop", "model", "diff", "review", "mcp", "compact", "rewind"]);
+    assert_eq!(
+        names,
+        vec!["goal", "loop", "model", "diff", "review", "mcp", "compact", "rewind"]
+    );
 }
 
 /// **CADRE's own commands shadow the vendor's**, which is what keeps one session from running two
@@ -184,9 +228,15 @@ async fn a_vendor_goal_never_reaches_a_client() {
     let h = advertising(&["goal", "compact"]).await;
     tick(&h).await;
     let advertised = latest(&h.out);
-    assert_eq!(advertised.iter().filter(|(name, _)| name == "goal").count(), 1);
+    assert_eq!(
+        advertised.iter().filter(|(name, _)| name == "goal").count(),
+        1
+    );
     let names: Vec<&str> = advertised.iter().map(|(name, _)| name.as_str()).collect();
-    assert!(names.contains(&"compact"), "a vendor-only command was lost to the merge");
+    assert!(
+        names.contains(&"compact"),
+        "a vendor-only command was lost to the merge"
+    );
 }
 
 /// **Once, not once per event.** The daemon compares a revision rather than the list, so a session
@@ -223,17 +273,25 @@ async fn a_second_advertisement_is_broadcast_too() {
 /// an independent review.
 #[tokio::test]
 async fn a_list_known_before_registration_is_not_announced_again() {
-    let h = Harness::build(HarnessOptions { can_set_model: true, ..HarnessOptions::default() });
+    let h = Harness::build(HarnessOptions {
+        can_set_model: true,
+        ..HarnessOptions::default()
+    });
     // Before any session exists, so the session starts holding it — the agent having already spoken.
     h.adapter.advertise_commands(&["compact"]);
     h.spawn(&quiet_ctx("c-a", Some(ALICE))).await;
     h.out.clear();
 
     tick(&h).await;
-    assert!(advertisements(&h.out).is_empty(), "an already-known list was broadcast as news");
+    assert!(
+        advertisements(&h.out).is_empty(),
+        "an already-known list was broadcast as news"
+    );
 
     // And a client that asks is still told, because a reply is not a broadcast.
-    h.manager.handle(attach(), &ctx("c-a", Some(ALICE), &h.out)).await;
+    h.manager
+        .handle(attach(), &ctx("c-a", Some(ALICE), &h.out))
+        .await;
     let names: Vec<String> = latest(&h.out).into_iter().map(|(name, _)| name).collect();
     assert!(names.contains(&"compact".to_string()));
 }
@@ -246,7 +304,9 @@ async fn a_list_known_before_registration_is_not_announced_again() {
 #[tokio::test]
 async fn telling_one_client_does_not_silence_the_broadcast_to_the_rest() {
     let h = advertising(&["compact"]).await;
-    h.manager.handle(attach(), &ctx("c-a", Some(ALICE), &h.out)).await;
+    h.manager
+        .handle(attach(), &ctx("c-a", Some(ALICE), &h.out))
+        .await;
     assert_eq!(advertisements(&h.out).len(), 1, "the attach was answered");
 
     tick(&h).await;
@@ -262,13 +322,18 @@ async fn telling_one_client_does_not_silence_the_broadcast_to_the_rest() {
 /// spoken (see below).
 #[tokio::test]
 async fn a_silent_vendor_produces_no_broadcast_at_all() {
-    let h = Harness::build(HarnessOptions { can_set_model: true, ..HarnessOptions::default() });
+    let h = Harness::build(HarnessOptions {
+        can_set_model: true,
+        ..HarnessOptions::default()
+    });
     h.spawn(&quiet_ctx("c-a", Some(ALICE))).await;
     h.out.clear();
     tick(&h).await;
     assert!(advertisements(&h.out).is_empty());
 
-    h.manager.handle(attach(), &ctx("c-a", Some(ALICE), &h.out)).await;
+    h.manager
+        .handle(attach(), &ctx("c-a", Some(ALICE), &h.out))
+        .await;
     // Exactly the reply, and nothing broadcast on its account.
     assert_eq!(advertisements(&h.out).len(), 1);
     let names: Vec<String> = latest(&h.out).into_iter().map(|(name, _)| name).collect();
@@ -282,7 +347,11 @@ fn seeded_home() -> (tempfile::TempDir, tempfile::TempDir) {
     let home = tempfile::tempdir().unwrap();
     let cwd = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join(".claude/commands")).unwrap();
-    std::fs::write(home.path().join(".claude/commands/ship.md"), "---\ndescription: Ship it\n---\n").unwrap();
+    std::fs::write(
+        home.path().join(".claude/commands/ship.md"),
+        "---\ndescription: Ship it\n---\n",
+    )
+    .unwrap();
     std::fs::create_dir_all(cwd.path().join(".claude/commands")).unwrap();
     std::fs::write(cwd.path().join(".claude/commands/deploy.md"), "").unwrap();
     (home, cwd)
@@ -306,12 +375,26 @@ async fn an_attach_before_the_agent_speaks_is_told_the_disk_list() {
     let (h, _home, cwd) = seeded_harness(true);
     h.spawn_in(cwd.path(), &quiet_ctx("c-a", Some(ALICE))).await;
     h.out.clear();
-    h.manager.handle(attach(), &ctx("c-a", Some(ALICE), &h.out)).await;
+    h.manager
+        .handle(attach(), &ctx("c-a", Some(ALICE), &h.out))
+        .await;
     let names: Vec<String> = latest(&h.out).into_iter().map(|(name, _)| name).collect();
-    assert_eq!(&names[..6], &["goal", "loop", "model", "diff", "review", "mcp"]);
-    assert!(names.contains(&"compact".to_string()), "the built-ins were not offered");
-    assert!(names.contains(&"ship".to_string()), "the user's command was not offered");
-    assert!(names.contains(&"deploy".to_string()), "the project's command was not offered");
+    assert_eq!(
+        &names[..6],
+        &["goal", "loop", "model", "diff", "review", "mcp"]
+    );
+    assert!(
+        names.contains(&"compact".to_string()),
+        "the built-ins were not offered"
+    );
+    assert!(
+        names.contains(&"ship".to_string()),
+        "the user's command was not offered"
+    );
+    assert!(
+        names.contains(&"deploy".to_string()),
+        "the project's command was not offered"
+    );
 }
 
 /// **The handshake wins.** Once the agent has advertised, disk is not consulted: the live list is
@@ -323,9 +406,14 @@ async fn the_agents_own_list_replaces_the_disk_list() {
     h.adapter.advertise_commands(&["compact"]);
     tick(&h).await;
     h.out.clear();
-    h.manager.handle(attach(), &ctx("c-a", Some(ALICE), &h.out)).await;
+    h.manager
+        .handle(attach(), &ctx("c-a", Some(ALICE), &h.out))
+        .await;
     let names: Vec<String> = latest(&h.out).into_iter().map(|(name, _)| name).collect();
-    assert_eq!(names, vec!["goal", "loop", "model", "diff", "review", "mcp", "compact"]);
+    assert_eq!(
+        names,
+        vec!["goal", "loop", "model", "diff", "review", "mcp", "compact"]
+    );
 }
 
 // ------------------------------------------------------- a draft asks before it has a session
@@ -355,7 +443,12 @@ fn list_results(out: &Sink) -> Vec<CommandsListResult> {
 #[tokio::test]
 async fn a_draft_is_answered_with_the_merge_a_session_would_get() {
     let (h, _home, cwd) = seeded_harness(true);
-    h.manager.handle(list_for(Vendor::Claude, cwd.path()), &ctx("c-a", Some(ALICE), &h.out)).await;
+    h.manager
+        .handle(
+            list_for(Vendor::Claude, cwd.path()),
+            &ctx("c-a", Some(ALICE), &h.out),
+        )
+        .await;
     let results = list_results(&h.out);
     assert_eq!(results.len(), 1, "one ask, one answer, to the asker");
     let result = &results[0];
@@ -363,11 +456,27 @@ async fn a_draft_is_answered_with_the_merge_a_session_would_get() {
     assert_eq!(result.cwd, cwd.path().to_string_lossy());
     let names: Vec<String> = result.commands.iter().map(|c| c.name.clone()).collect();
     assert_eq!(cadre_rows(&names), CADRE_ROWS);
-    assert!(names.contains(&"compact".to_string()), "the built-ins were not offered");
-    assert!(names.contains(&"ship".to_string()), "the user's command was not offered");
-    assert!(names.contains(&"deploy".to_string()), "the project's command was not offered");
-    let model = result.commands.iter().find(|c| c.name == "model").expect("advertised");
-    assert_eq!(model.refusal, None, "the adapter can switch in place, so /model is offered");
+    assert!(
+        names.contains(&"compact".to_string()),
+        "the built-ins were not offered"
+    );
+    assert!(
+        names.contains(&"ship".to_string()),
+        "the user's command was not offered"
+    );
+    assert!(
+        names.contains(&"deploy".to_string()),
+        "the project's command was not offered"
+    );
+    let model = result
+        .commands
+        .iter()
+        .find(|c| c.name == "model")
+        .expect("advertised");
+    assert_eq!(
+        model.refusal, None,
+        "the adapter can switch in place, so /model is offered"
+    );
 }
 
 /// `/model` is priced from the adapter that *would* run the session. The harness registers a
@@ -376,13 +485,26 @@ async fn a_draft_is_answered_with_the_merge_a_session_would_get() {
 #[tokio::test]
 async fn a_draft_with_no_adapter_that_can_switch_model_sees_the_refusal() {
     let (h, _home, cwd) = seeded_harness(true);
-    h.manager.handle(list_for(Vendor::Codex, cwd.path()), &ctx("c-a", Some(ALICE), &h.out)).await;
+    h.manager
+        .handle(
+            list_for(Vendor::Codex, cwd.path()),
+            &ctx("c-a", Some(ALICE), &h.out),
+        )
+        .await;
     let result = list_results(&h.out).pop().expect("answered");
     assert_eq!(
-        result.commands.iter().find(|c| c.name == "model").expect("advertised").refusal,
+        result
+            .commands
+            .iter()
+            .find(|c| c.name == "model")
+            .expect("advertised")
+            .refusal,
         Some(SlashCommandRefusal::VendorLacksCapability),
     );
-    assert!(result.commands.iter().all(|c| c.source == SlashCommandSource::Cadre));
+    assert!(result
+        .commands
+        .iter()
+        .all(|c| c.source == SlashCommandSource::Cadre));
 }
 
 /// And the pricing follows the adapter, not the vendor's name: a claude adapter registered as
@@ -390,10 +512,20 @@ async fn a_draft_with_no_adapter_that_can_switch_model_sees_the_refusal() {
 #[tokio::test]
 async fn a_drafts_model_pricing_follows_the_adapter() {
     let (h, _home, cwd) = seeded_harness(false);
-    h.manager.handle(list_for(Vendor::Claude, cwd.path()), &ctx("c-a", Some(ALICE), &h.out)).await;
+    h.manager
+        .handle(
+            list_for(Vendor::Claude, cwd.path()),
+            &ctx("c-a", Some(ALICE), &h.out),
+        )
+        .await;
     let result = list_results(&h.out).pop().expect("answered");
     assert_eq!(
-        result.commands.iter().find(|c| c.name == "model").expect("advertised").refusal,
+        result
+            .commands
+            .iter()
+            .find(|c| c.name == "model")
+            .expect("advertised")
+            .refusal,
         Some(SlashCommandRefusal::VendorLacksCapability),
     );
 }

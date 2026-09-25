@@ -35,7 +35,9 @@
 //! 3. **The outcome reconciles to `Ok`** even with no vendor CLI in play, which is what stops
 //!    `merge_builtin_floor` pasting the built-in floor back over a list the endpoint just confirmed.
 
-use cadre_protocol::generated::{ModelHarvestOutcome, ProviderAuthMode, ProviderProfileInput, Vendor};
+use cadre_protocol::generated::{
+    ModelHarvestOutcome, ProviderAuthMode, ProviderProfileInput, Vendor,
+};
 use cadred::providers::ProvidersStore;
 
 /// The endpoint and credential under test, or `None` with a printed reason.
@@ -45,7 +47,9 @@ fn credentials() -> Option<(String, String)> {
         return None;
     };
     let Ok(token) = std::env::var("ANTHROPIC_AUTH_TOKEN").map(|t| t.trim().to_string()) else {
-        println!("SKIPPED: ANTHROPIC_AUTH_TOKEN is not set, so there is no credential to ask with.");
+        println!(
+            "SKIPPED: ANTHROPIC_AUTH_TOKEN is not set, so there is no credential to ask with."
+        );
         return None;
     };
     if base_url.is_empty() || token.is_empty() {
@@ -73,8 +77,7 @@ impl Drop for Scratch {
 /// store built with the real one would make it ambiguous which rung answered. Here it is the
 /// profile, deliberately.
 fn store_with(base_url: &str, token: &str) -> (Scratch, Scratch, ProvidersStore) {
-    let root =
-        std::env::temp_dir().join(format!("cadred-live-harvest-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("cadred-live-harvest-{}", std::process::id()));
     let home =
         std::env::temp_dir().join(format!("cadred-live-harvest-home-{}", std::process::id()));
     for dir in [&root, &home] {
@@ -103,7 +106,9 @@ fn store_with(base_url: &str, token: &str) -> (Scratch, Scratch, ProvidersStore)
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "reaches a real third-party endpoint with a real credential"]
 async fn a_real_endpoint_fills_the_catalog_a_picker_renders_from() {
-    let Some((base_url, token)) = credentials() else { return };
+    let Some((base_url, token)) = credentials() else {
+        return;
+    };
     let (_root, _home, store) = store_with(&base_url, &token);
     // A catalog of this test's own rather than the process-wide one, so nothing here can leak into
     // another test's advertisement. `with_stamp(|_| None)` is the unstampable case, which is what
@@ -144,7 +149,9 @@ async fn a_real_endpoint_fills_the_catalog_a_picker_renders_from() {
         println!("  {} — {}", model.id, model.label);
     }
 
-    let harvest = catalog.harvest_of(Vendor::Claude).expect("an outcome was filed");
+    let harvest = catalog
+        .harvest_of(Vendor::Claude)
+        .expect("an outcome was filed");
     assert_eq!(
         harvest.outcome,
         ModelHarvestOutcome::Ok,
@@ -152,9 +159,16 @@ async fn a_real_endpoint_fills_the_catalog_a_picker_renders_from() {
     );
     // Named, so a reader can see *which* endpoint filled the list. Redacted by `discovery`, so this
     // cannot carry the credential — the assertion is that it says something, not what.
-    assert!(harvest.detail.is_some(), "the harvest said nothing about where the list came from");
     assert!(
-        !harvest.detail.as_deref().unwrap_or_default().contains(&token),
+        harvest.detail.is_some(),
+        "the harvest said nothing about where the list came from"
+    );
+    assert!(
+        !harvest
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains(&token),
         "the harvest detail carried the credential"
     );
 
@@ -162,10 +176,10 @@ async fn a_real_endpoint_fills_the_catalog_a_picker_renders_from() {
     assert!(ids.contains(&"sonnet"), "the CLI's alias was lost: {ids:?}");
     // **The sentinel.** A successful harvest drops the built-in floor, which is where `default`
     // comes from — so without it an endpoint harvest would take away spawning with no model pinned.
-    assert!(ids.contains(&"default"), "the default sentinel was lost: {ids:?}");
-    // And the endpoint contributed something beyond those two.
     assert!(
-        ids.len() > 2,
-        "the endpoint contributed nothing: {ids:?}"
+        ids.contains(&"default"),
+        "the default sentinel was lost: {ids:?}"
     );
+    // And the endpoint contributed something beyond those two.
+    assert!(ids.len() > 2, "the endpoint contributed nothing: {ids:?}");
 }

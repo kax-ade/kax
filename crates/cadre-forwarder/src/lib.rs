@@ -192,15 +192,14 @@ pub use channel::{
     DEFAULT_CHANNEL_MESSAGE_LIMIT, WEBRTC_RS_MESSAGE_CEILING,
 };
 pub use forwarder::{
-    BinaryReplier, Caller, ClaimLease, LogSink, MachineIdentity,
-    ForwarderError, RelayForwarder, RelayForwarderOptions, MACHINE_SCOPE_CONNECTION_PREFIX,
+    BinaryReplier, Caller, ClaimLease, ForwarderError, LogSink, MachineIdentity, RelayForwarder,
+    RelayForwarderOptions, MACHINE_SCOPE_CONNECTION_PREFIX,
 };
-pub use grants::{seal_key_to, share_devices, GranteeDevice, GrantScope, Grantees};
+pub use grants::{seal_key_to, share_devices, GrantScope, GranteeDevice, Grantees};
 pub use host::{ForwarderHost, ManagerHost};
 pub use multi_machine::{
-    ClientFactory,
-    MachineDialChange, MachineDialFailure, MultiMachineTransport, MultiMachineTransportOptions,
-    DIAL_BASE_MS, DIAL_MAX_MS,
+    ClientFactory, MachineDialChange, MachineDialFailure, MultiMachineTransport,
+    MultiMachineTransportOptions, DIAL_BASE_MS, DIAL_MAX_MS,
 };
 pub use relay_transport::{
     RelayEventHandler, RelayIdentity, RelayTransportClient, RelayTransportClientOptions,

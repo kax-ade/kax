@@ -82,8 +82,12 @@ fn pair(
 /// Ask the feed what it has. Cheap — one JSON fetch — which is what lets [`install`] re-check
 /// instead of holding an `Update` in managed state between two commands.
 async fn resolve(app: &tauri::AppHandle) -> Result<Option<tauri_plugin_updater::Update>, String> {
-    let Some((url, pubkey)) = feed() else { return Ok(None) };
-    let endpoint = url.parse().map_err(|err| format!("the update feed URL is not a URL: {err}"))?;
+    let Some((url, pubkey)) = feed() else {
+        return Ok(None);
+    };
+    let endpoint = url
+        .parse()
+        .map_err(|err| format!("the update feed URL is not a URL: {err}"))?;
     let updater = app
         .updater_builder()
         // Both set here rather than in `tauri.conf.json`, which ships them empty. The config file is
@@ -95,7 +99,10 @@ async fn resolve(app: &tauri::AppHandle) -> Result<Option<tauri_plugin_updater::
         .map_err(|err| format!("cannot configure the updater: {err}"))?
         .build()
         .map_err(|err| format!("cannot build the updater: {err}"))?;
-    updater.check().await.map_err(|err| format!("cannot reach the update feed: {err}"))
+    updater
+        .check()
+        .await
+        .map_err(|err| format!("cannot reach the update feed: {err}"))
 }
 
 /// Is there a newer version? Called on launch and on a timer by the page.
@@ -193,7 +200,10 @@ mod tests {
     #[test]
     fn blank_values_count_as_absent() {
         assert_eq!(pair(Some("   "), Some("dW50cnVzdGVk")), None);
-        assert_eq!(pair(Some("https://example.com/latest.json"), Some("  ")), None);
+        assert_eq!(
+            pair(Some("https://example.com/latest.json"), Some("  ")),
+            None
+        );
     }
 
     /// Both present, and the values are handed on trimmed — a trailing newline is what a shell
@@ -201,7 +211,10 @@ mod tests {
     #[test]
     fn both_present_arms_the_updater_and_trims() {
         assert_eq!(
-            pair(Some(" https://example.com/latest.json\n"), Some(" dW50cnVzdGVk\n")),
+            pair(
+                Some(" https://example.com/latest.json\n"),
+                Some(" dW50cnVzdGVk\n")
+            ),
             Some(("https://example.com/latest.json", "dW50cnVzdGVk")),
         );
     }

@@ -70,7 +70,9 @@ pub fn resolve_claude_executable(deps: &PathSearchDeps, via: SpawnVia) -> Result
     // Nothing this spawn can launch. If a batch shim is what it refused, say so: "not found" would
     // send someone to reinstall the thing they have already installed.
     if let Some(shim) = find_refused_shim("claude", deps, via) {
-        let ext = shim.rfind('.').map_or_else(String::new, |i| shim[i..].to_string());
+        let ext = shim
+            .rfind('.')
+            .map_or_else(String::new, |i| shim[i..].to_string());
         return Err(format!(
             "The only Claude Code on PATH is {shim}, and a terminal binding runs it through a \
              pseudo-terminal. Windows starts a {ext} by handing the command line to cmd.exe, which \
@@ -82,7 +84,11 @@ pub fn resolve_claude_executable(deps: &PathSearchDeps, via: SpawnVia) -> Result
         ));
     }
 
-    let exe = if deps.platform == Platform::Windows { "claude.exe" } else { "claude" };
+    let exe = if deps.platform == Platform::Windows {
+        "claude.exe"
+    } else {
+        "claude"
+    };
     Err(format!(
         "Claude Code was not found on PATH (looked for {exe}). Install Claude Code \
          (https://docs.claude.com/en/docs/claude-code/setup), or set {CLAUDE_PATH_ENV} to the full \
@@ -130,14 +136,19 @@ mod tests {
     use crate::path_search::ConfiguredExecutable;
 
     fn with_override(mut deps: PathSearchDeps, value: &str) -> PathSearchDeps {
-        deps.env.insert(CLAUDE_PATH_ENV.to_string(), value.to_string());
+        deps.env
+            .insert(CLAUDE_PATH_ENV.to_string(), value.to_string());
         deps
     }
 
     #[test]
     fn the_override_outranks_a_perfectly_good_path_entry() {
         let deps = with_override(
-            fake(Platform::Windows, r"C:\a", &[r"C:\a\claude.exe", r"C:\custom\claude.exe"]),
+            fake(
+                Platform::Windows,
+                r"C:\a",
+                &[r"C:\a\claude.exe", r"C:\custom\claude.exe"],
+            ),
             r"C:\custom\claude.exe",
         );
         assert_eq!(
@@ -161,7 +172,10 @@ mod tests {
             ),
             ConfiguredExecutable::Search,
         );
-        assert_eq!(resolve_claude_executable(&deps, SpawnVia::StdProcess).unwrap(), "/a/claude");
+        assert_eq!(
+            resolve_claude_executable(&deps, SpawnVia::StdProcess).unwrap(),
+            "/a/claude"
+        );
     }
 
     /// A chosen path outranks both the variable and `PATH`, and a wrong one names the setting —
@@ -199,10 +213,16 @@ mod tests {
         assert!(err.contains(CLAUDE_PATH_ENV), "{err}");
         assert!(err.contains("not set"), "{err}");
         let deps = configured(
-            with_override(fake(Platform::Posix, "/a", &["/a/claude", "/v/claude"]), "/v/claude"),
+            with_override(
+                fake(Platform::Posix, "/a", &["/a/claude", "/v/claude"]),
+                "/v/claude",
+            ),
             ConfiguredExecutable::Env,
         );
-        assert_eq!(resolve_claude_executable(&deps, SpawnVia::StdProcess).unwrap(), "/v/claude");
+        assert_eq!(
+            resolve_claude_executable(&deps, SpawnVia::StdProcess).unwrap(),
+            "/v/claude"
+        );
     }
 
     /// Claude Code is installable from npm too (`npm i -g @anthropic-ai/claude-code`), which on
@@ -260,7 +280,10 @@ mod tests {
         );
         let err = resolve_claude_executable(&deps, SpawnVia::StdProcess).unwrap_err();
         assert!(err.contains("is not an executable file"), "{err}");
-        assert!(!err.contains(r"C:\a\claude.exe"), "the search must not have run: {err}");
+        assert!(
+            !err.contains(r"C:\a\claude.exe"),
+            "the search must not have run: {err}"
+        );
     }
 
     #[test]
@@ -301,7 +324,10 @@ mod tests {
         // `?.trim()` plus a length check on the TypeScript side. An exported-but-empty variable is
         // how a shell unsets one by accident, and treating it as "an explicit instruction to use
         // the empty path" would refuse every spawn on that machine.
-        let deps = with_override(fake(Platform::Posix, "/usr/bin", &["/usr/bin/claude"]), "   ");
+        let deps = with_override(
+            fake(Platform::Posix, "/usr/bin", &["/usr/bin/claude"]),
+            "   ",
+        );
         assert_eq!(
             resolve_claude_executable(&deps, SpawnVia::StdProcess).unwrap(),
             "/usr/bin/claude"

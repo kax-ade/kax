@@ -52,11 +52,14 @@ impl VcsProvider for FakeProvider {
         self.caps
     }
     async fn detect_root(&self, path: &Path) -> VcsResult<Option<DetectResult>> {
-        Ok(path.to_string_lossy().contains("repo").then(|| DetectResult {
-            root: "/repo".into(),
-            config: None,
-            default_ref: Some("main".into()),
-        }))
+        Ok(path
+            .to_string_lossy()
+            .contains("repo")
+            .then(|| DetectResult {
+                root: "/repo".into(),
+                config: None,
+                default_ref: Some("main".into()),
+            }))
     }
     async fn default_ref(&self, _: &Path, _: Option<&serde_json::Value>) -> VcsResult<String> {
         Ok("main".into())
@@ -271,7 +274,11 @@ async fn adds_a_git_project_persists_lists_removes() {
 #[tokio::test]
 async fn re_adding_a_folder_answers_with_the_project_that_already_holds_it() {
     let (vcs, store) = registry_with(&CAPS);
-    let registry = ProjectRegistry::new(vcs, Arc::clone(&store) as Arc<dyn ProjectStore>, counter_ids());
+    let registry = ProjectRegistry::new(
+        vcs,
+        Arc::clone(&store) as Arc<dyn ProjectStore>,
+        counter_ids(),
+    );
     registry.hydrate().await.unwrap();
 
     let first = registry.add("m1", "/home/repo").await.unwrap();
@@ -323,7 +330,10 @@ async fn two_concurrent_adds_of_one_folder_register_it_once() {
     let a = a.unwrap().unwrap();
     let b = b.unwrap().unwrap();
 
-    assert_eq!(a.project_id, b.project_id, "both callers must be told the same project");
+    assert_eq!(
+        a.project_id, b.project_id,
+        "both callers must be told the same project"
+    );
     assert_eq!(registry.list().len(), 1);
     assert_eq!(store.load().await.unwrap().len(), 1);
 }
@@ -368,7 +378,11 @@ fn slug_reduces_a_ref_to_one_safe_path_segment() {
     // is the layer below defending the layer above. Now a property of `slug` itself.
     assert_eq!(slug(".."), "worktree");
     assert_eq!(slug("."), "worktree");
-    assert_eq!(slug("./../x"), "x", "a leading traversal run, however spelled");
+    assert_eq!(
+        slug("./../x"),
+        "x",
+        "a leading traversal run, however spelled"
+    );
     for git_ref in ["..", ".", "./../x", "../../etc/passwd", ".hidden"] {
         assert!(
             !slug(git_ref).starts_with('.'),
@@ -563,7 +577,9 @@ impl Harness {
         });
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&events);
-        manager.on_event(Arc::new(move |event| sink.lock().unwrap().push(event.clone())));
+        manager.on_event(Arc::new(move |event| {
+            sink.lock().unwrap().push(event.clone())
+        }));
         Self { manager, events }
     }
 
@@ -692,12 +708,14 @@ async fn resolves_spawn_targets_through_projects_and_worktrees() {
 
     let created = h
         .manager
-        .resolve_spawn_target(&SpawnTarget::SpawnTargetWorktreeNew(SpawnTargetWorktreeNew {
-            kind: SpawnTargetWorktreeNew::KIND.into(),
-            project_id: project.project_id.clone(),
-            r#ref: Some("feat/x".into()),
-            base: Some("main".into()),
-        }))
+        .resolve_spawn_target(&SpawnTarget::SpawnTargetWorktreeNew(
+            SpawnTargetWorktreeNew {
+                kind: SpawnTargetWorktreeNew::KIND.into(),
+                project_id: project.project_id.clone(),
+                r#ref: Some("feat/x".into()),
+                base: Some("main".into()),
+            },
+        ))
         .await
         .unwrap();
     assert_eq!(created.project_id, project.project_id);
@@ -925,7 +943,10 @@ async fn creates_a_worktree_under_the_worktree_root_and_lists_it_with_a_stable_i
         counter_ids(),
         no_sessions(),
     );
-    let created = manager.create(&project, "feat/x", Some("main")).await.unwrap();
+    let created = manager
+        .create(&project, "feat/x", Some("main"))
+        .await
+        .unwrap();
     assert!(
         Path::new(&created.path).starts_with(root.join("wts")),
         "{}",
@@ -1133,7 +1154,10 @@ async fn rebuilding_the_manager_does_not_move_a_worktrees_last_activity() {
     let rebuilt = activity_manager(&worktrees, &sessions);
     let elsewhere = activity_of(&rebuilt.list(&listing_project()).await.unwrap(), "main");
     assert_eq!(once.as_deref(), Some("2026-06-02T10:00:00.000Z"));
-    assert_eq!(once, twice, "a second list of the same worktree re-dated it");
+    assert_eq!(
+        once, twice,
+        "a second list of the same worktree re-dated it"
+    );
     assert_eq!(once, elsewhere, "a rebuilt manager re-dated the worktree");
 }
 
@@ -1363,7 +1387,11 @@ async fn hydrate_fills_the_registry_without_a_command() {
     manager.hydrate().await.expect("hydrate");
 
     let listed = manager.list_projects();
-    assert_eq!(listed.len(), 1, "the registered folder is visible to a synchronous reader");
+    assert_eq!(
+        listed.len(),
+        1,
+        "the registered folder is visible to a synchronous reader"
+    );
     assert_eq!(listed[0].path, sample_project().path);
 }
 
@@ -1387,9 +1415,15 @@ async fn hydrating_twice_reads_the_store_once() {
     manager.hydrate().await.expect("first");
     manager.hydrate().await.expect("second");
     // A command, which goes through `ensure_hydrated` — the same cell.
-    manager.handle(ProjectCommand::ProjectList, &Reply::discarding()).await;
+    manager
+        .handle(ProjectCommand::ProjectList, &Reply::discarding())
+        .await;
 
-    assert_eq!(store.loads.load(Ordering::SeqCst), 1, "the store was read exactly once");
+    assert_eq!(
+        store.loads.load(Ordering::SeqCst),
+        1,
+        "the store was read exactly once"
+    );
 }
 
 #[derive(Default)]

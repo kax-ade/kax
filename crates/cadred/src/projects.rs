@@ -46,8 +46,8 @@ use cadre_forwarder::host::{BoxFuture, ForwarderHost};
 use cadre_forwarder::Caller;
 use cadre_fs::is_relay_connection;
 use cadre_protocol::generated::{
-    ClientCommand, DaemonEvent, EventKind, ProjectListResult, Role, SessionEvent, SessionEventEvent,
-    WorktreeListResult,
+    ClientCommand, DaemonEvent, EventKind, ProjectListResult, Role, SessionEvent,
+    SessionEventEvent, WorktreeListResult,
 };
 use cadre_transport::{EventHandler, Subscription};
 
@@ -113,7 +113,10 @@ pub fn session_activity_probe(manager: &SessionManager) -> SessionActivityProbe 
 /// protocol is then a **write** until somebody says otherwise, which is the direction this default
 /// should fail in.
 fn is_registry_write(command: &ClientCommand) -> bool {
-    !matches!(command, ClientCommand::ProjectListCmd(_) | ClientCommand::WorktreeListCmd(_))
+    !matches!(
+        command,
+        ClientCommand::ProjectListCmd(_) | ClientCommand::WorktreeListCmd(_)
+    )
 }
 
 /// Answers the nine project/worktree commands for one relay binding, and passes the rest down.
@@ -285,12 +288,18 @@ impl ForwarderHost for RelayProjectHost {
     /// superseded subscription cannot silence the one that replaced it. See [`Self::handler`].
     fn subscribe_events(&self, handler: EventHandler) -> Subscription {
         let inner = self.inner.subscribe_events(Arc::clone(&handler));
-        let mine = self.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let mine = self
+            .generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
         *self.handler.lock().expect("project handler slot poisoned") = Some((mine, handler));
         let slot = Arc::clone(&self.handler);
         Subscription::new(move || {
             let mut live = slot.lock().expect("project handler slot poisoned");
-            if live.as_ref().is_some_and(|(generation, _)| *generation == mine) {
+            if live
+                .as_ref()
+                .is_some_and(|(generation, _)| *generation == mine)
+            {
                 *live = None;
             }
             drop(live);
@@ -321,7 +330,9 @@ impl ForwarderHost for RelayProjectHost {
                 ));
                 return;
             }
-            self.projects.handle(project_command, &self.reply_for(caller)).await;
+            self.projects
+                .handle(project_command, &self.reply_for(caller))
+                .await;
         })
     }
 
@@ -383,7 +394,7 @@ impl ForwarderHost for RelayProjectHost {
 mod tests {
     use super::*;
     use cadre_protocol::generated::{
-        BinaryFrameHeader, ProjectAddCmd, ProjectListCmd, ProjectLifecycleChange, SessionStatus,
+        BinaryFrameHeader, ProjectAddCmd, ProjectLifecycleChange, ProjectListCmd, SessionStatus,
     };
     use std::sync::Mutex;
 
@@ -397,32 +408,37 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "cadred-projects-{name}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
     }
 
     fn project_manager(state_dir: &std::path::Path) -> Arc<ProjectManager> {
-        Arc::new(ProjectManager::new(cadre_daemon_support::projects::ProjectManagerDeps {
-            // Git then `none`, the order `create_vcs_registry` registers -- and not
-            // `default_registry`, whose Perforce probe would ask a `p4 info` about a temp dir.
-            // An empty registry claims nothing, so every `project.add` here would be refused with
-            // "none VCS provider is not registered" and the test would look like the bug it is
-            // meant to catch.
-            vcs: Arc::new({
-                let mut registry = cadre_vcs::VcsRegistry::new();
-                registry.register(Arc::new(cadre_vcs::GitProvider::default()));
-                registry.register(Arc::new(cadre_vcs::NoneProvider));
-                registry
-            }),
-            store: Arc::new(cadre_daemon_support::projects::JsonProjectStore::new(
-                state_dir.join("state.json"),
-            )),
-            worktree_root: Some(state_dir.join("worktrees")),
-            new_id: cadre_daemon_support::projects::uuid_ids(),
-            create_watcher: cadre_daemon_support::projects::default_create_watcher(),
-        }))
+        Arc::new(ProjectManager::new(
+            cadre_daemon_support::projects::ProjectManagerDeps {
+                // Git then `none`, the order `create_vcs_registry` registers -- and not
+                // `default_registry`, whose Perforce probe would ask a `p4 info` about a temp dir.
+                // An empty registry claims nothing, so every `project.add` here would be refused with
+                // "none VCS provider is not registered" and the test would look like the bug it is
+                // meant to catch.
+                vcs: Arc::new({
+                    let mut registry = cadre_vcs::VcsRegistry::new();
+                    registry.register(Arc::new(cadre_vcs::GitProvider::default()));
+                    registry.register(Arc::new(cadre_vcs::NoneProvider));
+                    registry
+                }),
+                store: Arc::new(cadre_daemon_support::projects::JsonProjectStore::new(
+                    state_dir.join("state.json"),
+                )),
+                worktree_root: Some(state_dir.join("worktrees")),
+                new_id: cadre_daemon_support::projects::uuid_ids(),
+                create_watcher: cadre_daemon_support::projects::default_create_watcher(),
+            },
+        ))
     }
 
     /// One relay caller's reply channel.
@@ -580,7 +596,8 @@ mod tests {
         let _subscription = host.subscribe_events(handler);
 
         let wire = Arc::new(Wire::default());
-        host.handle(add(&project_dir, "req-7"), &wire.caller("u-owner")).await;
+        host.handle(add(&project_dir, "req-7"), &wire.caller("u-owner"))
+            .await;
 
         let lifecycle = added(&heard);
         assert_eq!(
@@ -594,8 +611,16 @@ mod tests {
             Some("req-7"),
             "the request id the client correlates its promise against was lost"
         );
-        assert_eq!(projects.list_projects().len(), 1, "the project was not registered");
-        assert!(wire.errors().is_empty(), "the owner was refused: {:?}", wire.errors());
+        assert_eq!(
+            projects.list_projects().len(),
+            1,
+            "the project was not registered"
+        );
+        assert!(
+            wire.errors().is_empty(),
+            "the owner was refused: {:?}",
+            wire.errors()
+        );
     }
 
     /// A loopback caller is this machine's own user, exactly as `local_owner_role_resolver` has it.
@@ -611,9 +636,15 @@ mod tests {
         let _subscription = host.subscribe_events(handler);
 
         let wire = Arc::new(Wire::default());
-        host.handle(add(&project_dir, "req-1"), &wire.local_caller()).await;
+        host.handle(add(&project_dir, "req-1"), &wire.local_caller())
+            .await;
 
-        assert_eq!(added(&heard).len(), 1, "a loopback caller was refused: {:?}", wire.errors());
+        assert_eq!(
+            added(&heard).len(),
+            1,
+            "a loopback caller was refused: {:?}",
+            wire.errors()
+        );
     }
 
     /// **Why the gate is stricter than `cadre_fs::can_write`.** A project is a filesystem root:
@@ -632,10 +663,18 @@ mod tests {
         let _subscription = host.subscribe_events(handler);
 
         let wire = Arc::new(Wire::default());
-        host.handle(add(&project_dir, "req-2"), &wire.caller("u-collab")).await;
+        host.handle(add(&project_dir, "req-2"), &wire.caller("u-collab"))
+            .await;
 
-        assert!(added(&heard).is_empty(), "a collaborator widened the filesystem");
-        assert_eq!(projects.list_projects().len(), 0, "the project was registered anyway");
+        assert!(
+            added(&heard).is_empty(),
+            "a collaborator widened the filesystem"
+        );
+        assert_eq!(
+            projects.list_projects().len(),
+            0,
+            "the project was registered anyway"
+        );
         // Refused *out loud*: a silent refusal is the same ten-second hang this module removes.
         assert_eq!(
             wire.errors(),
@@ -667,13 +706,24 @@ mod tests {
 
         let observer = Arc::new(Wire::default());
         host.handle(list(), &observer.caller("u-observer")).await;
-        assert_eq!(observer.project_lists().len(), 1, "an observer could not list projects");
+        assert_eq!(
+            observer.project_lists().len(),
+            1,
+            "an observer could not list projects"
+        );
         assert!(observer.errors().is_empty());
 
         let stranger = Arc::new(Wire::default());
         host.handle(list(), &stranger.caller("u-nobody")).await;
-        assert!(stranger.project_lists().is_empty(), "an unshared principal listed the projects");
-        assert_eq!(stranger.errors().len(), 1, "an unshared principal was refused in silence");
+        assert!(
+            stranger.project_lists().is_empty(),
+            "an unshared principal listed the projects"
+        );
+        assert_eq!(
+            stranger.errors().len(),
+            1,
+            "an unshared principal was refused in silence"
+        );
     }
 
     /// `RelayForwarder` re-subscribes on every `start`, and `ProjectManager::on_event` has no
@@ -696,7 +746,8 @@ mod tests {
         let _second_subscription = host.subscribe_events(second);
 
         let wire = Arc::new(Wire::default());
-        host.handle(add(&project_dir, "req-3"), &wire.local_caller()).await;
+        host.handle(add(&project_dir, "req-3"), &wire.local_caller())
+            .await;
 
         assert_eq!(
             added(&heard).len(),
@@ -729,7 +780,8 @@ mod tests {
         drop(first_subscription);
 
         let wire = Arc::new(Wire::default());
-        host.handle(add(&project_dir, "req-late"), &wire.local_caller()).await;
+        host.handle(add(&project_dir, "req-late"), &wire.local_caller())
+            .await;
 
         assert_eq!(
             added(&heard).len(),
@@ -779,7 +831,11 @@ mod tests {
 
         let manager = manager();
         let factory: cadre_daemon::MirrorFactory = Arc::new(|_start_offset| {
-            Box::pin(async { Err(cadre_daemon::adapter::AgentError::new("not materialised here")) })
+            Box::pin(async {
+                Err(cadre_daemon::adapter::AgentError::new(
+                    "not materialised here",
+                ))
+            })
         });
         let probe = session_activity_probe(&manager);
         assert!(probe().is_empty(), "a daemon with no sessions offered some");

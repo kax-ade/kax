@@ -55,7 +55,10 @@ mod tests {
 
     #[test]
     fn the_exact_invocation_the_adapter_writes_is_the_shim() {
-        assert!(is_exact_approval_shim_invocation(argv(&["cadre", "--approve-hook"])));
+        assert!(is_exact_approval_shim_invocation(argv(&[
+            "cadre",
+            "--approve-hook"
+        ])));
     }
 
     #[test]
@@ -81,8 +84,16 @@ mod tests {
     fn the_flag_anywhere_but_first_is_not_the_shim() {
         // Inherited from the adapter and asserted here too: a stray `--approve-hook` among a
         // daemon's own arguments must not turn a daemon launch into a shim reading stdin forever.
-        assert!(!is_exact_approval_shim_invocation(argv(&["cadre", "up", "--approve-hook"])));
-        assert!(!is_exact_approval_shim_invocation(argv(&["cadre", "--no-mirror", "--approve-hook"])));
+        assert!(!is_exact_approval_shim_invocation(argv(&[
+            "cadre",
+            "up",
+            "--approve-hook"
+        ])));
+        assert!(!is_exact_approval_shim_invocation(argv(&[
+            "cadre",
+            "--no-mirror",
+            "--approve-hook"
+        ])));
         assert!(!is_exact_approval_shim_invocation(argv(&["cadre"])));
         assert!(!is_exact_approval_shim_invocation(argv(&[])));
     }

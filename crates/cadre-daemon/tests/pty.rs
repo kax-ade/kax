@@ -20,8 +20,6 @@ mod common;
 
 use std::sync::Arc;
 
-use common::archive::PtyAdapter;
-use common::{ctx, quiet_ctx, spawn_args, Sink};
 use cadre_daemon::pty::CURSOR_REQUEST_TTL_MS;
 use cadre_daemon::testing::{seq_ids, ManualTimers};
 use cadre_daemon::{
@@ -29,10 +27,12 @@ use cadre_daemon::{
 };
 use cadre_protocol::generated::{
     BinaryFrameHeader, ClientCommand, DaemonEvent, EventKind, PtyActivity, PtyAttach, PtyDetach,
-    PtyInput,
-    PtyOutput, PtyResize, PtySnapshot, RebindTarget, RebindTier, Role, RoleGrant, SessionAttach,
-    SessionInput, SessionMode, SessionRebind, SessionSpawn, SpawnArgs, TurnRelease, Vendor,
+    PtyInput, PtyOutput, PtyResize, PtySnapshot, RebindTarget, RebindTier, Role, RoleGrant,
+    SessionAttach, SessionInput, SessionMode, SessionRebind, SessionSpawn, SpawnArgs, TurnRelease,
+    Vendor,
 };
+use common::archive::PtyAdapter;
+use common::{ctx, quiet_ctx, spawn_args, Sink};
 
 const T: &str = "2026-06-09T00:00:00.000Z";
 const ESC: &str = "\u{1b}";
@@ -55,7 +55,10 @@ struct H {
 impl H {
     fn ctx_for(&self, connection_id: &str, user: &str) -> ReplyContext {
         let sink = Sink::new();
-        self.sinks.lock().unwrap().push((connection_id.to_string(), sink.clone()));
+        self.sinks
+            .lock()
+            .unwrap()
+            .push((connection_id.to_string(), sink.clone()));
         ctx(connection_id, Some((user, &user.to_uppercase())), &sink)
     }
 
@@ -63,7 +66,10 @@ impl H {
     /// `userId` is consulted at all. See `identity_of`.
     fn anon_ctx_for(&self, connection_id: &str) -> ReplyContext {
         let sink = Sink::new();
-        self.sinks.lock().unwrap().push((connection_id.to_string(), sink.clone()));
+        self.sinks
+            .lock()
+            .unwrap()
+            .push((connection_id.to_string(), sink.clone()));
         ctx(connection_id, None, &sink)
     }
 
@@ -84,7 +90,11 @@ impl H {
                 DaemonEvent::SessionEvent(s)
                     if s.event.kind == cadre_protocol::generated::EventKind::Error =>
                 {
-                    s.event.data?.get("message").and_then(|m| m.as_str()).map(str::to_string)
+                    s.event
+                        .data?
+                        .get("message")
+                        .and_then(|m| m.as_str())
+                        .map(str::to_string)
                 }
                 _ => None,
             })
@@ -160,14 +170,27 @@ async fn harness_refusing_sends(with_pty: bool, send_error: Option<&str>) -> H {
     deps.new_conversation_id = seq_ids(&["c-1"]);
     deps.now = Arc::new(|| T.to_string());
     deps.timers = Arc::clone(&timers) as Arc<_>;
-    deps.pty = PtyTuning { coalesce_ms: Some(0), idle_debounce_ms: Some(10), ..PtyTuning::default() };
+    deps.pty = PtyTuning {
+        coalesce_ms: Some(0),
+        idle_debounce_ms: Some(10),
+        ..PtyTuning::default()
+    };
     let manager = SessionManager::new(deps);
     let out = Sink::new();
     let sink = out.clone();
     std::mem::forget(manager.on_event(move |event| sink.push(event)));
-    let h = H { manager, adapter, timers, out, sinks: std::sync::Mutex::new(Vec::new()) };
+    let h = H {
+        manager,
+        adapter,
+        timers,
+        out,
+        sinks: std::sync::Mutex::new(Vec::new()),
+    };
     h.manager
-        .handle(spawn(with_pty.then_some(SessionMode::Pty)), &quiet_ctx("spawner", Some(("u", "U"))))
+        .handle(
+            spawn(with_pty.then_some(SessionMode::Pty)),
+            &quiet_ctx("spawner", Some(("u", "U"))),
+        )
         .await;
     h.out.clear();
     h
@@ -237,7 +260,9 @@ fn b64(bytes: &[u8]) -> String {
 fn from_b64(data: &str) -> String {
     use base64::Engine as _;
     String::from_utf8_lossy(
-        &base64::engine::general_purpose::STANDARD.decode(data).expect("valid base64"),
+        &base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .expect("valid base64"),
     )
     .into_owned()
 }
@@ -253,7 +278,15 @@ async fn answers_pty_attach_with_a_snapshot_carrying_the_bindings_size() {
     h.manager.handle(attach(false), &viewer).await;
 
     let snapshot = h.snapshots("viewer").pop().expect("a snapshot");
-    assert_eq!((snapshot.cols, snapshot.rows, snapshot.seq, snapshot.truncated), (100, 30, 0, false));
+    assert_eq!(
+        (
+            snapshot.cols,
+            snapshot.rows,
+            snapshot.seq,
+            snapshot.truncated
+        ),
+        (100, 30, 0, false)
+    );
     assert_eq!(from_b64(&snapshot.data_b64), format!("{ESC}[2Jhello"));
     h.manager.stop_all().await;
 }
@@ -268,7 +301,10 @@ async fn streams_later_output_only_to_connections_that_attached() {
 
     h.adapter.pty().emit("output");
 
-    assert_eq!(h.pty_frames("viewer"), vec!["pty.snapshot", "pty.activity", "pty.output"]);
+    assert_eq!(
+        h.pty_frames("viewer"),
+        vec!["pty.snapshot", "pty.activity", "pty.output"]
+    );
     assert_eq!(from_b64(&h.outputs("viewer")[0].data_b64), "output");
     // A chat view would otherwise receive escape sequences at the rate a TUI redraws. It gets the
     // activity edge and nothing else.
@@ -286,7 +322,10 @@ async fn streams_later_output_only_to_connections_that_attached() {
         })
         .collect();
     for form in ["output", &b64(b"output"), "111,117,116,112,117,116"] {
-        assert!(!log.contains(form), "terminal bytes reached the normalized log as {form:?}: {log}");
+        assert!(
+            !log.contains(form),
+            "terminal bytes reached the normalized log as {form:?}: {log}"
+        );
     }
     h.manager.stop_all().await;
 }
@@ -306,7 +345,10 @@ async fn stops_streaming_after_pty_detach_and_after_the_connection_drops() {
 
     assert_eq!(h.outputs("a"), vec![]);
     assert_eq!(
-        h.outputs("b").into_iter().map(|o| from_b64(&o.data_b64)).collect::<Vec<_>>(),
+        h.outputs("b")
+            .into_iter()
+            .map(|o| from_b64(&o.data_b64))
+            .collect::<Vec<_>>(),
         vec!["one".to_string()]
     );
     h.manager.stop_all().await;
@@ -322,7 +364,13 @@ async fn numbers_output_frames_so_a_client_can_see_it_missed_one() {
     h.adapter.pty().emit("b");
 
     assert_eq!(h.snapshots("viewer")[0].seq, -1);
-    assert_eq!(h.outputs("viewer").into_iter().map(|o| o.seq).collect::<Vec<_>>(), vec![0, 1]);
+    assert_eq!(
+        h.outputs("viewer")
+            .into_iter()
+            .map(|o| o.seq)
+            .collect::<Vec<_>>(),
+        vec![0, 1]
+    );
     h.manager.stop_all().await;
 }
 
@@ -335,7 +383,10 @@ async fn refuses_a_terminal_on_a_session_that_has_none() {
     h.manager.handle(input("x"), &viewer).await;
 
     assert_eq!(
-        h.errors("viewer").iter().filter(|e| e.contains("has no terminal")).count(),
+        h.errors("viewer")
+            .iter()
+            .filter(|e| e.contains("has no terminal"))
+            .count(),
         2,
         "{:?}",
         h.errors("viewer")
@@ -375,16 +426,25 @@ async fn replaces_the_terminal_on_a_rebind_rather_than_keeping_a_screen_that_is_
         .await;
 
     // The old PTY's listener is gone, so its bytes reach nobody...
-    assert_eq!(first.listener_count(), 0, "the retired terminal still has a subscriber");
+    assert_eq!(
+        first.listener_count(),
+        0,
+        "the retired terminal still has a subscriber"
+    );
     first.emit("stale bytes");
     assert!(
-        !h.outputs("viewer").iter().any(|o| from_b64(&o.data_b64) == "stale bytes"),
+        !h.outputs("viewer")
+            .iter()
+            .any(|o| from_b64(&o.data_b64) == "stale bytes"),
         "a screen that no longer exists reached a viewer"
     );
     // ...and a re-attach snapshots the new terminal, which starts empty.
     let viewer2 = h.ctx_for("viewer2", "w");
     h.manager.handle(attach(false), &viewer2).await;
-    let snapshot = h.snapshots("viewer2").pop().expect("a snapshot of the new terminal");
+    let snapshot = h
+        .snapshots("viewer2")
+        .pop()
+        .expect("a snapshot of the new terminal");
     assert_eq!(snapshot.seq, -1);
     assert_eq!(from_b64(&snapshot.data_b64), "");
     h.manager.stop_all().await;
@@ -451,7 +511,10 @@ async fn reports_idle_when_the_cli_exits_on_its_own_so_nothing_animates_a_dead_s
     // teardown in `finish_session` deleted. Measured: it did, until this test stopped calling it.
     let h = harness(true).await;
     h.adapter.pty().emit("working");
-    assert_eq!(h.activity().into_iter().map(|a| a.idle).collect::<Vec<_>>(), vec![false]);
+    assert_eq!(
+        h.activity().into_iter().map(|a| a.idle).collect::<Vec<_>>(),
+        vec![false]
+    );
 
     h.adapter.end();
     for _ in 0..8 {
@@ -494,7 +557,11 @@ async fn rejects_a_hostile_second_writers_keystrokes_in_the_daemon() {
     h.manager.handle(input("rm -rf /"), &bob).await;
 
     assert_eq!(h.adapter.pty().written(), "mine");
-    assert!(h.errors("b").join("").contains("ALICE holds the turn"), "{:?}", h.errors("b"));
+    assert!(
+        h.errors("b").join("").contains("ALICE holds the turn"),
+        "{:?}",
+        h.errors("b")
+    );
     h.manager.stop_all().await;
 }
 
@@ -529,7 +596,10 @@ async fn refuses_an_observers_keystrokes_which_is_what_makes_the_role_enforceabl
     h.manager.handle(input("nope"), &obs).await;
 
     assert_eq!(h.adapter.pty().written(), "");
-    assert!(h.errors("o").join("").contains("observer role is read-only"));
+    assert!(h
+        .errors("o")
+        .join("")
+        .contains("observer role is read-only"));
     h.manager.stop_all().await;
 }
 
@@ -569,7 +639,11 @@ async fn gates_session_input_through_the_same_lease_in_pty_mode() {
         .await;
 
     // `send()` in pty mode is a byte write; a second writer must go through the same arbiter.
-    assert!(h.errors("b").join("").contains("holds the turn"), "{:?}", h.errors("b"));
+    assert!(
+        h.errors("b").join("").contains("holds the turn"),
+        "{:?}",
+        h.errors("b")
+    );
     // ...and the refusal **names the message it refused**, or the reader is told "Alice holds the
     // turn" with their own words gone and nothing able to hand the draft back.
     let answered: Vec<Option<String>> = h
@@ -618,7 +692,12 @@ async fn a_pty_send_holds_the_lease_as_the_person_the_role_check_authorised() {
         .await;
 
     assert_eq!(h.errors("b"), Vec::<String>::new());
-    let holder = h.out.turns().last().and_then(|t| t.holder.clone()).expect("a turn holder");
+    let holder = h
+        .out
+        .turns()
+        .last()
+        .and_then(|t| t.holder.clone())
+        .expect("a turn holder");
     assert_eq!(
         holder.user_id, "bob",
         "the lease names whoever the role check authorised, not a second identity"
@@ -654,16 +733,27 @@ async fn the_asserted_user_id_grants_nothing_a_local_client_hello_does_not() {
         })
     };
     // Alice takes the lease by typing.
-    h.manager.handle(input("typing"), &h.ctx_for("a", "alice")).await;
+    h.manager
+        .handle(input("typing"), &h.ctx_for("a", "alice"))
+        .await;
 
     // A second connection that introduced *itself* as Alice.
-    h.manager.handle(send_as("alice", "m-1"), &h.ctx_for("a2", "alice")).await;
+    h.manager
+        .handle(send_as("alice", "m-1"), &h.ctx_for("a2", "alice"))
+        .await;
     assert_eq!(h.errors("a2"), Vec::<String>::new());
     // ...and one that only put her id in the payload. Same answer, which is the property.
-    h.manager.handle(send_as("alice", "m-2"), &h.anon_ctx_for("a3")).await;
+    h.manager
+        .handle(send_as("alice", "m-2"), &h.anon_ctx_for("a3"))
+        .await;
     assert_eq!(h.errors("a3"), Vec::<String>::new());
     // Neither of them moved the lease off Alice.
-    let holder = h.out.turns().last().and_then(|t| t.holder.clone()).expect("a turn holder");
+    let holder = h
+        .out
+        .turns()
+        .last()
+        .and_then(|t| t.holder.clone())
+        .expect("a turn holder");
     assert_eq!(holder.user_id, "alice");
     h.manager.stop_all().await;
 }
@@ -699,12 +789,18 @@ async fn does_not_hand_the_keyboard_to_a_reader_whose_terminal_answered_a_cursor
     h.manager.handle(attach(false), &alice).await;
 
     h.adapter.pty().emit(&format!("drawing{ESC}[6n"));
-    h.manager.handle(input(&format!("{ESC}[1;1R")), &alice).await;
+    h.manager
+        .handle(input(&format!("{ESC}[1;1R")), &alice)
+        .await;
 
     // Delivered — the program asked, and a viewer that swallowed the answer would be a broken
     // terminal rather than a careful one.
     assert_eq!(h.adapter.pty().written(), format!("{ESC}[1;1R"));
-    assert_eq!(h.out.turns().len(), 0, "answering the program took the keyboard");
+    assert_eq!(
+        h.out.turns().len(),
+        0,
+        "answering the program took the keyboard"
+    );
     // ...so the next person to actually type is not refused.
     h.manager.handle(input("x"), &bob).await;
     assert_eq!(h.errors("b"), Vec::<String>::new());
@@ -722,12 +818,24 @@ async fn still_claims_the_turn_for_a_modified_f3_press_nobody_asked_for() {
     let bob = h.ctx_for("b", "bob");
     h.manager.handle(attach(false), &alice).await;
 
-    h.adapter.pty().emit("a TUI that never asks where the cursor is");
-    h.manager.handle(input(&format!("{ESC}[1;2R")), &alice).await;
+    h.adapter
+        .pty()
+        .emit("a TUI that never asks where the cursor is");
+    h.manager
+        .handle(input(&format!("{ESC}[1;2R")), &alice)
+        .await;
 
-    assert_eq!(h.out.turns().len(), 1, "modified F3 was swallowed instead of claiming the turn");
+    assert_eq!(
+        h.out.turns().len(),
+        1,
+        "modified F3 was swallowed instead of claiming the turn"
+    );
     h.manager.handle(input("x"), &bob).await;
-    assert!(h.errors("b").join("").contains("ALICE holds the turn"), "{:?}", h.errors("b"));
+    assert!(
+        h.errors("b").join("").contains("ALICE holds the turn"),
+        "{:?}",
+        h.errors("b")
+    );
     h.manager.stop_all().await;
 }
 
@@ -741,12 +849,20 @@ async fn admits_exactly_one_answer_per_query_and_the_second_claims_the_turn() {
     h.manager.handle(attach(false), &alice).await;
 
     h.adapter.pty().emit(&format!("{ESC}[6n"));
-    h.manager.handle(input(&format!("{ESC}[1;1R")), &alice).await;
+    h.manager
+        .handle(input(&format!("{ESC}[1;1R")), &alice)
+        .await;
     assert_eq!(h.out.turns().len(), 0);
 
-    h.manager.handle(input(&format!("{ESC}[1;1R")), &alice).await;
+    h.manager
+        .handle(input(&format!("{ESC}[1;1R")), &alice)
+        .await;
 
-    assert_eq!(h.out.turns().len(), 1, "a second unrequested answer stayed lease-free");
+    assert_eq!(
+        h.out.turns().len(),
+        1,
+        "a second unrequested answer stayed lease-free"
+    );
     h.manager.stop_all().await;
 }
 
@@ -762,10 +878,16 @@ async fn lets_both_terminal_views_answer_the_one_query_they_were_both_handed() {
     h.manager.handle(attach(false), &bob).await;
 
     h.adapter.pty().emit(&format!("{ESC}[6n"));
-    h.manager.handle(input(&format!("{ESC}[1;1R")), &alice).await;
+    h.manager
+        .handle(input(&format!("{ESC}[1;1R")), &alice)
+        .await;
     h.manager.handle(input(&format!("{ESC}[1;1R")), &bob).await;
 
-    assert_eq!(h.out.turns().len(), 0, "the second viewer's answer claimed the keyboard");
+    assert_eq!(
+        h.out.turns().len(),
+        0,
+        "the second viewer's answer claimed the keyboard"
+    );
     assert_eq!(h.errors("b"), Vec::<String>::new());
     h.manager.stop_all().await;
 }
@@ -782,15 +904,23 @@ async fn lets_an_unanswered_query_lapse_so_it_cannot_license_a_keypress_later() 
     // firing — `fire` fires everything, so without this the assertion below would pass for a timer
     // this test knows nothing about.
     assert!(
-        h.timers.delays().contains(&std::time::Duration::from_millis(CURSOR_REQUEST_TTL_MS)),
+        h.timers
+            .delays()
+            .contains(&std::time::Duration::from_millis(CURSOR_REQUEST_TTL_MS)),
         "{:?}",
         h.timers.delays()
     );
     h.timers.fire();
 
-    h.manager.handle(input(&format!("{ESC}[1;1R")), &alice).await;
+    h.manager
+        .handle(input(&format!("{ESC}[1;1R")), &alice)
+        .await;
 
-    assert_eq!(h.out.turns().len(), 1, "an expired query still licensed an answer");
+    assert_eq!(
+        h.out.turns().len(),
+        1,
+        "an expired query still licensed an answer"
+    );
     h.manager.stop_all().await;
 }
 
@@ -810,11 +940,20 @@ async fn does_not_let_an_observer_spend_the_query_a_reader_is_about_to_answer() 
 
     h.adapter.pty().emit(&format!("{ESC}[6n"));
     h.manager.handle(input(&format!("{ESC}[1;1R")), &obs).await;
-    assert!(h.errors("o").join("").contains("observer role is read-only"));
+    assert!(h
+        .errors("o")
+        .join("")
+        .contains("observer role is read-only"));
 
-    h.manager.handle(input(&format!("{ESC}[1;1R")), &reader).await;
+    h.manager
+        .handle(input(&format!("{ESC}[1;1R")), &reader)
+        .await;
 
-    assert_eq!(h.out.turns().len(), 0, "the observer's refused answer spent the reader's query");
+    assert_eq!(
+        h.out.turns().len(),
+        0,
+        "the observer's refused answer spent the reader's query"
+    );
     assert_eq!(h.adapter.pty().written(), format!("{ESC}[1;1R"));
     h.manager.stop_all().await;
 }
@@ -845,7 +984,10 @@ async fn keeps_an_observer_read_only_reports_included() {
     h.manager.handle(input(&format!("{ESC}[I")), &obs).await;
 
     assert_eq!(h.adapter.pty().written(), "");
-    assert!(h.errors("o").join("").contains("observer role is read-only"));
+    assert!(h
+        .errors("o")
+        .join("")
+        .contains("observer role is read-only"));
     h.manager.stop_all().await;
 }
 
@@ -896,7 +1038,10 @@ async fn resizes_the_child_and_records_the_size_it_actually_took() {
 
     h.manager.handle(resize(120, 40), &driver).await;
 
-    assert_eq!((h.adapter.pty().cols(), h.adapter.pty().rows()), (Some(120), Some(40)));
+    assert_eq!(
+        (h.adapter.pty().cols(), h.adapter.pty().rows()),
+        (Some(120), Some(40))
+    );
     h.manager.stop_all().await;
 }
 
@@ -924,7 +1069,10 @@ async fn refuses_a_viewer_who_is_not_the_one_typing_and_hands_them_the_screen_as
     h.manager.handle(resize(120, 40), &bob).await;
 
     // Nobody reflows a TUI under somebody mid-sentence.
-    assert_eq!((h.adapter.pty().cols(), h.adapter.pty().rows()), (Some(100), Some(30)));
+    assert_eq!(
+        (h.adapter.pty().cols(), h.adapter.pty().rows()),
+        (Some(100), Some(30))
+    );
     // No error — a client only sends this when it believes the rule holds — but not silence either:
     // it has already resized its own renderer, so it is handed the screen as it actually is.
     assert_eq!(h.errors("b"), Vec::<String>::new());
@@ -941,7 +1089,10 @@ async fn corrects_an_observer_the_same_way() {
 
     h.manager.handle(resize(120, 40), &obs).await;
 
-    assert_eq!((h.adapter.pty().cols(), h.adapter.pty().rows()), (Some(100), Some(30)));
+    assert_eq!(
+        (h.adapter.pty().cols(), h.adapter.pty().rows()),
+        (Some(100), Some(30))
+    );
     assert_eq!(h.errors("o"), Vec::<String>::new());
     assert_eq!(h.snapshots("o").len(), 1);
     h.manager.stop_all().await;
@@ -955,7 +1106,10 @@ async fn lets_the_lease_holder_resize_while_they_hold_it() {
 
     h.manager.handle(resize(120, 40), &alice).await;
 
-    assert_eq!((h.adapter.pty().cols(), h.adapter.pty().rows()), (Some(120), Some(40)));
+    assert_eq!(
+        (h.adapter.pty().cols(), h.adapter.pty().rows()),
+        (Some(120), Some(40))
+    );
     h.manager.stop_all().await;
 }
 
@@ -966,7 +1120,11 @@ async fn does_not_claim_the_lease_so_opening_a_pane_never_takes_the_keyboard() {
 
     h.manager.handle(resize(120, 40), &watcher).await;
 
-    assert_eq!(h.out.turns().len(), 0, "fitting a terminal is not an act of typing");
+    assert_eq!(
+        h.out.turns().len(),
+        0,
+        "fitting a terminal is not an act of typing"
+    );
     // ...so the next person to actually type is not refused.
     let alice = h.ctx_for("a", "alice");
     h.manager.handle(input("x"), &alice).await;
@@ -1053,7 +1211,10 @@ async fn stays_on_base64_when_the_connection_registered_no_raw_byte_path() {
     h.manager.handle(attach(true), &viewer).await;
     h.adapter.pty().emit("through the relay");
 
-    assert_eq!(from_b64(&h.outputs("relay")[0].data_b64), "through the relay");
+    assert_eq!(
+        from_b64(&h.outputs("relay")[0].data_b64),
+        "through the relay"
+    );
     h.manager.stop_all().await;
 }
 
@@ -1117,7 +1278,9 @@ async fn a_refused_send_puts_nothing_in_the_log_of_a_terminal_session() {
 
     // The sender is told, as #187 requires.
     assert!(
-        h.errors("a").iter().any(|e| e.contains("already waiting to be typed")),
+        h.errors("a")
+            .iter()
+            .any(|e| e.contains("already waiting to be typed")),
         "{:?}",
         h.errors("a")
     );
@@ -1128,7 +1291,10 @@ async fn a_refused_send_puts_nothing_in_the_log_of_a_terminal_session() {
         .into_iter()
         .filter(|e| e.seq >= 0)
         .collect();
-    assert!(numbered.is_empty(), "a pty refusal must not enter the numbered stream: {numbered:?}");
+    assert!(
+        numbered.is_empty(),
+        "a pty refusal must not enter the numbered stream: {numbered:?}"
+    );
     // ...so the lifecycle is untouched: no `user_message` started it and no error settled it.
     assert_eq!(h.out.session_events(EventKind::StateUpdate), Vec::new());
     h.manager.stop_all().await;

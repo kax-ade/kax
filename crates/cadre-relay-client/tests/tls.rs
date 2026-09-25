@@ -52,7 +52,9 @@ struct DevPki {
 fn dev_pki() -> DevPki {
     let ca_key = rcgen::KeyPair::generate().expect("ca keypair");
     let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("ca params");
-    ca_params.distinguished_name.push(rcgen::DnType::CommonName, "cadre relay test CA");
+    ca_params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "cadre relay test CA");
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
     // `KeyCertSign` is not optional: without it webpki refuses the anchor's signature over the
     // leaf and the "trusted CA" case fails for a reason unrelated to the code under test.
@@ -70,7 +72,9 @@ fn dev_pki() -> DevPki {
         .subject_alt_names
         .push(rcgen::SanType::IpAddress(IpAddr::V4(Ipv4Addr::LOCALHOST)));
     leaf_params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
-    let leaf = leaf_params.signed_by(&leaf_key, &ca, &ca_key).expect("ca-signed leaf");
+    let leaf = leaf_params
+        .signed_by(&leaf_key, &ca, &ca_key)
+        .expect("ca-signed leaf");
 
     DevPki {
         ca_pem: ca.pem(),
@@ -106,20 +110,26 @@ async fn start_tls_relay(pki: &DevPki) -> (u16, Arc<Observed>) {
     .expect("server certificate");
 
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind");
     let port = listener.local_addr().expect("addr").port();
     let observed = Arc::new(Observed::default());
 
     let seen = Arc::clone(&observed);
     tokio::spawn(async move {
         loop {
-            let Ok((socket, _peer)) = listener.accept().await else { return };
+            let Ok((socket, _peer)) = listener.accept().await else {
+                return;
+            };
             let acceptor = acceptor.clone();
             let seen = Arc::clone(&seen);
             tokio::spawn(async move {
                 // The plaintext client dies on this line: `GET /relay/v1 HTTP/1.1` is not a TLS
                 // ClientHello.
-                let Ok(tls) = acceptor.accept(socket).await else { return };
+                let Ok(tls) = acceptor.accept(socket).await else {
+                    return;
+                };
                 if let Some(version) = tls.get_ref().1.protocol_version() {
                     *seen.tls_version.lock().unwrap() = Some(format!("{version:?}"));
                 }
@@ -140,8 +150,12 @@ async fn start_tls_relay(pki: &DevPki) -> (u16, Arc<Observed>) {
                 // §3: the first message must be `hello`; answer `ready` echoing its correlation
                 // id. Anything else is left alone — this stub is not a conformance test.
                 while let Some(Ok(message)) = websocket.next().await {
-                    let Message::Text(text) = message else { continue };
-                    let Ok(envelope) = decode_envelope(&text) else { continue };
+                    let Message::Text(text) = message else {
+                        continue;
+                    };
+                    let Ok(envelope) = decode_envelope(&text) else {
+                        continue;
+                    };
                     if envelope.name != event::HELLO {
                         continue;
                     }
@@ -152,7 +166,11 @@ async fn start_tls_relay(pki: &DevPki) -> (u16, Arc<Observed>) {
                         id,
                         json!({ "principal": { "kind": "user", "id": "u-tls" } }),
                     );
-                    if websocket.send(Message::Text(encode_envelope(&ready).into())).await.is_err() {
+                    if websocket
+                        .send(Message::Text(encode_envelope(&ready).into()))
+                        .await
+                        .is_err()
+                    {
                         return;
                     }
                 }
@@ -179,11 +197,16 @@ async fn a_plaintext_dial_cannot_reach_the_tls_relay() {
     let pki = dev_pki();
     let (port, observed) = start_tls_relay(&pki).await;
 
-    let outcome =
-        RelayClient::connect(options(format!("ws://localhost:{port}")), StaticToken(TOKEN.into()))
-            .await;
+    let outcome = RelayClient::connect(
+        options(format!("ws://localhost:{port}")),
+        StaticToken(TOKEN.into()),
+    )
+    .await;
 
-    assert!(outcome.is_err(), "a ws:// dial completed against a TLS-only relay");
+    assert!(
+        outcome.is_err(),
+        "a ws:// dial completed against a TLS-only relay"
+    );
     assert_eq!(
         *observed.tls_version.lock().unwrap(),
         None,
@@ -198,13 +221,18 @@ async fn the_default_policy_refuses_the_stubs_certificate() {
     let pki = dev_pki();
     let (port, _observed) = start_tls_relay(&pki).await;
 
-    let outcome =
-        RelayClient::connect(options(format!("wss://localhost:{port}")), StaticToken(TOKEN.into()))
-            .await;
+    let outcome = RelayClient::connect(
+        options(format!("wss://localhost:{port}")),
+        StaticToken(TOKEN.into()),
+    )
+    .await;
 
     match outcome {
         Err(ConnectError::Refused(CloseCause::TlsRefused(detail))) => {
-            assert!(detail.contains("certificate"), "the refusal should name the certificate: {detail}");
+            assert!(
+                detail.contains("certificate"),
+                "the refusal should name the certificate: {detail}"
+            );
         }
         other => panic!("expected a TLS refusal, got {:?}", other.map(|(_, p, _)| p)),
     }
@@ -237,10 +265,24 @@ async fn a_trusted_root_completes_the_handshake_over_tls() {
         "expected a real TLS 1.3 session"
     );
     // …and the credential crossed it, as §3's first message, with the versioned path intact.
-    let hello = observed.hello.lock().unwrap().clone().expect("a hello arrived");
+    let hello = observed
+        .hello
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("a hello arrived");
     assert_eq!(hello.name, event::HELLO);
-    assert_eq!(hello.data.and_then(|data| data["token"].as_str().map(str::to_owned)).as_deref(), Some(TOKEN));
-    assert_eq!(observed.path.lock().unwrap().clone().as_deref(), Some("/relay/v1"));
+    assert_eq!(
+        hello
+            .data
+            .and_then(|data| data["token"].as_str().map(str::to_owned))
+            .as_deref(),
+        Some(TOKEN)
+    );
+    assert_eq!(
+        observed.path.lock().unwrap().clone().as_deref(),
+        Some("/relay/v1")
+    );
 
     client.close().await;
 }
@@ -252,8 +294,9 @@ async fn trusting_an_unrelated_root_still_refuses() {
     let (port, _observed) = start_tls_relay(&pki).await;
     let unrelated = dev_pki();
 
-    let policy =
-        TlsPolicy::platform().trusting_additional_root_pem(&unrelated.ca_pem).expect("valid PEM");
+    let policy = TlsPolicy::platform()
+        .trusting_additional_root_pem(&unrelated.ca_pem)
+        .expect("valid PEM");
     let outcome = RelayClient::connect(
         options(format!("wss://localhost:{port}")).with_tls(policy),
         StaticToken(TOKEN.into()),
@@ -261,7 +304,10 @@ async fn trusting_an_unrelated_root_still_refuses() {
     .await;
 
     assert!(
-        matches!(outcome, Err(ConnectError::Refused(CloseCause::TlsRefused(_)))),
+        matches!(
+            outcome,
+            Err(ConnectError::Refused(CloseCause::TlsRefused(_)))
+        ),
         "trusting some other CA must not verify this relay"
     );
 }
@@ -281,7 +327,10 @@ async fn an_unreachable_url_is_refused_before_dialling() {
         Err(ConnectError::Unreachable(err)) => {
             assert!(err.to_string().contains("wss://"), "{err}");
         }
-        other => panic!("expected a scheme refusal, got {:?}", other.map(|(_, p, _)| p)),
+        other => panic!(
+            "expected a scheme refusal, got {:?}",
+            other.map(|(_, p, _)| p)
+        ),
     }
 }
 

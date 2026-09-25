@@ -26,9 +26,8 @@ use futures::{SinkExt, StreamExt};
 use support::{event, hello, input, wait_for, FakeSessionHost};
 use tokio_tungstenite::tungstenite::Message;
 
-type Socket = tokio_tungstenite::WebSocketStream<
-    tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
->;
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn started(
     host: Arc<FakeSessionHost>,
@@ -48,7 +47,10 @@ async fn open(port: u16) -> Socket {
 }
 
 async fn send(socket: &mut Socket, command: &ClientCommand) {
-    socket.send(Message::Text(encode_client_command(command).into())).await.expect("sends");
+    socket
+        .send(Message::Text(encode_client_command(command).into()))
+        .await
+        .expect("sends");
 }
 
 /// Read frames until one satisfies `want`, or give up after `ms`.
@@ -63,7 +65,9 @@ async fn next_event(socket: &mut Socket, ms: u64) -> Option<DaemonEvent> {
         }
         None
     };
-    tokio::time::timeout(Duration::from_millis(ms), read).await.unwrap_or(None)
+    tokio::time::timeout(Duration::from_millis(ms), read)
+        .await
+        .unwrap_or(None)
 }
 
 /// Drain until the peer closes, returning the close frame's code and reason.
@@ -81,7 +85,10 @@ async fn closed(socket: &mut Socket, ms: u64) -> Option<(u16, String)> {
         }
         seen
     };
-    tokio::time::timeout(Duration::from_millis(ms), read).await.ok().flatten()
+    tokio::time::timeout(Duration::from_millis(ms), read)
+        .await
+        .ok()
+        .flatten()
 }
 
 /// Did the peer hang up at all, whatever it said?
@@ -94,7 +101,9 @@ async fn is_closed(socket: &mut Socket, ms: u64) -> bool {
         }
         true
     };
-    tokio::time::timeout(Duration::from_millis(ms), read).await.unwrap_or(false)
+    tokio::time::timeout(Duration::from_millis(ms), read)
+        .await
+        .unwrap_or(false)
 }
 
 /* ------------------------------------------------------------------ *
@@ -109,7 +118,12 @@ async fn routes_a_decoded_client_frame_to_the_host() {
 
     send(&mut socket, &input()).await;
 
-    wait_for(|| host.received_len() == 1, 2000, "the command to reach the host").await;
+    wait_for(
+        || host.received_len() == 1,
+        2000,
+        "the command to reach the host",
+    )
+    .await;
     assert_eq!(host.received(), vec![input()]);
     server.stop().await;
 }
@@ -121,7 +135,12 @@ async fn broadcasts_host_events_to_connected_clients() {
     let mut socket = open(port).await;
     // The subscription is registered when the connection is served, which is a task the accept
     // returned before.
-    wait_for(|| host.subscriber_count() == 1, 2000, "the connection to subscribe").await;
+    wait_for(
+        || host.subscriber_count() == 1,
+        2000,
+        "the connection to subscribe",
+    )
+    .await;
 
     host.emit(&event());
 
@@ -141,7 +160,11 @@ async fn hands_on_a_repeat_hello_but_not_the_opening_handshake() {
     send(&mut socket, &hello("U", None, None)).await;
     send(&mut socket, &input()).await;
     wait_for(|| host.received_len() == 1, 2000, "the input").await;
-    assert_eq!(host.received(), vec![input()], "the handshake hello was consumed by the transport");
+    assert_eq!(
+        host.received(),
+        vec![input()],
+        "the handshake hello was consumed by the transport"
+    );
 
     send(&mut socket, &hello("Renamed", None, None)).await;
     wait_for(|| host.received_len() == 2, 2000, "the rename").await;
@@ -172,7 +195,10 @@ async fn drops_malformed_frames_without_crashing() {
     let mut socket = open(port).await;
 
     socket.send(Message::Text("{garbage".into())).await.unwrap();
-    socket.send(Message::Text(r#"{"type":"nope"}"#.into())).await.unwrap();
+    socket
+        .send(Message::Text(r#"{"type":"nope"}"#.into()))
+        .await
+        .unwrap();
     send(&mut socket, &input()).await;
 
     wait_for(|| host.received_len() == 1, 2000, "only the valid command").await;
@@ -193,11 +219,19 @@ async fn the_identity_lands_on_the_context_an_earlier_command_already_captured()
     send(&mut socket, &input()).await;
     wait_for(|| host.received_len() == 1, 2000, "the input").await;
     let captured = Arc::clone(&host.contexts.lock().unwrap()[0]);
-    assert_eq!(captured.identity(), None, "nothing has introduced itself yet");
+    assert_eq!(
+        captured.identity(),
+        None,
+        "nothing has introduced itself yet"
+    );
 
     send(&mut socket, &hello("Renamed", None, None)).await;
-    wait_for(|| captured.identity().is_some(), 2000, "the identity to appear on the old context")
-        .await;
+    wait_for(
+        || captured.identity().is_some(),
+        2000,
+        "the identity to appear on the old context",
+    )
+    .await;
     let identity = captured.identity().unwrap();
     assert_eq!(identity.name, "Renamed");
     assert_eq!(identity.user_id, "u-1");
@@ -216,8 +250,17 @@ async fn a_closed_connection_is_reported_to_the_host_and_unsubscribes_it() {
     socket.close(None).await.unwrap();
     while socket.next().await.is_some() {}
 
-    wait_for(|| host.disconnects.lock().unwrap().len() == 1, 2000, "the disconnect").await;
-    assert_eq!(host.subscriber_count(), 0, "the event subscription is dropped with the connection");
+    wait_for(
+        || host.disconnects.lock().unwrap().len() == 1,
+        2000,
+        "the disconnect",
+    )
+    .await;
+    assert_eq!(
+        host.subscriber_count(),
+        0,
+        "the event subscription is dropped with the connection"
+    );
     server.stop().await;
 }
 
@@ -226,7 +269,10 @@ async fn a_closed_connection_is_reported_to_the_host_and_unsubscribes_it() {
  * ------------------------------------------------------------------ */
 
 fn with_token(token: &str) -> TransportServerOptions {
-    TransportServerOptions { require_token: Some(token.to_owned()), ..Default::default() }
+    TransportServerOptions {
+        require_token: Some(token.to_owned()),
+        ..Default::default()
+    }
 }
 
 /// **Windows only, because the *probe* is — not the property.**
@@ -286,11 +332,20 @@ async fn drops_commands_that_arrive_before_the_token() {
 
     send(&mut socket, &input()).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(host.received_len(), 0, "unauthenticated commands are dropped in silence");
+    assert_eq!(
+        host.received_len(),
+        0,
+        "unauthenticated commands are dropped in silence"
+    );
 
     send(&mut socket, &hello("U", Some("sekrit"), None)).await;
     send(&mut socket, &input()).await;
-    wait_for(|| host.received_len() == 1, 2000, "the command after the token").await;
+    wait_for(
+        || host.received_len() == 1,
+        2000,
+        "the command after the token",
+    )
+    .await;
     assert_eq!(host.received(), vec![input()]);
     server.stop().await;
 }
@@ -301,7 +356,9 @@ async fn answers_daemon_info_before_authentication() {
     let (server, port) = started(Arc::clone(&host), with_token("sekrit")).await;
     let mut socket = open(port).await;
 
-    let info = ClientCommand::DaemonInfoCmd(DaemonInfoCmd { r#type: DaemonInfoCmd::TYPE.to_owned() });
+    let info = ClientCommand::DaemonInfoCmd(DaemonInfoCmd {
+        r#type: DaemonInfoCmd::TYPE.to_owned(),
+    });
     send(&mut socket, &info).await;
 
     wait_for(|| host.received_len() == 1, 2000, "daemon.info").await;
@@ -352,7 +409,10 @@ async fn closes_a_connection_that_never_authenticates() {
     let (server, port) = started(host, with_token("sekrit")).await;
     let mut socket = open(port).await;
 
-    assert!(is_closed(&mut socket, 4000).await, "dropped after the auth deadline");
+    assert!(
+        is_closed(&mut socket, 4000).await,
+        "dropped after the auth deadline"
+    );
     server.stop().await;
 }
 
@@ -370,7 +430,12 @@ async fn an_authenticated_connection_outlives_the_deadline() {
     .await;
 
     send(&mut socket, &input()).await;
-    wait_for(|| host.received_len() == 1, 2000, "a command after the deadline passed").await;
+    wait_for(
+        || host.received_len() == 1,
+        2000,
+        "a command after the deadline passed",
+    )
+    .await;
     server.stop().await;
 }
 
@@ -421,10 +486,16 @@ async fn non_loopback_peer() {
         None,
     )
     .await;
-    client_ws.send(Message::Text(encode_client_command(&input()).into())).await.unwrap();
+    client_ws
+        .send(Message::Text(encode_client_command(&input()).into()))
+        .await
+        .unwrap();
 
     wait_for(|| host.received_len() == 1, 2000, "the injected command").await;
-    assert!(!host.contexts.lock().unwrap()[0].local(), "a documented-remote peer is not local");
+    assert!(
+        !host.contexts.lock().unwrap()[0].local(),
+        "a documented-remote peer is not local"
+    );
     client_ws.close(None).await.unwrap();
     let _ = tokio::time::timeout(Duration::from_secs(2), serve).await;
 }
@@ -439,7 +510,13 @@ fn treats_an_unknown_peer_address_as_not_local() {
 
 #[test]
 fn accepts_every_loopback_spelling_and_no_other_address() {
-    for local in ["127.0.0.1", "127.0.0.2", "127.255.255.254", "::1", "::ffff:127.0.0.1"] {
+    for local in [
+        "127.0.0.1",
+        "127.0.0.2",
+        "127.255.255.254",
+        "::1",
+        "::ffff:127.0.0.1",
+    ] {
         assert!(is_loopback_address(Some(local)), "{local}");
     }
     for remote in [
@@ -471,7 +548,10 @@ fn accepts_every_loopback_spelling_and_no_other_address() {
  * ------------------------------------------------------------------ */
 
 fn versioned(version: &str) -> TransportServerOptions {
-    TransportServerOptions { protocol_version: Some(version.to_owned()), ..Default::default() }
+    TransportServerOptions {
+        protocol_version: Some(version.to_owned()),
+        ..Default::default()
+    }
 }
 
 #[tokio::test]
@@ -506,18 +586,31 @@ async fn refuses_a_minor_difference_naming_both_versions_and_the_remedy() {
 
     send(&mut socket, &hello("U", None, Some("0.2.0"))).await;
 
-    let refusal = next_event(&mut socket, 2000).await.expect("a mismatch event");
+    let refusal = next_event(&mut socket, 2000)
+        .await
+        .expect("a mismatch event");
     let DaemonEvent::DaemonProtocolMismatch(mismatch) = refusal else {
         panic!("expected a protocol mismatch, got {refusal:?}")
     };
     assert_eq!(mismatch.daemon_version, "0.1.0");
     assert_eq!(mismatch.client_version, "0.2.0");
-    assert!(mismatch.reason.contains("0.1.0") && mismatch.reason.contains("0.2.0"), "{}", mismatch.reason);
-    assert!(mismatch.hint.contains("cadre daemon restart"), "{}", mismatch.hint);
+    assert!(
+        mismatch.reason.contains("0.1.0") && mismatch.reason.contains("0.2.0"),
+        "{}",
+        mismatch.reason
+    );
+    assert!(
+        mismatch.hint.contains("cadre daemon restart"),
+        "{}",
+        mismatch.hint
+    );
 
     let (code, reason) = closed(&mut socket, 2000).await.expect("a close frame");
     assert_eq!(code, PROTOCOL_MISMATCH_CLOSE_CODE);
-    assert!(reason.starts_with("daemon speaks protocol 0.1.0"), "{reason}");
+    assert!(
+        reason.starts_with("daemon speaks protocol 0.1.0"),
+        "{reason}"
+    );
     assert_eq!(host.received_len(), 0);
     server.stop().await;
 }
@@ -530,7 +623,12 @@ async fn keeps_an_unversioned_hello_working() {
 
     send(&mut socket, &hello("U", None, None)).await;
     send(&mut socket, &input()).await;
-    wait_for(|| host.received_len() == 1, 2000, "the existing-client promise").await;
+    wait_for(
+        || host.received_len() == 1,
+        2000,
+        "the existing-client promise",
+    )
+    .await;
     server.stop().await;
 }
 
@@ -547,8 +645,9 @@ async fn can_stop_grandfathering_and_then_says_which_version_is_missing() {
 
     send(&mut socket, &hello("U", None, None)).await;
 
-    let DaemonEvent::DaemonProtocolMismatch(mismatch) =
-        next_event(&mut socket, 2000).await.expect("a mismatch event")
+    let DaemonEvent::DaemonProtocolMismatch(mismatch) = next_event(&mut socket, 2000)
+        .await
+        .expect("a mismatch event")
     else {
         panic!("expected a protocol mismatch")
     };
@@ -591,7 +690,10 @@ async fn truncates_the_close_reason_to_123_utf8_bytes_rather_than_123_characters
     assert!(reason.len() <= 123, "{} bytes: {reason}", reason.len());
     // Not merely short: cut on a character boundary, so the string is still valid UTF-8 — which it
     // must be, or `tungstenite` would have refused to put it on the wire at all.
-    assert!(reason.chars().count() < reason.len(), "the reason really did contain multibyte text");
+    assert!(
+        reason.chars().count() < reason.len(),
+        "the reason really did contain multibyte text"
+    );
     server.stop().await;
 }
 
@@ -610,8 +712,13 @@ async fn checks_the_token_before_the_version() {
 
     send(&mut socket, &hello("U", Some("guess"), Some("9.9.9"))).await;
 
-    let (code, _) = closed(&mut socket, 2000).await.unwrap_or((1000, String::new()));
-    assert_ne!(code, PROTOCOL_MISMATCH_CLOSE_CODE, "a bad token must not disclose the version gate");
+    let (code, _) = closed(&mut socket, 2000)
+        .await
+        .unwrap_or((1000, String::new()));
+    assert_ne!(
+        code, PROTOCOL_MISMATCH_CLOSE_CODE,
+        "a bad token must not disclose the version gate"
+    );
     server.stop().await;
 }
 
@@ -623,8 +730,9 @@ async fn defaults_to_the_shipped_protocol_version() {
 
     send(&mut socket, &hello("U", None, Some("9.9.9"))).await;
 
-    let DaemonEvent::DaemonProtocolMismatch(mismatch) =
-        next_event(&mut socket, 2000).await.expect("a mismatch event")
+    let DaemonEvent::DaemonProtocolMismatch(mismatch) = next_event(&mut socket, 2000)
+        .await
+        .expect("a mismatch event")
     else {
         panic!("expected a protocol mismatch")
     };
@@ -661,7 +769,9 @@ async fn round_trips_a_binary_payload_byte_for_byte_in_both_directions() {
 
     let payload: Vec<u8> = (0..4096u32).map(|i| ((i * 31) % 256) as u8).collect();
     socket
-        .send(Message::Binary(encode_binary_frame(&header(), &payload).unwrap().into()))
+        .send(Message::Binary(
+            encode_binary_frame(&header(), &payload).unwrap().into(),
+        ))
         .await
         .unwrap();
 
@@ -711,15 +821,25 @@ async fn drops_a_binary_frame_for_a_host_with_no_binary_path() {
     send(&mut socket, &hello("u", None, None)).await;
 
     socket
-        .send(Message::Binary(encode_binary_frame(&header(), &[1, 2, 3]).unwrap().into()))
+        .send(Message::Binary(
+            encode_binary_frame(&header(), &[1, 2, 3]).unwrap().into(),
+        ))
         .await
         .unwrap();
-    send(&mut socket, &ClientCommand::SessionList(cadre_protocol::generated::SessionList {
-        r#type: cadre_protocol::generated::SessionList::TYPE.to_owned(),
-    }))
+    send(
+        &mut socket,
+        &ClientCommand::SessionList(cadre_protocol::generated::SessionList {
+            r#type: cadre_protocol::generated::SessionList::TYPE.to_owned(),
+        }),
+    )
     .await;
 
-    wait_for(|| host.received_len() == 1, 3000, "the text command after the dropped bytes").await;
+    wait_for(
+        || host.received_len() == 1,
+        3000,
+        "the text command after the dropped bytes",
+    )
+    .await;
     assert_eq!(host.frames_len(), 0);
     server.stop().await;
 }
@@ -731,7 +851,9 @@ async fn drops_a_binary_frame_from_a_connection_that_has_not_authenticated() {
     let mut socket = open(port).await;
 
     socket
-        .send(Message::Binary(encode_binary_frame(&header(), &[1, 2, 3]).unwrap().into()))
+        .send(Message::Binary(
+            encode_binary_frame(&header(), &[1, 2, 3]).unwrap().into(),
+        ))
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -740,7 +862,9 @@ async fn drops_a_binary_frame_from_a_connection_that_has_not_authenticated() {
     send(&mut socket, &hello("u", Some("secret"), None)).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     socket
-        .send(Message::Binary(encode_binary_frame(&header(), &[1, 2, 3]).unwrap().into()))
+        .send(Message::Binary(
+            encode_binary_frame(&header(), &[1, 2, 3]).unwrap().into(),
+        ))
         .await
         .unwrap();
     wait_for(|| host.frames_len() == 1, 3000, "the authenticated frame").await;
@@ -755,11 +879,18 @@ async fn declares_its_binary_path_raw_and_reports_what_it_has_queued() {
     let mut socket = open(port).await;
     send(&mut socket, &hello("u", None, None)).await;
     socket
-        .send(Message::Binary(encode_binary_frame(&header(), &[1, 2, 3]).unwrap().into()))
+        .send(Message::Binary(
+            encode_binary_frame(&header(), &[1, 2, 3]).unwrap().into(),
+        ))
         .await
         .unwrap();
 
-    wait_for(|| !host.contexts.lock().unwrap().is_empty(), 3000, "a context").await;
+    wait_for(
+        || !host.contexts.lock().unwrap().is_empty(),
+        3000,
+        "a context",
+    )
+    .await;
     let ctx = Arc::clone(&host.contexts.lock().unwrap()[0]);
     // A host with content it could send either way (a terminal's bytes) reads this to decide. The
     // relay's `reply_binary` exists too but re-encodes as base64 inside the sealed envelope, so
@@ -790,7 +921,10 @@ async fn buffered_bytes_rises_with_a_queued_reply_and_falls_when_it_is_written()
         let now = ctx.buffered_bytes().unwrap() as usize;
         peak.fetch_max(now, Ordering::Relaxed);
     }
-    assert!(peak.load(Ordering::Relaxed) > 0, "a queued reply must be visible as buffered");
+    assert!(
+        peak.load(Ordering::Relaxed) > 0,
+        "a queued reply must be visible as buffered"
+    );
 
     // Drain the socket, then the counter must come back to zero.
     let drained = tokio::time::timeout(Duration::from_secs(3), async {
@@ -807,7 +941,12 @@ async fn buffered_bytes_rises_with_a_queued_reply_and_falls_when_it_is_written()
     .await
     .unwrap_or(0);
     assert_eq!(drained, 64);
-    wait_for(|| ctx.buffered_bytes() == Some(0), 2000, "the counter to return to zero").await;
+    wait_for(
+        || ctx.buffered_bytes() == Some(0),
+        2000,
+        "the counter to return to zero",
+    )
+    .await;
     server.stop().await;
 }
 
@@ -823,7 +962,9 @@ async fn stop_is_not_held_hostage_by_a_peer_that_never_completes_the_upgrade() {
     let (server, port) = started(Arc::clone(&host), TransportServerOptions::default()).await;
 
     // A raw TCP connection that sends nothing at all — not even a request line.
-    let squatter = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.expect("connects");
+    let squatter = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("connects");
     // Give the server time to accept it and enter the handshake.
     tokio::time::sleep(Duration::from_millis(100)).await;
 
@@ -831,6 +972,10 @@ async fn stop_is_not_held_hostage_by_a_peer_that_never_completes_the_upgrade() {
     tokio::time::timeout(Duration::from_secs(5), server.stop())
         .await
         .expect("stop() must not wait on a handshake the peer will never finish");
-    assert!(started_at.elapsed() < Duration::from_secs(2), "{:?}", started_at.elapsed());
+    assert!(
+        started_at.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started_at.elapsed()
+    );
     drop(squatter);
 }

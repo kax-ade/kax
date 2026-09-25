@@ -90,7 +90,9 @@ pub struct Window {
 pub fn is_task_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= TASK_ID_MAX
-        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// `<temp_root>/claude/<slug>/<sessionId>/tasks/<task_id>.output`, derived from where the session's
@@ -119,10 +121,16 @@ pub fn output_path(
 /// the command.
 fn session_directory(transcript: &Path) -> Result<(String, String), TaskOutputError> {
     let name = |path: &Path| path.file_name().and_then(|n| n.to_str()).map(str::to_owned);
-    let parent = transcript.parent().ok_or(TaskOutputError::UnplaceableTranscript)?;
+    let parent = transcript
+        .parent()
+        .ok_or(TaskOutputError::UnplaceableTranscript)?;
     if name(parent).as_deref() == Some("subagents") {
-        let session_dir = parent.parent().ok_or(TaskOutputError::UnplaceableTranscript)?;
-        let slug_dir = session_dir.parent().ok_or(TaskOutputError::UnplaceableTranscript)?;
+        let session_dir = parent
+            .parent()
+            .ok_or(TaskOutputError::UnplaceableTranscript)?;
+        let slug_dir = session_dir
+            .parent()
+            .ok_or(TaskOutputError::UnplaceableTranscript)?;
         return match (name(slug_dir), name(session_dir)) {
             (Some(slug), Some(session)) => Ok((slug, session)),
             _ => Err(TaskOutputError::UnplaceableTranscript),
@@ -201,7 +209,9 @@ pub fn read_window(
         }
     }
     let size = opened.len();
-    let mut start = offset.unwrap_or_else(|| size.saturating_sub(TAIL_BYTES)).min(size);
+    let mut start = offset
+        .unwrap_or_else(|| size.saturating_sub(TAIL_BYTES))
+        .min(size);
     // Never below four bytes: a budget smaller than the next character would hold `keep` at zero
     // and the offset in place for ever, however many complete characters the file held.
     let budget = max_bytes.clamp(4, MAX_BYTES);
@@ -226,7 +236,11 @@ pub fn read_window(
     // back is one this function issued, on a boundary, and a continuation byte *there* is malformed
     // content that should be shown replaced, not dropped. (Raised by an independent review.)
     if offset.is_none() && start > 0 {
-        let skip = buf.iter().take(3).take_while(|b| (**b & 0b1100_0000) == 0b1000_0000).count();
+        let skip = buf
+            .iter()
+            .take(3)
+            .take_while(|b| (**b & 0b1100_0000) == 0b1000_0000)
+            .count();
         if skip > 0 {
             buf.drain(..skip);
             start += skip as u64;
@@ -241,7 +255,11 @@ pub fn read_window(
     let keep = complete_utf8_len(&buf);
     buf.truncate(keep);
     let text = String::from_utf8_lossy(&buf).into_owned();
-    Ok(Window { text, offset: start + keep as u64, size })
+    Ok(Window {
+        text,
+        offset: start + keep as u64,
+        size,
+    })
 }
 
 /// The longest prefix of `bytes` that ends on a UTF-8 character boundary.
@@ -269,7 +287,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "cadred-task-output-{name}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
@@ -289,7 +310,12 @@ mod tests {
         .expect("a path");
         assert_eq!(
             path,
-            Path::new("/tmp").join("claude").join("C--repo").join("0195-sess").join("tasks").join("bn0zrmlgx.output")
+            Path::new("/tmp")
+                .join("claude")
+                .join("C--repo")
+                .join("0195-sess")
+                .join("tasks")
+                .join("bn0zrmlgx.output")
         );
     }
 
@@ -304,7 +330,12 @@ mod tests {
         .expect("a path");
         assert_eq!(
             path,
-            Path::new("/tmp").join("claude").join("C--repo").join("0195-sess").join("tasks").join("bn0zrmlgx.output")
+            Path::new("/tmp")
+                .join("claude")
+                .join("C--repo")
+                .join("0195-sess")
+                .join("tasks")
+                .join("bn0zrmlgx.output")
         );
     }
 
@@ -313,7 +344,17 @@ mod tests {
     #[test]
     fn a_malformed_task_id_is_refused_before_any_path_is_built() {
         let transcript = Path::new("/home/u/.claude/projects/C--repo/0195-sess.jsonl");
-        for bad in ["", "../etc", "a/b", "a\\b", "a.b", "a b", &"x".repeat(65), "..", "a:b"] {
+        for bad in [
+            "",
+            "../etc",
+            "a/b",
+            "a\\b",
+            "a.b",
+            "a b",
+            &"x".repeat(65),
+            "..",
+            "a:b",
+        ] {
             assert_eq!(
                 output_path(Path::new("/tmp"), transcript, bad),
                 Err(TaskOutputError::InvalidTaskId),
@@ -339,7 +380,11 @@ mod tests {
 
     /// A file where Claude would put it, under a scratch root: `<root>/claude/<slug>/<sid>/tasks/`.
     fn output_file(root: &Path, name: &str, bytes: &[u8]) -> PathBuf {
-        let tasks = root.join("claude").join("C--repo").join("0195-sess").join("tasks");
+        let tasks = root
+            .join("claude")
+            .join("C--repo")
+            .join("0195-sess")
+            .join("tasks");
         std::fs::create_dir_all(&tasks).unwrap();
         let path = tasks.join(name);
         std::fs::write(&path, bytes).unwrap();
@@ -351,7 +396,14 @@ mod tests {
         let root = tempdir("tail");
         let path = output_file(&root, "t.output", b"line 1\nline 2\n");
         let window = read_window(&root, &path, None, MAX_BYTES_DEFAULT).unwrap();
-        assert_eq!(window, Window { text: "line 1\nline 2\n".to_owned(), offset: 14, size: 14 });
+        assert_eq!(
+            window,
+            Window {
+                text: "line 1\nline 2\n".to_owned(),
+                offset: 14,
+                size: 14
+            }
+        );
 
         // A file longer than the tail window: the newest bytes win.
         let long: String = (0..2000).map(|i| format!("row {i:06}\n")).collect();
@@ -371,11 +423,26 @@ mod tests {
         assert_eq!(first.offset, 6);
 
         let nothing = read_window(&root, &path, Some(first.offset), MAX_BYTES_DEFAULT).unwrap();
-        assert_eq!(nothing, Window { text: String::new(), offset: 6, size: 6 }, "nothing new is an empty window, not an error");
+        assert_eq!(
+            nothing,
+            Window {
+                text: String::new(),
+                offset: 6,
+                size: 6
+            },
+            "nothing new is an empty window, not an error"
+        );
 
         std::fs::write(&path, "first\nsecond\n").unwrap();
         let more = read_window(&root, &path, Some(first.offset), MAX_BYTES_DEFAULT).unwrap();
-        assert_eq!(more, Window { text: "second\n".to_owned(), offset: 13, size: 13 });
+        assert_eq!(
+            more,
+            Window {
+                text: "second\n".to_owned(),
+                offset: 13,
+                size: 13
+            }
+        );
     }
 
     /// The budget bounds one window and the next read continues where it stopped.
@@ -440,10 +507,16 @@ mod tests {
     fn a_tail_never_starts_inside_a_multibyte_character() {
         let root = tempdir("start");
         let mut bytes = "\u{e9}".as_bytes().to_vec(); // c3 a9
-        bytes.extend(std::iter::repeat_n(b'x', usize::try_from(TAIL_BYTES).unwrap() - 1));
+        bytes.extend(std::iter::repeat_n(
+            b'x',
+            usize::try_from(TAIL_BYTES).unwrap() - 1,
+        ));
         let path = output_file(&root, "t.output", &bytes);
         let window = read_window(&root, &path, None, MAX_BYTES_DEFAULT).unwrap();
-        assert!(window.text.chars().all(|c| c == 'x'), "no replacement character for the fragment");
+        assert!(
+            window.text.chars().all(|c| c == 'x'),
+            "no replacement character for the fragment"
+        );
         assert_eq!(window.text.len() as u64, TAIL_BYTES - 1);
         assert_eq!(window.offset, window.size);
     }
@@ -478,7 +551,14 @@ mod tests {
         let root = tempdir("past");
         let path = output_file(&root, "t.output", b"short");
         let window = read_window(&root, &path, Some(999), MAX_BYTES_DEFAULT).unwrap();
-        assert_eq!(window, Window { text: String::new(), offset: 5, size: 5 });
+        assert_eq!(
+            window,
+            Window {
+                text: String::new(),
+                offset: 5,
+                size: 5
+            }
+        );
     }
 
     #[test]
@@ -486,11 +566,24 @@ mod tests {
         let root = tempdir("missing");
         let inside = output_file(&root, "other.output", b"");
         let missing = inside.with_file_name("nope.output");
-        assert_eq!(read_window(&root, &missing, None, MAX_BYTES_DEFAULT), Err(TaskOutputError::NotFound));
+        assert_eq!(
+            read_window(&root, &missing, None, MAX_BYTES_DEFAULT),
+            Err(TaskOutputError::NotFound)
+        );
         // No `claude/` tree at all is the same answer.
         let bare = tempdir("bare");
         assert_eq!(
-            read_window(&bare, &bare.join("claude").join("x").join("y").join("tasks").join("t.output"), None, MAX_BYTES_DEFAULT),
+            read_window(
+                &bare,
+                &bare
+                    .join("claude")
+                    .join("x")
+                    .join("y")
+                    .join("tasks")
+                    .join("t.output"),
+                None,
+                MAX_BYTES_DEFAULT
+            ),
             Err(TaskOutputError::NotFound)
         );
     }
@@ -509,19 +602,43 @@ mod tests {
         let path = output_file(&root, "real.output", b"fine");
         let link = path.with_file_name("evil.output");
         std::os::unix::fs::symlink(&secret, &link).unwrap();
-        assert_eq!(read_window(&root, &link, None, MAX_BYTES_DEFAULT), Err(TaskOutputError::Escaped));
+        assert_eq!(
+            read_window(&root, &link, None, MAX_BYTES_DEFAULT),
+            Err(TaskOutputError::Escaped)
+        );
 
         // A link on a *directory* of the path escapes the same way and is caught by resolution.
         let other_root = tempdir("escape-dir");
-        let tasks = other_root.join("claude").join("C--repo").join("0195-sess").join("tasks");
+        let tasks = other_root
+            .join("claude")
+            .join("C--repo")
+            .join("0195-sess")
+            .join("tasks");
         std::fs::create_dir_all(tasks.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(root.join("claude").join("C--repo").join("0195-sess").join("tasks"), &tasks).unwrap();
+        std::os::unix::fs::symlink(
+            root.join("claude")
+                .join("C--repo")
+                .join("0195-sess")
+                .join("tasks"),
+            &tasks,
+        )
+        .unwrap();
         assert_eq!(
-            read_window(&other_root, &tasks.join("real.output"), None, MAX_BYTES_DEFAULT),
+            read_window(
+                &other_root,
+                &tasks.join("real.output"),
+                None,
+                MAX_BYTES_DEFAULT
+            ),
             Err(TaskOutputError::Escaped)
         );
         // And the real file under its own root still reads.
-        assert_eq!(read_window(&root, &path, None, MAX_BYTES_DEFAULT).unwrap().text, "fine");
+        assert_eq!(
+            read_window(&root, &path, None, MAX_BYTES_DEFAULT)
+                .unwrap()
+                .text,
+            "fine"
+        );
     }
 
     #[test]
@@ -530,6 +647,9 @@ mod tests {
         let path = output_file(&root, "t.output", b"x");
         // Zero and absurd budgets both land on something legal rather than panicking.
         assert_eq!(read_window(&root, &path, Some(0), 0).unwrap().text, "x");
-        assert_eq!(read_window(&root, &path, Some(0), u64::MAX).unwrap().text, "x");
+        assert_eq!(
+            read_window(&root, &path, Some(0), u64::MAX).unwrap().text,
+            "x"
+        );
     }
 }

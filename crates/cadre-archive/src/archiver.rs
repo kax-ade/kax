@@ -109,8 +109,7 @@ pub trait ArchiveClientLike: Send + Sync {
         body: ChunkConfirmRequest,
     ) -> Result<()>;
     /// `POST /archives/:sessionId/keywraps`.
-    async fn post_key_wrap(&self, session_id: &str, body: ArchiveKeyWrapPostRequest)
-        -> Result<()>;
+    async fn post_key_wrap(&self, session_id: &str, body: ArchiveKeyWrapPostRequest) -> Result<()>;
     /// `POST /archives/:sessionId/rotate-key`.
     async fn rotate_key_epoch(
         &self,
@@ -313,7 +312,12 @@ impl SessionArchiver {
     /// published — that one leaves the archiver `failed` rather than writing chunks no key can
     /// open. A 403/412 is *not* an error: archiving is disabled and grants are released.
     pub async fn start(self: &Arc<Self>) -> Result<()> {
-        if self.state.lock().expect("archiver state poisoned").is_some() {
+        if self
+            .state
+            .lock()
+            .expect("archiver state poisoned")
+            .is_some()
+        {
             return Ok(());
         }
 
@@ -371,11 +375,7 @@ impl SessionArchiver {
         if resumed {
             // One id for both attempts: the relay applies it at most once, so a retry after a
             // lost response returns the same epoch rather than burning another.
-            let operation_id = format!(
-                "resume-{}-{}",
-                self.init.session_id,
-                (self.deps.now)()
-            );
+            let operation_id = format!("resume-{}-{}", self.init.session_id, (self.deps.now)());
             match self.claim_epoch(&operation_id).await {
                 Ok(response) => wrap_key_id = f64_to_i64(response.new_key_id),
                 Err(_) => {
@@ -387,7 +387,10 @@ impl SessionArchiver {
         }
 
         let session_key = self.session_key();
-        if let Err(err) = self.post_key_wraps(archive, &session_key, wrap_key_id).await {
+        if let Err(err) = self
+            .post_key_wraps(archive, &session_key, wrap_key_id)
+            .await
+        {
             // The epoch is claimed but has no usable wraps. Fail before releasing the lock so a
             // flush queued behind us cannot seal into it.
             self.set_status(ArchiverStatus::Failed);
@@ -511,9 +514,7 @@ impl SessionArchiver {
             // Read inside the lock, because a rotation in flight ahead of us is exactly what
             // makes a check taken outside it wrong.
             let already_covered = match self.state() {
-                Some(state) => {
-                    state.status != ArchiverStatus::Active || new_key_id <= state.key_id
-                }
+                Some(state) => state.status != ArchiverStatus::Active || new_key_id <= state.key_id,
                 None => true,
             };
             if already_covered {
@@ -523,7 +524,9 @@ impl SessionArchiver {
                 let archive = self
                     .state()
                     .and_then(|state| state.archive)
-                    .ok_or_else(|| ArchiveError::message("rotate on an archiver with no archive"))?;
+                    .ok_or_else(|| {
+                        ArchiveError::message("rotate on an archiver with no archive")
+                    })?;
                 if let Err(err) = self
                     .post_key_wraps(&archive, &new_session_key, new_key_id)
                     .await
@@ -1088,12 +1091,7 @@ impl SessionArchiver {
     }
 
     fn with_state(&self, f: impl FnOnce(&mut ArchiverState)) {
-        if let Some(state) = self
-            .state
-            .lock()
-            .expect("archiver state poisoned")
-            .as_mut()
-        {
+        if let Some(state) = self.state.lock().expect("archiver state poisoned").as_mut() {
             f(state);
         }
     }

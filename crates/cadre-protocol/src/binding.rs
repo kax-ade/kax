@@ -50,7 +50,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::generated::{
-    BindingSpec, McpServerConfig, MachineCapability, PermissionMode, RebindTarget, RebindTier,
+    BindingSpec, MachineCapability, McpServerConfig, PermissionMode, RebindTarget, RebindTier,
     SessionMode, Vendor,
 };
 
@@ -121,7 +121,9 @@ pub fn advertises_mode(
     mode: SessionMode,
 ) -> bool {
     adapters.is_some_and(|entries| {
-        entries.iter().any(|entry| entry.vendor == vendor && entry.mode == mode)
+        entries
+            .iter()
+            .any(|entry| entry.vendor == vendor && entry.mode == mode)
     })
 }
 
@@ -376,16 +378,31 @@ pub fn mode_refusal(vendor: Vendor, mode: SessionMode, available: &[SessionMode]
                 .map(|mode| mode_wire_name(*mode))
                 .collect::<Vec<_>>()
                 .join(", ");
-            let runnable = if runnable.is_empty() { "nothing".to_owned() } else { runnable };
+            let runnable = if runnable.is_empty() {
+                "nothing".to_owned()
+            } else {
+                runnable
+            };
             format!(
                 "CADRE has no {mode_name} adapter for {vendor_name}, so this conversation cannot \
                  run in {mode_name} mode. {name} runs in: {runnable}."
             )
         };
-        return ModeRefusal { reason: ModeRefusalReason::VendorHasNoAdapter, message };
+        return ModeRefusal {
+            reason: ModeRefusalReason::VendorHasNoAdapter,
+            message,
+        };
     }
-    let list = available.iter().map(|mode| mode_wire_name(*mode)).collect::<Vec<_>>().join(", ");
-    let list = if list.is_empty() { "none".to_owned() } else { list };
+    let list = available
+        .iter()
+        .map(|mode| mode_wire_name(*mode))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let list = if list.is_empty() {
+        "none".to_owned()
+    } else {
+        list
+    };
     ModeRefusal {
         reason: ModeRefusalReason::NotRegisteredHere,
         message: format!(
@@ -707,7 +724,11 @@ pub fn reserved_cli_flag_refusal(flag: &str, vendor: Vendor) -> String {
              recorded against a person."
         );
     }
-    let door = if vendor == Vendor::Claude { "resume" } else { "resumeThreadId" };
+    let door = if vendor == Vendor::Claude {
+        "resume"
+    } else {
+        "resumeThreadId"
+    };
     format!(
         "{flag} is reserved by the daemon and cannot be passed in args.cliArgs: it decides which \
          {vendor_name} conversation the process joins, and cliArgs is appended after the identity \
@@ -775,7 +796,10 @@ fn is_json_false(value: &Value) -> bool {
 /// The reserved key names, for tests and for anything that wants to state the namespace.
 #[must_use]
 pub fn reserved_arg_keys(vendor: Vendor) -> Vec<&'static str> {
-    reserved_arg_values(vendor).iter().map(|(key, _)| *key).collect()
+    reserved_arg_values(vendor)
+        .iter()
+        .map(|(key, _)| *key)
+        .collect()
 }
 
 /// The first reserved `args` key whose value is refused, or `None` when there is none.
@@ -889,7 +913,11 @@ pub fn rebind_tier(
         }
     }
     if to.model.is_some() && to.model != from.model {
-        bump(if can_set_model_in_place { RebindTier::T0 } else { RebindTier::T1 });
+        bump(if can_set_model_in_place {
+            RebindTier::T0
+        } else {
+            RebindTier::T1
+        });
     }
     // T0 unconditionally, and unlike `model` it does not degrade to T1 — `binding.ts` carries the
     // argument: `ask`/`bypass` are CADRE's own gate and ask the vendor for nothing, and `plan` is a
@@ -1034,7 +1062,11 @@ pub fn redact_endpoint(endpoint: &str) -> Cow<'_, str> {
     // never needed to identify an endpoint.
     let tail = &endpoint[authority_end..];
     let query = first_index_of(tail, &['?', '#'], 0);
-    Cow::Owned(format!("{}{host}{}", &endpoint[..authority_start], &tail[..query]))
+    Cow::Owned(format!(
+        "{}{host}{}",
+        &endpoint[..authority_start],
+        &tail[..query]
+    ))
 }
 
 /// The earliest of `needles` at or after `from`, or the length when none is present — the port
@@ -1088,7 +1120,10 @@ mod tests {
     }
 
     fn servers(entries: &[(&str, &str)]) -> BTreeMap<String, McpServerConfig> {
-        entries.iter().map(|(name, command)| ((*name).to_owned(), stdio(command))).collect()
+        entries
+            .iter()
+            .map(|(name, command)| ((*name).to_owned(), stdio(command)))
+            .collect()
     }
 
     fn args(value: Value) -> ArgsRecord {
@@ -1111,7 +1146,10 @@ mod tests {
     /// vendor would be missing from [`terminal_capable_vendors`] with nothing to notice.
     #[test]
     fn vendors_match_the_artifact() {
-        assert_eq!(artifact_enum("Vendor"), VENDORS.map(vendor_wire_name).to_vec());
+        assert_eq!(
+            artifact_enum("Vendor"),
+            VENDORS.map(vendor_wire_name).to_vec()
+        );
     }
 
     /// The same fence for modes: [`vendor_modes`] can only be a subset of what exists, and
@@ -1135,10 +1173,16 @@ mod tests {
     #[test]
     fn wire_names_agree_with_serde() {
         for vendor in VENDORS {
-            assert_eq!(serde_json::to_value(vendor).unwrap(), json!(vendor_wire_name(vendor)));
+            assert_eq!(
+                serde_json::to_value(vendor).unwrap(),
+                json!(vendor_wire_name(vendor))
+            );
         }
         for mode in [SessionMode::Sdk, SessionMode::Pty, SessionMode::Acp] {
-            assert_eq!(serde_json::to_value(mode).unwrap(), json!(mode_wire_name(mode)));
+            assert_eq!(
+                serde_json::to_value(mode).unwrap(),
+                json!(mode_wire_name(mode))
+            );
         }
     }
 
@@ -1164,7 +1208,10 @@ mod tests {
         let modelled = modelled.as_object().unwrap();
         for vendor in VENDORS {
             for key in reserved_arg_keys(vendor) {
-                assert!(!modelled.contains_key(key), "{key} is a modelled SpawnArgs field");
+                assert!(
+                    !modelled.contains_key(key),
+                    "{key} is a modelled SpawnArgs field"
+                );
             }
         }
         assert!(!modelled.contains_key("cliArgs"));
@@ -1187,7 +1234,10 @@ mod tests {
     #[test]
     fn is_none_when_nothing_changes_so_a_no_op_rebind_is_not_an_error() {
         assert_eq!(rebind_tier(&sdk(), &target(), true, None), None);
-        let from = BindingSpec { model: Some("a".to_owned()), ..sdk() };
+        let from = BindingSpec {
+            model: Some("a".to_owned()),
+            ..sdk()
+        };
         let to = RebindTarget {
             model: Some("a".to_owned()),
             mode: Some(SessionMode::Sdk),
@@ -1198,7 +1248,10 @@ mod tests {
 
     #[test]
     fn charges_t0_for_a_model_change_only_when_the_agent_can_do_it_in_place() {
-        let to = RebindTarget { model: Some("opus".to_owned()), ..target() };
+        let to = RebindTarget {
+            model: Some("opus".to_owned()),
+            ..target()
+        };
         assert_eq!(rebind_tier(&sdk(), &to, true, None), Some(RebindTier::T0));
         // The portability ledger's "T0 may degrade to T1": no in-place mechanism means a
         // restart, and reporting T0 there would be exactly the silent toggle §4.2 forbids.
@@ -1207,11 +1260,23 @@ mod tests {
 
     #[test]
     fn charges_t1_for_mode_endpoint_and_mcp_set_changes() {
-        let mode = RebindTarget { mode: Some(SessionMode::Pty), ..target() };
+        let mode = RebindTarget {
+            mode: Some(SessionMode::Pty),
+            ..target()
+        };
         assert_eq!(rebind_tier(&sdk(), &mode, true, None), Some(RebindTier::T1));
-        let endpoint = RebindTarget { endpoint: Some("https://proxy.test".to_owned()), ..target() };
-        assert_eq!(rebind_tier(&sdk(), &endpoint, true, None), Some(RebindTier::T1));
-        let mcp = RebindTarget { mcp_servers: Some(servers(&[("fs", "mcp-fs")])), ..target() };
+        let endpoint = RebindTarget {
+            endpoint: Some("https://proxy.test".to_owned()),
+            ..target()
+        };
+        assert_eq!(
+            rebind_tier(&sdk(), &endpoint, true, None),
+            Some(RebindTier::T1)
+        );
+        let mcp = RebindTarget {
+            mcp_servers: Some(servers(&[("fs", "mcp-fs")])),
+            ..target()
+        };
         assert_eq!(rebind_tier(&sdk(), &mcp, true, None), Some(RebindTier::T1));
     }
 
@@ -1219,25 +1284,51 @@ mod tests {
     fn compares_mcp_configs_when_it_has_them_not_just_the_names() {
         // A server whose command or credential was rewritten under the same name needs the
         // restart just as much as a renamed one; name comparison alone would call it unchanged.
-        let from = BindingSpec { mcp: Some(vec!["a".to_owned(), "b".to_owned()]), ..sdk() };
+        let from = BindingSpec {
+            mcp: Some(vec!["a".to_owned(), "b".to_owned()]),
+            ..sdk()
+        };
         let live = servers(&[("a", "a"), ("b", "b")]);
-        let same = RebindTarget { mcp_servers: Some(servers(&[("b", "b"), ("a", "a")])), ..target() };
+        let same = RebindTarget {
+            mcp_servers: Some(servers(&[("b", "b"), ("a", "a")])),
+            ..target()
+        };
         assert_eq!(rebind_tier(&from, &same, true, Some(&live)), None);
-        let rewritten =
-            RebindTarget { mcp_servers: Some(servers(&[("a", "a"), ("b", "b2")])), ..target() };
-        assert_eq!(rebind_tier(&from, &rewritten, true, Some(&live)), Some(RebindTier::T1));
-        let dropped = RebindTarget { mcp_servers: Some(servers(&[("a", "a")])), ..target() };
-        assert_eq!(rebind_tier(&from, &dropped, true, Some(&live)), Some(RebindTier::T1));
+        let rewritten = RebindTarget {
+            mcp_servers: Some(servers(&[("a", "a"), ("b", "b2")])),
+            ..target()
+        };
+        assert_eq!(
+            rebind_tier(&from, &rewritten, true, Some(&live)),
+            Some(RebindTier::T1)
+        );
+        let dropped = RebindTarget {
+            mcp_servers: Some(servers(&[("a", "a")])),
+            ..target()
+        };
+        assert_eq!(
+            rebind_tier(&from, &dropped, true, Some(&live)),
+            Some(RebindTier::T1)
+        );
     }
 
     #[test]
     fn assumes_changed_when_it_has_only_names_to_go_on() {
         // The expensive answer is the safe one for a rule about not restarting silently.
-        let from = BindingSpec { mcp: Some(vec!["a".to_owned()]), ..sdk() };
-        let to = RebindTarget { mcp_servers: Some(servers(&[("a", "a")])), ..target() };
+        let from = BindingSpec {
+            mcp: Some(vec!["a".to_owned()]),
+            ..sdk()
+        };
+        let to = RebindTarget {
+            mcp_servers: Some(servers(&[("a", "a")])),
+            ..target()
+        };
         assert_eq!(rebind_tier(&from, &to, true, None), Some(RebindTier::T1));
         // An empty target against an empty binding really is unchanged.
-        let empty = RebindTarget { mcp_servers: Some(BTreeMap::new()), ..target() };
+        let empty = RebindTarget {
+            mcp_servers: Some(BTreeMap::new()),
+            ..target()
+        };
         assert_eq!(rebind_tier(&sdk(), &empty, true, None), None);
     }
 
@@ -1252,8 +1343,12 @@ mod tests {
         assert!(!permission_mode_grants_all(Some(&PermissionMode::Ask)));
         assert!(!permission_mode_grants_all(Some(&PermissionMode::Plan)));
         assert!(!permission_mode_grants_all(None));
-        assert!(!permission_mode_grants_all(Some(&PermissionMode::from("read".to_owned()))));
-        assert!(!permission_mode_grants_all(Some(&PermissionMode::from("bypass all".to_owned()))));
+        assert!(!permission_mode_grants_all(Some(&PermissionMode::from(
+            "read".to_owned()
+        ))));
+        assert!(!permission_mode_grants_all(Some(&PermissionMode::from(
+            "bypass all".to_owned()
+        ))));
     }
 
     #[test]
@@ -1263,8 +1358,14 @@ mod tests {
             assert!(permission_mode_supported(vendor, &PermissionMode::Bypass));
             assert!(permission_mode_refusal(vendor, &PermissionMode::Bypass).is_none());
         }
-        assert!(permission_mode_supported(Vendor::Claude, &PermissionMode::Plan));
-        assert!(!permission_mode_supported(Vendor::Codex, &PermissionMode::Plan));
+        assert!(permission_mode_supported(
+            Vendor::Claude,
+            &PermissionMode::Plan
+        ));
+        assert!(!permission_mode_supported(
+            Vendor::Codex,
+            &PermissionMode::Plan
+        ));
         // The sentence names the vendor and says no other machine will do better, so a reader does
         // not go looking for one.
         let refusal = permission_mode_refusal(Vendor::Codex, &PermissionMode::Plan)
@@ -1272,8 +1373,9 @@ mod tests {
         assert!(refusal.contains("Codex"), "{refusal}");
         assert!(refusal.contains("no other machine"), "{refusal}");
         // And an unknown mode is refused rather than acted on, saying which way it fails.
-        let unknown = permission_mode_refusal(Vendor::Claude, &PermissionMode::from("read".to_owned()))
-            .expect("an unknown mode is not supported");
+        let unknown =
+            permission_mode_refusal(Vendor::Claude, &PermissionMode::from("read".to_owned()))
+                .expect("an unknown mode is not supported");
         assert!(unknown.contains("goes to a person"), "{unknown}");
     }
 
@@ -1282,19 +1384,34 @@ mod tests {
     /// `ask`/`bypass` change what CADRE's own gate does and ask the vendor nothing.
     #[test]
     fn charges_t0_for_a_permission_mode_change_whatever_the_adapter_can_do() {
-        let to = RebindTarget { permission_mode: Some(PermissionMode::Bypass), ..target() };
+        let to = RebindTarget {
+            permission_mode: Some(PermissionMode::Bypass),
+            ..target()
+        };
         assert_eq!(rebind_tier(&sdk(), &to, true, None), Some(RebindTier::T0));
         assert_eq!(rebind_tier(&sdk(), &to, false, None), Some(RebindTier::T0));
-        let already = BindingSpec { permission_mode: Some(PermissionMode::Bypass), ..sdk() };
+        let already = BindingSpec {
+            permission_mode: Some(PermissionMode::Bypass),
+            ..sdk()
+        };
         assert_eq!(rebind_tier(&already, &to, true, None), None);
         // And it does not mask a restart the same target also asks for.
-        let with_mode = RebindTarget { mode: Some(SessionMode::Pty), ..to.clone() };
-        assert_eq!(rebind_tier(&sdk(), &with_mode, true, None), Some(RebindTier::T1));
+        let with_mode = RebindTarget {
+            mode: Some(SessionMode::Pty),
+            ..to.clone()
+        };
+        assert_eq!(
+            rebind_tier(&sdk(), &with_mode, true, None),
+            Some(RebindTier::T1)
+        );
     }
 
     #[test]
     fn charges_t2_for_a_vendor_change() {
-        let to = RebindTarget { vendor: Some(Vendor::Codex), ..target() };
+        let to = RebindTarget {
+            vendor: Some(Vendor::Codex),
+            ..target()
+        };
         assert_eq!(rebind_tier(&sdk(), &to, true, None), Some(RebindTier::T2));
     }
 
@@ -1321,30 +1438,62 @@ mod tests {
     #[test]
     fn charges_t1_for_an_explicit_restart_and_only_for_an_explicit_one() {
         assert_eq!(rebind_tier(&sdk(), &target(), true, None), None);
-        let restart = RebindTarget { restart: Some(true), ..target() };
-        assert_eq!(rebind_tier(&sdk(), &restart, true, None), Some(RebindTier::T1));
+        let restart = RebindTarget {
+            restart: Some(true),
+            ..target()
+        };
+        assert_eq!(
+            rebind_tier(&sdk(), &restart, true, None),
+            Some(RebindTier::T1)
+        );
         // `false` is indistinguishable from absent: the other fields decide the tier on their own.
-        let declined = RebindTarget { restart: Some(false), ..target() };
+        let declined = RebindTarget {
+            restart: Some(false),
+            ..target()
+        };
         assert_eq!(rebind_tier(&sdk(), &declined, true, None), None);
         // And it does not hide a costlier change riding along with it.
-        let with_vendor =
-            RebindTarget { restart: Some(true), vendor: Some(Vendor::Codex), ..target() };
-        assert_eq!(rebind_tier(&sdk(), &with_vendor, true, None), Some(RebindTier::T2));
+        let with_vendor = RebindTarget {
+            restart: Some(true),
+            vendor: Some(Vendor::Codex),
+            ..target()
+        };
+        assert_eq!(
+            rebind_tier(&sdk(), &with_vendor, true, None),
+            Some(RebindTier::T2)
+        );
     }
 
     /// Not in the TypeScript's suite, and here because the Rust reading had a choice the
     /// TypeScript did not: `to.cols` is charged only for a binding that ends up a PTY.
     #[test]
     fn a_size_change_is_priced_only_for_a_terminal_binding() {
-        let sized = RebindTarget { cols: Some(120), ..target() };
+        let sized = RebindTarget {
+            cols: Some(120),
+            ..target()
+        };
         assert_eq!(rebind_tier(&sdk(), &sized, true, None), None);
-        let pty = BindingSpec { mode: SessionMode::Pty, cols: Some(80), ..sdk() };
+        let pty = BindingSpec {
+            mode: SessionMode::Pty,
+            cols: Some(80),
+            ..sdk()
+        };
         assert_eq!(rebind_tier(&pty, &sized, true, None), Some(RebindTier::T1));
-        let same = RebindTarget { cols: Some(80), ..target() };
+        let same = RebindTarget {
+            cols: Some(80),
+            ..target()
+        };
         assert_eq!(rebind_tier(&pty, &same, true, None), None);
         // Entering a terminal *and* naming a size is still one restart.
-        let entering = RebindTarget { mode: Some(SessionMode::Pty), cols: Some(120), ..target() };
-        assert_eq!(rebind_tier(&sdk(), &entering, true, None), Some(RebindTier::T1));
+        let entering = RebindTarget {
+            mode: Some(SessionMode::Pty),
+            cols: Some(120),
+            ..target()
+        };
+        assert_eq!(
+            rebind_tier(&sdk(), &entering, true, None),
+            Some(RebindTier::T1)
+        );
     }
 
     #[test]
@@ -1388,7 +1537,10 @@ mod tests {
             mcp_servers: Some(servers(&[(astral, "b"), (private_use, "a")])),
             ..target()
         };
-        let from = BindingSpec { mcp: Some(names), ..sdk() };
+        let from = BindingSpec {
+            mcp: Some(names),
+            ..sdk()
+        };
         let live = servers(&[(private_use, "a"), (astral, "b")]);
         assert_eq!(rebind_tier(&from, &same, true, Some(&live)), None);
     }
@@ -1407,7 +1559,10 @@ mod tests {
         );
         assert_eq!(
             endpoint_env(Vendor::Gemini, "https://p.test"),
-            BTreeMap::from([("GOOGLE_GEMINI_BASE_URL".to_owned(), "https://p.test".to_owned())])
+            BTreeMap::from([(
+                "GOOGLE_GEMINI_BASE_URL".to_owned(),
+                "https://p.test".to_owned()
+            )])
         );
     }
 
@@ -1438,13 +1593,22 @@ mod tests {
             redact_endpoint("https://key:s3cret@proxy.test/v1?token=abc#frag"),
             "https://proxy.test/v1"
         );
-        assert_eq!(redact_endpoint("https://user@proxy.test/v1"), "https://proxy.test/v1");
-        assert_eq!(redact_endpoint("https://proxy.test:8443/v1"), "https://proxy.test:8443/v1");
+        assert_eq!(
+            redact_endpoint("https://user@proxy.test/v1"),
+            "https://proxy.test/v1"
+        );
+        assert_eq!(
+            redact_endpoint("https://proxy.test:8443/v1"),
+            "https://proxy.test:8443/v1"
+        );
     }
 
     #[test]
     fn takes_userinfo_to_the_last_at_since_a_password_may_contain_one() {
-        assert_eq!(redact_endpoint("https://user:p@ss@proxy.test/v1"), "https://proxy.test/v1");
+        assert_eq!(
+            redact_endpoint("https://user:p@ss@proxy.test/v1"),
+            "https://proxy.test/v1"
+        );
     }
 
     #[test]
@@ -1489,8 +1653,14 @@ mod tests {
     /// The approval hook cannot be replaced through the raw argv escape hatch.
     #[test]
     fn refuses_a_caller_supplied_settings_which_would_displace_the_approval_hook() {
-        assert_eq!(cli(Vendor::Claude, json!(["--settings", "/tmp/mine.json"])), Some("--settings"));
-        assert_eq!(cli(Vendor::Claude, json!(["--settings={}"])), Some("--settings"));
+        assert_eq!(
+            cli(Vendor::Claude, json!(["--settings", "/tmp/mine.json"])),
+            Some("--settings")
+        );
+        assert_eq!(
+            cli(Vendor::Claude, json!(["--settings={}"])),
+            Some("--settings")
+        );
         assert_eq!(
             cli(Vendor::Claude, json!(["--setting-sources", "user"])),
             Some("--setting-sources")
@@ -1499,7 +1669,10 @@ mod tests {
         // and it was measured before it was believed: `claude -- --version` printed no version
         // and started a session, so everything after `--` is prompt text.
         assert_eq!(cli(Vendor::Claude, json!(["--"])), Some("--"));
-        assert_eq!(cli(Vendor::Claude, json!(["--verbose", "--", "hello"])), Some("--"));
+        assert_eq!(
+            cli(Vendor::Claude, json!(["--verbose", "--", "hello"])),
+            Some("--")
+        );
         // Codex has no hook mechanism and no adapter feeding it `cliArgs`.
         assert_eq!(cli(Vendor::Codex, json!(["--settings", "x"])), None);
         assert_eq!(cli(Vendor::Codex, json!(["--"])), None);
@@ -1507,9 +1680,18 @@ mod tests {
 
     #[test]
     fn finds_a_reserved_flag_wherever_it_sits_and_treats_flag_equals_value_as_the_flag() {
-        assert_eq!(cli(Vendor::Claude, json!(["--resume", "x"])), Some("--resume"));
-        assert_eq!(cli(Vendor::Claude, json!(["--verbose", "--from-pr", "7"])), Some("--from-pr"));
-        assert_eq!(cli(Vendor::Claude, json!(["--resume=abc"])), Some("--resume"));
+        assert_eq!(
+            cli(Vendor::Claude, json!(["--resume", "x"])),
+            Some("--resume")
+        );
+        assert_eq!(
+            cli(Vendor::Claude, json!(["--verbose", "--from-pr", "7"])),
+            Some("--from-pr")
+        );
+        assert_eq!(
+            cli(Vendor::Claude, json!(["--resume=abc"])),
+            Some("--resume")
+        );
         assert_eq!(cli(Vendor::Claude, json!(["-r"])), Some("-r"));
     }
 
@@ -1519,7 +1701,10 @@ mod tests {
         // `-r<value>` really is `--resume <value>` even though the token equals neither `-r` nor
         // `-r=…`.
         assert_eq!(
-            cli(Vendor::Claude, json!(["-r99999999-2222-4333-8444-555555555555"])),
+            cli(
+                Vendor::Claude,
+                json!(["-r99999999-2222-4333-8444-555555555555"])
+            ),
             Some("-r")
         );
     }
@@ -1540,14 +1725,23 @@ mod tests {
 
     #[test]
     fn passes_everything_else_through_because_cli_args_is_still_the_escape_hatch() {
-        assert_eq!(cli(Vendor::Claude, json!(["--verbose", "--add-dir", "/x"])), None);
+        assert_eq!(
+            cli(Vendor::Claude, json!(["--verbose", "--add-dir", "/x"])),
+            None
+        );
         assert_eq!(reserved_cli_flag(Vendor::Claude, &ArgsRecord::new()), None);
         // Not an array of strings: nothing to scan, and this must not panic on a hostile record.
         assert_eq!(cli(Vendor::Claude, json!("--resume")), None);
         assert_eq!(cli(Vendor::Claude, json!([1, null])), None);
-        assert_eq!(cli(Vendor::Claude, json!([{ "cliArgs": ["--resume"] }])), None);
+        assert_eq!(
+            cli(Vendor::Claude, json!([{ "cliArgs": ["--resume"] }])),
+            None
+        );
         // A non-string element does not stop the scan reaching a string after it.
-        assert_eq!(cli(Vendor::Claude, json!([1, "--resume"])), Some("--resume"));
+        assert_eq!(
+            cli(Vendor::Claude, json!([1, "--resume"])),
+            Some("--resume")
+        );
     }
 
     #[test]
@@ -1578,14 +1772,20 @@ mod tests {
         assert_eq!(cli(Vendor::Claude, json!(["-"])), None);
         // Repeats: the *first* reserved flag is reported, and a later one does not hide it.
         assert_eq!(
-            cli(Vendor::Claude, json!(["--resume", "a", "--continue", "--resume", "b"])),
+            cli(
+                Vendor::Claude,
+                json!(["--resume", "a", "--continue", "--resume", "b"])
+            ),
             Some("--resume")
         );
         // After `--` the vendor would treat these as prompt text; refusing anyway is the
         // deliberate over-eagerness, and `--` itself is what is reported.
         assert_eq!(cli(Vendor::Claude, json!(["--", "--resume"])), Some("--"));
         // A reserved spelling in another flag's value position is refused for the same reason.
-        assert_eq!(cli(Vendor::Claude, json!(["--model", "--resume"])), Some("--resume"));
+        assert_eq!(
+            cli(Vendor::Claude, json!(["--model", "--resume"])),
+            Some("--resume")
+        );
         // `-c=x` is not a long option, so it is scanned as a cluster and the `c` is caught.
         assert_eq!(cli(Vendor::Claude, json!(["-c=x"])), Some("-c"));
         // An empty token and an empty array reach nothing.
@@ -1599,7 +1799,9 @@ mod tests {
         assert!(claude.contains("--resume is reserved by the daemon"));
         assert!(claude.contains("args.resume"));
         assert!(claude.contains("conversationId"));
-        assert!(reserved_cli_flag_refusal("--resume", Vendor::Codex).contains("args.resumeThreadId"));
+        assert!(
+            reserved_cli_flag_refusal("--resume", Vendor::Codex).contains("args.resumeThreadId")
+        );
     }
 
     // ------------------------------------------------------ reservedSpawnArg
@@ -1610,13 +1812,20 @@ mod tests {
         // adapter spreads straight into the SDK's own intake.
         let record = args(json!({ "persistSession": false }));
         assert_eq!(reserved_cli_flag(Vendor::Claude, &record), None);
-        assert_eq!(reserved_spawn_arg(Vendor::Claude, &record), Some("persistSession"));
+        assert_eq!(
+            reserved_spawn_arg(Vendor::Claude, &record),
+            Some("persistSession")
+        );
         assert_eq!(reserved_arg_keys(Vendor::Claude), vec!["persistSession"]);
     }
 
     #[test]
     fn judges_the_value_not_the_key_so_the_sdk_default_stays_legal() {
-        for legal in [json!({ "persistSession": true }), json!({}), json!({ "persistSession": 0 })] {
+        for legal in [
+            json!({ "persistSession": true }),
+            json!({}),
+            json!({ "persistSession": 0 }),
+        ] {
             assert_eq!(reserved_spawn_arg(Vendor::Claude, &args(legal)), None);
         }
         // Only `false` — a truthy-but-odd value is not the documented off switch.
@@ -1637,7 +1846,10 @@ mod tests {
             reserved_spawn_arg(Vendor::Codex, &args(json!({ "persistSession": false }))),
             Some("persistSession")
         );
-        assert_eq!(reserved_spawn_arg(Vendor::Codex, &args(json!({ "persistSession": true }))), None);
+        assert_eq!(
+            reserved_spawn_arg(Vendor::Codex, &args(json!({ "persistSession": true }))),
+            None
+        );
     }
 
     #[test]
@@ -1653,15 +1865,40 @@ mod tests {
 
     #[test]
     fn distinguishes_not_advertised_from_none() {
-        let claude_pty = [MachineCapability { vendor: Vendor::Claude, mode: SessionMode::Pty }];
-        let claude_sdk = [MachineCapability { vendor: Vendor::Claude, mode: SessionMode::Sdk }];
-        let codex_pty = [MachineCapability { vendor: Vendor::Codex, mode: SessionMode::Pty }];
+        let claude_pty = [MachineCapability {
+            vendor: Vendor::Claude,
+            mode: SessionMode::Pty,
+        }];
+        let claude_sdk = [MachineCapability {
+            vendor: Vendor::Claude,
+            mode: SessionMode::Sdk,
+        }];
+        let codex_pty = [MachineCapability {
+            vendor: Vendor::Codex,
+            mode: SessionMode::Pty,
+        }];
         assert!(!advertises_mode(None, Vendor::Claude, SessionMode::Pty));
-        assert!(!advertises_mode(Some(&[]), Vendor::Claude, SessionMode::Pty));
-        assert!(!advertises_mode(Some(&claude_sdk), Vendor::Claude, SessionMode::Pty));
-        assert!(advertises_mode(Some(&claude_pty), Vendor::Claude, SessionMode::Pty));
+        assert!(!advertises_mode(
+            Some(&[]),
+            Vendor::Claude,
+            SessionMode::Pty
+        ));
+        assert!(!advertises_mode(
+            Some(&claude_sdk),
+            Vendor::Claude,
+            SessionMode::Pty
+        ));
+        assert!(advertises_mode(
+            Some(&claude_pty),
+            Vendor::Claude,
+            SessionMode::Pty
+        ));
         // Vendor and mode both have to match.
-        assert!(!advertises_mode(Some(&codex_pty), Vendor::Claude, SessionMode::Pty));
+        assert!(!advertises_mode(
+            Some(&codex_pty),
+            Vendor::Claude,
+            SessionMode::Pty
+        ));
     }
 
     // ----------------------------------------------------- the terminal boundary
@@ -1789,7 +2026,11 @@ mod bare_probe_tests {
         let mut record = ArgsRecord::new();
         record.insert(
             "cliArgs".to_owned(),
-            Value::Array(args.iter().map(|a| Value::String((*a).to_owned())).collect()),
+            Value::Array(
+                args.iter()
+                    .map(|a| Value::String((*a).to_owned()))
+                    .collect(),
+            ),
         );
         reserved_cli_flag(vendor, &record)
     }

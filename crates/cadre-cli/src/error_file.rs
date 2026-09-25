@@ -71,7 +71,8 @@ impl DaemonErrorFile {
     /// `EXIT_CODE_FOR_KIND[kind] ?? 1` — an unknown kind exits 1, as the TypeScript does.
     #[must_use]
     pub fn exit_code_for_kind(&self) -> u8 {
-        self.known_kind().map_or(crate::errors::EXIT_OTHER, DaemonErrorKind::exit_code)
+        self.known_kind()
+            .map_or(crate::errors::EXIT_OTHER, DaemonErrorKind::exit_code)
     }
 }
 
@@ -103,9 +104,16 @@ pub fn write_daemon_error_file(
     };
     cadred::paths::ensure_state_dir(state_dir)?;
     // Temp-write + rename: a reader must never see a half-written record.
-    let temp = state_dir.join(format!(".daemon.error.{}.tmp", uuid::Uuid::new_v4().simple()));
-    let body = format!("{}\n", serde_json::to_string_pretty(&record).expect("a struct of scalars"));
-    if let Err(err) = write_private(&temp, &body).and_then(|()| std::fs::rename(&temp, error_path(state_dir)))
+    let temp = state_dir.join(format!(
+        ".daemon.error.{}.tmp",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let body = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&record).expect("a struct of scalars")
+    );
+    if let Err(err) =
+        write_private(&temp, &body).and_then(|()| std::fs::rename(&temp, error_path(state_dir)))
     {
         let _ = std::fs::remove_file(&temp);
         return Err(err);
@@ -118,8 +126,12 @@ fn write_private(path: &Path, body: &str) -> std::io::Result<()> {
     {
         use std::io::Write as _;
         use std::os::unix::fs::OpenOptionsExt as _;
-        let mut file =
-            std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
         return file.write_all(body.as_bytes());
     }
     #[cfg(not(unix))]
@@ -152,8 +164,8 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir()
-            .join(format!("cadre-cli-errfile-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("cadre-cli-errfile-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
@@ -191,7 +203,10 @@ mod tests {
         )
         .expect("write");
         let report = read_daemon_error_file(&dir).expect("an unknown kind must still parse");
-        assert_eq!(report.kind, "brand-new-kind", "the spelling has to round trip, not collapse");
+        assert_eq!(
+            report.kind, "brand-new-kind",
+            "the spelling has to round trip, not collapse"
+        );
         assert_eq!(report.message, "the relay refused this machine");
         assert_eq!(report.hint, "re-enrol it");
         assert_eq!(report.log_tail, vec!["one".to_string()]);
@@ -230,7 +245,11 @@ mod tests {
             r#"{"at":"t","exitCode":1,"kind":"crash-on-start","message":"m","hint":"h"}"#,
         )
         .expect("write");
-        assert_eq!(read_daemon_error_file(&dir), None, "logTail must not acquire a default");
+        assert_eq!(
+            read_daemon_error_file(&dir),
+            None,
+            "logTail must not acquire a default"
+        );
         // `zod`'s `min(1)` on the two identity fields.
         std::fs::write(
             error_path(&dir),
@@ -256,7 +275,10 @@ mod tests {
             r#"{"at":"t","exitCode":4000000000,"kind":"crash-on-start","message":"m","hint":"h","logTail":[]}"#,
         )
         .expect("write");
-        assert_eq!(read_daemon_error_file(&dir).expect("parse").exit_code, 4_000_000_000);
+        assert_eq!(
+            read_daemon_error_file(&dir).expect("parse").exit_code,
+            4_000_000_000
+        );
         // A fractional one is refused by both implementations.
         std::fs::write(
             error_path(&dir),
@@ -279,7 +301,8 @@ mod tests {
     #[test]
     fn no_temp_file_is_left_behind_by_a_successful_write() {
         let dir = temp_dir("temps");
-        write_daemon_error_file(&dir, DaemonErrorKind::CrashOnStart, "m", "h", vec![]).expect("write");
+        write_daemon_error_file(&dir, DaemonErrorKind::CrashOnStart, "m", "h", vec![])
+            .expect("write");
         let strays: Vec<_> = std::fs::read_dir(&dir)
             .expect("read dir")
             .flatten()
