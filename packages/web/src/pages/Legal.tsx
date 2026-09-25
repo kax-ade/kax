@@ -52,6 +52,9 @@ export default function Legal({
   return (
     <main className="shell">
       <article className="panel legal">
+        {/* The documents exist in English only; say so, or a zh-CN page labels them Chinese. The
+            button below is translated, so it stays outside. */}
+        <div lang="en">
         <Markdown
           remarkPlugins={[remarkGfm]}
           components={{
@@ -60,6 +63,7 @@ export default function Legal({
         >
           {SOURCES[doc]}
         </Markdown>
+        </div>
         <div className="actions">
           <button className="secondary" type="button" onClick={() => navigate("/")}>
             {t("legal.home")}

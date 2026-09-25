@@ -141,8 +141,10 @@ first.
 A few records are not deleted, and we want you to know which:
 
 - the log of account and permission changes keeps the ids involved (not your email or name);
-- encrypted archive files in storage: nobody can read them once the keys are deleted with your
-  account, but nothing removes them automatically, so they stay until an operator deletes them;
+- encrypted archive files in storage. We could never read them, and deleting your account deletes
+  the relay's copies of their keys, so the relay can no longer hand those keys to anyone. The keys
+  can still exist outside that: on your own devices, and in backups until they rotate out. Nothing
+  removes the files automatically, so they stay until an operator deletes them;
 - server logs and backups, until they rotate out as described above.
 
 If you cannot sign in to delete your account, or want a copy of the data we hold about you, send
