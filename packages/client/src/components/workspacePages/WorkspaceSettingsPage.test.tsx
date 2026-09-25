@@ -275,6 +275,19 @@ describe("WorkspaceSettingsPage invites", () => {
   });
 
   /*
+   * #138: no `cadre:` scheme is registered with the OS, so "open the link" sends a teammate to a
+   * click that does nothing. The instruction has to name the one place the link does work.
+   */
+  it("tells the inviter the link is pasted into + → Join, never opened", () => {
+    mount(seed("owner"));
+
+    const instructions = screen.getByText(/Send them the link or the code/).textContent ?? "";
+    expect(instructions).toContain("+ → Join");
+    expect(instructions).toMatch(/paste/i);
+    expect(instructions).not.toMatch(/\bopen\b|\bclick\b/i);
+  });
+
+  /*
    * `requireManage` answers one deliberately byte-identical 401 for "you are not a manager" and for
    * "there is no such workspace", so that the endpoint cannot be used to discover which workspaces
    * exist. A role can also be stale - held here, revoked on the relay - so the enabled button is a

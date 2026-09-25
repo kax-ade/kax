@@ -59,9 +59,9 @@ export const project = {
     nameAria: "新工作区名称",
     duplicateName: "“{{name}}”已经是这台服务器上的工作区。",
     createCta: "创建工作区",
-    inviteLabel: "邀请码",
-    inviteAria: "邀请码",
-    inviteHint: "有该工作区访问权限的人可以为你生成一个。机器授权密钥同样可以粘贴在这里，加入的同时会把这台电脑一并添加。",
+    inviteLabel: "邀请链接或邀请码",
+    inviteAria: "邀请链接或邀请码",
+    inviteHint: "粘贴有该工作区访问权限的人发给你的邀请链接或邀请码。机器授权密钥同样可以粘贴在这里，加入的同时会把这台电脑一并添加。",
     joinCta: "加入工作区",
   },
 
