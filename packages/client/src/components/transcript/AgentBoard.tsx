@@ -17,6 +17,7 @@ import {
   type SubagentRow,
 } from "./board.js";
 import { FOCUS_RING_ROW } from "../ui/focus.js";
+import { cn } from "../../lib/utils.js";
 
 /**
  * The plan, the sub-agents and the background shells, in one collapsible strip above the activity
@@ -126,7 +127,7 @@ export function AgentBoard({
                   <span aria-hidden className="shrink-0 text-muted-foreground">
                     [{PLAN_MARK[entry.status] ?? "?"}]
                   </span>
-                  <span className={entry.status === "completed" ? "text-muted-foreground line-through" : undefined}>
+                  <span className={cn("min-w-0 flex-1 [overflow-wrap:anywhere]", entry.status === "completed" && "text-muted-foreground line-through")}>
                     {entry.content}
                   </span>
                 </li>
