@@ -198,17 +198,14 @@ func (r *healthReporter) redisReachable() DependencyStatus {
 	return r.probe(r.probes.OrgBusReachable)
 }
 
-// orgBus reduces the carrier's state to one of the three dependency words, or to "" when nothing
+// orgBusGiven reduces the carrier's state to one of the three dependency words, or to "" when nothing
 // reports it -- which omits the key.
 //
 // No staleness clock, unlike the relay's `outbox` and `visibility`: there is nothing periodic to be
 // late for, since an idle deployment publishes no org decisions for days and that is healthy. What
 // is observable is whether a carrier exists and whether the last thing handed to it landed.
-func (r *healthReporter) orgBus() DependencyStatus {
-	return r.orgBusGiven(r.redisReachable())
-}
-
-// orgBusGiven is orgBus with the PING's answer supplied, so one report probes Redis once.
+//
+// The PING's answer is supplied by the caller, so one report probes Redis once.
 func (r *healthReporter) orgBusGiven(reachable DependencyStatus) DependencyStatus {
 	if r.probes.OrgBus == nil {
 		return ""

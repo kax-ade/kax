@@ -225,10 +225,7 @@ func wrapKey(archiveID string, recipient ArchiveKeyWrapRecipient, keyID int) str
 func (m *memoryArchives) UpsertArchiveKeyWrap(_ context.Context, input UpsertKeyWrapInput) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.wraps[wrapKey(input.ArchiveID, input.Recipient, input.KeyID)] = ArchiveKeyWrap{
-		ArchiveID: input.ArchiveID, KeyID: input.KeyID, Recipient: input.Recipient,
-		Boxed: input.Boxed, Nonce: input.Nonce, SenderPublicKey: input.SenderPublicKey,
-	}
+	m.wraps[wrapKey(input.ArchiveID, input.Recipient, input.KeyID)] = ArchiveKeyWrap(input)
 	return nil
 }
 

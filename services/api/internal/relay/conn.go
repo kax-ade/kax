@@ -205,11 +205,9 @@ func (c *Conn) write(payload []byte) bool {
 	return true
 }
 
-// abort severs the connection with no close frame. Used where a coded close cannot be
-// delivered: the peer is not reading, or the write that would carry it has just failed.
-func (c *Conn) abort() { c.abortWith("aborted") }
-
-// abortWith is abort with the cause recorded for the close log line.
+// abortWith severs the connection with no close frame, recording the cause for the close log line.
+// Used where a coded close cannot be delivered: the peer is not reading, or the write that would
+// carry it has just failed.
 func (c *Conn) abortWith(reason string) {
 	c.closeOnce.Do(func() {
 		c.noteClose(-1, reason)

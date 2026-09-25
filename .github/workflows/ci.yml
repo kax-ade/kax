@@ -453,6 +453,13 @@ jobs:
         run: go test -race -count=1 ./...
         working-directory: services/api
 
+      # #737, the Go half of the lint floor: `gofmt -l` and a pinned `staticcheck` over both Go
+      # modules (`scripts/lint-go.mjs`). Last in the job, and `!cancelled()`, so a lint failure
+      # hides no test result and a test failure no lint verdict.
+      - name: Lint (Go)
+        if: ${{ !cancelled() }}
+        run: pnpm lint:go
+
   # `services/api`'s database-backed suites, run against a real Postgres and a real Redis.
   #
   # Until this job, almost none of them ran anywhere. `pnpm test` and the race step above

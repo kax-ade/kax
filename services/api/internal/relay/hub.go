@@ -398,18 +398,3 @@ func (h *Hub) resyncRooms(conn *Conn, prefix string, desired map[string]struct{}
 	}
 	return left, joined
 }
-
-// idsWithPrefix lists the ids of the rooms one connection holds under a prefix, with the prefix
-// stripped. A diagnostic and a test seam; the teardown path uses removeAndReport instead, because
-// there the read and the removal must not be two lock acquisitions.
-func (h *Hub) idsWithPrefix(conn *Conn, prefix string) []string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	ids := make([]string, 0, len(conn.rooms))
-	for room := range conn.rooms {
-		if id, ok := strings.CutPrefix(room, prefix); ok && id != "" {
-			ids = append(ids, id)
-		}
-	}
-	return ids
-}

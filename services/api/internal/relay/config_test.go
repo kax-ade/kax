@@ -557,7 +557,7 @@ func TestLoadConfigDoesNotEchoAnUnparseableJWKSURL(t *testing.T) {
 	t.Parallel()
 	_, err := LoadConfig(envMap(map[string]string{
 		EnvIssuer:      "cadre-api",
-		EnvJWKSURL:     "https://user:hunter2@example.com/.well-known/jwks.json",
+		EnvJWKSURL:     "https://user:hunter2@exa\x7fmple.com/.well-known/jwks.json",
 		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
 	}))
 	if err == nil {
