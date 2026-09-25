@@ -67,3 +67,52 @@ func TestAForkByTheOwnerCarriesWhoAsked(t *testing.T) {
 		t.Fatalf("the fork event names %q as the requester, want %q", event.RequestedBy, testOwner)
 	}
 }
+
+// TestAForkCannotReadHistoryTheSourceMachineDenies is the source half, raised by the independent
+// review. Exploit case: the source check resolved a workspace scope only, so a user the *source*
+// machine denied could still fork its archive onto another machine they may write to, and read the
+// history back out there.
+func TestAForkCannotReadHistoryTheSourceMachineDenies(t *testing.T) {
+	harness := newArchiveHarness(t, true)
+	harness.createArchive(t, pointer(testMachine))
+	store := NewFixtureStore(Fixture{
+		Machines: []FixtureMachine{
+			{ID: testMachine, OwnerUserID: testOwner, WorkspaceID: testWorkspace, Shared: true},
+			{ID: testOtherMachine, OwnerUserID: testOwner, WorkspaceID: testWorkspace, Shared: true},
+		},
+		Sessions: []FixtureSession{{ID: testSession, MachineID: testMachine}},
+		WorkspaceMembers: []FixtureMember{
+			{WorkspaceID: testWorkspace, UserID: testOwner, Role: "member"},
+			{WorkspaceID: testWorkspace, UserID: testAdmin, Role: "admin"},
+		},
+		Shares: []FixtureShare{{MachineID: testMachine, UserID: testAdmin, Role: ShareDenied}},
+	})
+	harness.replaceStore(t, store)
+	status, _ := harness.call(t, http.MethodPost, "/archives/"+testSession+"/fork", testAdmin,
+		map[string]any{"targetMachineId": testOtherMachine, "newSessionId": "s-fork-elsewhere", "cwd": "/repo"})
+	if status != http.StatusForbidden {
+		t.Fatalf("a fork of an archive whose machine denies the caller = %d, want 403", status)
+	}
+	if forks := harness.emitter.seen("session.fork"); len(forks) != 0 {
+		t.Fatalf("a refused fork still reached a machine: %+v", forks)
+	}
+}
+
+// TestAForkRefusesANewSessionIDThatIsAPath is the file-name half, raised by the independent review.
+// Exploit case: the new id names the transcript the daemon writes, so a separator or `..` in it is
+// a write outside the vendor's session directory.
+func TestAForkRefusesANewSessionIDThatIsAPath(t *testing.T) {
+	harness := newArchiveHarness(t, true)
+	harness.createArchive(t, pointer(testMachine))
+	for _, id := range []string{"../escape", "/abs/path", "a/b", `a\b`, "..", ".hidden", "-flag"} {
+		if status := forkAs(t, harness, testOwner, id); status != http.StatusBadRequest {
+			t.Errorf("newSessionId %q = %d, want 400", id, status)
+		}
+	}
+	if forks := harness.emitter.seen("session.fork"); len(forks) != 0 {
+		t.Fatalf("a refused fork still reached the machine: %+v", forks)
+	}
+	if status := forkAs(t, harness, testOwner, "3f2b8c1e-9a4d-4c2b-8e7f-0a1b2c3d4e5f"); status != http.StatusOK {
+		t.Fatalf("a UUID new session id = %d, want 200", status)
+	}
+}

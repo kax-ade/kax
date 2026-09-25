@@ -568,6 +568,20 @@ impl SessionManager {
     /// the CLI is asked to `--resume` a transcript that only exists because this method wrote it.
     pub async fn handle_session_fork(&self, event: &SessionForkEvent, ctx: &ForkContext) {
         let new_session_id = event.new_session_id.clone();
+        // The new id becomes the name of the transcript file the restore writes (issue #875), so an
+        // id with a separator or `..` in it is a path out of the vendor's session directory. The
+        // relay refuses those too; this is the line that does not depend on it. Refused before the
+        // reservation, which would otherwise hold a nonsense id.
+        if !is_plain_session_id(&new_session_id) {
+            self.inner.with_state(|state| {
+                state.emit_error(
+                    &new_session_id,
+                    "a fork's new session id must be letters, digits, `-` and `_`",
+                    None,
+                );
+            });
+            return;
+        }
         // **A reservation, not just a check** — a divergence from the TypeScript, which tests
         // `sessions`/`summaries` and then awaits the restore. Nothing is registered under this id
         // until `start_managed` finishes, so two `session.fork` events naming the same new id would
@@ -617,15 +631,7 @@ impl SessionManager {
                 return;
             }
         };
-        let refusal = match self.machine_role_for(&requester) {
-            Some(Role::Owner | Role::Collaborator) => None,
-            Some(Role::Observer) => Some(
-                "observer role is read-only: forking onto this machine needs the collaborator or \
-                 owner role",
-            ),
-            None => Some("this machine is not shared with you, so you cannot fork onto it"),
-        };
-        if let Some(message) = refusal {
+        if let Some(message) = self.fork_role_refusal(&requester) {
             self.inner
                 .with_state(|state| state.emit_error(&new_session_id, message, None));
             return;
@@ -691,6 +697,14 @@ impl SessionManager {
                 .with_state(|state| state.emit_error(&new_session_id, &message, None));
             return;
         }
+        // Asked again after the restore, which awaited a download: a revocation or a downgrade that
+        // landed meanwhile must stop the launch, and the owner grant below would otherwise outrank
+        // it for the resumed session.
+        if let Some(message) = self.fork_role_refusal(&requester) {
+            self.inner
+                .with_state(|state| state.emit_error(&new_session_id, message, None));
+            return;
+        }
         // The requester owns the resumed session, exactly as a spawner owns what they spawn
         // (`ops::spawn`). Without it they would hold only the `collaborator` default an unknown user
         // gets on a session, and nobody at all could grant roles on it.
@@ -741,6 +755,32 @@ impl SessionManager {
         )
         .await;
     }
+}
+
+impl SessionManager {
+    /// Why `requester` may not fork onto this machine, or `None` when they may (issue #875): the
+    /// spawn's rule, `owner` or `collaborator` by the roles the forwarder mirrors from the relay.
+    fn fork_role_refusal(&self, requester: &str) -> Option<&'static str> {
+        match self.machine_role_for(requester) {
+            Some(Role::Owner | Role::Collaborator) => None,
+            Some(Role::Observer) => Some(
+                "observer role is read-only: forking onto this machine needs the collaborator or \
+                 owner role",
+            ),
+            None => Some("this machine is not shared with you, so you cannot fork onto it"),
+        }
+    }
+}
+
+/// Whether a caller-chosen session id is safe to become a file name: letters, digits, `-` and `_`,
+/// starting with a letter or digit, at most 128 bytes. The relay's `isPlainSessionID`.
+fn is_plain_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .enumerate()
+            .all(|(i, c)| c.is_ascii_alphanumeric() || (i > 0 && (c == b'-' || c == b'_')))
 }
 
 /// Holds a new session id against a second concurrent fork, released on **drop**.

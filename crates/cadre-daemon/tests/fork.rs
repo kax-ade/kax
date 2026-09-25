@@ -620,3 +620,76 @@ async fn a_fork_by_a_collaborator_runs_and_is_owned_by_them() {
     );
     b.manager.stop_all().await;
 }
+
+/// A restorer that stalls until the test lets it go, so a revocation can land mid-restore.
+struct GatedRestorer {
+    inner: Arc<RecordingForkRestorer>,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+#[async_trait::async_trait]
+impl ForkRestorer for GatedRestorer {
+    async fn restore(
+        &self,
+        event: &SessionForkEvent,
+        deps: &cadre_daemon::ForkRestoreDeps,
+    ) -> Result<std::path::PathBuf, String> {
+        self.entered.notify_one();
+        self.release.notified().await;
+        self.inner.restore(event, deps).await
+    }
+}
+
+/// **Exploit case** (independent review of #875). The role is asked again after the restore, which
+/// awaits a download: a revocation that landed meanwhile stops the launch rather than being
+/// outranked by the owner grant the fork would have given.
+#[tokio::test]
+async fn a_revocation_during_the_restore_stops_the_launch() {
+    let dir = TempDir::new("cadre-fork-revoked-mid-restore");
+    let gated = Arc::new(GatedRestorer {
+        inner: RecordingForkRestorer::writing(dir.join("restored.jsonl")),
+        entered: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    let b = build(
+        Vendor::Claude,
+        "claude",
+        Some(Arc::clone(&gated) as Arc<_>),
+        true,
+    );
+    b.manager
+        .set_default_role("u-collab", cadre_protocol::generated::Role::Collaborator);
+    let mut fork = event(ArchiveVendorSchema::Claude, "s-late", Some("/repo"));
+    fork.requested_by = Some("u-collab".to_string());
+
+    let manager = b.manager.clone();
+    let running = tokio::spawn(async move { manager.handle_session_fork(&fork, &ctx(None)).await });
+    gated.entered.notified().await;
+    b.manager.revoke_default_role("u-collab");
+    gated.release.notify_one();
+    running.await.expect("the fork task");
+
+    assert!(
+        b.out.error_text().contains("not shared with you"),
+        "{}",
+        b.out.error_text()
+    );
+    assert!(
+        b.adapter.starts().is_empty(),
+        "a revoked requester's fork was launched"
+    );
+    b.manager.stop_all().await;
+}
+
+/// **Exploit case** (independent review of #875). The new id names the transcript file the restore
+/// writes, so one with a separator or `..` in it is refused before anything is downloaded.
+#[tokio::test]
+async fn a_fork_whose_new_id_is_a_path_is_refused() {
+    for id in ["../escape", "/abs/victim", "a/b", "..", ".hidden"] {
+        let fork = event(ArchiveVendorSchema::Claude, id, Some("/repo"));
+        let (errors, restores, starts) = fork_outcome(|_| {}, fork, None).await;
+        assert!(errors.contains("new session id"), "{id}: {errors}");
+        assert_eq!((restores, starts), (0, 0), "{id}");
+    }
+}

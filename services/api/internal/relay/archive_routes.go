@@ -507,7 +507,14 @@ func (a *ArchiveRoutes) forkArchive(w http.ResponseWriter, r *http.Request, prin
 		return
 	}
 
-	sourceRole, ok := a.resolveRole(w, ctx, principal.ID, RoleScope{WorkspaceID: archive.WorkspaceID, SessionID: sessionID})
+	// The source machine is in scope, as it is for `/contents` (issue #875): a user the source
+	// machine denies must not read its history back out through a fork onto another machine. The
+	// machine layer is terminal, so its `denied` floor applies whatever the workspace says.
+	sourceScope := RoleScope{WorkspaceID: archive.WorkspaceID, SessionID: sessionID}
+	if archive.MachineID != nil {
+		sourceScope.MachineID = *archive.MachineID
+	}
+	sourceRole, ok := a.resolveRole(w, ctx, principal.ID, sourceScope)
 	if !ok {
 		return
 	}
