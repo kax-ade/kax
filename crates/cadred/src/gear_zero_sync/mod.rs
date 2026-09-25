@@ -317,12 +317,14 @@ struct Inner {
     #[cfg(test)]
     fail_language_probe: bool,
     #[cfg(test)]
+    #[allow(clippy::type_complexity)] // read in place; an alias would name a one-use type
     capture_result: Arc<Mutex<Option<std::result::Result<Vec<u8>, String>>>>,
     plugin_id: &'static str,
     authorizer: Arc<StudioAuthorizer>,
     state_dir: PathBuf,
     enabled: AtomicBool,
     generation: AtomicU64,
+    #[allow(clippy::type_complexity)] // read in place; an alias would name a one-use type
     tasks: Arc<Mutex<HashMap<PathBuf, (String, tokio::task::AbortHandle, &'static str)>>>,
     auth_lock: Arc<tokio::sync::Mutex<()>>,
     locks: Arc<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>>,

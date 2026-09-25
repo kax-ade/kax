@@ -1697,7 +1697,7 @@ mod tests {
             Arc::new(std::sync::Mutex::new(String::new())),
             std::time::Duration::from_millis(50),
         );
-        let (sink, mut events) = queue::channel();
+        let (sink, events) = queue::channel();
         tokio::spawn(pump(
             sdk_events,
             sink,

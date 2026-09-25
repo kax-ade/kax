@@ -959,9 +959,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
     /// ones. It also makes the partial state a client sees during hydration the useful end of the
     /// list rather than an arbitrary sample of it.
     async fn sweep(&self, budget: usize) -> Option<usize> {
-        let Some(_guard) = ScanGuard::acquire(&self.scanning) else {
-            return None;
-        };
+        let _guard = ScanGuard::acquire(&self.scanning)?;
         let now = (self.now_ms)();
         let mut seen = HashSet::new();
         // Whether every root enumerated cleanly. Retirement below depends on it: see `find_jsonl`.

@@ -1962,9 +1962,7 @@ impl SessionManager {
         ctx: &ReplyContext,
     ) -> bool {
         let activity = self.inner.with_state(|state| {
-            let Some(session) = state.sessions.get_mut(session_id) else {
-                return None;
-            };
+            let session = state.sessions.get_mut(session_id)?;
             if !Arc::ptr_eq(&session.agent, &agent) {
                 return None;
             }

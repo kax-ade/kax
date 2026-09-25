@@ -400,7 +400,9 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+// Windows-only as a module, not only its one test: on every other target the module is empty and
+// its `use super::*` is an unused import, which `-D warnings` fails.
+#[cfg(all(test, windows))]
 mod restore_tests {
     use super::*;
 

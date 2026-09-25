@@ -1466,7 +1466,7 @@ async fn is_self_rename(from: &str, to: &str) -> bool {
         let (Ok(source), Ok(target)) = (source, target) else {
             return false;
         };
-        return source.ino() == target.ino() && source.dev() == target.dev();
+        source.ino() == target.ino() && source.dev() == target.dev()
     }
     #[cfg(not(unix))]
     {

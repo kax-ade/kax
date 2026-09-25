@@ -5,7 +5,7 @@
 //! have no way to run them.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 /// The OS questions [`super::ClaudeLiveness`] and [`super::CodexLiveness`] ask about a pid.
 #[async_trait::async_trait]
@@ -253,10 +253,13 @@ async fn read_start_token(pid: i64) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
+// Only the Windows and Linux `booted_at_ms` derive boot time from an uptime; macOS reads an
+// absolute instant and never calls this.
+#[cfg(any(windows, target_os = "linux"))]
 fn now_ms() -> i64 {
     i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis(),
     )

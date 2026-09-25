@@ -274,6 +274,9 @@ impl Supervisor {
     }
 
     /// One request, serialised with every other. Starts the child if none is running.
+    // Every argument is a distinct field of the one IPC request; bundling them into a struct
+    // would only rename the call site.
+    #[allow(clippy::too_many_arguments)]
     pub async fn call(
         &self,
         generation: u64,

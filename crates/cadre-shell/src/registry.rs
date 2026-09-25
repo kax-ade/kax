@@ -364,6 +364,8 @@ fn ps_images(_pid: u32) -> Vec<String> {
 /// A line without a leading quote is not a record — it is `INFO: No tasks are running…`, or
 /// `ERROR: …`, both of which `tasklist` writes to stdout and exits 0 for. Requiring the quote is
 /// what makes "no rows" mean "no such process". See [`default_is_alive`] for the measurement.
+// Called only by the Windows `tasklist_images`, but its tests run on every platform.
+#[cfg(any(windows, test))]
 fn csv_images(out: &str) -> Vec<String> {
     out.lines()
         .filter_map(|line| line.trim().strip_prefix('"'))

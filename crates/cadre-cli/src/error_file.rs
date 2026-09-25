@@ -132,7 +132,7 @@ fn write_private(path: &Path, body: &str) -> std::io::Result<()> {
             .truncate(true)
             .mode(0o600)
             .open(path)?;
-        return file.write_all(body.as_bytes());
+        file.write_all(body.as_bytes())
     }
     #[cfg(not(unix))]
     std::fs::write(path, body)

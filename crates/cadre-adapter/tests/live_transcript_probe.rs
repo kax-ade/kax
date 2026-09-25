@@ -17,7 +17,7 @@ async fn tail_a_real_transcript() {
     let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     println!("transcript: {path}\nsize: {size} bytes");
 
-    let adapter = cadre_adapter::claude_tail::ClaudeTailAdapter::default();
+    let adapter = cadre_adapter::claude_tail::ClaudeTailAdapter;
     let mut args = serde_json::Map::new();
     args.insert(
         "transcriptPath".to_string(),

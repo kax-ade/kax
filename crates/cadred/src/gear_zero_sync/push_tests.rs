@@ -24,8 +24,7 @@ async fn uploads_require_root_gitignore_before_scanning_or_building() {
         let error = router
             .workflow(&root, &dir, &mut state, false)
             .await
-            .err()
-            .expect("missing root .gitignore must block uploads");
+            .expect_err("missing root .gitignore must block uploads");
         assert_eq!(error.code, "GITIGNORE_REQUIRED", "{action}");
         assert!(cloud.calls.lock().unwrap().is_empty());
         assert!(!dir

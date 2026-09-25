@@ -99,6 +99,10 @@ fn system_directories() -> Vec<PathBuf> {
                 dirs.push(PathBuf::from(value));
             }
         }
+        // The leading separator is the point: on Windows, joining a rooted path without a prefix
+        // keeps the drive prefix, so `C:` + `\Users` is `C:\Users`. The fix clippy suggests,
+        // `join("Users")`, would build the drive-relative `C:Users` instead.
+        #[allow(clippy::join_absolute_paths)]
         if let Some(drive) = std::env::var_os("SystemDrive").filter(|value| !value.is_empty()) {
             dirs.push(PathBuf::from(drive).join("\\Users"));
         }

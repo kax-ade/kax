@@ -30,6 +30,7 @@
     "test:scripts": "node --test scripts/*.test.mjs",
     "lint": "pnpm -r lint",
     "lint:go": "node scripts/lint-go.mjs",
+    "lint:rust": "cargo fmt --all --check --manifest-path crates/Cargo.toml && cargo fmt --all --check --manifest-path packages/client/src-tauri/Cargo.toml && cargo clippy --manifest-path crates/Cargo.toml --workspace --all-targets --all-features --locked -- -D warnings",
     "dev:daemon": "cargo run --manifest-path crates/Cargo.toml -p cadre-cli -- up",
     "dev:gui": "pnpm --filter @cadre/client tauri dev",
     "dev:gui:web": "pnpm --filter @cadre/client dev"

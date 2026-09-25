@@ -588,8 +588,8 @@ fn target(state_dir: Option<&PathBuf>, port: Option<u16>) -> DaemonTarget {
 /// explicit order may stop a daemon they did not start, including a foreground one.
 ///
 /// This is now the *only* policy, for the app as well as the terminal. The gate this comment used to
-/// point at bound the app to authorship, and authorship cannot outlive the app session that earned it
-/// - so a daemon the app deliberately outlived became unstoppable from every later app. `StopGate`
+/// point at bound the app to authorship, and authorship cannot outlive the app session that earned it,
+/// so a daemon the app deliberately outlived became unstoppable from every later app. `StopGate`
 /// and `can_stop_daemon` remain for a caller that wants to narrow itself; nothing does today.
 fn terminal_order() -> StopGate {
     StopGate {

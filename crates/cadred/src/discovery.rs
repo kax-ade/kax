@@ -826,6 +826,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn no_failure_message_can_carry_the_token() {
         const TOKEN: &str = "sk-live-do-not-leak-me";
+        #[allow(clippy::type_complexity)] // read in place; an alias would name a one-use type
         let attempts: Vec<(Box<dyn Fn() -> Fake>, &str)> = vec![
             (
                 Box::new(|| Fake::answering(401, "")),
