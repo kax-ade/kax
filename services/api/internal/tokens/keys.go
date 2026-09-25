@@ -15,14 +15,15 @@
 // asymmetry it described is therefore gone, and the argument had to be answered rather than
 // left standing: see internal/auth's package doc for why a hand-rolled verifier is defensible
 // *here specifically* - one pinned algorithm with no dispatch table, `crit` refused outright,
-// and a corpus of rejection cases that a second implementation in a second language asserts
-// against the same committed fixture. The conclusion would flip the moment this service had
-// to verify a token from an issuer it does not control.
+// and a corpus of rejection cases asserted against a committed fixture. The conclusion would
+// flip the moment this service had to verify a token from an issuer it does not control.
 //
 // The signing surface is kept honest by the contract fixture: every token in
-// testdata/relay-contract.json is produced by this code and verified by `jose` in the
-// relay's own test suite, so a malformed header or a mis-encoded signature is a red test
-// in the other language rather than a subtle interop failure in production.
+// testdata/relay-contract.json is produced by this code, and internal/auth holds each one
+// against a header, claim set and signature written out and derived there without this
+// package (contract_claims_test.go, #159), so a malformed header, a mis-encoded signature or a
+// drifted claim is a red test rather than a subtle interop failure in production. Until #112
+// that job was done by `jose` in the TypeScript relay's test suite, which no longer exists.
 package tokens
 
 import (
