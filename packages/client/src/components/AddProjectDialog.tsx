@@ -13,6 +13,7 @@ import { MoveFolderConfirm } from "./MoveFolderConfirm.js";
 import { PathPicker } from "./PathPicker.js";
 import type { OrgWorkspaceNode, WorkspaceRole } from "@cadre/protocol";
 import { Input } from "./ui/input.js";
+import { Loader2 } from "lucide-react";
 
 /**
  * What "add a project" means here, which depends entirely on the active context.
@@ -134,7 +135,7 @@ export function NewOrgProjectDialog({ workspace, onClose }: { workspace: OrgWork
           {error ? <p role="alert" aria-label={t("project.addProjectDialog.errorAria")} className="text-xs text-destructive">{error}</p> : null}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={onClose}>{t("project.addProjectDialog.cancel")}</Button>
-            <Button type="submit" disabled={busy || !name.trim()} aria-busy={busy}>{t("project.addProjectDialog.createCta")}</Button>
+            <Button type="submit" disabled={busy || !name.trim()} aria-busy={busy}>{busy ? <Loader2 className="animate-spin" aria-hidden /> : null}{t("project.addProjectDialog.createCta")}</Button>
           </div>
         </form>
       </DialogContent>
@@ -346,7 +347,7 @@ export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
             ) : null}
             <div className="flex justify-end gap-2">
               <Button type="button" variant="ghost" onClick={onClose}>{t("project.addProjectDialog.cancel")}</Button>
-              <Button type="submit" disabled={blocked} aria-busy={busy}>{t("project.addProjectDialog.addCta")}</Button>
+              <Button type="submit" disabled={blocked} aria-busy={busy}>{busy ? <Loader2 className="animate-spin" aria-hidden /> : null}{t("project.addProjectDialog.addCta")}</Button>
             </div>
           </form>
         </DialogContent>

@@ -133,7 +133,9 @@ export function ImportLocalSessions({ importer, variant = "outline" }: { importe
         <Button
           variant={variant}
           size="sm"
-          aria-label={t("workspace.home.importAria")}
+          // The visible words are the name ("Import 3 folders", "Importing…"); the longer account of
+          // what the button does is its description, not a replacement for what it says.
+          title={t("workspace.home.importAria")}
           aria-busy={busy}
           disabled={busy}
           data-testid="start-import-local-button"

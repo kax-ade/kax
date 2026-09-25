@@ -54,6 +54,8 @@ import { ArchivedPage } from "./ArchivedPage.js";
 import { PluginStorePage } from "./PluginStorePage.js";
 import { SearchPage } from "./SearchPage.js";
 import { WorkspaceSettingsPage } from "./WorkspaceSettingsPage.js";
+import { FOCUS_RING } from "../ui/focus.js";
+import { HIT_TARGET_24 } from "../ui/hit-target.js";
 
 const TITLES: Record<PlainWorkspacePageId | "home", MessageKey> = {
   home: "workspace.page.homeTitle",
@@ -189,7 +191,7 @@ export function WorkspacePageHost({
           <button
             type="button"
             aria-label={t(back.labelKey)}
-            className="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+            className={`shrink-0 rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground ${HIT_TARGET_24} ${FOCUS_RING}`}
             onClick={back.go}
           >
             <ChevronLeft className="h-4 w-4" aria-hidden />

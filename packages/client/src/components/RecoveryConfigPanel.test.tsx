@@ -57,6 +57,8 @@ describe("RecoveryConfigPanel", () => {
       />,
     );
 
+    // The chooser names its group: guardian and admin lists looked identical without it.
+    expect(screen.getByText("Guardian devices")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /save/i }));
 
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith("guardians"));

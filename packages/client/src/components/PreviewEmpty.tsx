@@ -193,7 +193,7 @@ export function PreviewEmpty({
                   data-testid="preview-subagent-row"
                   data-session-id={child.sessionId}
                   onClick={() => void openSubagent(child.sessionId)}
-                  className={`flex w-full items-center gap-2 rounded-sm px-1 py-0.5 text-left hover:bg-accent ${FOCUS_RING_ROW}`}
+                  className={`flex min-h-6 w-full items-center gap-2 rounded-sm px-1 py-0.5 text-left hover:bg-accent ${FOCUS_RING_ROW}`}
                 >
                   <span className="shrink-0 text-muted-foreground">{VENDOR_LABELS[child.vendor] ?? child.vendor}</span>
                   <span className="truncate">{sessionTitle(child, transcripts)}</span>

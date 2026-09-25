@@ -172,7 +172,7 @@ export function MachineSwitcherView({
                   no evidence at all, the very claim the chat list's old headings were careful to
                   walk back with a `title`. A word can carry the third state; a colour could not.
                 */}
-                <span data-slot="liveness" className={`${EYEBROW} shrink-0`}>
+                <span data-slot="liveness" className="shrink-0 text-xs text-muted-foreground">
                   {!host.known
                     ? t("session.chatList.machineLivenessUnknown")
                     : host.online

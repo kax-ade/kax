@@ -37,6 +37,7 @@ export const STYLES = `
     --accent-hover: color-mix(in srgb, var(--foreground) 14%, transparent);
     --divider: color-mix(in srgb, var(--foreground) 10%, transparent);
     --ring: var(--primary);
+    --font-display: ui-sans-serif, system-ui, sans-serif;
     --font-body: ui-sans-serif, system-ui, sans-serif;
     --font-mono: ui-monospace, SFMono-Regular, monospace;
 
@@ -57,6 +58,7 @@ export const STYLES = `
     box-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
   }
   /* The dialog title: text-lg, semibold. */
+  h1, .legal h2, .legal h3 { font-family: var(--font-display); }
   h1 { margin: 0 0 6px; font-size: 18px; line-height: 1.3; font-weight: 600; letter-spacing: -0.01em; }
   p { color: var(--muted-foreground); line-height: 1.5; margin: 0 0 8px; }
   form { display: grid; gap: 12px; margin-top: 16px; }

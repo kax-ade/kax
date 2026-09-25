@@ -5,6 +5,7 @@ import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Label } from "./ui/label.js";
 import { Input } from "./ui/input.js";
+import { Loader2 } from "lucide-react";
 
 /**
  * The org-tree creation dialog, lifted out of the retired Projects pane.
@@ -56,7 +57,7 @@ export function NewWorkspaceDialog({ onClose }: { onClose: () => void }) {
           {error ? <p role="alert" aria-label={t("project.orgDialogs.errorAria")} className="text-xs text-destructive">{error}</p> : null}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={onClose}>{t("project.orgDialogs.cancel")}</Button>
-            <Button type="submit" disabled={busy || !name.trim()} aria-busy={busy}>{t("project.orgDialogs.createCta")}</Button>
+            <Button type="submit" disabled={busy || !name.trim()} aria-busy={busy}>{busy ? <Loader2 className="animate-spin" aria-hidden /> : null}{t("project.orgDialogs.createCta")}</Button>
           </div>
         </form>
       </DialogContent>

@@ -10,6 +10,7 @@ import { Button } from "./ui/button.js";
 import { Input } from "./ui/input.js";
 import { Label } from "./ui/label.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
+import { EYEBROW } from "./ui/typography.js";
 
 export type RecoveryMode = "none" | "guardians" | "org-key";
 
@@ -200,6 +201,8 @@ function DeviceChooser({
   }
   return (
     <div className="flex flex-col gap-3">
+      {/* The group's name, drawn: guardian and admin lists looked identical without it. */}
+      <p className={EYEBROW}>{label}</p>
       <div className="grid gap-2 sm:grid-cols-2">
         {devices.map((device) => (
           <label key={device.deviceId} className="flex min-h-12 items-center gap-2 rounded-md bg-accent px-3 py-2">
