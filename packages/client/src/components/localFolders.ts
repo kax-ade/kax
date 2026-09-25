@@ -1,33 +1,27 @@
 import { addFolder, type AddFolderController } from "./addFolder.js";
 import type { ClaimSources } from "./folderClaims.js";
-import type { ChatListModel, DiscoveredFolder } from "./session-list.js";
+import type { DiscoveredFolder } from "./session-list.js";
 
 /**
  * The local workspace's unclaimed folders (#944): which ones it lists, and importing them.
  *
  * Before #944 a local workspace turned every folder a session ran in into a project of its own
  * (`inferred` entries in `buildChatListModel`). It now starts empty and lists what the user created
- * or imported. Two things are left to do, and they are here:
- *
- * - **Upgrade.** An install that was already showing inferred folders keeps them. See
- *   `SessionState.localKeptFolders` for the rule and {@link keptFolderKeys} for the snapshot.
- * - **Import all local sessions.** One action that registers every discovered folder, which is
- *   what auto-import used to do on screen. See {@link importLocalFolders}.
+ * or imported, plus what an upgraded install keeps (`SessionState.localKeptFolders`, filled by the
+ * rule in `keptFolders.ts`). "Import all local sessions" registers every discovered folder, which is
+ * what auto-import used to do on screen. See {@link importLocalFolders}.
  */
 
-const LIST_EVERY_FOLDER = "all" as const;
 const LIST_NO_FOLDER: ReadonlySet<string> = new Set();
 const kept = new WeakMap<readonly string[], ReadonlySet<string>>();
 
 /**
  * What `ChatListInput.inferredFolders` should say for this store's `localKeptFolders`.
  *
- * `undefined` is an upgraded install that has not recorded its folders yet, and it lists every one
- * of them, which is how it looked before. Memoized on the array's identity so a component passing
- * this to a memoized model does not rebuild it on every render.
+ * Memoized on the array's identity so a component passing this to a memoized model does not rebuild
+ * it on every render.
  */
-export function inferredFoldersFor(keptKeys: readonly string[] | undefined): "all" | ReadonlySet<string> {
-  if (keptKeys === undefined) return LIST_EVERY_FOLDER;
+export function inferredFoldersFor(keptKeys: readonly string[]): ReadonlySet<string> {
   if (keptKeys.length === 0) return LIST_NO_FOLDER;
   let set = kept.get(keptKeys);
   if (set === undefined) {
@@ -35,16 +29,6 @@ export function inferredFoldersFor(keptKeys: readonly string[] | undefined): "al
     kept.set(keptKeys, set);
   }
   return set;
-}
-
-/**
- * The inferred folders a model lists: what an upgraded install records as kept.
- *
- * Asked of a model built with `inferredFolders: "all"`, which is what the window was showing before
- * the upgrade. So the snapshot keeps exactly those projects, and none that appear later.
- */
-export function keptFolderKeys(model: Pick<ChatListModel, "entries">): string[] {
-  return model.entries.filter((entry) => entry.kind === "inferred").map((entry) => entry.key);
 }
 
 /** What one import did, by folder, so the page can say it rather than just stop spinning. */

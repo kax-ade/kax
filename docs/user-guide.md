@@ -111,8 +111,9 @@ the import again adds nothing. A folder that is a project may publish its conver
 workspace the machine is shared with, which is why none is added until you ask. A chat you start in
 CADRE registers its folder as a project, so it is always listed.
 
-If you used CADRE before this change, your local workspace keeps the folders it was already listing
-as projects. Folders that sessions reach later are not added until you import them or add them.
+If you used CADRE before this change, your local workspace keeps listing every folder a conversation
+had run in before you updated, including older ones the engine finds after it starts. A folder whose
+first conversation comes after the update is not added until you import it or add it.
 
 In a shared workspace, the editor area shows a **Start** page when nothing is open, with **Create
 project** and **Search all chats**.

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { MachineInfo, ProjectInfo, SessionSummary } from "@cadre/protocol";
 import { buildChatListModel } from "./session-list.js";
-import { importLocalFolders, inferredFoldersFor, keptFolderKeys } from "./localFolders.js";
+import { importLocalFolders, inferredFoldersFor } from "./localFolders.js";
 import type { AddFolderController } from "./addFolder.js";
 
 /**
@@ -87,11 +87,8 @@ describe("inferredFolders (#944)", () => {
     expect(kept.discovered).toHaveLength(2);
   });
 
-  it("lists every folder while an upgraded install has recorded nothing yet, as before #944", () => {
-    const upgraded = model(inferredFoldersFor(undefined));
-    expect(upgraded.entries.map((entry) => entry.key)).toEqual(["cwd:c:/work/api", "cwd:c:/scratch/notes"]);
-    // And the pure function's own default is that same view, so a caller that says nothing is unchanged.
-    expect(model(undefined).entries).toEqual(upgraded.entries);
+  it("lists every folder for a caller that says nothing, which is the view before #944", () => {
+    expect(model(undefined).entries.map((entry) => entry.key)).toEqual(["cwd:c:/work/api", "cwd:c:/scratch/notes"]);
   });
 
   it("lists a registered project's sessions whatever the kept set says", () => {
@@ -99,11 +96,6 @@ describe("inferredFolders (#944)", () => {
     expect(registered.entries.map((entry) => [entry.key, entry.kind, entry.sessionCount])).toEqual([
       ["p-api", "registered", 3],
     ]);
-  });
-
-  it("records what an upgraded install was showing: the inferred entries, never a registered one", () => {
-    expect(keptFolderKeys(model("all", [project("p-api", "C:/work/api")]))).toEqual(["cwd:c:/scratch/notes"]);
-    expect(keptFolderKeys(model("all", [], []))).toEqual([]);
   });
 
   it("answers the same set for the same array, so a memoized model is not rebuilt", () => {

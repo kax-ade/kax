@@ -39,7 +39,9 @@ import {
   refreshSessionLabels,
   refreshSessionTitleBars,
   setSessionLabelSource,
+  SESSION_EDITOR_TYPE_ID,
 } from "../workbench/panes.js";
+import { PREVIEW_PLACEHOLDER_TYPE_ID } from "../workbench/previewColumn.js";
 import { openSubagentEditor } from "../workbench/subagentPane.js";
 import { setShellLabelSource } from "../workbench/shellPane.js";
 import { attachBuddyLayout } from "../workbench/buddyLayout.workbench.js";
@@ -240,8 +242,18 @@ export function AppShell() {
     void import("@codingame/monaco-vscode-api").then(async ({ getService, IEditorService }) => {
       const editors = await getService(IEditorService);
       if (cancelled) return;
+      /*
+        **Any editor that is not a chat** keeps home away, not only a plugin tab (#944). Home is an
+        opaque overlay with no back, so a file opened with no chat -- Quick Open in a project with
+        nothing running -- would sit under it out of reach. That was already true locally; opening
+        home in shared workspaces as well made it reachable there. A chat is not counted because
+        `activeId` above already speaks for it, and the preview placeholder is not counted because it
+        is itself an empty state. A plugin tab counts only in the connection it was opened in.
+      */
       const refresh = () => setPluginEditors({ contextId: activeContextId, open: editors.editors.some((editor) =>
-        editor.typeId === PLUGIN_EDITOR_TYPE_ID && "contextId" in editor && editor.contextId === activeContextId) });
+        editor.typeId === PLUGIN_EDITOR_TYPE_ID
+          ? "contextId" in editor && editor.contextId === activeContextId
+          : editor.typeId !== SESSION_EDITOR_TYPE_ID && editor.typeId !== PREVIEW_PLACEHOLDER_TYPE_ID) });
       subscription = editors.onDidEditorsChange(refresh);
       refresh();
     }).catch((error: unknown) => { if (!cancelled) reportWorkbenchProblem("Could not inspect plugin tabs", error); });

@@ -798,19 +798,24 @@ export function LocalHomePage({
                   {t("workspace.home.addFolder")}
                 </Button>
               ) : null}
-              {/*
-                **The one step with two controls**, and it is not the fork §D5 forbids: both finish
-                this same step, and neither leads anywhere else. A local workspace no longer makes a
-                project of every folder a session ran in (#944), so a machine that already has
-                sessions would otherwise be asked to pick, one by one, folders it can list itself.
-                Offered only when there is something to import, so a new machine sees one button.
-              */}
-              {folder.state === "ready" && (importer.folders.length > 0 || importer.busy) ? (
-                <ImportLocalSessions importer={importer} />
-              ) : null}
+
             </StepRow>
           </ul>
         )}
+
+        {/*
+          **Import, beside the checklist rather than in it** (#944). A local workspace no longer makes
+          a project of every folder a session ran in, so a machine with conversations on disk would
+          show none of them until this is pressed -- and it needs only the engine, not an agent: the
+          conversations are already there to read. Inside the folder step it would wait behind the
+          agent step, and the checklist keeps its one live control (§D5). Offered only when there is
+          something to import, and kept while an import's result is worth reading.
+        */}
+        {!ready && connected && (importer.folders.length > 0 || importer.busy || importer.result !== undefined) ? (
+          <section className="flex flex-col gap-3 border-t border-divider pt-3">
+            <ImportLocalSessions importer={importer} />
+          </section>
+        ) : null}
 
         {/*
           Projects, in the hub (#944): the two ways a project comes into a local workspace now that

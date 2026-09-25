@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SETTINGS_DOC, createLocalConfigStore, type ConfigStore } from "./configStore.js";
+import { emptyContext } from "./context.js";
 import {
   adoptConfig,
   adoptCredentials,
@@ -686,7 +687,8 @@ describe("settingsFromDocument", () => {
 
 /**
  * #944's migration rule: a fresh install lists no inferred folder, and an install whose settings
- * predate #944 keeps the ones it was showing until they have been recorded.
+ * predate #944 keeps the folder of every conversation it already had -- including the ones the
+ * daemon only reports after its first list, as it hydrates older transcripts in the background.
  */
 describe("the local workspace's kept folders", () => {
   beforeEach(() => {
@@ -696,44 +698,86 @@ describe("the local workspace's kept folders", () => {
   afterEach(() => {
     localStorage.clear();
     resetConfigLocationForTests();
+    vi.useRealTimers();
   });
 
-  it("starts a fresh install with none kept, which infers no project", () => {
+  const OLD = "2026-09-01T09:00:00.000Z";
+  function mirrored(sessionId: string, cwd: string, modifiedAt: string, repoRoot?: string) {
+    return {
+      sessionId, machineId: "local", vendor: "claude" as const, cwd, name: "", status: "running" as const,
+      startedAt: modifiedAt, modifiedAt, lastSeq: -1, state: "dead" as const,
+      ...(repoRoot === undefined ? {} : { repoRoot }),
+    };
+  }
+
+  it("starts a fresh install with none kept and no upgrade moment, which infers no project", () => {
     expect(settingsFromDocument(undefined).localKeptFolders).toEqual([]);
-    expect(createSessionStore().getState().localKeptFolders).toEqual([]);
+    expect(settingsFromDocument(undefined).localKeptBefore).toBeUndefined();
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "session.list.result", sessions: [mirrored("a", "C:/work/api", OLD)] });
+    expect(store.getState().localKeptFolders).toEqual([]);
   });
 
-  it("reads a document written before #944 as not yet recorded, which lists every folder", () => {
-    const upgraded = settingsFromDocument(JSON.stringify({ themeId: "quiet-editorial", pinnedProjects: {} }));
-    expect(upgraded.localKeptFolders).toBeUndefined();
-  });
-
-  it("keeps the recorded folders across a relaunch, and an empty record stays empty", async () => {
+  it("dates the upgrade on the first read of a document written before #944, and writes it back once", async () => {
+    vi.useFakeTimers({ now: new Date("2026-09-25T12:00:00.000Z"), toFake: ["Date"] });
     const { store, documents } = machineStore({ [SETTINGS_DOC]: JSON.stringify({ themeId: "quiet-editorial" }) });
-    const session = createSessionStore({ settings: adoptConfig(await resolveSettings(store), store) });
-    expect(session.getState().localKeptFolders).toBeUndefined();
+    const resolved = await resolveSettings(store);
+    expect(resolved.settings.localKeptBefore).toBe("2026-09-25T12:00:00.000Z");
+    expect(resolved.persist).toBe(true);
 
-    session.getState().keepLocalFolders(["cwd:c:/work/api", "cwd:c:/work/api"]);
-    await flushConfigWritesForTests();
-    expect(settingsIn(documents).localKeptFolders).toEqual(["cwd:c:/work/api"]);
-    expect(settingsFromDocument(documents.get(SETTINGS_DOC)).localKeptFolders).toEqual(["cwd:c:/work/api"]);
-
-    session.getState().keepLocalFolders([]);
-    await flushConfigWritesForTests();
-    expect(settingsFromDocument(documents.get(SETTINGS_DOC)).localKeptFolders).toEqual([]);
+    // Once written, the next launch reads the same moment and has nothing to write.
+    documents.set(SETTINGS_DOC, JSON.stringify({ ...JSON.parse(documents.get(SETTINGS_DOC)!), localKeptFolders: [], localKeptBefore: resolved.settings.localKeptBefore }));
+    vi.setSystemTime(new Date("2026-09-30T12:00:00.000Z"));
+    const again = await resolveSettings(store);
+    expect(again.settings.localKeptBefore).toBe("2026-09-25T12:00:00.000Z");
+    expect(again.persist).toBeUndefined();
   });
 
-  it("leaves the record absent when another setting is written before the snapshot", async () => {
-    const { store, documents } = machineStore({ [SETTINGS_DOC]: JSON.stringify({ themeId: "quiet-editorial" }) });
-    const session = createSessionStore({ settings: adoptConfig(await resolveSettings(store), store) });
-    session.getState().setLongContext(false);
-    await flushConfigWritesForTests();
-    expect("localKeptFolders" in settingsIn(documents)).toBe(false);
-    expect(settingsFromDocument(documents.get(SETTINGS_DOC)).localKeptFolders).toBeUndefined();
+  it("reads a document this version wrote on a fresh install as fresh", () => {
+    const fresh = settingsFromDocument(JSON.stringify({ themeId: "quiet-editorial", localKeptFolders: [] }));
+    expect(fresh.localKeptBefore).toBeUndefined();
   });
 
-  it("reads a hand-edited value that is not a list as not yet recorded, never as none kept", () => {
-    expect(settingsFromDocument(JSON.stringify({ localKeptFolders: "all" })).localKeptFolders).toBeUndefined();
+  it("keeps the folders of conversations written before the upgrade, however late the daemon reports them", async () => {
+    const { store: config, documents } = machineStore({ [SETTINGS_DOC]: JSON.stringify({ themeId: "quiet-editorial" }) });
+    const session = createSessionStore({ settings: adoptConfig(await resolveSettings(config), config) });
+    const before = session.getState().localKeptBefore!;
+    const after = new Date(Date.parse(before) + 60_000).toISOString();
+
+    // The first list: the recent slice the daemon awaits at boot.
+    session.getState().applyEvent({ type: "session.list.result", sessions: [mirrored("a", "C:/work/api/.claude/worktrees/x", OLD, "C:/work/api")] });
+    expect(session.getState().localKeptFolders).toEqual(["cwd:c:/work/api"]);
+    // An older transcript hydrated in the background, and a folder first used after the upgrade.
+    session.getState().applyEvent({ type: "session.lifecycle", sessionId: "b", change: "created", summary: mirrored("b", "C:/scratch/notes", OLD) });
+    session.getState().applyEvent({ type: "session.lifecycle", sessionId: "c", change: "created", summary: mirrored("c", "C:/new/thing", after) });
+    expect(session.getState().localKeptFolders).toEqual(["cwd:c:/work/api", "cwd:c:/scratch/notes"]);
+
+    // Sticky: the old conversation continued after the upgrade keeps its folder.
+    session.getState().applyEvent({ type: "session.lifecycle", sessionId: "b", change: "updated", summary: mirrored("b", "C:/scratch/notes", after) } as never);
+    expect(session.getState().localKeptFolders).toContain("cwd:c:/scratch/notes");
+
+    await flushConfigWritesForTests();
+    expect(settingsFromDocument(documents.get(SETTINGS_DOC)).localKeptFolders).toEqual(["cwd:c:/work/api", "cwd:c:/scratch/notes"]);
+    expect(settingsFromDocument(documents.get(SETTINGS_DOC)).localKeptBefore).toBe(before);
+  });
+
+  it("keeps nothing from a relay context's sessions", async () => {
+    const { store: config } = machineStore({ [SETTINGS_DOC]: JSON.stringify({ themeId: "quiet-editorial" }) });
+    const session = createSessionStore({ settings: adoptConfig(await resolveSettings(config), config) });
+    session.getState().upsertContext(emptyContext("relay", "wss://relay.test#u-1"));
+    session.getState().applyEvent({ type: "session.list.result", sessions: [mirrored("a", "C:/work/api", OLD)] }, "wss://relay.test#u-1");
+    expect(session.getState().localKeptFolders).toEqual([]);
+  });
+
+  it("treats a document that cannot be parsed as an upgrade, never as a fresh install", () => {
+    const damaged = settingsFromDocument("{ \"themeId\": \"quiet-editorial\", }");
+    expect(damaged.localKeptBefore).toBeDefined();
     expect(settingsFromDocument(JSON.stringify({ localKeptFolders: ["cwd:/a", 3, ""] })).localKeptFolders).toEqual(["cwd:/a"]);
+  });
+
+  it("treats a machine document it could not read as an upgrade", async () => {
+    const failing: ConfigStore = { ...machineStore().store, async read() { throw new Error("EACCES"); } };
+    const resolved = await resolveSettings(failing);
+    expect(resolved.settings.localKeptBefore).toBeDefined();
   });
 });

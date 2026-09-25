@@ -224,7 +224,7 @@ describe("LocalHomePage", () => {
    * with sessions is offered those folders in one press -- beside "Choose a folder", because both
    * finish the same step.
    */
-  it("offers importing the local sessions' folders beside the folder step, and imports each once", async () => {
+  it("offers importing the local sessions' folders beside the checklist, and imports each once", async () => {
     const store = localStore({ capabilities: ["claude"] });
     store.getState().applyEvent({
       type: "session.list.result",
@@ -242,7 +242,9 @@ describe("LocalHomePage", () => {
     mount({ store, providers: [signedIn("claude")], controller: { addDaemonProject } });
 
     await waitFor(() => expect(offered()).toBe("folder"));
-    expect(stepButtons()).toEqual(["Choose a folder", "Import 2 folders"]);
+    // The checklist keeps its one live control; the import is beside it.
+    expect(stepButtons()).toEqual(["Choose a folder"]);
+    expect(screen.getByLabelText("import every folder with local sessions as a project").textContent).toBe("Import 2 folders");
     expect(screen.getByText(/If this machine is shared with a workspace/)).toBeDefined();
 
     await userEvent.setup().click(screen.getByLabelText("import every folder with local sessions as a project"));
@@ -252,6 +254,24 @@ describe("LocalHomePage", () => {
     // Both are projects now, so the step is done, and the hub has nothing left to import.
     await waitFor(() => expect(screen.getByText("No local sessions outside a project.")).toBeDefined());
     expect(screen.getByText("Added 2 projects.")).toBeDefined();
+  });
+
+  it("offers the import while an agent is still outstanding, and not while the engine is down", async () => {
+    const sessions = [
+      { sessionId: "a", machineId: "local", vendor: "claude", cwd: "C:/work/api", name: "", status: "running", startedAt: "2026-09-25T09:00:00.000Z", lastSeq: -1, state: "dead" },
+    ] as never;
+    const store = localStore({ capabilities: ["claude"] });
+    store.getState().applyEvent({ type: "session.list.result", sessions });
+    mount({ store, providers: [signedOut("claude")] });
+    await waitFor(() => expect(offered()).toBe("agent"));
+    expect(screen.getByLabelText("import every folder with local sessions as a project").textContent).toBe("Import 1 folder");
+    cleanup();
+
+    const down = localStore({ connected: false });
+    down.getState().applyEvent({ type: "session.list.result", sessions });
+    mount({ daemon: daemonAt("stopped"), store: down });
+    await waitFor(() => expect(offered()).toBe("engine"));
+    expect(screen.queryByLabelText("import every folder with local sessions as a project")).toBeNull();
   });
 
   it("offers one agent even when two are in trouble", async () => {

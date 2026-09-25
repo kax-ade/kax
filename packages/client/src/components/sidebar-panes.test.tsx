@@ -1291,10 +1291,10 @@ describe("chat list horizon", () => {
     store.getState().setMachines([
       { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
     ]);
+    // An install that upgraded after all of these were written (#944), so every folder is kept: the
+    // horizon is what these cases are about, and the sessions are in folders nobody registered.
+    store.setState({ localKeptBefore: "9999-12-31T00:00:00.000Z" });
     store.getState().applyEvent({ type: "session.list.result", sessions });
-    // Every folder listed, as on an install that upgraded and has not recorded its folders (#944):
-    // the horizon is what these cases are about, and the sessions are in folders nobody registered.
-    store.setState({ localKeptFolders: undefined });
   }
 
   /*

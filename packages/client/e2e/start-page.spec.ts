@@ -41,3 +41,9 @@ test("a shared workspace's empty editor is a start page with create project and 
   await start.getByRole("button", { name: "create a project in this workspace" }).click();
   await expect(page.getByRole("dialog").getByLabel("project name")).toBeVisible();
 });
+
+test("the start page gives way to a file opened with no chat", async ({ page }) => {
+  await gotoScenario(page, "start-page-relay-file-open");
+  await expect(page.locator("[data-cadre-workspace-page='home']")).toHaveCount(0);
+  await expect(page.locator(".monaco-editor").first()).toBeVisible();
+});

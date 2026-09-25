@@ -401,12 +401,13 @@ interface ScenarioOptions {
    */
   layoutMode?: LayoutMode;
   /**
-   * The local workspace's kept folders (#944). **Omitted, every unclaimed folder is listed**, the
-   * view of an install that upgraded and has not recorded its folders yet. That is the default
-   * because it is what every scenario written before #944 seeds its sidebar with: mirrored sessions
-   * in folders nobody registered. `[]` is a fresh install, and the scenarios that picture one say so.
+   * Which kind of install the local workspace is (#944). **`upgraded` by default**: an install that
+   * predates #944 keeps the folder of every conversation it already had, and with an upgrade moment
+   * at the end of time that is every seeded one. That is the default because it is what every
+   * scenario written before #944 seeds its sidebar with: mirrored sessions in folders nobody
+   * registered. `fresh` infers no project, and the scenarios that picture one say so.
    */
-  localKeptFolders?: readonly string[];
+  localInstall?: "upgraded" | "fresh";
 }
 
 /*
@@ -622,7 +623,7 @@ function scenarioScope(state: SessionState | undefined): ReturnType<typeof explo
       // Mirrors `main.tsx`: this is the scenario harness's copy of the same scope derivation, so a
       // divergence here would make every scenario render a workbench the real app would not.
       contextKind: state && state.contexts.get(state.active.contextId)?.kind === "relay" ? "relay" : "local",
-      inferredFolders: inferredFoldersFor(state?.localKeptFolders),
+      inferredFolders: state === undefined ? "all" : inferredFoldersFor(state.localKeptFolders),
     }),
   );
 }
@@ -805,6 +806,9 @@ function answerCommandsList(mock: MockSessionTransport, commands: readonly Slash
   };
 }
 
+/** The upgrade moment of a scenario's `upgraded` install: after every conversation any scenario seeds. */
+const SCENARIO_UPGRADED_BEFORE = "9999-12-31T00:00:00.000Z";
+
 function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   const store = createSessionStore();
   activeScenarioStore = store;
@@ -821,9 +825,11 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   state.setActiveSession(undefined);
   state.setActiveScope({ contextId: "local" });
   state.setDockLayout(undefined);
-  // Set on every scenario, `undefined` included: the store read whatever the previous scenario
-  // persisted to this origin.
-  store.setState({ localKeptFolders: options.localKeptFolders });
+  // Set on every scenario: the store read whatever the previous scenario persisted to this origin.
+  store.setState({
+    localKeptFolders: [],
+    localKeptBefore: options.localInstall === "fresh" ? undefined : SCENARIO_UPGRADED_BEFORE,
+  });
   // Persisted to the shared origin like the sections below, and narrower than most: a scenario that
   // pointed one machine at "all time" would otherwise leave the next scenario's default unproven.
   state.clearMachineSessionViews();
@@ -13885,7 +13891,7 @@ export const SCENARIOS: Scenario[] = [
       + "Choose a folder, and Import 2 folders beside it with what the import does. The worktree's "
       + "session counts under its repository.",
     render() {
-      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light", localKeptFolders: [] });
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light", localInstall: "fresh" });
       return homeScenario(store, controller, {
         daemonState: "running",
         capabilities: ["claude", "codex"],
@@ -13901,7 +13907,7 @@ export const SCENARIOS: Scenario[] = [
       "Set up, with two projects, and conversations in two more folders no project holds. The hub's "
       + "Projects section offers Create project and Import 2 folders.",
     render() {
-      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light", localKeptFolders: [] });
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light", localInstall: "fresh" });
       return homeScenario(store, controller, {
         daemonState: "running",
         capabilities: ["claude", "codex"],
@@ -13923,9 +13929,27 @@ export const SCENARIOS: Scenario[] = [
         themeMode: "light",
         noSession: true,
         noProject: true,
-        localKeptFolders: [],
+        localInstall: "fresh",
         mirroredSessions: START_PAGE_SESSIONS("machine-studio"),
         providers: [scenarioProvider("claude", true), scenarioProvider("codex", true)],
+      });
+    },
+  },
+  {
+    id: "start-page-relay-file-open",
+    title: "Start page - shared workspace, a file open",
+    description:
+      "A shared workspace with no chat open and a file open in the editor. The file is what shows: "
+      + "the start page is for an empty editor, and it must not cover one that is not.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        remoteMachine: true,
+        noSession: true,
+        openFile: true,
+        orgTree: {
+          workspaces: [{ workspaceId: "workspace-core", name: "Core", role: "owner", createdAt: "2026-06-25T00:00:00.000Z", projects: [] }],
+        },
       });
     },
   },
