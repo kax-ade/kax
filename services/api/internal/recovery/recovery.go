@@ -74,6 +74,10 @@ var ErrNotFound = errors.New("recovery: not found")
 // which is a different sentence for the user than "there was nothing there".
 var ErrLastRootWrap = errors.New("recovery: that is the last root wrap")
 
+// ErrSecureTierChosen is returned for a password-wrap write to an account that chose secure tier,
+// unless the write is the user's explicit switch back (#872). See [Session.UpsertRootWrap].
+var ErrSecureTierChosen = errors.New("recovery: this account chose secure tier")
+
 // ErrUndeletableRootWrap is returned for a delete of a `code` wrap, which is refused for as long
 // as the legacy column behind it is the rollback path. See [Session.DeleteRootWrap].
 var ErrUndeletableRootWrap = errors.New("recovery: that kind of root wrap cannot be removed")
@@ -230,6 +234,22 @@ func (r *Repository) UserKey(ctx context.Context, userID string) (Key, error) {
 		return Key{}, fmt.Errorf("recovery: reading a user recovery key: %w", err)
 	}
 	return key, nil
+}
+
+// SecureTierChosen reports whether the user switched to secure tier on purpose (#872, migration
+// 00018): what tells an account that must stay secure from one that is secure only because it has
+// never adopted normal tier, which look the same in `UserRootWrap`. False for no such user.
+func (r *Repository) SecureTierChosen(ctx context.Context, userID string) (bool, error) {
+	var chosen bool
+	err := r.reader.QueryRowContext(ctx,
+		`SELECT "secureTierChosenAt" IS NOT NULL FROM public."User" WHERE "id" = $1`, userID).Scan(&chosen)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("recovery: reading the tier choice: %w", err)
+	}
+	return chosen, nil
 }
 
 // RootWrapKind names a passphrase that can open a user's root key.

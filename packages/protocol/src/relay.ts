@@ -1188,6 +1188,14 @@ export const RecoveryStatusResponse = z.object({
    * never asserted. A client with no answer should say so rather than claim the stronger tier.
    */
   secure: z.boolean().optional(),
+  /**
+   * True when the user switched to secure tier on purpose (#872), as opposed to an account that is
+   * secure only because it has never adopted normal tier -- the two look the same in
+   * `rootWrapKinds`. A client must not adopt normal tier on its own while this is true; the relay
+   * refuses the write anyway. Absent from a relay predating the field, which a client reads as
+   * "not known" and treats by the older rule.
+   */
+  secureTierChosen: z.boolean().optional(),
 });
 export type RecoveryStatusResponse = z.infer<typeof RecoveryStatusResponse>;
 
@@ -1210,6 +1218,12 @@ export type RootWrapResponse = z.infer<typeof RootWrapResponse>;
  */
 export const RootWrapPutRequest = z.object({
   wrap: z.string().min(1),
+  /**
+   * Marks a `password` wrap as the user's explicit switch to normal tier (#872). An account that
+   * chose secure tier accepts a password wrap only with this set, which also clears the choice; an
+   * automatic adoption or a heal leaves it out.
+   */
+  chooseNormalTier: z.boolean().optional(),
 });
 export type RootWrapPutRequest = z.infer<typeof RootWrapPutRequest>;
 

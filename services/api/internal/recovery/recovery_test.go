@@ -357,6 +357,7 @@ func TestRepositoryExposesNoWriteMethods(t *testing.T) {
 		"SharesByUser":         true,
 		"OrgSharesByWorkspace": true,
 		"WorkspaceRole":        true,
+		"SecureTierChosen":     true,
 	}
 	forbiddenPrefixes := []string{
 		"Insert", "Create", "Update", "Delete", "Upsert", "Save", "Set", "Write",

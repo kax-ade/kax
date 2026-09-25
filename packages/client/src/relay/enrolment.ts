@@ -673,6 +673,13 @@ async function adoptNormalTier(
    * downgrade someone's security behind their back.
    */
   if (status.rootWrapKinds === undefined) return;
+  /*
+   * The user chose secure tier (#872). Automatic adoption is for an account that has never been
+   * offered the choice; one that switched on purpose stays where it was put, and only the
+   * Settings switch moves it back. The relay refuses this write anyway -- skipping it saves an
+   * argon2 pass and a request that could only fail.
+   */
+  if (status.secureTierChosen === true) return;
 
   if (status.rootWrapKinds.includes("password")) {
     /*
