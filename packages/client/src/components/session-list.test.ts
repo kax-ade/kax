@@ -1800,4 +1800,20 @@ describe("repository grouping is the local workspace's rule (#914)", () => {
     });
     expect(model.buckets.map((bucket) => bucket.entryKey)).toEqual(["p-api"]);
   });
+
+  it("keeps an unregistered repository together when one of its worktrees sits inside a project", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [
+        session("in-mono", { cwd: "C:/work/mono/wt-api", repoRoot: "C:/work/api" }),
+        session("main", { cwd: "C:/work/api", repoRoot: "C:/work/api" }),
+        session("own", { cwd: "C:/work/mono/src", repoRoot: "C:/work/mono" }),
+      ],
+      projects: [project("p-mono", "mono", "C:/work/mono")],
+      transcripts: new Map(),
+      contextKind: "local",
+    });
+    const byEntry = Object.fromEntries(model.buckets.map((bucket) => [bucket.entryKey, bucket.sessions.map((s) => s.sessionId).sort()]));
+    expect(byEntry).toEqual({ "p-mono": ["own"], "cwd:c:/work/api": ["in-mono", "main"] });
+  });
 });

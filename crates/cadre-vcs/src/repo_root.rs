@@ -106,13 +106,17 @@ fn is_bare(common: &Path) -> bool {
         if !in_core {
             continue;
         }
-        if let Some((key, value)) = line.split_once('=') {
-            if key.trim().eq_ignore_ascii_case("bare") {
-                let value = value.split(['#', ';']).next().unwrap_or("").trim();
+        let line = line.split(['#', ';']).next().unwrap_or("").trim();
+        match line.split_once('=') {
+            Some((key, value)) if key.trim().eq_ignore_ascii_case("bare") => {
+                let value = value.trim();
                 return ["true", "yes", "on", "1"]
                     .iter()
                     .any(|t| value.eq_ignore_ascii_case(t));
             }
+            // A key with no `=` is git's spelling of `true`.
+            None if line.eq_ignore_ascii_case("bare") => return true,
+            _ => {}
         }
     }
     false

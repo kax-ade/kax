@@ -202,9 +202,16 @@ function byProject(
       `repoRoot` is git's own answer to all three.
     */
     const repository = byRepository ? session.repoRoot : undefined;
+    const byCwd = projectIdForCwd(session.cwd, projects, worktrees);
+    /*
+      A cwd match whose project does not hold the repository is a directory the worktree happens to
+      sit in, not the project it belongs to: the repository's own (inferred) folder is the answer.
+    */
+    const cwdHoldsRepository = repository === undefined || byCwd === undefined
+      || projectIdForCwd(repository, projects.filter((project) => project.projectId === byCwd), worktrees) !== undefined;
     const existing = declared
       ?? (repository === undefined ? undefined : named.get(projectIdForCwd(repository, projects, worktrees) ?? ""))
-      ?? named.get(projectIdForCwd(session.cwd, projects, worktrees) ?? "");
+      ?? (cwdHoldsRepository ? named.get(byCwd ?? "") : undefined);
     if (existing) {
       // Pushed on first use so the order follows the sessions, and a project with nothing running
       // does not take up a heading here — the sidebar is where the full project list lives.

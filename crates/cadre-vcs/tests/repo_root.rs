@@ -159,6 +159,10 @@ fn a_worktree_of_a_bare_repository_stored_as_dot_git_answers_for_itself() {
     });
     assert_eq!(main_checkout_root(&worktree), Some(normalize(&worktree)));
 
+    // `bare` alone, with no value, is git's spelling of true.
+    std::fs::write(repo.join(".git").join("config"), "[core]\n\tbare\n").unwrap();
+    assert_eq!(main_checkout_root(&worktree), Some(normalize(&worktree)));
+
     // And a non-bare config says so explicitly, which changes nothing.
     std::fs::write(repo.join(".git").join("config"), "[core]\n\tbare = false\n").unwrap();
     assert_eq!(main_checkout_root(&worktree), Some(normalize(&repo)));
