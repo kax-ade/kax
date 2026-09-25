@@ -1771,7 +1771,9 @@ function AuthGroup({
         ) : (
           <ul className="flex flex-col gap-1">
             {profiles.map((profile) => (
-              <li key={profile.id} className="flex flex-wrap items-center gap-2 rounded bg-accent px-2 py-1">
+              <li key={profile.id} className="flex flex-wrap items-center gap-2 rounded-md bg-accent px-2 py-1">
+                {/* One label around the radio and the profile it picks: the name was not a target. */}
+                <label className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-start gap-2">
                 <input
                   type="radio"
                   name={`provider-profile-${vendor}`}
@@ -1779,11 +1781,12 @@ function AuthGroup({
                   checked={profile.id === activeProfileId}
                   disabled={busy || readOnly}
                   onChange={() => send({ activeProfileId: profile.id })}
+                  className="mt-0.5"
                 />
                 <span className="min-w-0 flex-1">
                   <span className="block min-w-0 break-words font-medium">{profile.name}</span>
                   <span className="block min-w-0 break-all font-mono text-xs text-muted-foreground">{profile.baseUrl}</span>
-                  <span className="block truncate text-xs text-muted-foreground">
+                  <span className="block break-words text-xs text-muted-foreground">
                     {/* Whether a token is stored, which is the whole of what a client is told: the
                         secret itself has no field on the read shape at all. Its own element rather
                         than a sibling text node, so it is addressable on its own. */}
@@ -1800,6 +1803,7 @@ function AuthGroup({
                     </span>
                   </span>
                 </span>
+                </label>
                 {/*
                   **The one control on this page that leaves the machine** (#450). Offered per
                   profile because the endpoint is per profile, and disabled — with its reason on
@@ -1901,42 +1905,51 @@ function AuthGroup({
         <p className={EYEBROW}>
           {t("machine.providers.auth.addHeading")}
         </p>
-        <div className="flex flex-wrap gap-2">
-          <Input
-            value={draft.name}
-            disabled={busy || readOnly}
-            aria-label={t("machine.providers.auth.nameLabel")}
-            placeholder={t("machine.providers.auth.namePlaceholder")}
-            className="h-8 w-32 text-xs md:text-xs"
-            onChange={(event) => setDraft((d) => ({ ...d, name: event.target.value }))}
-          />
-          <Input
-            value={draft.baseUrl}
-            disabled={busy || readOnly}
-            aria-label={t("machine.providers.auth.baseUrlLabel")}
-            placeholder={t("machine.providers.auth.baseUrlPlaceholder")}
-            className="h-8 w-44 text-xs md:text-xs"
-            onChange={(event) => setDraft((d) => ({ ...d, baseUrl: event.target.value }))}
-          />
-          <Input
-            // `type="password"`, because the one field on this page that takes a secret is the one
-            // field a screenshot, a screen share or a shoulder must not carry.
-            type="password"
-            value={draft.token}
-            disabled={busy || readOnly}
-            aria-label={t("machine.providers.auth.tokenLabel")}
-            placeholder={t("machine.providers.auth.tokenPlaceholder")}
-            className="h-8 w-40 text-xs md:text-xs"
-            onChange={(event) => setDraft((d) => ({ ...d, token: event.target.value }))}
-          />
-          <Input
-            value={draft.models}
-            disabled={busy || readOnly}
-            aria-label={t("machine.providers.auth.modelsLabel")}
-            placeholder={t("machine.providers.auth.modelsPlaceholder")}
-            className="h-8 w-52 text-xs md:text-xs"
-            onChange={(event) => setDraft((d) => ({ ...d, models: event.target.value }))}
-          />
+        {/* Labelled fields: a placeholder alone vanished once the field was filled. */}
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="grid gap-1 text-xs font-medium">
+            {t("machine.providers.auth.nameLabel")}
+            <Input
+              value={draft.name}
+              disabled={busy || readOnly}
+                          placeholder={t("machine.providers.auth.namePlaceholder")}
+              className="h-8 w-32 text-xs md:text-xs"
+              onChange={(event) => setDraft((d) => ({ ...d, name: event.target.value }))}
+            />
+          </label>
+          <label className="grid gap-1 text-xs font-medium">
+            {t("machine.providers.auth.baseUrlLabel")}
+            <Input
+              value={draft.baseUrl}
+              disabled={busy || readOnly}
+                          placeholder={t("machine.providers.auth.baseUrlPlaceholder")}
+              className="h-8 w-44 text-xs md:text-xs"
+              onChange={(event) => setDraft((d) => ({ ...d, baseUrl: event.target.value }))}
+            />
+          </label>
+          <label className="grid gap-1 text-xs font-medium">
+            {t("machine.providers.auth.tokenLabel")}
+            <Input
+              // `type="password"`, because the one field on this page that takes a secret is the one
+              // field a screenshot, a screen share or a shoulder must not carry.
+              type="password"
+              value={draft.token}
+              disabled={busy || readOnly}
+                          placeholder={t("machine.providers.auth.tokenPlaceholder")}
+              className="h-8 w-40 text-xs md:text-xs"
+              onChange={(event) => setDraft((d) => ({ ...d, token: event.target.value }))}
+            />
+          </label>
+          <label className="grid gap-1 text-xs font-medium">
+            {t("machine.providers.auth.modelsLabel")}
+            <Input
+              value={draft.models}
+              disabled={busy || readOnly}
+                          placeholder={t("machine.providers.auth.modelsPlaceholder")}
+              className="h-8 w-52 text-xs md:text-xs"
+              onChange={(event) => setDraft((d) => ({ ...d, models: event.target.value }))}
+            />
+          </label>
           <Button
             type="submit"
             variant="outline"

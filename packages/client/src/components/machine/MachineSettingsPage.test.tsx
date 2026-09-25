@@ -991,6 +991,8 @@ describe("MachineSettingsPage - providers", () => {
     // The form is behind a disclosure, so the models half of the page is not pushed below the fold.
     await userEvent.click(await screen.findByLabelText("show the form for adding a Claude profile"));
     await userEvent.type(await screen.findByLabelText("Name"), "Work proxy");
+    // A visible label, not a placeholder that vanishes once the field is filled.
+    expect(screen.getByLabelText("Base URL").closest("label")?.textContent).toContain("Base URL");
     await userEvent.type(screen.getByLabelText("Base URL"), "https://x/v1");
     const token = screen.getByLabelText("Token") as HTMLInputElement;
     // The one field on the page that takes a secret, and it is masked.

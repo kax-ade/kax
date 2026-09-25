@@ -287,7 +287,7 @@ export function CredentialsStep({
         * Host and not the whole URL: the host is the part that identifies who is being trusted,
         * and the scheme has its own sentence above when it is the problem.
         */}
-      <p className="text-sm text-muted-foreground">
+      <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
         {t("signin.credentialsStep.relayLine", { host: hostOf(relayUrl) })}
       </p>
 
