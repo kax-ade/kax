@@ -76,7 +76,7 @@ export function AboutSettings({
       </div>
       <div>
         <CopyDiagnostics
-          className="h-control rounded-md border border-border px-3 text-sm hover:bg-accent"
+          variant="outline"
           // The daemon's log is fetched on request, not kept: the preview asks for it when it opens,
           // and re-renders with it when it lands.
           onOpen={() => { if (daemon.available) daemon.loadLogs(); }}

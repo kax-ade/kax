@@ -6,6 +6,7 @@ import { PROMPT_SCOPE_ATTR } from "./PermissionPrompt.js";
 import type { AgentQuestionState, AgentQuestionView } from "./agentQuestions.js";
 import { Input } from "./ui/input.js";
 import { Textarea } from "./ui/textarea.js";
+import { Button } from "./ui/button.js";
 
 /**
  * How long **Skip** stays inert after a question appears.
@@ -328,21 +329,21 @@ export function AgentQuestionCard({ state, onAnswer, readOnlyReason }: AgentQues
           <span className="text-muted-foreground">{readOnlyReason}</span>
         ) : (
           <>
-            <button
+            <Button
               ref={skipButton}
-              className="rounded-md px-3 py-1 hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+              size="sm" variant="ghost"
               disabled={!answerable || dispatched || !armed}
               onClick={() => send("skipped")}
             >
               {t("session.question.skip")}
-            </button>
-            <button
-              className="rounded-md bg-primary px-3 py-1 text-primary-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            </Button>
+            <Button
+              size="sm" variant="default"
               disabled={!answerable || dispatched || !hasContent}
               onClick={() => send("answered")}
             >
               {dispatched ? t("session.question.sending") : t("session.question.send")}
-            </button>
+            </Button>
           </>
         )}
       </div>

@@ -39,6 +39,14 @@ const buttonVariants = cva(
       size: {
         default: "h-9 px-4 py-2",
         sm: "h-8 rounded-md px-3 text-xs",
+        /*
+          The inline action in a notice, a banner or a card footer: "Restart", "Dismiss", "Copy".
+          These were hand-rolled at every call site as `rounded px-2 py-0.5 text-2xs` (a 20px pill
+          with no focus ring and no disabled style), and each notice spelled its hover differently.
+          Same height as `SelectTrigger size="xs"`, so a compact button and a compact picker sitting
+          side by side line up; 28px also clears the 24px hit-target floor the pills were under.
+        */
+        xs: "h-7 gap-1.5 rounded-md px-2 text-xs [&_svg]:size-3.5",
         lg: "h-10 rounded-md px-8",
         icon: "h-9 w-9",
       },
