@@ -112,7 +112,7 @@ people in the project can see where it lives (see [§6](#6-what-the-relay-can-se
    the same link (or just its code) under **Invite link or code**, and press **Join workspace**.
 
 The link (`cadre://join?code=…&relay=…`) is text to **paste**, not to click: clicking it in a chat
-app or a browser does nothing. See [known limitations](./known-limitations.md#sharing-is-desktop-app-first).
+app or a browser does not open CADRE. See [known limitations](./known-limitations.md#sharing-is-desktop-app-first).
 
 Only the workspace owner and admins can invite people. A workspace has one owner, so an invite can
 never grant ownership. Invites are single-use and expire after 15 minutes by default, so create one

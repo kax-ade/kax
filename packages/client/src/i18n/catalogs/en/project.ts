@@ -84,7 +84,7 @@ export const project = {
     duplicateName: "“{{name}}” is already a workspace on this server.",
     createCta: "Create workspace",
     inviteLabel: "Invite link or code",
-    inviteAria: "invite code",
+    inviteAria: "invite link or code",
     inviteHint: "Paste the invite link or code someone with access to the workspace sent you. A machine auth key works here too, and adds this computer as it joins you.",
     joinCta: "Join workspace",
   },

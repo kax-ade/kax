@@ -281,7 +281,7 @@ describe("WorkspaceSettingsPage invites", () => {
   it("tells the inviter the link is pasted into + → Join, never opened", () => {
     mount(seed("owner"));
 
-    const instructions = screen.getByLabelText("invite instructions").textContent ?? "";
+    const instructions = screen.getByText(/Send them the link or the code/).textContent ?? "";
     expect(instructions).toContain("+ → Join");
     expect(instructions).toMatch(/paste/i);
     expect(instructions).not.toMatch(/\bopen\b|\bclick\b/i);

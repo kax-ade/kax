@@ -29,7 +29,7 @@ export const signin = {
     checkingRelay: "Contacting {{host}}...",
     retryCta: "Try again",
     /** `cadre://join?relay=` is the app's own link shape (`relay/invite.ts`) - a string to paste,
-     * not a scheme registered with the OS, so clicking one does nothing (#138) - and
+     * not a scheme registered with the OS, so clicking one does not open the app (#138) - and
      * `relay.example.com` is the reserved example domain: neither is translatable, only the "or"
      * between them is. */
     urlPlaceholder: "cadre://join?relay=... or relay.example.com",

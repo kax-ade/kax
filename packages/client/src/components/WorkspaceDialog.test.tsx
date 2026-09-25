@@ -240,7 +240,7 @@ describe("WorkspaceDialog join secrets", () => {
     mount(store, controller);
 
     await user.click(screen.getByRole("tab", { name: "Join" }));
-    await user.type(screen.getByLabelText("invite code"), typed);
+    await user.type(screen.getByLabelText("invite link or code"), typed);
     await user.click(screen.getByRole("button", { name: "Join workspace" }));
     return controller;
   }
@@ -325,7 +325,7 @@ describe("WorkspaceDialog join secrets", () => {
     );
 
     await user.click(screen.getByRole("tab", { name: "Join" }));
-    await user.type(screen.getByLabelText("invite code"), "ABCDEFGH23");
+    await user.type(screen.getByLabelText("invite link or code"), "ABCDEFGH23");
     await user.click(screen.getByRole("button", { name: "Join workspace" }));
 
     await waitFor(() => expect(screen.getByText("that invite has expired")).toBeDefined());
@@ -352,7 +352,7 @@ describe("WorkspaceDialog join secrets", () => {
     );
 
     await user.click(screen.getByRole("tab", { name: "Join" }));
-    await user.type(screen.getByLabelText("invite code"), "a-secret-of-some-other-shape");
+    await user.type(screen.getByLabelText("invite link or code"), "a-secret-of-some-other-shape");
     await user.click(screen.getByRole("button", { name: "Join workspace" }));
 
     await waitFor(() => expect(daemon.addThisMachine).toHaveBeenCalled());
@@ -404,7 +404,7 @@ describe("WorkspaceDialog join secrets", () => {
     );
 
     await user.click(screen.getByRole("tab", { name: "Join" }));
-    await user.type(screen.getByLabelText("invite code"), `cadre://join?key=${KEY}`);
+    await user.type(screen.getByLabelText("invite link or code"), `cadre://join?key=${KEY}`);
     await user.click(screen.getByRole("button", { name: "Join workspace" }));
 
     await waitFor(() => expect(screen.getByText("closed")).toBeDefined());

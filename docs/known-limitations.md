@@ -92,7 +92,7 @@ app**. There is no `cadre share` and no `cadre users` command. The CLI covers en
 `cadre attach`, `cadre ps`). See the [user guide](./user-guide.md#3-working-with-other-people).
 
 **Invite links are pasted, not clicked.** The app does not register its `cadre://` link type with
-the operating system, so clicking an invite link does nothing, and the relay's sign-in pages in the
+the operating system, so clicking an invite link does not open CADRE, and the relay's sign-in pages in the
 browser do not accept one either: the person you invite pastes the link into the app's **Join**
 tab. An invite is also single-use and short-lived (15 minutes by default), so a link posted in a
 shared channel works for the first person only. Tracked in [#138](https://github.com/AlayaGear/gear-cadre/issues/138).
