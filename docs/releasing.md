@@ -229,6 +229,10 @@ older builds.
 3. **Tag the source** if it was a dispatch (above), and delete the `release-candidate` branch.
 4. **Download page**: <https://cadre-release.tc-imba.com/> and
    <https://alayagear.github.io/gear-cadre-releases/> name the new version.
+5. **Raise the relay floor if this release carries a pending one.** Check
+   [Pending floor raises](#pending-floor-raises) below. If this release is the version a pending
+   raise waits for, do that raise now, once steps 1 and 2 show both feeds serving it. Then remove
+   its entry from the list.
 
 ## Relay compatibility: `minClientVersion`
 
@@ -255,6 +259,33 @@ it — never before. Otherwise nobody can sign in with a build they can actually
 
 Tell people who run their own relays first: raising it on their deployment locks out their users'
 older builds at sign-in.
+
+### Pending floor raises
+
+Raises that are decided but wait for a release. The release agent does them in after-step 5 of
+the checklist.
+
+**0.2.18: device-key proof (#871, #903).** #903 lets a client prove it holds a device key when it
+binds that key to an account. `CADRE_API_REQUIRE_KEY_PROOF=true` makes the proof mandatory. It
+is off by default, because 0.2.17 and older send no proof: 0.2.17 was cut before #903 merged, so
+0.2.18 is the first release with it. The switch and the floor move **together**, never the
+switch alone. Otherwise older desktop builds get a failed sign-in instead of an "update" message.
+
+Once 0.2.18 is published and both feeds serve it:
+
+1. **In-tree, as one PR:**
+   - In `services/api/internal/server/version.go`, set `MinClientVersion = "0.2.18"` and add a
+     history line: "0.2.18: the first build that sends device-key proof (#871, #903)".
+   - In `version_test.go`, raise the pinned `floor` to `"0.2.18"` and update the comment.
+   - Update the `CHANGELOG.md` "Breaking" line that names the floor.
+   - Leave the `CADRE_API_REQUIRE_KEY_PROOF` default at `false`. Self-hosted relays opt in.
+2. **Hosted relay, in one deploy:** rebuild from a tree that has step 1, and add
+   `CADRE_API_REQUIRE_KEY_PROOF=true` to its `.env` in the same deploy. Then check that
+   `GET /version` reports `minClientVersion` `0.2.18`. The #748 hosted-deploy checklist carries
+   the same step.
+3. **Tell self-hosters** in the release notes that they can turn on the switch once their relay
+   reports the new floor. See `deploy/README.md`, "Device-key proof".
+4. Delete this entry.
 
 ## Rollback
 
