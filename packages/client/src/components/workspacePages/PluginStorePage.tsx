@@ -332,8 +332,11 @@ function SectionHeading({ id, title, aside }: { id: string; title: string; aside
 
 function WidgetVisibility({ pluginId, contributionId, title }: { pluginId: string; contributionId: string; title: string }) {
   const prefs = usePluginWidgetPrefs(pluginId, contributionId);
-  return <input type="checkbox" aria-label={title} checked={!prefs.hidden}
-    onChange={(event) => setPluginWidgetHidden(pluginId, contributionId, !event.target.checked)} />;
+  // A 24px box to hit, not the 13px native square alone.
+  return <label className="inline-flex min-h-6 min-w-6 cursor-pointer items-center justify-center">
+    <input type="checkbox" aria-label={title} checked={!prefs.hidden}
+      onChange={(event) => setPluginWidgetHidden(pluginId, contributionId, !event.target.checked)} />
+  </label>;
 }
 
 const KIND_ORDER: readonly Contribution["kind"][] = ["editor", "widget", "theme", "service"];

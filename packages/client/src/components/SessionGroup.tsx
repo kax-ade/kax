@@ -360,7 +360,7 @@ function ProjectCard({
     <>
       <div className="flex items-center gap-2 px-3 py-2">
         <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="min-w-0 flex-1 truncate text-sm font-medium">{group.name}</span>
+        <span className="min-w-0 flex-1 text-sm font-medium [overflow-wrap:anywhere]">{group.name}</span>
         <button
           type="button"
           aria-label={t(pinned ? "session.chatList.unpinProject" : "session.chatList.pinProject")}

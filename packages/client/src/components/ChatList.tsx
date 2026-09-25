@@ -360,7 +360,7 @@ function DraftRow({
             mark in any case: a draft with no provider chosen has no vendor to draw, and one that has
             would claim more certainty than a row for an unsent message should. */}
         <MessageSquarePlus className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="min-w-0 flex-1 truncate text-sm italic text-muted-foreground">{title}</span>
+        <span className="min-w-0 flex-1 truncate text-xs italic text-muted-foreground">{title}</span>
       </button>
     </li>
   );

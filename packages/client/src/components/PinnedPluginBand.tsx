@@ -78,7 +78,7 @@ export function PinnedPluginBand({ machineId }: { machineId?: string }) {
                 ) : (
                   <span className="h-3.5 w-3.5 shrink-0" aria-hidden />
                 )}
-                <span className="min-w-0 flex-1 truncate text-sm">{action.title}</span>
+                <span className="min-w-0 flex-1 truncate text-xs">{action.title}</span>
               </button>
               {/* Unpinning is the only thing you can do to a row here, so it is a button on the row
                   rather than a menu of one item. Revealed on hover and focus, like the session row's

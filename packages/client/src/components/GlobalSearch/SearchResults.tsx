@@ -147,7 +147,7 @@ export function SearchResults({ hits, machineName, onOpen }: SearchResultsProps)
             </span>
           </div>
           {group.cwd ? (
-            <div className="truncate px-2 pt-1 font-mono text-xs text-muted-foreground">{group.cwd}</div>
+            <div className="px-2 pt-1 font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">{group.cwd}</div>
           ) : null}
           <ul className="flex flex-col">
             {group.hits.map((hit) => {

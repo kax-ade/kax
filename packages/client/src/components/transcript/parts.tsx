@@ -1350,7 +1350,8 @@ const PlanPart: DataMessagePartComponent<CadrePlanData> = (props) => {
           // and the wire carries no entry identity at all - that absence is why a plan is a
           // replacement rather than a delta in the first place.
           key={`${index}:${entry.content}`}
-          className={entry.status === "completed" ? "line-through opacity-60" : undefined}
+          // Struck through and muted, not faded: opacity on muted ink fell to 2.3:1.
+          className={entry.status === "completed" ? "text-muted-foreground line-through" : undefined}
         >
           {`[${PLAN_MARK[entry.status] ?? "?"}] ${entry.content}${entry.priority === "high" ? " (high)" : ""}`}
         </div>

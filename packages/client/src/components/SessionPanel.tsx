@@ -1650,7 +1650,7 @@ export function SessionPanel({
           {iHoldIt ? (
             <button
               type="button"
-              className="rounded bg-muted px-2 py-0.5 font-medium text-foreground hover:opacity-90"
+              className={buttonVariants({ variant: "outline", size: "xs" })}
               onClick={() => controller.releaseTurn(sessionId)}
             >
               {t("session.sessionPanel.release")}
@@ -1684,7 +1684,7 @@ export function SessionPanel({
             */
             <button
               type="button"
-              className="rounded bg-muted px-2 py-0.5 font-medium text-foreground hover:opacity-90"
+              className={buttonVariants({ variant: "outline", size: "xs" })}
               onClick={() => setTakingLease(true)}
             >
               {t("session.sessionPanel.takeKeyboardFrom", { name: holder.name })}

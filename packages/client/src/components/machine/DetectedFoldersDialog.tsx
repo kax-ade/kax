@@ -148,7 +148,8 @@ export function DetectedFoldersDialog({
             A real height, so the dialog is the same size with three folders and thirty and the
             toolbar above never moves. `scrollbar-monaco` like the page body around it.
           */}
-          <div className="scrollbar-monaco max-h-[50vh] min-h-[10rem] overflow-y-auto">
+          {/* A fixed height, so filtering does not shrink and re-centre the dialog under the field being typed in. */}
+          <div className="scrollbar-monaco h-[50vh] min-h-[10rem] overflow-y-auto">
             {shown === 0 ? (
               // Two empty states, because they are two facts: the list ran out (every row was
               // added in this visit), or the filter matched nothing in a list that is still there.
