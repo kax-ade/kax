@@ -160,6 +160,10 @@ export function RecoveryConfigPanel({
         />
       ) : null}
 
+      {(mode === "guardians" && selectedGuardians.length < 2) || (mode === "org-key" && selectedAdmins.length < 2) ? (
+        // Why Save is off, said rather than left to a disabled button.
+        <p className="text-xs text-muted-foreground">{t("signin.recoveryConfig.needTwo")}</p>
+      ) : null}
       <div className="flex items-center gap-2">
         <Button type="button" onClick={() => void submit()} disabled={busy || (mode === "guardians" && selectedGuardians.length < 2) || (mode === "org-key" && selectedAdmins.length < 2)}>
           {mode === "none" ? <RotateCcw aria-hidden /> : mode === "guardians" ? <ShieldCheck aria-hidden /> : <KeyRound aria-hidden />}

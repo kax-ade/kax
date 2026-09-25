@@ -456,3 +456,20 @@ describe("MachineSwitcher and sharing", () => {
     expect(trigger.querySelector('[role="img"][aria-label="Shared with your workspace"]')).not.toBeNull();
   });
 });
+
+// Which machine is selected is said, not only drawn by a hidden checkmark.
+describe("MachineSwitcher selection", () => {
+  it("marks the selected machine as checked", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    store.getState().setMachines([
+      { machineId: "m-a", name: "Alpha", capabilities: [], online: true, lastSeenAt: "" },
+      { machineId: "m-b", name: "Beta", capabilities: [], online: true, lastSeenAt: "" },
+    ]);
+    mount(store);
+    await user.click(screen.getByLabelText("Switch machine"));
+    const checked = screen.getAllByRole("menuitemradio").filter((item) => item.getAttribute("aria-checked") === "true");
+    expect(checked.map((item) => item.getAttribute("aria-label"))).toHaveLength(1);
+    expect(checked[0]!.getAttribute("aria-label")).toMatch(/^show /);
+  });
+});

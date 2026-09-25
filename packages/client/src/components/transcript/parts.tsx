@@ -1138,8 +1138,10 @@ const LEVEL_CLASS: Readonly<Record<LogLevel, string>> = {
   error: "font-medium text-destructive",
   warn: "text-warn",
   info: "text-muted-foreground",
-  debug: "text-muted-foreground opacity-70",
-  trace: "text-muted-foreground opacity-70",
+  // Muted, not faded: `opacity-70` on muted ink measured 2.7:1 on the light surfaces. The level
+  // label, the order and the quieter default level already say these are the chatty ones.
+  debug: "text-muted-foreground",
+  trace: "text-muted-foreground",
 };
 
 /**

@@ -307,10 +307,10 @@ test("the machine switcher carries the roster and new workspace in a relay works
   // The roster, one row per machine, each stating its liveness in a word. The ONLINE / OFFLINE
   // headings the chat list used to stack are gone: eleven rows under two headings is a heavier
   // structure than eleven rows that each say where they stand.
-  const studio = page.getByRole("menuitem", { name: "show Studio Workstation" });
+  const studio = page.getByRole("menuitemradio", { name: "show Studio Workstation" });
   await expect(studio).toBeVisible();
   await expect(studio).toContainText("online");
-  await expect(page.getByRole("menuitem", { name: "show Travel Laptop" })).toBeVisible();
+  await expect(page.getByRole("menuitemradio", { name: "show Travel Laptop" })).toBeVisible();
 
   await expect(page.getByRole("menuitem", { name: "new workspace" })).toBeVisible();
   // "Add checkout..." is gone: the path is chosen per session now, so a checkout with no session to
@@ -385,7 +385,7 @@ test("one org project spanning two machines is one heading, one machine at a tim
   await expect(chats.getByText("Side quest")).toHaveCount(0);
 
   await page.getByLabel("Switch machine").click();
-  await page.getByRole("menuitem", { name: "show Travel Laptop" }).click();
+  await page.getByRole("menuitemradio", { name: "show Travel Laptop" }).click();
 
   // Still one heading, still called `cadre` - and now holding the other checkout's session.
   await expect(cadre).toHaveCount(1);

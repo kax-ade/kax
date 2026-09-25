@@ -331,7 +331,7 @@ export function PathPicker({ machineId, machineName, select, initialPath, onSele
           ) : null}
 
           {failed ? (
-            <p role="alert" className="text-xs text-destructive">
+            <p role="alert" className="break-all text-xs text-destructive">
               {failed.path
                 ? t("project.pathPicker.errorPath", { path: failed.path, message: failed.message })
                 : t("project.pathPicker.errorMachine", { message: failed.message })}

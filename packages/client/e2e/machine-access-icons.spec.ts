@@ -163,8 +163,8 @@ test.describe("machines you cannot use", () => {
       running, so the column answered two unrelated questions and never said which. It became an
       ONLINE/OFFLINE heading over a roster; with the roster in a menu it is a word on each row.
     */
-    await expect(menu.getByRole("menuitem", { name: "show Shared Build Box", exact: true })).toContainText("online");
-    await expect(menu.getByRole("menuitem", { name: "show Offline Lab Box", exact: true })).toContainText("offline");
+    await expect(menu.getByRole("menuitemradio", { name: "show Shared Build Box", exact: true })).toContainText("online");
+    await expect(menu.getByRole("menuitemradio", { name: "show Offline Lab Box", exact: true })).toContainText("offline");
     await page.keyboard.press("Escape");
     await expect(page.getByRole("menu")).toHaveCount(0);
 
@@ -193,7 +193,7 @@ test.describe("machines you cannot use", () => {
     await expect(trigger.getByRole("img", { name: "You have no access to this machine", exact: true })).toBeVisible();
 
     await trigger.click();
-    await expect(page.getByRole("menuitem", { name: "show Shared Build Box", exact: true })).toContainText("online");
+    await expect(page.getByRole("menuitemradio", { name: "show Shared Build Box", exact: true })).toContainText("online");
   });
 
   /**

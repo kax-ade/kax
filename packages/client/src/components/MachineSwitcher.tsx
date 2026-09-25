@@ -142,12 +142,15 @@ export function MachineSwitcherView({
             <span id={scopeId} className="sr-only">{scopeTooltip}</span>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="max-h-[min(32rem,var(--radix-dropdown-menu-content-available-height,32rem))] w-72 overflow-y-auto">
+            {/* Radio items: which machine is selected is said (aria-checked), not only drawn by a
+                hidden checkmark. Selecting still closes the menu - this is a choice, not a setting. */}
+            <DropdownMenuPrimitive.RadioGroup value={active?.machineId ?? ""} onValueChange={onSelect}>
             {entries.map((host) => (
-              <DropdownMenuItem
+              <DropdownMenuPrimitive.RadioItem
                 key={host.machineId}
+                value={host.machineId}
                 aria-label={t("project.machineSwitcher.selectMachineAria", { name: host.name })}
-                className="items-center gap-2"
-                onSelect={() => onSelect(host.machineId)}
+                className={`relative flex cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none transition-colors focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 ${FOCUS_RING_INSET}`}
               >
                 <Check className={cn("h-3.5 w-3.5 shrink-0", host.machineId !== active?.machineId && "opacity-0")} aria-hidden />
                 {/*
@@ -159,7 +162,7 @@ export function MachineSwitcherView({
                 <span data-slot="access" className="flex h-3 w-3 shrink-0 items-center justify-center">
                   <MachineAccessMark machineId={host.machineId} interactive={false} />
                 </span>
-                <span data-slot="name" className="min-w-0 flex-1 truncate text-sm">{host.name}</span>
+                <span data-slot="name" className="min-w-0 flex-1 text-sm [overflow-wrap:anywhere]">{host.name}</span>
                 {/*
                   Liveness as a word per row rather than as the ONLINE/OFFLINE headings the chat list
                   used to stack. The headings existed because the roster was the list; here the
@@ -179,8 +182,9 @@ export function MachineSwitcherView({
                       ? t("project.machineSwitcher.online")
                       : t("project.machineSwitcher.offline")}
                 </span>
-              </DropdownMenuItem>
+              </DropdownMenuPrimitive.RadioItem>
             ))}
+            </DropdownMenuPrimitive.RadioGroup>
             {active ? (
               <>
                 <DropdownMenuSeparator />

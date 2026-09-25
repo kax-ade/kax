@@ -277,7 +277,7 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
         <span className="font-medium">{label}</span>
         <Input
           id={id}
-          className="h-8 text-xs"
+          className="h-8 text-xs md:text-xs"
           value={values[field.key] ?? ""}
           placeholder={field.placeholder}
           disabled={disabled}

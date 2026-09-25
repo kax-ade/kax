@@ -46,7 +46,7 @@ test.describe("a relay workspace with an unreachable relay", () => {
       again immediately after a selection reliably opens nothing.
     */
     await page.getByLabel("Switch machine").click();
-    const entry = page.getByRole("menuitem", { name: "show Travel Laptop", exact: true });
+    const entry = page.getByRole("menuitemradio", { name: "show Travel Laptop", exact: true });
     await expect(entry).toContainText("liveness unknown");
     await expect(entry).not.toContainText("online");
     await entry.click();

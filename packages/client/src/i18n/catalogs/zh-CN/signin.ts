@@ -128,6 +128,7 @@ export const signin = {
   },
 
   recoveryConfig: {
+    needTwo: "请至少选择两台设备来保管分片。",
     title: "工作区恢复",
     modeAria: "恢复模式",
     modeNone: "无",

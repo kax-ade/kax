@@ -103,7 +103,7 @@ export function QueueStrip({
       >
         {entries.map((entry) => (
           <li key={entry.id} className="flex min-h-6 items-center gap-2 text-xs">
-            <span className="shrink-0 font-medium text-muted-foreground">{entry.name}</span>
+            <span className="min-w-0 max-w-[40%] shrink-0 truncate font-medium text-muted-foreground" title={entry.name}>{entry.name}</span>
             {/* Untrusted: somebody typed it. Rendered as text, collapsed and clipped. */}
             <span className="min-w-0 flex-1 truncate text-foreground">{clip(entry.text, PREVIEW_LIMIT)}</span>
             {writable && entry.userId === userId ? (

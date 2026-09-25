@@ -284,7 +284,7 @@ function TakeKeyboardConfirm({
       </span>
       <button
         type="button"
-        className="rounded bg-primary px-2 py-0.5 font-medium text-primary-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+        className={buttonVariants({ variant: "default", size: "xs" })}
         disabled={sent}
         onClick={onConfirm}
       >
@@ -293,7 +293,7 @@ function TakeKeyboardConfirm({
       <button
         ref={leaveButton}
         type="button"
-        className="rounded bg-muted px-2 py-0.5 font-medium text-foreground hover:opacity-90"
+        className={buttonVariants({ variant: "secondary", size: "xs" })}
         onClick={onCancel}
       >
         {t("session.sessionPanel.takeKeyboardCancel")}
