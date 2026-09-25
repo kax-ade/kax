@@ -114,8 +114,13 @@ export function Account({ navigate }: { navigate: (path: string) => void }): JSX
             </div>
           ) : null}
           <div className="actions">
-            <button type="submit" disabled={busy || password === ""}>
+            {/* Destructive, like every irreversible action in the desktop app, and with a way out
+                beside it: the form used to offer an ordinary blue button and nothing else. */}
+            <button className="destructive" type="submit" disabled={busy || password === ""}>
               {busy ? t("account.deleting") : t("account.submit")}
+            </button>
+            <button className="secondary" type="button" disabled={busy} onClick={() => navigate("/")}>
+              {t("account.cancel")}
             </button>
           </div>
         </form>

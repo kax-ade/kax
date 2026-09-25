@@ -6,6 +6,7 @@ import { LegalLinks } from "./pages/LegalLinks.js";
 import { Login } from "./pages/Login.js";
 import { Register } from "./pages/Register.js";
 import { Verify } from "./pages/Verify.js";
+import { STYLES } from "./styles.js";
 
 const NAVIGATE_EVENT = "cadre:navigate";
 
@@ -118,42 +119,7 @@ export function App(): JSX.Element {
 
   return (
     <>
-      <style>{`
-        :root { color: #17202a; background: #f5f7fb; font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-        body { margin: 0; }
-        button, input { font: inherit; }
-        .shell { min-height: 100vh; display: grid; place-items: center; padding: 24px; box-sizing: border-box; }
-        .panel { width: min(420px, 100%); background: #fff; border: 1px solid #d7dee8; border-radius: 8px; padding: 24px; box-shadow: 0 16px 44px rgba(19, 33, 68, 0.12); box-sizing: border-box; }
-        h1 { margin: 0 0 8px; font-size: 28px; line-height: 1.2; }
-        p { color: #526070; line-height: 1.5; }
-        form { display: grid; gap: 14px; margin-top: 18px; }
-        label { display: grid; gap: 6px; color: #344052; font-size: 14px; }
-        input { width: 100%; border: 1px solid #b9c3d2; border-radius: 6px; padding: 10px 12px; box-sizing: border-box; }
-        button { border: 0; border-radius: 6px; background: #1769aa; color: #fff; padding: 10px 14px; cursor: pointer; }
-        button.secondary { background: #e8edf4; color: #17202a; }
-        button:disabled { cursor: default; opacity: 0.65; }
-        .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
-        .error { color: #a52822; }
-        .hint { color: #526070; font-size: 13px; margin: 0; }
-        /* Empty live regions collapse without leaving the accessibility tree. \`display: none\` would
-           drop them from it, and a region that re-enters the tree together with its text is commonly
-           not announced -- the failure the always-mounted regions in Register.tsx exist to avoid. */
-        .hint:empty, .error:empty, .success:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0; }
-        .success { color: #1f7a4d; }
-        /* The two documents are long prose: wider than a form, and left-aligned headings. */
-        .panel.legal { width: min(760px, 100%); }
-        .legal h1 { font-size: 26px; }
-        .legal h2 { margin: 24px 0 8px; font-size: 19px; }
-        .legal h3 { margin: 18px 0 6px; font-size: 16px; }
-        .legal li { color: #526070; line-height: 1.5; margin: 4px 0; }
-        .legal table { border-collapse: collapse; width: 100%; font-size: 14px; }
-        .legal th, .legal td { border: 1px solid #d7dee8; padding: 6px 8px; text-align: left; vertical-align: top; color: #344052; }
-        .legal blockquote { margin: 0; padding: 8px 14px; border-left: 4px solid #d99a1e; background: #fdf6e7; }
-        .legal code { font-size: 13px; }
-        a { color: #1769aa; }
-        .legal-links { margin-top: 16px; }
-        .code { font-size: 28px; letter-spacing: 0.08em; font-weight: 700; color: #17202a; }
-      `}</style>
+      <style>{STYLES}</style>
       {page}
     </>
   );
