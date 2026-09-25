@@ -188,8 +188,37 @@ export function useMachineSharing(machineId: string): boolean | undefined {
  * has to ask first — see `useMachinePermission`'s note about the padding an empty glyph leaves
  * behind.
  */
-export function MachineAccessMark({ machineId, className }: { machineId: string; className?: string }) {
+export function MachineAccessMark({
+  machineId,
+  className,
+  interactive = true,
+}: {
+  machineId: string;
+  className?: string;
+  /**
+   * `false` where the mark sits *inside* another control - the machine switcher's trigger and its
+   * menu items. A sharing button nested in a button is two actions under one click, and the switch is
+   * one Enter away on the machine's Permissions page, so there it is drawn as the state alone.
+   */
+  interactive?: boolean;
+}) {
   const shared = useMachineSharing(machineId);
-  if (shared !== undefined) return <MachineSharingToggle machineId={machineId} className={className} />;
+  if (shared !== undefined) {
+    return interactive
+      ? <MachineSharingToggle machineId={machineId} className={className} />
+      : <MachineSharingMark shared={shared} className={className} />;
+  }
   return <MachinePermissionIcon machineId={machineId} className={className} />;
+}
+
+/** The sharing state as a glyph with a name, and nothing to press. */
+function MachineSharingMark({ shared, className }: { shared: boolean; className?: string }) {
+  const t = useT();
+  const Icon = shared ? Users : Lock;
+  const label = t(shared ? "machine.sharing.stopTitle" : "machine.sharing.startTitle");
+  return (
+    <span role="img" aria-label={label} title={label} className={cn("inline-flex shrink-0 text-muted-foreground", className)}>
+      <Icon className="h-3 w-3" aria-hidden />
+    </span>
+  );
 }
