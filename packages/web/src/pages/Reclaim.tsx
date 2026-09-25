@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { confirmReclaim, requestReclaim } from "../api.js";
 import { describeFailure } from "../api-errors.js";
+import { useEmailVerification } from "../auth-config.js";
 import { useT } from "../i18n.js";
 
 /** Where the register and sign-in pages send a person, with the address they already typed. */
@@ -70,6 +71,8 @@ function ReclaimRequest({ navigate }: { navigate: (path: string) => void }): JSX
   useEffect(() => {
     if (sent) sentRef.current?.focus();
   }, [sent]);
+  // No mail, no link to send: the form would answer "a link is on its way" and nothing would come.
+  const verifying = useEmailVerification();
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -90,7 +93,9 @@ function ReclaimRequest({ navigate }: { navigate: (path: string) => void }): JSX
     <main className="shell">
       <section className="panel">
         <h1>{t("reclaim.title")}</h1>
-        {sent ? (
+        {verifying === false ? (
+          <p role="status">{t("reclaim.unavailable")}</p>
+        ) : sent ? (
           // Focused for the reason Register's confirmation is: the form has just unmounted.
           <p className="success" role="status" tabIndex={-1} ref={sentRef}>
             {t("reclaim.sent")}

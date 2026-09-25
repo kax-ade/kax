@@ -551,6 +551,15 @@ pub struct AuthChallengeResponse {
     pub nonce: String,
 }
 
+/// `#/$defs/AuthConfigResponse`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AuthConfigResponse {
+    #[serde(rename = "emailVerificationRequired")]
+    pub email_verification_required: bool,
+}
+
 /// `#/$defs/AuthKeyCreateRequest`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.

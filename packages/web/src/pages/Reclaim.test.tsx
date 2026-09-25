@@ -11,11 +11,13 @@ import { Reclaim, reclaimPath } from "./Reclaim.js";
 
 type Call = { path: string; init: RequestInit | undefined };
 
-function stubFetch(route: (path: string) => Response) {
+function stubFetch(route: (path: string) => Response, { verifying = true }: { verifying?: boolean } = {}) {
   const calls: Call[] = [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      // The page's read of the deployment, answered here and not recorded: see auth-config.ts.
+      if (String(input) === "/auth/config") return json({ emailVerificationRequired: verifying });
       calls.push({ path: String(input), init });
       return route(String(input));
     }),
@@ -34,6 +36,15 @@ afterEach(() => {
 });
 
 describe("asking for a link", () => {
+  it("says reclaim is unavailable, and offers no form, where the deployment sends no mail", async () => {
+    const calls = stubFetch(() => json({ ok: true }), { verifying: false });
+    render(<Reclaim navigate={vi.fn()} />);
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toContain("This server does not send email");
+    expect(screen.queryByRole("button", { name: "Email me a link" })).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
   it("prefills the address it was sent with, posts it, and says what is true whatever it holds", async () => {
     window.history.replaceState(null, "", "/reclaim?email=owner%40example.test");
     const calls = stubFetch(() => json({ ok: true }));

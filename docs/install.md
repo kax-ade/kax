@@ -437,15 +437,18 @@ is no fallback.
 The template ships **`CADRE_API_DEPLOYMENT=public`**, so `cadre-api` also refuses to start
 until registration is guarded: **`ALTCHA_HMAC_KEY`** (`openssl rand -hex 32`), and email
 verification over real SMTP (**`SMTP_URL`**, **`EMAIL_FROM`**; the template already sets
-`CADRE_API_REQUIRE_EMAIL_VERIFICATION=true` and `EMAIL_TRANSPORT=smtp`). A relay strangers
-cannot reach can set `private` instead; `deploy/README.md`, "A public deployment", has both.
+`CADRE_API_REQUIRE_EMAIL_VERIFICATION=true` and `EMAIL_TRANSPORT=smtp`). With no mail server,
+comment out those two lines and leave `SMTP_URL`/`EMAIL_FROM` unset: a public relay then starts
+with email verification **off** and warns about it on every boot. A relay strangers cannot reach
+can set `private` instead; `deploy/README.md`, "A public deployment", has all three.
 
 People then choose **Use a custom relay** in the app's sign-in dialog and enter your domain.
 
 ## 13. Adding people and machines
 
 People register themselves, at `/register` or in the app, and follow the verification link they
-are mailed (on a public deployment). The link is valid for 24 hours; a sign-up that is not confirmed
+are mailed (on a deployment with verification on; with it off, the account is usable at once and
+nothing below about links applies). The link is valid for 24 hours; a sign-up that is not confirmed
 by then is removed, and its address can be registered again. If someone else registered your
 address and never confirmed it, you do not have to wait: choose **Reclaim it** on the register page
 (or **Someone else registered your email address?** on the login page), and follow the link mailed

@@ -173,6 +173,10 @@ func registerAccounts(mux *http.ServeMux, routes *AccountRoutes) {
 		mux.HandleFunc("GET /auth/altcha/challenge", notServedHere)
 	}
 
+	// What a sign-in page needs to know about this deployment before it registers anyone. See
+	// authConfig.
+	mux.HandleFunc("GET /auth/config", handlers.authConfig)
+
 	// Authenticated reads.
 	mux.Handle("GET /auth/devices", routes.Verifier.RequireUser(http.HandlerFunc(handlers.listDevices)))
 
@@ -188,6 +192,19 @@ func registerAccounts(mux *http.ServeMux, routes *AccountRoutes) {
 
 type accountHandlers struct {
 	routes *AccountRoutes
+}
+
+// authConfigResponse is `AuthConfigResponse`.
+type authConfigResponse struct {
+	EmailVerificationRequired bool `json:"emailVerificationRequired"`
+}
+
+// authConfig serves `GET /auth/config`: whether this deployment verifies email, which a public
+// deployment with no mail server does not (owner decision, 2026-09-26). The web pages read it to
+// withhold address reclaim (#880), which needs mail and is inert without verification. Nothing in
+// it is secret -- `POST /auth/register` states the same fact to anyone who registers.
+func (h *accountHandlers) authConfig(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, authConfigResponse{EmailVerificationRequired: h.routes.RequireEmailVerification})
 }
 
 // --- response bodies -------------------------------------------------------------------------

@@ -49,18 +49,18 @@ func TestAPublicDeploymentRefusesToStartWithAnyGuardMissing(t *testing.T) {
 		change func(map[string]string)
 		names  string
 	}{
-		"no ALTCHA key":              {func(e map[string]string) { delete(e, EnvAltchaHMACKey) }, EnvAltchaHMACKey},
-		"verification off":           {func(e map[string]string) { e[EnvRequireEmailVerification] = "false" }, EnvRequireEmailVerification},
-		"verification unset":         {func(e map[string]string) { delete(e, EnvRequireEmailVerification) }, EnvRequireEmailVerification},
-		"console mail":               {func(e map[string]string) { e[EnvEmailTransport] = EmailTransportConsole }, EnvEmailTransport},
-		"an uppercase SMTP":          {func(e map[string]string) { e[EnvEmailTransport] = "SMTP" }, EnvEmailTransport},
-		"an http verification link":  {func(e map[string]string) { e[EnvWebBaseURL] = "http://relay.zz" }, EnvWebBaseURL},
-		"no WEB_BASE_URL":            {func(e map[string]string) { delete(e, EnvWebBaseURL) }, EnvWebBaseURL},
-		"a placeholder WEB_BASE_URL": {func(e map[string]string) { e[EnvWebBaseURL] = "https://relay.example.com" }, EnvWebBaseURL},
-		"a .example WEB_BASE_URL":    {func(e map[string]string) { e[EnvWebBaseURL] = "https://relay.example" }, EnvWebBaseURL},
-		"a localhost WEB_BASE_URL":   {func(e map[string]string) { e[EnvWebBaseURL] = "https://localhost:8788" }, EnvWebBaseURL},
-		"no SMTP server":             {func(e map[string]string) { delete(e, EnvSMTPURL) }, EnvSMTPURL},
-		"no from address":            {func(e map[string]string) { delete(e, EnvEmailFrom) }, EnvEmailFrom},
+		"no ALTCHA key":                {func(e map[string]string) { delete(e, EnvAltchaHMACKey) }, EnvAltchaHMACKey},
+		"verification off with SMTP":   {func(e map[string]string) { e[EnvRequireEmailVerification] = "false" }, EnvRequireEmailVerification},
+		"verification unset with SMTP": {func(e map[string]string) { delete(e, EnvRequireEmailVerification) }, EnvRequireEmailVerification},
+		"console mail":                 {func(e map[string]string) { e[EnvEmailTransport] = EmailTransportConsole }, EnvEmailTransport},
+		"an uppercase SMTP":            {func(e map[string]string) { e[EnvEmailTransport] = "SMTP" }, EnvEmailTransport},
+		"an http verification link":    {func(e map[string]string) { e[EnvWebBaseURL] = "http://relay.zz" }, EnvWebBaseURL},
+		"no WEB_BASE_URL":              {func(e map[string]string) { delete(e, EnvWebBaseURL) }, EnvWebBaseURL},
+		"a placeholder WEB_BASE_URL":   {func(e map[string]string) { e[EnvWebBaseURL] = "https://relay.example.com" }, EnvWebBaseURL},
+		"a .example WEB_BASE_URL":      {func(e map[string]string) { e[EnvWebBaseURL] = "https://relay.example" }, EnvWebBaseURL},
+		"a localhost WEB_BASE_URL":     {func(e map[string]string) { e[EnvWebBaseURL] = "https://localhost:8788" }, EnvWebBaseURL},
+		"no SMTP server":               {func(e map[string]string) { delete(e, EnvSMTPURL) }, EnvSMTPURL},
+		"no from address":              {func(e map[string]string) { delete(e, EnvEmailFrom) }, EnvEmailFrom},
 	} {
 		t.Run(name, func(t *testing.T) {
 			env := publicEnv()
@@ -134,12 +134,122 @@ func TestAPublicDeploymentReportsEveryMissingGuardAtOnce(t *testing.T) {
 		t.Fatalf("a bare public deployment gave %v, want a config error", err)
 	}
 	text := err.Error()
-	for _, name := range []string{EnvAltchaHMACKey, EnvRequireEmailVerification, EnvEmailTransport} {
+	for _, name := range []string{EnvAltchaHMACKey, EnvWebBaseURL} {
 		if !strings.Contains(text, name) {
 			t.Errorf("the refusal does not name %s:\n%s", name, text)
 		}
 	}
-	if len(configErr.Problems) < 3 {
+	if len(configErr.Problems) < 2 {
 		t.Errorf("%d problems reported, want every guard named at once:\n%s", len(configErr.Problems), text)
+	}
+}
+
+// publicNoMailEnv is publicEnv with every mail setting removed: the hosted alpha's shape before it
+// has an SMTP server (owner decision, 2026-09-26).
+func publicNoMailEnv() map[string]string {
+	env := publicEnv()
+	delete(env, EnvRequireEmailVerification)
+	delete(env, EnvEmailTransport)
+	delete(env, EnvSMTPURL)
+	delete(env, EnvEmailFrom)
+	return env
+}
+
+// With no mail configured at all, a public deployment starts with verification off -- stated or
+// unstated flag alike -- rather than refusing to boot.
+func TestAPublicDeploymentWithNoMailStartsWithVerificationOff(t *testing.T) {
+	for name, flag := range map[string]string{"flag unset": "", "flag false": "false"} {
+		t.Run(name, func(t *testing.T) {
+			env := publicNoMailEnv()
+			if flag != "" {
+				env[EnvRequireEmailVerification] = flag
+			}
+			cfg, err := Load(envOf(env))
+			if err != nil {
+				t.Fatalf("a public deployment with no mail configured was refused: %v", err)
+			}
+			if cfg.Deployment != DeploymentPublic {
+				t.Fatalf("deployment %q, want public", cfg.Deployment)
+			}
+			if cfg.RequireEmailVerification {
+				t.Fatal("verification is on with no mail server to deliver the link")
+			}
+		})
+	}
+}
+
+// With SMTP configured, a public deployment still requires verification.
+func TestAPublicDeploymentWithSMTPRequiresVerification(t *testing.T) {
+	cfg, err := Load(envOf(publicEnv()))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.RequireEmailVerification || cfg.EmailTransport != EmailTransportSMTP {
+		t.Fatalf("verification=%v transport=%q, want true over smtp", cfg.RequireEmailVerification, cfg.EmailTransport)
+	}
+}
+
+// Everything short of "nothing configured" or "a complete SMTP server" is refused: removing the
+// guard silently is the failure a half-configured mail server must not become.
+func TestAPublicDeploymentWithNoMailStillRefusesTheRest(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(map[string]string)
+		names  string
+	}{
+		"smtp without SMTP_URL": {func(e map[string]string) {
+			e[EnvEmailTransport] = EmailTransportSMTP
+			e[EnvEmailFrom] = "no-reply@relay.zz"
+		}, EnvSMTPURL},
+		"smtp without EMAIL_FROM": {func(e map[string]string) {
+			e[EnvEmailTransport] = EmailTransportSMTP
+			e[EnvSMTPURL] = "smtps://user:pw@mail.relay.zz:465"
+		}, EnvEmailFrom},
+		"SMTP_URL without the transport":   {func(e map[string]string) { e[EnvSMTPURL] = "smtps://user:pw@mail.relay.zz:465" }, EnvEmailTransport},
+		"EMAIL_FROM without the transport": {func(e map[string]string) { e[EnvEmailFrom] = "no-reply@relay.zz" }, EnvEmailTransport},
+		"verification true without mail":   {func(e map[string]string) { e[EnvRequireEmailVerification] = "true" }, EnvEmailTransport},
+		"console mail":                     {func(e map[string]string) { e[EnvEmailTransport] = EmailTransportConsole }, EnvEmailTransport},
+		"console mail, verification off": {func(e map[string]string) {
+			e[EnvEmailTransport] = EmailTransportConsole
+			e[EnvRequireEmailVerification] = "false"
+		}, EnvEmailTransport},
+		"no ALTCHA key":              {func(e map[string]string) { delete(e, EnvAltchaHMACKey) }, EnvAltchaHMACKey},
+		"no WEB_BASE_URL":            {func(e map[string]string) { delete(e, EnvWebBaseURL) }, EnvWebBaseURL},
+		"an http WEB_BASE_URL":       {func(e map[string]string) { e[EnvWebBaseURL] = "http://relay.zz" }, EnvWebBaseURL},
+		"a placeholder WEB_BASE_URL": {func(e map[string]string) { e[EnvWebBaseURL] = "https://relay.example.com" }, EnvWebBaseURL},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := publicNoMailEnv()
+			tc.change(env)
+			_, err := Load(envOf(env))
+			if err == nil {
+				t.Fatal("started, want a refusal")
+			}
+			if !strings.Contains(err.Error(), tc.names) {
+				t.Fatalf("the refusal does not name %s:\n%v", tc.names, err)
+			}
+		})
+	}
+}
+
+// The no-mail allowance is a public-mode rule; a private deployment keeps its old freedoms, console
+// included.
+func TestAPrivateDeploymentMayStillUseConsoleMail(t *testing.T) {
+	env := minimalEnv()
+	env[EnvRequireEmailVerification] = "true"
+	env[EnvEmailTransport] = EmailTransportConsole
+	env[EnvWebBaseURL] = "http://localhost:8788"
+	if _, err := Load(envOf(env)); err != nil {
+		t.Fatalf("private + console verification was refused: %v", err)
+	}
+}
+
+// A missing WEB_BASE_URL is reported as missing, not as "must be https": with verification off,
+// nothing else requires it, so this rule is the only one that names it.
+func TestAPublicDeploymentWithNoMailNamesAMissingWebBaseURL(t *testing.T) {
+	env := publicNoMailEnv()
+	delete(env, EnvWebBaseURL)
+	_, err := Load(envOf(env))
+	if err == nil || !strings.Contains(err.Error(), EnvWebBaseURL+" is required") {
+		t.Fatalf("want %s named as required, got %v", EnvWebBaseURL, err)
 	}
 }
