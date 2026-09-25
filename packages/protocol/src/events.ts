@@ -622,12 +622,25 @@ export const UserMessageData = z.object({
 });
 export type UserMessageData = z.infer<typeof UserMessageData>;
 
+/**
+ * How far the recorded identity can be trusted (#893).
+ *
+ * `local` means the decider connected over the daemon's own transport, where the identity is
+ * whatever that connection's `client.hello` claimed: nothing on this machine checks it. `name` stays
+ * the claimed name, and a renderer shows it as "<name> (local, unverified)". Absent means the relay
+ * stamped the identity, or the daemon itself decided (a stored rule, a contact channel).
+ */
+export const AttributionOrigin = z.enum(["local"]);
+export type AttributionOrigin = z.infer<typeof AttributionOrigin>;
+
 export const ApprovalResolvedData = z.object({
   requestId: RequestId,
   userId: UserId,
   name: DisplayName,
   decision: z.enum(["allow", "deny"]),
   scope: z.enum(["once", "session"]),
+  /** See {@link AttributionOrigin}. */
+  origin: AttributionOrigin.optional(),
 });
 export type ApprovalResolvedData = z.infer<typeof ApprovalResolvedData>;
 
@@ -816,6 +829,8 @@ export const QuestionAnsweredData = z.object({
   /** May be shorter than the ask's `questions`: a partial answer is accepted (see the design §4). */
   answers: z.array(AnsweredQuestion),
   notes: z.string().optional(),
+  /** See {@link AttributionOrigin}. */
+  origin: AttributionOrigin.optional(),
 });
 export type QuestionAnsweredData = z.infer<typeof QuestionAnsweredData>;
 

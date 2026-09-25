@@ -3,6 +3,8 @@ import { Ban, Check, X } from "lucide-react";
 import { isTypingTarget } from "../hooks/useKeybindings.js";
 import { useT } from "../i18n/index.js";
 import { Button } from "./ui/button.js";
+import { attributedName } from "./attribution.js";
+import type { PermissionResolution } from "./permissionBar.js";
 
 /**
  * How long **Allow** stays inert after a request appears.
@@ -51,7 +53,7 @@ export function PermissionPrompt({
   requestId: string;
   tool: string;
   onDecide: (requestId: string, decision: "allow" | "deny") => void;
-  resolution?: { name: string; decision: "allow" | "deny" };
+  resolution?: PermissionResolution;
   /**
    * The request can no longer be answered, and why (`permission_withdrawn`).
    *
@@ -188,8 +190,8 @@ export function PermissionPrompt({
           */
           <span className="text-muted-foreground">
             {resolution.decision === "allow"
-              ? <><Check className="inline h-3 w-3" aria-hidden /> {t("spawn.permissionPrompt.approvedBy", { name: resolution.name })}</>
-              : <><X className="inline h-3 w-3" aria-hidden /> {t("spawn.permissionPrompt.deniedBy", { name: resolution.name })}</>}
+              ? <><Check className="inline h-3 w-3" aria-hidden /> {t("spawn.permissionPrompt.approvedBy", { name: attributedName(t, resolution) })}</>
+              : <><X className="inline h-3 w-3" aria-hidden /> {t("spawn.permissionPrompt.deniedBy", { name: attributedName(t, resolution) })}</>}
           </span>
         ) : withdrawal ? (
           // "Withdrawn", never "Denied by …": the reason travels verbatim from whoever withdrew it,

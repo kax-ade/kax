@@ -179,6 +179,7 @@ pub fn ctx(connection_id: &str, user: Option<(&str, &str)>, sink: &Sink) -> Repl
             avatar: None,
         }),
         binding_id: None,
+        local: false,
         reply: Arc::new(move |event| sink.push(event)),
     }
 }

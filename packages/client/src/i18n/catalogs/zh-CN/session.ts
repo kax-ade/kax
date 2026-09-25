@@ -563,6 +563,7 @@ export const session = {
       systemReminder: "注入的提醒",
       wireDrift: "厂商返回结构已变化",
       mcpSkipped: "部分 MCP 服务未加载",
+      fsWritesDisabled: "此工作目录已禁用文件写入。",
       rewound: "对话已回退",
       exited: "代理已退出",
       vendorVersion: "厂商版本",

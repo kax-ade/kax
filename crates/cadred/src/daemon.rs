@@ -1843,6 +1843,7 @@ mod tests {
                 connection_id: "local-1".to_string(),
                 identity: None,
                 binding_id: None,
+                local: false,
                 reply: Arc::new(move |event| sink.lock().expect("replies").push(event)),
             },
             Arc::new(

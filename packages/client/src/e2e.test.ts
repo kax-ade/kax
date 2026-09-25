@@ -72,7 +72,8 @@ describe("GUI end-to-end through a real daemon", () => {
       requestId: "r-1",
       decision: "allow",
       scope: "once",
-      by: { userId: "u-solo", name: "Solo" },
+      // A loopback connection's name is only what its hello claimed, and the agent is told so (#893).
+      by: { userId: "u-solo", name: "Solo (local, unverified)" },
     });
 
     // send input reaches the adapter

@@ -11,10 +11,12 @@
 //! DESIGN.md §10 says so. What the guard buys is that the file-system API's "inside a root"
 //! invariant stays meaningful, for a mistaken click as much as for a confused client.
 //!
-//! Two residuals the guard does not close, both needing write access this user already has: a
-//! registered root can later be replaced by a symlink (the authorizer resolves roots when it uses
-//! them), and a **session's working directory** is a root too and is not checked here — a session
-//! started in the home directory makes home a root (DESIGN.md §10).
+//! One residual the guard does not close, needing write access this user already has: a registered
+//! root can later be replaced by a symlink (the authorizer resolves roots when it uses them).
+//!
+//! A **session's working directory** is a root too, and the same check applies to it (#893): the
+//! daemon's `fs_write_root_refusal` calls [`over_broad_root`], and a session in such a folder runs
+//! with no write root (DESIGN.md §10).
 //!
 //! Only *new* registrations are checked. A root already in the registry keeps working, because
 //! refusing to load a user's existing project list on upgrade would be a worse surprise than the

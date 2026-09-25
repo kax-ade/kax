@@ -680,7 +680,12 @@ impl SessionManager {
                 apply_binding(summary, &plan.conversation_id, &plan.next);
             }
             // With the binding, never before it: see `note_permission_mode_actor`.
-            state.note_permission_mode_actor(session_id, &plan.next, &identity_of(ctx, None));
+            state.note_permission_mode_actor(
+                session_id,
+                &plan.next,
+                &identity_of(ctx, None),
+                ctx.local,
+            );
             state.emit_session_event(
                 session_id,
                 EventKind::BindingChanged,
@@ -852,7 +857,12 @@ impl SessionManager {
             }
             let mut summary = plan.summary.clone();
             apply_binding(&mut summary, &plan.conversation_id, &plan.next);
-            state.note_permission_mode_actor(session_id, &plan.next, &identity_of(ctx, None));
+            state.note_permission_mode_actor(
+                session_id,
+                &plan.next,
+                &identity_of(ctx, None),
+                ctx.local,
+            );
             // Step 3. `register` with `resumed` set carries the ring, continues the seq stream, and
             // emits neither the `created` lifecycle nor the `spawned` status banner — both would be
             // a lie about a conversation that started long ago.

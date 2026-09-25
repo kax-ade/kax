@@ -620,6 +620,10 @@ fn daemon_context(
             avatar: None,
         }),
         binding_id: default_binding.get(),
+        // Every connection on this transport is self-asserted, loopback or not: `client.hello` is
+        // the whole of its identity. So this is `true` whatever `ctx.local()` measured: a
+        // non-loopback peer is no *more* verified than a loopback one (#893).
+        local: true,
         reply: Arc::new(move |event: DaemonEvent| for_reply.reply(&event)),
     }
 }

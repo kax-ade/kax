@@ -1288,6 +1288,11 @@ export const session = {
       wireDrift: "Vendor reply shape changed",
       mcpSkipped: "Some MCP servers were not loaded",
       /**
+       * The daemon will not write files for this session, because its working directory is too
+       * broad to be a write root (#893). The daemon's own reason follows on the line.
+       */
+      fsWritesDisabled: "File writes are disabled for this working directory.",
+      /**
        * Records the reader has *already been shown* are no longer part of the conversation. Nothing
        * else on screen retracts them, which is why this is a warning and not a note.
        */

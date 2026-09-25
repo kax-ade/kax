@@ -742,6 +742,7 @@ impl SessionManager {
                 // arrive on this path anyway -- `bare_spawn_args` starts every daemon-built arg list
                 // at "ask".
                 owner_name: None,
+                owner_local: false,
                 name: None,
                 binding_id: ctx.binding_id.clone(),
                 conversation_id: None,

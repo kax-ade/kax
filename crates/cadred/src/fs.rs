@@ -168,9 +168,14 @@ pub fn create_fs_authorizer(
                     .collect()
             })
             .sessions(move || {
+                // The home the check measures against, read per call like the list itself.
+                let home = cadre_daemon_support::home::home_dir();
                 for_sessions
                     .list_session_summaries()
                     .into_iter()
+                    // An over-broad cwd (`/`, home, a folder above it, a system directory) is not a
+                    // write root: the session runs, and the daemon has told it why (#893).
+                    .filter(|s| cadre_daemon::fs_write_root_refusal(&s.cwd, &home).is_none())
                     .map(|s| RootSource {
                         id: s.session_id,
                         path: s.cwd,
@@ -724,6 +729,74 @@ mod tests {
         );
     }
 
+    /// #893: a session whose cwd is over-broad (here the file-system root, which is one whatever the
+    /// home directory is) is left out of the grant list, even for the machine's own user, while an
+    /// ordinary session cwd beside it is still a write root.
+    #[tokio::test]
+    async fn an_over_broad_session_cwd_is_not_a_root() {
+        let state_dir = tempdir("broad-state");
+        let ordinary = tempdir("broad-ordinary");
+        let manager = manager();
+        // The root of the temp directory's file system: `/`, or `C:\` on Windows, where `/` is not
+        // an absolute path and would be refused by the authorizer whatever this change did.
+        let fs_root = std::env::temp_dir()
+            .ancestors()
+            .last()
+            .expect("a root")
+            .to_string_lossy()
+            .into_owned();
+        for (id, cwd) in [
+            ("mirror-root", fs_root),
+            ("mirror-ok", ordinary.to_string_lossy().into_owned()),
+        ] {
+            manager.register_deferred_mirror(
+                id,
+                "m1",
+                cadre_protocol::generated::Vendor::Claude,
+                &cwd,
+                Arc::new(|_offset| {
+                    Box::pin(async { Err(cadre_daemon::adapter::AgentError::new("not started")) })
+                }),
+                None,
+                None,
+                None,
+                None,
+                None,
+                cadre_protocol::generated::SessionStatus::Ended,
+            );
+        }
+        // Straight to the authorizer: the owner's `fs.roots` is the unscoped listing, so the grant
+        // list is only observable as what a write is allowed under.
+        let authz = create_fs_authorizer(&projects(&state_dir), &manager, &state_dir);
+        let (local, _) = context("c-local");
+        let requester = cadre_fs::requester_of(FsContext::of(&local).as_ref());
+        let elsewhere = tempdir("broad-elsewhere").join("new.txt");
+        assert!(
+            !matches!(
+                authz
+                    .authorize(
+                        &requester,
+                        &elsewhere.to_string_lossy(),
+                        cadre_fs::FsAccess::Write
+                    )
+                    .await,
+                cadre_fs::FsDecision::Allowed { .. }
+            ),
+            "a session at / made {} writable",
+            elsewhere.display()
+        );
+        assert!(matches!(
+            authz
+                .authorize(
+                    &requester,
+                    &ordinary.join("new.txt").to_string_lossy(),
+                    cadre_fs::FsAccess::Write
+                )
+                .await,
+            cadre_fs::FsDecision::Allowed { .. }
+        ));
+    }
+
     /// The grant list [`create_fs_manager`] builds is the *daemon's own* project list.
     ///
     /// Driven through `fs.roots` and `fs.stat` rather than by reading the closure back, because the
@@ -889,6 +962,7 @@ mod tests {
                         avatar: None,
                     }),
                     binding_id: Some("b1".to_string()),
+                    local: false,
                     reply: Arc::new(move |event| events.events.lock().unwrap().push(event)),
                 },
                 Arc::new(move |header: &BinaryFrameHeader, payload: &[u8]| {

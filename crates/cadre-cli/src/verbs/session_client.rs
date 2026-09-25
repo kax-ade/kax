@@ -566,8 +566,14 @@ impl Session {
             } else {
                 "denied"
             };
+            // A local decider's name is only what its connection claimed (#893).
+            let suffix = if strictly_equals(field(d, "origin"), "local") {
+                " (local, unverified)"
+            } else {
+                ""
+            };
             (self.stdout)(&format!(
-                "{} {verb} {}",
+                "{}{suffix} {verb} {}",
                 approval_text(&or_chain(field(d, "name"), field(d, "userId"), "?")),
                 approval_text(&or_empty(field(d, "requestId")))
             ));
@@ -2491,6 +2497,34 @@ mod tests {
         flush().await;
         harness.end().await;
         assert_eq!(harness.out(), vec!["Bob approved r-1".to_string()]);
+    }
+
+    /// #893: a decision from a local connection names a claimed identity, and says so.
+    #[tokio::test]
+    async fn a_local_decision_is_printed_as_unverified() {
+        let client = Arc::new(FakeTransport::default());
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Deny,
+            false,
+        );
+        flush().await;
+        client.emit(&spawned("s-1"));
+        client.emit(&session_event(
+            "s-1",
+            EventKind::ApprovalResolved,
+            json!({
+                "requestId": "r-1", "userId": "u-2", "name": "Bob",
+                "decision": "allow", "scope": "once", "origin": "local",
+            }),
+        ));
+        flush().await;
+        harness.end().await;
+        assert_eq!(
+            harness.out(),
+            vec!["Bob (local, unverified) approved r-1".to_string()]
+        );
     }
 
     /// The `denied` half of the same line, and the `String(d.name ?? d.userId ?? "?")` chain —

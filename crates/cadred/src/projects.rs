@@ -460,6 +460,7 @@ mod tests {
                         avatar: None,
                     }),
                     binding_id: Some("b1".to_string()),
+                    local: false,
                     reply: Arc::new(move |event| events.events.lock().unwrap().push(event)),
                 },
                 Arc::new(|_: &BinaryFrameHeader, _: &[u8]| {
@@ -476,6 +477,7 @@ mod tests {
                     connection_id: "local-1".to_string(),
                     identity: None,
                     binding_id: None,
+                    local: false,
                     reply: Arc::new(move |event| events.events.lock().unwrap().push(event)),
                 },
                 Arc::new(|_: &BinaryFrameHeader, _: &[u8]| {

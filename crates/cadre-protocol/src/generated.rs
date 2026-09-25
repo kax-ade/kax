@@ -205,6 +205,8 @@ pub struct AnsweredQuestion {
 pub struct ApprovalResolvedData {
     pub decision: ApprovalResolvedDataDecision,
     pub name: DisplayName,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub origin: Option<AttributionOrigin>,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
     pub scope: ApprovalResolvedDataScope,
@@ -521,6 +523,13 @@ pub enum ArchiveVendorSchema {
     Codex,
     #[serde(rename = "gemini")]
     Gemini,
+}
+
+/// `#/$defs/AttributionOrigin`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum AttributionOrigin {
+    #[serde(rename = "local")]
+    Local,
 }
 
 /// `#/$defs/AuthChallengeRequest`
@@ -6719,6 +6728,8 @@ pub struct QuestionAnsweredData {
     pub name: DisplayName,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub notes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub origin: Option<AttributionOrigin>,
     pub outcome: QuestionAnsweredDataOutcome,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,

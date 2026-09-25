@@ -1116,7 +1116,15 @@ function MachineryRow({
 function translateLine(t: TFunction, entry: LogLine): string {
   if (entry.values === undefined && entry.keyValues === undefined) return t(entry.key);
   const resolved: Record<string, string> = { ...entry.values };
-  for (const [name, key] of Object.entries(entry.keyValues ?? {})) resolved[name] = t(key);
+  for (const [name, value] of Object.entries(entry.keyValues ?? {})) {
+    resolved[name] =
+      typeof value === "string"
+        ? t(value)
+        : (t as unknown as (key: MessageKey, values: Record<string, string>) => string)(
+            value.key,
+            value.values,
+          );
+  }
   return (t as unknown as (key: MessageKey, values: Record<string, string>) => string)(
     entry.key,
     resolved,

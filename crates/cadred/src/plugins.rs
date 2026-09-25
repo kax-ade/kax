@@ -1664,6 +1664,7 @@ mod tests {
                         avatar: None,
                     }),
                     binding_id: Some("b1".to_string()),
+                    local: false,
                     reply: Arc::new(move |event| events.events.lock().unwrap().push(event)),
                 },
                 Arc::new(|_: &cadre_protocol::generated::BinaryFrameHeader, _: &[u8]| {}),

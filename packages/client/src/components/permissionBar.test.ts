@@ -76,6 +76,15 @@ describe("permission bar state", () => {
     expect(state.resolution).toEqual({ name: "Ada", decision: "deny" });
   });
 
+  it("marks a decision the daemon recorded as local, and only that one (#893)", () => {
+    const local = event("approval_resolved", { requestId: "r-1", decision: "allow", name: "Ada", origin: "local" });
+    expect(permissionBarState([request("r-1"), local]).resolution).toEqual({
+      name: "Ada",
+      decision: "allow",
+      local: true,
+    });
+  });
+
   /** A withdrawal is not a decision, and must never be rendered as one. */
   it("reports a withdrawal as a withdrawal, not as somebody's decision", () => {
     const state = permissionBarState([request("r-1"), withdrawn("r-1", "the gate timed out")]);

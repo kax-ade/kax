@@ -2994,6 +2994,8 @@ impl RelayForwarder {
                 connection_id,
                 identity,
                 binding_id: Some(self.inner.binding_id.clone()),
+                // The relay stamped `identity`; nothing here is self-asserted.
+                local: false,
                 reply,
             },
             binary,
