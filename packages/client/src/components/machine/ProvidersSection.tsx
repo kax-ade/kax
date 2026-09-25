@@ -2463,7 +2463,7 @@ function ModelsGroup({
                       is a fold key that runs through a table this endpoint contradicts. */}
                   <span className="flex min-w-0 items-baseline gap-2">
                     <span className="truncate font-medium">{row.label}</span>
-                    <span className="truncate text-2xs text-muted-foreground">
+                    <span className="truncate text-xs text-muted-foreground">
                       {shownModelId(vendor, row, endpoint)}
                     </span>
                   </span>
@@ -2582,7 +2582,7 @@ function ModelsGroup({
               <span className="flex min-w-0 flex-1 items-baseline gap-2">
                 <span className="min-w-0 break-all font-medium">{row.label}</span>
                 {row.label === row.id ? null : (
-                  <span className="min-w-0 break-all text-2xs text-muted-foreground">{row.id}</span>
+                  <span className="min-w-0 break-all text-xs text-muted-foreground">{row.id}</span>
                 )}
               </span>
               <Button

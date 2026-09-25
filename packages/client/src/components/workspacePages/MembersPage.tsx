@@ -305,7 +305,7 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                   {/* The exact instant in the tooltip, the day in the line: a roster is scanned, and
                       a column of timestamps to the second is unscannable. */}
                   <span
-                    className="block truncate text-xs text-muted-foreground"
+                    className="block truncate text-2xs text-muted-foreground"
                     title={member.createdAt}
                   >
                     joined {member.createdAt.slice(0, 10)}

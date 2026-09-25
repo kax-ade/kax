@@ -128,7 +128,8 @@ export function DeviceApprovals({
   }
   if (listing.kind === "unreachable") {
     return (
-      <p role="alert" className="text-xs text-destructive">
+      // Background loading, not a failed action: a status, so opening the page does not interrupt.
+      <p role="status" className="text-xs text-destructive">
         {t("settings.deviceApprovals.unreachable", { detail: listing.detail })}
       </p>
     );

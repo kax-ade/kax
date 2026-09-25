@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Copy } from "lucide-react";
 import { Button } from "../ui/button.js";
 
@@ -12,21 +12,27 @@ import { Button } from "../ui/button.js";
  * and a copy button that silently does nothing is worse than one that admits it.
  */
 export function CopyField({ label, value }: { label: string; value: string }) {
-  const [status, setStatus] = useState("");
-  // A new value has not been copied yet: without this, generating another invite code kept the
-  // previous code's "copied" beside it.
-  useEffect(() => setStatus(""), [value]);
+  /*
+    The feedback belongs to the value it was about. A new value has not been copied yet, so
+    generating another invite code must not keep the previous code's "copied" beside it - and a
+    write still in flight for the old value must not land its "copied" on the new one either, which
+    is why this is keyed rather than cleared by an effect.
+  */
+  const [feedback, setFeedback] = useState<{ value: string; text: string }>();
+  const status = feedback?.value === value ? feedback.text : "";
+  const setStatus = (text: string, about: string = value) => setFeedback({ value: about, text });
 
   async function copy(): Promise<void> {
     if (typeof navigator === "undefined" || !navigator.clipboard) {
       setStatus("copy unavailable");
       return;
     }
+    const copying = value;
     try {
-      await navigator.clipboard.writeText(value);
-      setStatus("copied");
+      await navigator.clipboard.writeText(copying);
+      setStatus("copied", copying);
     } catch {
-      setStatus("copy failed");
+      setStatus("copy failed", copying);
     }
   }
 
