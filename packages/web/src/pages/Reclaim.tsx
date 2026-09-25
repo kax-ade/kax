@@ -29,11 +29,30 @@ const MIN_PASSWORD_LENGTH = 8;
  * reload loses it; the mailed link still works until it is used.
  */
 export function Reclaim({ navigate }: { navigate: (path: string) => void }): JSX.Element {
-  const [token] = useState(() => new URLSearchParams(location.hash.replace(/^#/, "")).get("token"));
+  const [token, setToken] = useState(tokenInFragment);
+  /*
+   * A link opened over this very page -- pasted into the address bar of a tab already on
+   * `/reclaim` -- changes only the fragment: no reload, no remount, and the router tracks the path
+   * alone. `hashchange` is the one signal, so the token is re-read on it, and a new token replaces
+   * an old one.
+   */
   useEffect(() => {
-    if (token) history.replaceState(history.state, "", "/reclaim");
+    const update = () => {
+      const next = tokenInFragment();
+      if (next) setToken(next);
+    };
+    window.addEventListener("hashchange", update);
+    return () => window.removeEventListener("hashchange", update);
+  }, []);
+  useEffect(() => {
+    if (token && location.hash !== "") history.replaceState(history.state, "", "/reclaim");
   }, [token]);
-  return token ? <ReclaimConfirm token={token} navigate={navigate} /> : <ReclaimRequest navigate={navigate} />;
+  // Keyed by the token, so a second link starts a fresh form rather than inheriting the first's.
+  return token ? <ReclaimConfirm key={token} token={token} navigate={navigate} /> : <ReclaimRequest navigate={navigate} />;
+}
+
+function tokenInFragment(): string | null {
+  return new URLSearchParams(location.hash.replace(/^#/, "")).get("token");
 }
 
 function ReclaimRequest({ navigate }: { navigate: (path: string) => void }): JSX.Element {

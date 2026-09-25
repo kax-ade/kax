@@ -90,6 +90,25 @@ func TestAnExpiredUnverifiedSignUpThatOwnsSomethingKeepsItsAddress(t *testing.T)
 	}
 }
 
+// An expired sign-up's pending device sign-in goes with it, rather than being left naming an account
+// that no longer exists: DeviceAuthRequest has no foreign key to refuse the delete.
+func TestAnExpiredSignUpTakesItsDeviceSignInsWithIt(t *testing.T) {
+	h := newAccountHarness(t, "acct_email_squat_dar", harnessOptions{requireEmailVerification: true})
+	squat := h.register(t, "dar@victim.example")
+	if squat == nil {
+		t.Fatal("registration failed")
+	}
+	dbtest.SeedDeviceAuthRequest(t, h.dsn, "dar-expired", "dar-expired-hash", "EXPIREDC", "approved", "cli", "",
+		squat.UserID, time.Now().Add(time.Hour))
+	expire(t, h, squat.UserID)
+	if h.register(t, "dar@victim.example") == nil {
+		t.Fatal("the address was not released")
+	}
+	if n := h.rowsWhere(t, `SELECT count(*) FROM public."DeviceAuthRequest" WHERE "userId" = $1`, squat.UserID); n != 0 {
+		t.Error("the released account's device sign-in was left behind")
+	}
+}
+
 // The sweep expires what registration would release, and nothing else.
 func TestTheSweepRemovesOnlyExpiredUnverifiedSignUpsThatOwnNothing(t *testing.T) {
 	h := newAccountHarness(t, "acct_email_sweep", harnessOptions{requireEmailVerification: true})

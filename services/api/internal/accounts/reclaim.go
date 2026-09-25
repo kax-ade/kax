@@ -75,7 +75,8 @@ const unverifiedClean = `u."emailVerifiedAt" IS NULL AND u."recoveryPublicKey" I
 // a `User` aliased `u`. A RESTRICT key refuses to delete an account that owns something; these
 // tables cannot, so deleting an account they name would leave a share, a key grant, an archive or
 // an invite pointing at an id nobody holds. An account that cannot sign in should appear in none
-// of them; if it does, it is kept. `DeviceAuthRequest` is not here: a reclaim deletes those.
+// of them; if it does, it is kept. `DeviceAuthRequest` is not here: every deletion that uses this
+// deletes those along with the account (reclaimCredentials, expiryCredentials).
 const ownsNothingUnreferenced = `NOT EXISTS (SELECT 1 FROM public."Share" x WHERE x."userId" = u."id")
 	   AND NOT EXISTS (SELECT 1 FROM public."KeyGrant" x WHERE x."granteeUserId" = u."id")
 	   AND NOT EXISTS (SELECT 1 FROM public."SessionArchive" x WHERE x."ownerUserId" = u."id")
@@ -197,11 +198,15 @@ func (s *Session) ConsumeEmailReclaim(ctx context.Context, tokenHash string, now
 //
 // # Locks, and a confirmation racing this
 //
-// The holder is found unlocked, then its confirmation links are locked, then its `User` row, and
-// the "unconfirmed and clean" test is made again under that last lock. That is `GET /auth/verify`'s
-// order (it spends the link, then stamps the account), so the two serialise rather than deadlock:
-// either the confirmation commits first and this sees a confirmed account and refuses, or this
-// deletes the account first and the confirmation finds no link to spend.
+// The holder is found unlocked, then its *live* confirmation links are locked, then its `User` row,
+// and the "unconfirmed and clean" test is made again under that last lock. That is
+// `GET /auth/verify`'s order (it spends a live link, then stamps the account), so the two serialise
+// rather than deadlock: either the confirmation commits first and this sees a confirmed account and
+// refuses, or this deletes the account first and the confirmation finds no link to spend.
+//
+// Live links only, because those are the only ones a confirmation can lock. The expiry paths lock
+// the `User` row and then delete *every* link, but only for an account with no live link left, so
+// they never hold a row this is waiting for while waiting for one this holds.
 func (s *Session) ReleaseUnverifiedForReclaim(ctx context.Context, store *lifecycle.Store, email string) (bool, error) {
 	if store == nil {
 		return false, errors.New("accounts: a reclaim needs the lifecycle store to revoke the replaced account's tokens")
@@ -233,7 +238,9 @@ func (s *Session) ReleaseUnverifiedForReclaim(ctx context.Context, store *lifecy
 	}
 	userID := ids[0]
 	if _, err := s.tx.ExecContext(ctx,
-		`SELECT 1 FROM public."EmailVerification" WHERE "userId" = $1 FOR UPDATE`, userID); err != nil {
+		`SELECT 1 FROM public."EmailVerification"
+		  WHERE "userId" = $1 AND "consumedAt" IS NULL AND "expiresAt" > $2 FOR UPDATE`,
+		userID, time.Now().UTC()); err != nil {
 		return false, fmt.Errorf("accounts: locking an account's confirmation links: %w", err)
 	}
 	var clean bool
@@ -268,5 +275,12 @@ func (s *Session) ReleaseUnverifiedForReclaim(ctx context.Context, store *lifecy
 // device, a machine or a workspace is *not* here: those RESTRICT the delete, and the account stays.
 var reclaimCredentials = []string{
 	`DELETE FROM public."RefreshToken" WHERE "userId" = $1`,
-	`DELETE FROM public."DeviceAuthRequest" WHERE "userId" = $1`,
+	deleteDeviceAuthRequests,
 }
+
+// expiryCredentials is what an expiry deletes along with the account beyond its confirmation
+// links. Only device sign-ins, which reference the account without a foreign key and would be left
+// naming nobody; a session still RESTRICTs the expiry, as it always has.
+var expiryCredentials = []string{deleteDeviceAuthRequests}
+
+const deleteDeviceAuthRequests = `DELETE FROM public."DeviceAuthRequest" WHERE "userId" = $1`

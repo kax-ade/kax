@@ -118,6 +118,25 @@ describe("following a link", () => {
 });
 
 describe("where the token is read from", () => {
+  it("picks up a link opened over the page, which changes only the fragment", async () => {
+    window.history.replaceState(null, "", "/reclaim");
+    const calls = stubFetch(() => json({ ok: true }));
+    render(<Reclaim navigate={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "Email me a link" })).toBeTruthy();
+
+    window.history.replaceState(null, "", "/reclaim#token=pasted");
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+    await screen.findByLabelText("New password");
+    await waitFor(() => expect(location.hash).toBe(""));
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Display name"), "Owner");
+    await user.type(screen.getByLabelText("New password"), "owner password long");
+    await user.type(screen.getByLabelText("Confirm password"), "owner password long");
+    await user.click(screen.getByRole("button", { name: "Reclaim address" }));
+    await screen.findByRole("status");
+    expect(JSON.parse(String(calls[0]?.init?.body)).token).toBe("pasted");
+  });
+
   it("ignores a token in the query string: links carry it in the fragment", () => {
     window.history.replaceState(null, "", "/reclaim?token=from-a-log");
     stubFetch(() => json({ ok: true }));

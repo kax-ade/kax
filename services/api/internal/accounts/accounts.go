@@ -261,7 +261,7 @@ func (s *Session) ExpiredUnverifiedUserIDs(ctx context.Context, after Unverified
 // deleteUnverifiedUser removes an account and its confirmation tokens under a savepoint, and
 // reports false -- with the transaction still usable -- when a RESTRICT foreign key refuses it.
 func (s *Session) deleteUnverifiedUser(ctx context.Context, userID string) (bool, error) {
-	return s.deleteUser(ctx, userID, nil)
+	return s.deleteUser(ctx, userID, expiryCredentials)
 }
 
 // deleteUser is deleteUnverifiedUser with `also` -- statements over the account id at $1 -- run
