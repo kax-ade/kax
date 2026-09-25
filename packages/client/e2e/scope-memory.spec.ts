@@ -21,36 +21,6 @@ async function expectWorkspace(page: Page, name: string): Promise<void> {
   await expect(page.getByRole("button", { name, exact: true })).toHaveAttribute("aria-current", "true");
 }
 
-/**
- * The session the editor is showing, as the sidebar draws it.
- *
- * Which project a workspace is in is no longer a word on a control -- the project is *derived* from
- * the focused conversation (design 2026-09-12 §2). So the thing to read is which row is lit, and
- * which project's group it sits in; `aria-current="page"` is what the active row carries.
- */
-function activeSession(page: Page) {
-  return page.getByRole("region", { name: "chats" }).locator("[aria-current='page']");
-}
-
-/**
- * Put the workspace in a project, the only way a reader can: open a conversation in it.
- *
- * There is no project selector to click. This is not a workaround for a missing control -- it *is*
- * the gesture, and a test that poked the store instead would stop testing what a user can do.
- */
-async function enterProject(page: Page, project: string): Promise<void> {
-  await page.getByRole("group", { name: project, exact: true })
-    .getByRole("button", { name: /^open session / }).first().click();
-  await expectInProject(page, project);
-}
-
-/** The lit row is under this project's heading, which is what "the workspace is in it" means now. */
-async function expectInProject(page: Page, project: string): Promise<void> {
-  await expect(
-    page.getByRole("group", { name: project, exact: true }).locator("[aria-current='page']"),
-  ).toHaveCount(1);
-}
-
 test.describe.serial("scope selection memory", () => {
   /*
     **The two project-memory cases that stood here are gone, and the claim they made is not.**

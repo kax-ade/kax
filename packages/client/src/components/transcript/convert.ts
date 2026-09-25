@@ -3,7 +3,6 @@ import type { ThreadMessageLike } from "@assistant-ui/react";
 import type { MessageKey } from "../../i18n/index.js";
 import {
   DEFAULT_LOG_LEVEL,
-  carriesDetail,
   levelOf,
   phaseLabelKey,
   showsAt,

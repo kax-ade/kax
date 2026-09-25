@@ -22,26 +22,6 @@ const SERVER: JoinedServer = {
   displayName: "Me",
 };
 
-/** The three routes the share panels walk: a challenge, a verify, and the user directory. */
-const relayFetch: typeof fetch = async (input) => {
-  const url = new URL(
-    typeof input === "string" || input instanceof URL ? input.toString() : input.url,
-  );
-  const known = url.pathname === "/users" || url.pathname.startsWith("/auth/");
-  const body =
-    url.pathname === "/auth/challenge"
-      ? { challengeId: "c-1", nonce: "Y2hhbGxlbmdl" }
-      : url.pathname === "/auth/verify"
-        ? { token: "t-1" }
-        : url.pathname === "/users"
-          ? [{ userId: "u-bea", displayName: "Bea", online: true }]
-          : { error: "not found" };
-  return new Response(JSON.stringify(body), {
-    status: known ? 200 : 404,
-    headers: { "content-type": "application/json" },
-  });
-};
-
 function workspaceNode(role: WorkspaceRole): OrgWorkspaceNode {
   return {
     workspaceId: "ws-core",
@@ -83,7 +63,7 @@ function seed(role: WorkspaceRole | undefined, overrides: Partial<Controller> = 
 function mount(seeded: ReturnType<typeof seed>, props: { anchor?: "invite" } = {}) {
   return render(
     <AppProvider value={{ store: seeded.store, controller: seeded.controller }}>
-      <WorkspaceSettingsPage {...props} fetchImpl={relayFetch} />
+      <WorkspaceSettingsPage {...props} />
     </AppProvider>,
   );
 }

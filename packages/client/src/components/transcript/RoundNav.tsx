@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
-import type { Round, RoundStub } from "./rounds.js";
+import type { RoundStub } from "./rounds.js";
 
 /**
  * A column of dots down the left of the transcript, one per prompt.
@@ -39,7 +39,6 @@ const REVEAL_TIMEOUT_MS = 2_000;
 
 export function RoundNav({
   rounds,
-  mounted,
   runningKey,
   frameRef,
   onReveal,
@@ -53,14 +52,6 @@ export function RoundNav({
    * quietly indexing a slice of it.
    */
   rounds: readonly RoundStub[];
-  /**
-   * The rounds that are on screen right now, richer than the stubs above.
-   *
-   * Joined on the key so a mounted round's dot can still show a failed tool call in it, which a stub
-   * cannot know without the linear scan `indexRounds` exists to avoid. A round outside the window
-   * falls back to its own reported outcome, which is available for all of them.
-   */
-  mounted: readonly Round[];
   /** The round that is live, so its dot can pulse. `undefined` when nothing is running. */
   runningKey: string | undefined;
   /**
@@ -103,6 +94,7 @@ export function RoundNav({
     again: a synchronous burst that would have spent every attempt before the commit it was waiting
     for ever arrived. The give-up is a *clock* instead, below, so waiting costs nothing.
   */
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- runs after every commit by design, see above; it only ever clears `pending`
   useEffect(() => {
     if (pending === undefined) return;
     if (scrollToRound(viewportOf(frameRef.current), pending)) setPending(undefined);
@@ -120,8 +112,6 @@ export function RoundNav({
     const timer = setTimeout(() => setPending(undefined), REVEAL_TIMEOUT_MS);
     return () => clearTimeout(timer);
   }, [pending]);
-  /** By key, so a mounted round's dot keeps the tool-level `failed` a stub cannot see. */
-  const live = useMemo(() => new Map(mounted.map((round) => [round.key, round])), [mounted]);
 
   // Nothing to index. A rail holding one dot is chrome pretending to be a control.
   if (rounds.length < 2) return null;

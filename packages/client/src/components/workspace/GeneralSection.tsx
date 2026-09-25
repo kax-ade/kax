@@ -39,7 +39,7 @@ export function GeneralSection({
     setName(workspace.name);
     setError(undefined);
     setSaved(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- re-seeded per workspace, not per name, see above
   }, [workspace.workspaceId]);
 
   const trimmed = name.trim();

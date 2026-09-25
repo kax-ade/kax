@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Crown, Eye, Key } from "lucide-react";
+import { Key } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { QueueEntry, SessionEventMsg, SessionState, SlashCommand } from "@cadre/protocol";
 import { takeoverRefusal } from "@cadre/protocol";
@@ -8,8 +8,6 @@ import { terminalAvailability } from "./SpawnModeChoice.js";
 import { joinHistory } from "./transcript/joinHistory.js";
 import { transcriptIsPending } from "./transcript/pending.js";
 import {
-  appendToComposer,
-  COMPOSER_FOCUS_ATTR,
   TranscriptComposer,
   TranscriptRuntimeProvider,
   TranscriptThread,
@@ -246,11 +244,13 @@ function TakeKeyboardConfirm({
       // time an unmount's cleanup runs - the nodes are already detached - which means the user had
       // not moved elsewhere. Same reasoning, same three cases, as `PermissionPrompt`'s.
       const active = document.activeElement;
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- read at cleanup time on purpose: the question is whether this still holds focus *now*
       const heldFocus = active === null || active === document.body || container.current?.contains(active) === true;
       const target = cameFrom.current;
       cameFrom.current = null;
       if (!heldFocus) return;
       if (target?.isConnected === true) target.focus();
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- the parent's fallback as it is at cleanup, not at mount
       else fallbackFocus.current?.focus();
     };
   }, [fallbackFocus]);
@@ -1018,6 +1018,7 @@ export function SessionPanel({
    * declined. A view that waited for the round trip would look frozen for the second or two a
    * restart takes.
    */
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- rebuilt each render, so `submit`'s useCallback below is too; a handler, so that costs nothing observable
   const openView = (next: SessionViewKind): void => {
     // `kind !== "terminal"` is what stops a second restart. The pane switches to the terminal view
     // at once while the rebind is still in flight, so for the second or two the restart takes the

@@ -336,7 +336,7 @@ describe("MachineSection's view controls", () => {
   }
 
   it("offers a sort and a horizon inside the row's menu", async () => {
-    const user = userEvent.setup();
+    userEvent.setup();
     renderSection(createSessionStore());
     // Not on the row itself: that is the whole change, and asserting it here is what stops the
     // controls creeping back onto a line this suite would otherwise still pass with.

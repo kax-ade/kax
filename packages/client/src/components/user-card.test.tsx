@@ -142,7 +142,6 @@ describe("user card", () => {
     // not also open their conversation.
     const rowClick = vi.fn();
     mount(
-      // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions
       <div onClick={rowClick}>
         <UserCard userId="u-bea" label="about Bea">Bea</UserCard>
       </div>,

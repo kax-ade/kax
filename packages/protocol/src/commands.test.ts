@@ -5,7 +5,6 @@ import {
   PermissionDecision,
   SessionList,
   SessionAttach,
-  SessionTakeover,
   SessionMcpRefresh,
   ClientCommand,
 } from "./commands.js";

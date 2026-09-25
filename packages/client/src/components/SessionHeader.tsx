@@ -9,12 +9,6 @@ import { MODE_BADGE_ANCHOR_ATTR, SessionModeBadge } from "./SessionModeBadge.js"
 import { PresenceAvatars } from "./PresenceAvatars.js";
 import { setDoneReason, useIsSessionObserver } from "./session-done.js";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
 } from "./ui/dropdown-menu.js";
 
 /**

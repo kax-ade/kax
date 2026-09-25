@@ -14,7 +14,7 @@ import {
   createRelayWsSocket, relayWsUrl, HEARTBEAT_SESSION_ID, MAX_QUEUED_MESSAGES,
   type RelaySocket, type RelayWebSocketLike,
 } from "./relay-ws-socket.js";
-import { attachFakeRelay, type FakeRelay, type FakeRelayConnection } from "./testing/fake-relay-ws.js";
+import { attachFakeRelay, type FakeRelay } from "./testing/fake-relay-ws.js";
 import { RelayCredentialRefusedError } from "./credential-refusal.js";
 
 describe("relayWsUrl", () => {
@@ -419,7 +419,7 @@ describe("createRelayWsSocket", () => {
      * offline until somebody restarts them by hand.
      */
     it("still redials a 1011, which is the relay's fault and not this client's", async () => {
-      const socket = await connected();
+      await connected();
 
       relay.connections.at(-1)!.close(1011, "cannot pose a challenge");
 

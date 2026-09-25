@@ -42,7 +42,6 @@ import type {
 import {
   DAEMON_POLL_INTERVAL_MS,
   canOfferStart,
-  canOfferStop,
   daemonPortFromUrl,
   daemonStatusFromError,
 } from "./status.js";

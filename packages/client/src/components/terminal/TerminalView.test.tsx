@@ -1,5 +1,5 @@
 import { PTY_GATED } from "../../test-support/pty-gate.js";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import type { PtyOutputMsg, PtySnapshotMsg, SessionSummary } from "@cadre/protocol";
 import { TerminalView } from "./TerminalView.js";

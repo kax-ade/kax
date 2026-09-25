@@ -7,7 +7,6 @@ import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import type { EnrolmentDeps } from "../relay/enrolment.js";
 import { SignInDialog } from "./SignInDialog.js";
-import type { Credentials } from "./signin/CredentialsStep.js";
 
 /**
  * These cover the two orderings that are the difference between a working server and a

@@ -12,7 +12,7 @@ import { useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { UserCard } from "../UserCard.js";
-import { segmentMessage, type KnownUser, type MentionContext } from "./mentions.js";
+import { segmentMessage, type MentionContext } from "./mentions.js";
 import { LinkedPaths } from "./fileLinks.js";
 
 /**
@@ -112,11 +112,10 @@ export function MentionedText({
           // paths in it are linked here instead of by `remarkFilePaths`. Only the runs *between*
           // mentions are offered: a path cannot overlap a mention, whose span is fixed by the
           // protocol, and searching inside one would be a second claim on the same characters.
-          // eslint-disable-next-line react/no-array-index-key -- segments are positional by nature
+          // An index key: segments are positional by nature.
           <LinkedPaths key={index} text={segment.text} />
         ) : (
           <Mention
-            // eslint-disable-next-line react/no-array-index-key -- ditto
             key={index}
             text={segment.text}
             state={segment.resolution.state}

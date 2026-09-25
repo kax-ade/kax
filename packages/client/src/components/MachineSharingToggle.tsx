@@ -93,6 +93,9 @@ export function MachineSharingToggle({ machineId, className }: { machineId: stri
   const server = useSessionState(selectActiveServer);
   const shared = useMachineSharing(machineId);
   const [busy, setBusy] = useState(false);
+  // Writing a share is a relay call (`relay/permissions.ts`), so an outage refuses it outright.
+  // Called above the early return below: a hook after it would run on some renders and not others.
+  const relayOffline = useRelayOffline();
 
   const flip = useCallback(() => {
     if (server === undefined || shared === undefined) return;
@@ -121,8 +124,6 @@ export function MachineSharingToggle({ machineId, className }: { machineId: stri
     **tooltip** has no `aria-pressed` to lean on, so it leads with the status. See `machine.sharing`
     for the wording rule and for why neither of them says "everyone".
   */
-  // Writing a share is a relay call (`relay/permissions.ts`), so an outage refuses it outright.
-  const relayOffline = useRelayOffline();
   const label = t(shared ? "machine.sharing.stopAria" : "machine.sharing.startAria");
   const hover = t(shared ? "machine.sharing.stopTitle" : "machine.sharing.startTitle");
   const Icon = shared ? Users : Lock;

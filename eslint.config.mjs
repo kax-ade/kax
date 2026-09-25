@@ -1,0 +1,126 @@
+// The TypeScript half of the lint floor (#737). `pnpm lint` runs this over every workspace package
+// from the root, in one process: one config, one command, one place a rule is decided.
+//
+// Deliberately lean. The compiler already runs with `strict: true` everywhere, so this adds what
+// `tsc` cannot see - hook rules, dead bindings, disables that no longer disable anything - rather
+// than a style guide.
+// Type-aware linting is off: it needs a full program per tsconfig, costs minutes rather than
+// seconds on this tree, and duplicates most of what `pnpm typecheck` already enforces.
+//
+// Every rule turned off below says why. Turning a rule off here is a decision about the whole
+// tree; a single site that needs an exception takes an `eslint-disable-next-line <rule> -- reason`
+// instead, and `reportUnusedDisableDirectives` makes that comment fail once it stops being needed.
+import js from '@eslint/js';
+import { defineConfig } from 'eslint/config';
+import reactHooks from 'eslint-plugin-react-hooks';
+import globals from 'globals';
+import tseslint from 'typescript-eslint';
+
+export default defineConfig(
+  {
+    ignores: [
+      '**/node_modules/**',
+      '**/dist/**',
+      '**/build/**',
+      '**/coverage/**',
+      '**/target/**',
+      '**/target-*/**',
+      '**/playwright-report/**',
+      '**/test-results/**',
+      '**/.vite/**',
+      '**/dist-*/**',
+      // UI Studio's compiled plugin, written by `pnpm build`; its source is `editor/src`.
+      'plugins/ui-studio/editor/lib/**',
+      // Gitignored copies of plugin sources the desktop build packs into the app (`pack-sidecar.mjs`):
+      // linting them would report on a stale copy after the source is fixed.
+      'packages/client/src-tauri/plugin-bundles/**',
+      // Other sessions' checkouts; `eslint .` from the primary checkout would otherwise lint them.
+      '.claude/**',
+    ],
+  },
+  {
+    linterOptions: {
+      // A disable comment is a claim that a rule fires here. This is what keeps it true.
+      reportUnusedDisableDirectives: 'error',
+    },
+  },
+  js.configs.recommended,
+  tseslint.configs.recommended,
+  {
+    languageOptions: {
+      // Browser and Node together: packages mix webview code, Node scripts and tests that run in
+      // both, and `no-undef` is off for TypeScript (the compiler owns undefined names there).
+      globals: { ...globals.browser, ...globals.node },
+    },
+    rules: {
+      // Off: whether a value may be `any` is a typing decision, made under `strict: true` and
+      // reviewed as one. Of the 134 uses this rule found when it was adopted, most are test doubles
+      // and adapters over vendor JSON, and the rule's only remedy there is `as unknown as T`, which
+      // is no safer and harder to read.
+      '@typescript-eslint/no-explicit-any': 'off',
+      // `tsc` runs without `noUnusedLocals`, so this is the only check for dead bindings. A leading
+      // underscore is the conventional "unused on purpose" (a positional callback argument, a
+      // destructured slot); `ignoreRestSiblings` allows `const { a, ...rest } = x` to drop `a`.
+      '@typescript-eslint/no-unused-vars': [
+        'error',
+        {
+          argsIgnorePattern: '^_',
+          varsIgnorePattern: '^_',
+          caughtErrorsIgnorePattern: '^_',
+          destructuredArrayIgnorePattern: '^_',
+          ignoreRestSiblings: true,
+        },
+      ],
+      // Grouped `case` labels with a comment between them are this tree's way of saying why each
+      // one routes where it does (`multi-machine.ts` has eleven). A `case` with a body that falls
+      // into the next is still an error.
+      'no-fallthrough': ['error', { allowEmptyCase: true }],
+      // `catch {}` is the idiom for best-effort work whose failure changes nothing: a kill of a
+      // process that may be gone, a `localStorage` write that may be refused. An empty `if` or
+      // function body is still an error.
+      'no-empty': ['error', { allowEmptyCatch: true }],
+      // A timer declared before the closure that clears it and assigned after is `let` by
+      // necessity; the option exempts exactly that shape and nothing else.
+      'prefer-const': ['error', { ignoreReadBeforeAssign: true }],
+    },
+  },
+  {
+    // UI Studio's editor ships as the tarball in `plugins/ui-studio/vendor/`, and CI's
+    // `verify:vendor` byte-compares a fresh build of this source against it. Fixing these two
+    // rules changes the emitted code (a regex's escapes, a callback's parameter list), so each fix
+    // is a repack and a lockfile update, not a lint pass. Off here until that repack is done.
+    files: ['plugins/ui-studio/editor/src/**'],
+    rules: {
+      'no-useless-escape': 'off',
+      '@typescript-eslint/no-unused-vars': 'off',
+    },
+  },
+  {
+    // Tailwind loads its config through its own loader, and its plugins are documented as
+    // `require(...)` calls; the file has no `import` side to move them to.
+    files: ['packages/client/tailwind.config.js'],
+    rules: { '@typescript-eslint/no-require-imports': 'off' },
+  },
+  {
+    files: ['**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
+    plugins: { 'react-hooks': reactHooks },
+    rules: {
+      // Only the two classic hook rules, not the plugin's `recommended` set: since v7 that also
+      // carries the React Compiler's diagnostics, which assume a compiler this tree does not run.
+      //
+      // `rules-of-hooks` everywhere: a hook called conditionally is a crash waiting for the render
+      // that takes the other branch, whichever package it is in. It found one when it was adopted.
+      'react-hooks/rules-of-hooks': 'error',
+    },
+  },
+  {
+    // `exhaustive-deps` for the two front ends only. The plugin frames under `plugins/` are written
+    // in a mount-keyed style (26 effects when this was adopted), where adding the dependencies the
+    // rule asks for would re-run effects that are deliberately once-per-mount - a behaviour change
+    // per site, which is its own piece of work rather than a lint pass.
+    files: ['packages/client/**/*.{ts,tsx}', 'packages/web/**/*.{ts,tsx}'],
+    rules: {
+      'react-hooks/exhaustive-deps': 'error',
+    },
+  },
+);

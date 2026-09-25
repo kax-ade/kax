@@ -59,14 +59,11 @@ const LOCAL_SECTIONS: WorkspaceSettingsAnchor[] = ["connection", "machines"];
 export function WorkspaceSettingsPage({
   anchor,
   nonce,
-  fetchImpl,
 }: {
   /** Section to scroll to, from the caller that opened the page. `undefined` means the top. */
   anchor?: WorkspaceSettingsAnchor;
   /** Changes on every open request, so a repeat of the same anchor scrolls again. See `route.ts`. */
   nonce?: number;
-  /** Test seam, threaded to the share panels. */
-  fetchImpl?: typeof fetch;
 }) {
   const t = useT();
   const workspace = useActiveWorkspace();

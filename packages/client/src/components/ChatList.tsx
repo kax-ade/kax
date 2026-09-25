@@ -1,8 +1,8 @@
 import { sessionPinKey } from "../store/sessionPins.js";
-import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Archive, ArchiveRestore, Folder, MessageSquarePlus, MonitorSmartphone, MoreHorizontal, Pencil, Pin, PinOff } from "lucide-react";
-import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
@@ -1050,7 +1050,6 @@ function SessionCard({
   title: string;
   when: string;
 }) {
-  const t = useT();
   const machineName = useSessionState((s) => s.machines.get(session.machineId)?.name);
   return (
     <div className="flex min-w-0 flex-col gap-1.5 p-3 text-xs">

@@ -220,7 +220,7 @@ export function PathPicker({ machineId, machineName, select, initialPath, onSele
     };
     // `initialPath` is where to *open*, not a controlled value; re-revealing on every change would
     // fight the user's own navigation.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `initialPath` opens the tree once, see above
   }, [controller, machineId, select, host, t]);
 
   // The widget is virtualized, so it needs a real height and has to be told when it changes.

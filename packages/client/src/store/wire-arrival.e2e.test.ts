@@ -148,7 +148,6 @@ describe("how title frames arrive off a real wire", () => {
     const frames = turns.reduce((sum, n) => sum + n, 0);
     const busiest = Math.max(...turns);
     const mean = frames / turns.length;
-    // eslint-disable-next-line no-console -- the measurement is the output of this test
     console.log(
       `[wire] ${frames} titled frames (of ${COUNT} transcripts) over ${turns.length} turns: `
       + `mean ${mean.toFixed(1)} per turn, busiest ${busiest}, `
@@ -274,7 +273,6 @@ describe("whether a second boot pays for titles again", () => {
       "the second boot must be observed running titling passes for its count to mean anything",
     ).toBeGreaterThan(0);
 
-    // eslint-disable-next-line no-console -- the measurement is the output of this test
     console.log(`[wire] titles derived: ${first} on a cold boot, ${again} on a second over the same state`);
     expect(first).toBeGreaterThan(0);
     // The claim `mirror_title.rs` makes: a restart inherits the memo instead of rebuilding it.

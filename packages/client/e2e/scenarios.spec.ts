@@ -1806,7 +1806,7 @@ test.describe("markdown document", () => {
     // MathML for assistive technology, beside the visual HTML.
     await expect(page.locator(".katex-mathml math").first()).toBeAttached();
     // The delimiters are gone from the prose, which is what "rendered" means here.
-    await expect(page.getByText("$\sum", { exact: false })).toHaveCount(0);
+    await expect(page.getByText("$\\sum", { exact: false })).toHaveCount(0);
     // `trust: false`: KaTeX's own route from author text to markup produces nothing.
     await expect(page.locator("[data-markdown] a")).toHaveCount(0);
   });

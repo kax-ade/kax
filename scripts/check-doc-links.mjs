@@ -166,7 +166,7 @@ export function linksOf(source) {
     const push = (target) => links.push({ line: i + 1, target: target.trim() });
     // Inline links and images. The destination is `<...>`, or runs to the first space or the
     // first `)` that closes no `(` opened inside it, as CommonMark specifies.
-    for (const m of line.matchAll(/!?\[(?:[^\[\]]|\[[^\]]*\])*\]\(\s*/g)) {
+    for (const m of line.matchAll(/!?\[(?:[^[\]]|\[[^\]]*\])*\]\(\s*/g)) {
       const dest = destinationAt(line, m.index + m[0].length);
       if (dest) push(dest);
     }

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Vendor } from "@cadre/protocol";
-import { useT, type MessageKey } from "../../i18n/index.js";
+import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { MachineSectionBody } from "../machine/MachineSectionBody.js";
 import { EXPERIMENTAL_VENDORS, MACHINE_SECTIONS, PROVIDER_VENDORS, VENDOR_LABELS, type MachineSettingsSection } from "../machine/sections.js";

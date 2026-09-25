@@ -40,7 +40,7 @@ const repo = process.argv[2] ?? path.resolve(import.meta.dirname, "../../../..")
 const dist = pathToFileURL(path.join(repo, "packages/transport/dist/index.js")).href;
 const {
   BinaryChunkReassembler, CHUNK_PAYLOAD_BYTES, MAX_CHUNK_SEQ, MAX_DATACHANNEL_MESSAGE_BYTES,
-  TRANSPORT_CHUNK, chunkBinaryFrame, exceedsMessageLimit, frameMayExceed, isTransportChunk,
+  TRANSPORT_CHUNK, chunkBinaryFrame, exceedsMessageLimit, frameMayExceed,
   utf8ByteLength, encodeBinaryFrame, fromBinaryEnvelope,
 } = await import(dist);
 

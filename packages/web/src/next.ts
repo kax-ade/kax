@@ -39,6 +39,7 @@ export function safeNextPath(raw: string | null | undefined): string {
   if (raw.startsWith("//") || raw.includes("\\")) return "/";
   // A newline or tab is stripped by the URL parser and would otherwise let `/\n/evil.example`
   // collapse into something beginning `//`.
+  // eslint-disable-next-line no-control-regex -- a control character, matched on purpose
   if (/[\u0000-\u001f\u007f]/.test(raw)) return "/";
   return raw;
 }

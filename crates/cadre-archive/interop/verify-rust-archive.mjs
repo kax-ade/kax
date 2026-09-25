@@ -243,7 +243,7 @@ ok(
 {
   const keyIds = rust.wraps.map((wrap) => wrap.keyId);
   const swapped = new Map(rust.wraps.map((wrap, index) => [wrap.keyId, keyIds[(index + 1) % keyIds.length]]));
-  let threwOrDiffered = false;
+  let threwOrDiffered;
   try {
     const bytes = await downloadAndDecrypt(
       contentsFor((wrap) => swapped.get(wrap.keyId)),
