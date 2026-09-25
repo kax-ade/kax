@@ -39,8 +39,8 @@ you share a machine with other people.
 
 - **Machine sharing.** The daemon now enforces each person's share role on everything that arrives
   over the relay: who may start and resume agents, which launch settings are the owner's alone, and
-  which folders people you share with may browse. See "Sharing a machine" in the user guide, and
-  share collaborator only with people you would let run commands on the machine.
+  which folders people you share with may browse. Share collaborator only with people you would
+  let run commands on the machine.
 - **Local daemon socket.** Session traffic is sent only to connections that have authenticated,
   and the socket enforces an authentication deadline and bounds what it buffers.
 - **Projects.** Adding the root of a disk, the home folder or a top-level system folder as a
