@@ -78,7 +78,7 @@ export function CopyDiagnostics({
         spellCheck={false}
         onChange={(event) => { setText(event.currentTarget.value); setCopy("idle"); }}
       />
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Button
           type="button"
           variant="default" className="h-control px-3"
@@ -102,7 +102,7 @@ export function CopyDiagnostics({
         >
           {t("misc.diagnostics.close")}
         </Button>
-        <span role="status" className="text-xs text-muted-foreground">
+        <span role="status" className={`text-xs ${copy === "failed" ? "text-destructive" : "text-muted-foreground"}`}>
           {copy === "copied" ? t("misc.diagnostics.copied") : copy === "failed" ? t("misc.diagnostics.copyFailed") : ""}
         </span>
       </div>

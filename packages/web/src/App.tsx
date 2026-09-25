@@ -36,7 +36,7 @@ function LegalLoading(): JSX.Element {
   return (
     <main className="shell">
       <section className="panel">
-        <p role="status">{t("legal.loading")}</p>
+        <p role="status" className="hint">{t("legal.loading")}</p>
       </section>
     </main>
   );

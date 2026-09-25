@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { StrictMode } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { generateSigningKeyPair } from "@cadre/crypto";
 import { RecoverWithCode } from "./RecoveryStep.js";
@@ -66,6 +67,33 @@ describe("RecoverWithCode, with an exported key", () => {
     expect(recovered.usk).toBe(ROOT.secretKey);
     expect(recovered.recoverySecretKey).toBe(ROOT.secretKey);
     expect(recovered.recoveryPublicKey).toBe(ROOT.publicKey);
+  });
+
+  // StrictMode runs an effect's cleanup and then mounts it again. The unmount guard was only ever
+  // cleared, so after that double pass every recovery result was dropped as if the dialog had been
+  // closed, and the button stayed on "busy" forever. The app mounts under StrictMode in development.
+  it("still completes under StrictMode's double mount", async () => {
+    const onRecovered = vi.fn();
+    const fetchImpl = vi.fn(async () => new Response("{}", { status: 503 }));
+    render(
+      <StrictMode>
+        <RecoverWithCode
+          server={server()}
+          token="tok"
+          status={STATUS}
+          onRecovered={onRecovered}
+          onSkipped={() => undefined}
+          fetchImpl={fetchImpl as unknown as typeof fetch}
+        />
+      </StrictMode>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Use a recovery key instead" }));
+    fireEvent.change(screen.getByLabelText("recovery key"), {
+      target: { value: `CADRE account recovery key\n\nRecovery key:         ${ROOT.secretKey}\n` },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Recover" }));
+
+    await waitFor(() => expect(onRecovered).toHaveBeenCalledTimes(1));
   });
 
   it("answers another account's key as a wrong key, and does not sign in", async () => {

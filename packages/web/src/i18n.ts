@@ -117,7 +117,7 @@ const en = {
     approved: "Device approved. You can return to the app.",
     failed: "approval failed",
     invalidCode: "That code is not valid any more. Start the sign-in again from your device for a new one.",
-    missingCode: "Missing device code.",
+    missingCode: "This link has no device code. Start the sign-in again on the device you are signing in, and open the approval link it shows.",
   },
   account: {
     title: "Delete account",
@@ -249,7 +249,7 @@ const zhCN: typeof en = {
     approved: "设备已批准，可以返回应用。",
     failed: "批准失败",
     invalidCode: "该代码已失效。请在设备上重新发起登录以获取新代码。",
-    missingCode: "缺少设备代码。",
+    missingCode: "此链接缺少设备代码。请在要登录的设备上重新发起登录，并打开它显示的批准链接。",
   },
   account: {
     title: "删除账户",
