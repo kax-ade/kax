@@ -1703,3 +1703,25 @@ describe("transcript announcements", () => {
     expect(nextAnnouncement("", EMPTY_TAIL).words).toBe("");
   });
 });
+
+describe("#893 notices and attribution", () => {
+  it("draws a local approval as claimed and unverified", async () => {
+    const { container } = mount([
+      evt(0, "approval_resolved", {
+        requestId: "r-1", userId: "u-1", name: "Ada", decision: "allow", scope: "once", origin: "local",
+      }),
+    ]);
+    await waitFor(() => expect(container.textContent).toContain("Ada (local, unverified) approved r-1"));
+  });
+
+  it("says file writes are disabled for an over-broad working directory, with the daemon's reason", async () => {
+    const { container } = mount([
+      evt(0, "status", {
+        phase: "fs_writes_disabled",
+        reason: "It is your home directory, which is too broad for CADRE to write files in.",
+      }),
+    ]);
+    await waitFor(() => expect(container.textContent).toContain("File writes are disabled for this working directory"));
+    expect(container.textContent).toContain("your home directory");
+  });
+});

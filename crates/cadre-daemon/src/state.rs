@@ -613,7 +613,10 @@ pub(crate) struct State {
     ///
     /// Absent for every session in `ask`, which is why the gate reads *this* map rather than the
     /// mode alone: no name, no automatic answer.
-    pub permission_mode_by: HashMap<String, Viewer>,
+    ///
+    /// The flag is [`crate::ReplyContext::local`] of whoever set the mode, so an automatic answer
+    /// in their name is labelled as a claimed one exactly as their own click would be (#893).
+    pub permission_mode_by: HashMap<String, (Viewer, bool)>,
     pub escalations: HashMap<String, Escalation>,
     /// sessionId → its standing automation, and the timer arming its next loop fire.
     ///
@@ -1434,6 +1437,7 @@ impl State {
         session_id: &str,
         binding: &BindingSpec,
         who: &Viewer,
+        local: bool,
     ) {
         // No lookup and no heuristic: every caller passes the identity it was given. An earlier
         // version searched the attached connections for a matching `user_id` when only an id was to
@@ -1442,7 +1446,7 @@ impl State {
         // spawn path now carries the caller's own `Viewer` instead (`StartParams::owner`).
         if permission_mode_grants_all(binding.permission_mode.as_ref()) {
             self.permission_mode_by
-                .insert(session_id.to_string(), who.clone());
+                .insert(session_id.to_string(), (who.clone(), local));
         } else {
             self.permission_mode_by.remove(session_id);
         }
@@ -1661,7 +1665,56 @@ impl State {
         if self.sessions.get(session_id).is_some_and(Session::is_fresh) {
             self.emit_session_event(session_id, EventKind::Status, json!({ "phase": "spawned" }));
         }
+        // Once per ring: unless what this registration carries over already says so. Read off the
+        // seed rather than off `start_seq`, because a deferred mirror's seed can be dropped to meet
+        // the memory budget (`trim_deferred_seeds`) while its seq numbering carries on, and a
+        // re-materialised mirror would then be left with no notice at all.
+        let already_told = resumed.as_ref().is_some_and(|(_, seed)| {
+            seed.iter().any(|buffered| {
+                buffered.event.event.kind == EventKind::Status
+                    && buffered
+                        .event
+                        .event
+                        .data
+                        .as_ref()
+                        .and_then(|d| d.get("phase"))
+                        .and_then(Value::as_str)
+                        == Some(FS_WRITES_DISABLED_PHASE)
+            })
+        });
+        if !already_told {
+            self.note_over_broad_cwd(session_id);
+        }
         self.spawn_pump(session_id.to_string(), epoch, started.events);
+    }
+
+    /// Say so, in the session and in the log, when this session's cwd is too broad to be a write
+    /// root (#893). `cadred`'s `fs.*` authorizer leaves such a cwd out of the grant list with the
+    /// same check ([`fs_write_root_refusal`]); this is the part a person sees.
+    fn note_over_broad_cwd(&mut self, session_id: &str) {
+        let Some(cwd) = self.summaries.get(session_id).map(|s| s.cwd.clone()) else {
+            return;
+        };
+        let Some(reason) = fs_write_root_refusal(&cwd, &self.deps.vendor_home) else {
+            return;
+        };
+        eprintln!(
+            "[daemon] session {session_id} gets no file-system write root: its working directory \
+             {cwd} is {reason}"
+        );
+        self.emit_session_event(
+            session_id,
+            EventKind::Status,
+            json!({
+                "phase": FS_WRITES_DISABLED_PHASE,
+                // Two whole sentences: a client draws its own label ("File writes are disabled for
+                // this working directory.") and then this, on one line.
+                "reason": format!(
+                    "It is {reason}, which is too broad for CADRE to write files in. Start the \
+                     session in a project folder to edit files from CADRE."
+                ),
+            }),
+        );
     }
 
     /// Drain an agent's event stream into this session, and record its end exactly once.
@@ -1849,7 +1902,7 @@ impl State {
           altogether. A viewer would have been told a tool call was allowed on their behalf without
           ever being told what the call was.
         */
-        let mut auto_allow: Option<(String, Viewer)> = None;
+        let mut auto_allow: Option<(String, Viewer, bool)> = None;
         match event.event.kind {
             // `alive` only, and independent of whether a ContactChannel is configured: what makes a
             // decision auditable must not depend on an optional dependency. A session nothing of ours
@@ -1880,7 +1933,7 @@ impl State {
                     )
                     .then(|| self.permission_mode_by.get(session_id).cloned())
                     .flatten()
-                    .map(|by| (request_id.clone(), by));
+                    .map(|(by, local)| (request_id.clone(), by, local));
                     // An escalation is a human's phone ringing about a question that is already
                     // answered, so the two are exclusive rather than merely ordered.
                     if auto_allow.is_none() && self.deps.contact_channel.is_some() {
@@ -1982,13 +2035,14 @@ impl State {
         // **After** the request reached every client, so the answer cannot arrive before the
         // question. From here it is indistinguishable from a click: the same ledger entry, the same
         // `approval_resolved` naming a real person, the same delivery to the agent.
-        if let Some((request_id, by)) = auto_allow {
+        if let Some((request_id, by, local)) = auto_allow {
             self.resolve_decision(
                 session_id,
                 &request_id,
                 Decision::Allow,
                 crate::adapter::ApprovalScope::Once,
                 by,
+                local,
             );
         }
     }
@@ -2465,6 +2519,9 @@ impl State {
     /// account of anything: a caller could manufacture "Alice approved rm -rf" for a request that
     /// never existed. [`Self::is_pending`] is the whole authority for "this is a real, open
     /// question".
+    ///
+    /// `local` is [`crate::ReplyContext::local`] for a person's click and `false` for the daemon's
+    /// own decisions (a stored rule, a contact channel): see [`recorded_decider`].
     pub fn resolve_decision(
         &mut self,
         session_id: &str,
@@ -2472,6 +2529,7 @@ impl State {
         decision: Decision,
         scope: crate::adapter::ApprovalScope,
         by: Viewer,
+        local: bool,
     ) -> bool {
         let Some(session) = self.sessions.get(session_id) else {
             return false;
@@ -2486,10 +2544,11 @@ impl State {
             return false;
         }
         let ts = (self.deps.now)();
+        let recorded = recorded_decider(&by, local);
         per_session.insert(
             request_id.to_string(),
             ResolvedEntry {
-                by: by.clone(),
+                by: recorded.clone(),
                 decision,
                 ts,
             },
@@ -2503,11 +2562,14 @@ impl State {
         // decision reaches the vendor as a reason the TUI prints and the model reads, so a denial
         // that carried no identity would be the attribution gap surviving where a human and a model
         // both look. Adapters with nowhere to put it ignore it.
-        self.spawn_decision_delivery(session_id, request_id, decision, scope, &by, agent, epoch);
+        self.spawn_decision_delivery(
+            session_id, request_id, decision, scope, &recorded, agent, epoch,
+        );
         let data = approval_resolved_json(&ApprovalResolvedData {
             request_id: request_id.to_string(),
             user_id: by.user_id.clone(),
             name: by.name.clone(),
+            origin: attribution_origin(local),
             decision: match decision {
                 Decision::Allow => ApprovalResolvedDataDecision::Allow,
                 Decision::Deny => ApprovalResolvedDataDecision::Deny,
@@ -2566,6 +2628,9 @@ impl State {
     /// Shares the `resolved` map with approvals on purpose: it is the settled-set, not the audit
     /// record — the audit record is the emitted event — and one set is what makes an answer racing
     /// a withdrawal resolve exactly one way.
+    // The answer's parts plus who gave it and whether that was claimed; bundling them into a struct
+    // would only rename the same eight fields at the one call site.
+    #[allow(clippy::too_many_arguments)]
     pub fn resolve_question(
         &mut self,
         session_id: &str,
@@ -2574,6 +2639,7 @@ impl State {
         answers: Vec<AnswerItem>,
         notes: Option<String>,
         by: Viewer,
+        local: bool,
     ) -> bool {
         let Some(session) = self.sessions.get(session_id) else {
             return false;
@@ -2600,7 +2666,7 @@ impl State {
         per_session.insert(
             request_id.to_string(),
             ResolvedEntry {
-                by: by.clone(),
+                by: recorded_decider(&by, local),
                 // The settled-set's marker, not a claim that anybody permitted anything: a skip is
                 // recorded as `Deny` because that is what reaches the vendor. Nothing reads this
                 // field for a question — `question_answered` below is the record.
@@ -2650,6 +2716,9 @@ impl State {
         );
         if let Some(notes) = notes.filter(|n| !n.is_empty()) {
             data.insert("notes".into(), json!(notes));
+        }
+        if let Some(origin) = attribution_origin(local) {
+            data.insert("origin".into(), json!(origin));
         }
         self.emit_session_event(session_id, EventKind::QuestionAnswered, Value::Object(data));
         true
@@ -3161,6 +3230,53 @@ pub(crate) fn repo_root(cwd: &str) -> Option<String> {
     }
     cadre_vcs::repo_root::main_checkout_root(std::path::Path::new(cwd))
         .map(|root| root.display().to_string())
+}
+
+/// The `status` phase announcing that a session's cwd is not a write root. See
+/// [`fs_write_root_refusal`].
+pub const FS_WRITES_DISABLED_PHASE: &str = "fs_writes_disabled";
+
+/// Why a session started in `cwd` gets **no `fs.*` write root**, or `None` when its cwd is an
+/// ordinary folder (#893).
+///
+/// A session's cwd is one of the roots `fs.writeFile` and `fs.mkdir` are allowed under. One started
+/// in `/`, the home directory, a folder above it or a system directory would make that whole tree
+/// writable through the file API, so the session keeps running but its cwd is not granted. The
+/// test is `project.add`'s own ([`cadre_daemon_support::projects::root_guard::over_broad_root`]), so
+/// a folder is too broad for both or for neither.
+#[must_use]
+pub fn fs_write_root_refusal(cwd: &str, home: &std::path::Path) -> Option<&'static str> {
+    let cwd = std::path::Path::new(cwd);
+    // A relative cwd names no folder here, and the authorizer grants nothing for one either. Judged
+    // as spelled it would collapse to the empty path, which `over_broad_root` reads as a root.
+    if !cwd.is_absolute() {
+        return None;
+    }
+    cadre_daemon_support::projects::root_guard::over_broad_root(cwd, home)
+}
+
+/// How a self-asserted decider is written into the record: the claimed name with this after it.
+///
+/// English on purpose, because it goes where no catalog reaches: the in-memory audit entry, and the
+/// decision reason a `pty`-mode vendor prints and its model reads. The wire event carries the claimed
+/// name and `origin: "local"` instead, so a client can say the same thing in its own language.
+pub(crate) const LOCAL_UNVERIFIED_SUFFIX: &str = " (local, unverified)";
+
+/// `by` as the record should name it: unchanged unless `local`, when the name says it was claimed
+/// (#893). Only the *record* changes: `user_id` is kept, because role checks and leases key on it.
+pub(crate) fn recorded_decider(by: &Viewer, local: bool) -> Viewer {
+    let mut recorded = by.clone();
+    if local {
+        recorded.name = format!("{}{LOCAL_UNVERIFIED_SUFFIX}", by.name);
+    }
+    recorded
+}
+
+/// The wire marker for [`recorded_decider`]'s `local`.
+pub(crate) fn attribution_origin(
+    local: bool,
+) -> Option<cadre_protocol::generated::AttributionOrigin> {
+    local.then_some(cadre_protocol::generated::AttributionOrigin::Local)
 }
 
 /// The summary of a conversation **discovery** found rather than CADRE started.

@@ -152,13 +152,15 @@ request identifying itself and nothing else: no transcripts, no commands. **Any 
 because it can read that token, just as it can read everything else in `~/.cadre`. That includes
 the agent itself: an agent can connect to its own engine and **approve its own tool calls**, so
 approvals are a control over what remote collaborators do, not over the agent. It is the same trust
-you already give your agent CLIs. DESIGN.md §10 has the exact boundary.
+you already give your agent CLIs. For the same reason, an approval or answer given over that local
+connection shows the name the connection claimed with **"(local, unverified)"** after it. Only a
+name the relay stamped has been checked. DESIGN.md §10 has the exact boundary.
 
 A project folder is a place CADRE's file tools may write anywhere inside, so the engine refuses to
 add a drive or file-system root, your home folder, a folder above it, or a system folder as a
-project. Pick the project's own folder instead. A chat's working folder is treated the same way by
-the file tools but is not checked, so avoid starting chats in your home folder if you share the
-machine.
+project. Pick the project's own folder instead. A chat started in one of those folders still runs,
+but CADRE's file tools will not write there, and the chat shows a notice saying so. The agent
+itself is not affected: it runs as you and writes wherever you can.
 
 ## Browser build
 

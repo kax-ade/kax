@@ -845,13 +845,18 @@ pub(crate) fn parse_ms(stamp: &str) -> Option<i64> {
 }
 
 pub(crate) fn approval_resolved_json(data: &ApprovalResolvedData) -> Value {
-    json!({
+    let mut out = json!({
         "requestId": data.request_id,
         "userId": data.user_id,
         "name": data.name,
         "decision": data.decision,
         "scope": data.scope,
-    })
+    });
+    // Only when set, so a relay-stamped decision reads exactly as it always has.
+    if let Some(origin) = data.origin {
+        out["origin"] = json!(origin);
+    }
+    out
 }
 
 pub(crate) fn permission_withdrawn_json(data: &PermissionWithdrawnData) -> Value {

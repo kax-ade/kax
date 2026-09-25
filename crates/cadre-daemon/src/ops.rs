@@ -168,6 +168,9 @@ pub(crate) struct StartParams {
     /// command, and dropping one here made the daemon reconstruct it by searching connections,
     /// which an independent review pointed out has no defined answer for a user with two windows.
     pub owner_name: Option<String>,
+    /// The owner's identity was self-asserted ([`crate::ReplyContext::local`]), so an approval the
+    /// gate answers in their name is recorded as "(local, unverified)" (#893).
+    pub owner_local: bool,
     /// Set only by a fork, and only so the archive it creates records what it was branched from.
     pub parent_session_id: Option<String>,
 }
@@ -626,6 +629,7 @@ impl SessionManager {
                 worktree_id,
                 owner_user_id: Some(owner_user_id),
                 owner_name: Some(who.name.clone()),
+                owner_local: ctx.local,
                 parent_session_id: None,
             },
         )
@@ -757,6 +761,7 @@ impl SessionManager {
                         .unwrap_or_default(),
                     avatar: None,
                 },
+                p.owner_local,
             );
             // CADRE launched this process, so its transcript is CADRE's to claim from discovery. Set
             // *before* `register`, because the `created` lifecycle it emits derives the state from
@@ -2391,6 +2396,7 @@ impl SessionManager {
             binding_id: Option<String>,
             owner_user_id: String,
             owner_name: String,
+            owner_local: bool,
             /// The durable conversation this session already belonged to, if any.
             ///
             /// Read **before** the `stop` below, which is the whole point: `stop` removes the
@@ -2537,6 +2543,7 @@ impl SessionManager {
                 binding_id: ctx.binding_id.clone().or_else(|| state.session_bindings.get(session_id).cloned()),
                 owner_user_id: who.user_id,
                 owner_name: who.name,
+                owner_local: ctx.local,
                 conversation_id: state
                     .conversation_of
                     .get(session_id)
@@ -2615,6 +2622,7 @@ impl SessionManager {
                 worktree_id: plan.summary.worktree_id.clone(),
                 owner_user_id: Some(plan.owner_user_id.clone()),
                 owner_name: Some(plan.owner_name.clone()),
+                owner_local: plan.owner_local,
                 parent_session_id: None,
             },
         )
@@ -3373,6 +3381,7 @@ impl SessionManager {
                 command.decision,
                 command.scope,
                 who,
+                ctx.local,
             );
             if resolved {
                 return;
@@ -3487,6 +3496,7 @@ impl SessionManager {
                 answers,
                 notes,
                 who,
+                ctx.local,
             ) {
                 return;
             }

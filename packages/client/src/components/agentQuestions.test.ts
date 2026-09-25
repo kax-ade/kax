@@ -48,6 +48,17 @@ describe("agentQuestionState", () => {
     expect(state.questions[0]?.options[1]?.description).toBeUndefined();
   });
 
+  it("marks an answer the daemon recorded as local (#893)", () => {
+    const state = agentQuestionState([
+      ask("r1"),
+      event("question_answered", {
+        requestId: "r1", userId: "u1", name: "Ada", outcome: "skipped", answers: [], origin: "local",
+      }),
+    ]);
+    expect(state.resolution?.name).toBe("Ada");
+    expect(state.resolution?.local).toBe(true);
+  });
+
   it("stops blocking once answered, and names who answered with the labels they chose", () => {
     const state = agentQuestionState([
       ask("r1"),

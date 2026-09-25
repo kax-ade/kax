@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Ban, Check, HelpCircle, SkipForward } from "lucide-react";
 import { isTypingTarget } from "../hooks/useKeybindings.js";
 import { useT } from "../i18n/index.js";
+import { attributedName } from "./attribution.js";
 import { PROMPT_SCOPE_ATTR } from "./PermissionPrompt.js";
 import type { AgentQuestionState, AgentQuestionView } from "./agentQuestions.js";
 import { Input } from "./ui/input.js";
@@ -309,12 +310,12 @@ export function AgentQuestionCard({ state, onAnswer, readOnlyReason }: AgentQues
             {resolution.outcome === "skipped" ? (
               <>
                 <SkipForward className="inline h-3 w-3" aria-hidden />{" "}
-                {t("session.question.skippedBy", { name: resolution.name })}
+                {t("session.question.skippedBy", { name: attributedName(t, resolution) })}
               </>
             ) : (
               <>
                 <Check className="inline h-3 w-3" aria-hidden />{" "}
-                {t("session.question.answeredBy", { name: resolution.name })}
+                {t("session.question.answeredBy", { name: attributedName(t, resolution) })}
               </>
             )}
           </span>

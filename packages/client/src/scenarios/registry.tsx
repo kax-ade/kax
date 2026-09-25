@@ -9430,6 +9430,43 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "local-attribution",
+    title: "Local approval and disabled file writes (#893)",
+    description:
+      "A session started in the home directory is told CADRE will not write files there, and an approval from a local connection names its claimed decider as unverified.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = "session-local-attribution";
+      seedMachines(store, [MACHINES[0]]);
+      seedSession(
+        store,
+        claudeSession(sessionId, "/Users/ann", { machineId: "machine-studio", lastSeq: 6 }),
+        { active: true },
+      );
+      seedTranscript(store, sessionId, [
+        { ts: minutesAgo(12), kind: "status", data: { phase: "spawned" } },
+        {
+          ts: minutesAgo(12),
+          kind: "status",
+          data: {
+            phase: "fs_writes_disabled",
+            reason:
+              "It is your home directory, which is too broad for CADRE to write files in. Start the session in a project folder to edit files from CADRE.",
+          },
+        },
+        { ts: minutesAgo(11), kind: "user_message", data: { text: "List what is in my notes folder", userId: "u-1", name: "Ann" } },
+        { ts: minutesAgo(11), kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } },
+        {
+          ts: minutesAgo(10),
+          kind: "approval_resolved",
+          data: { requestId: "r-1", userId: "u-1", name: "Ann", decision: "allow", scope: "once", origin: "local" },
+        },
+        { ts: minutesAgo(10), kind: "assistant_text", data: { text: "Your notes folder has three files." } },
+      ]);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
     id: "permission-prompt",
     title: "Permission Prompt",
     description: "Running session with a pending permission request.",

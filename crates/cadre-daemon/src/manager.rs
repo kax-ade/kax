@@ -177,6 +177,14 @@ pub struct ReplyContext {
     pub connection_id: String,
     pub identity: Option<Viewer>,
     pub binding_id: Option<String>,
+    /// `identity` is **self-asserted**: the caller reached the daemon over its own transport, where
+    /// the identity is whatever `client.hello` claimed and nothing on this machine checks it (#893).
+    ///
+    /// It changes what is *recorded*, never who the caller is: role checks, leases and presence
+    /// still read `identity`, while an approval or an answer is attributed as "<name> (local,
+    /// unverified)". `false` for the relay, which stamps the identity itself, and for the daemon's
+    /// own internal contexts, which never decide anything a person could be credited with.
+    pub local: bool,
     pub reply: Replier,
 }
 
@@ -188,6 +196,7 @@ impl ReplyContext {
             connection_id: "direct".to_string(),
             identity: None,
             binding_id: None,
+            local: false,
             reply: Arc::new(|_| {}),
         }
     }
@@ -833,6 +842,7 @@ impl Inner {
                 decision.decision,
                 ApprovalScope::Once,
                 decision.approver,
+                false,
             );
         });
     }
