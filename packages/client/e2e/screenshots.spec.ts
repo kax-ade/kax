@@ -11,6 +11,8 @@ test.beforeAll(() => {
 for (const id of SCENARIO_IDS) {
   test(`captures ${id}`, async ({ page }) => {
     await gotoScenario(page, id);
+    // The notices arrive as their own chunk after the scenario's click; photograph the text, not "Loading...".
+    if (id === "settings-about-notices") await page.getByLabel("third-party notices").waitFor();
     await page.screenshot({ path: `screenshots/${id}.png`, fullPage: false });
     if (id === "plugin-sidebar-standalone") {
       await openPluginEditor(page, "2D Asset Studio");

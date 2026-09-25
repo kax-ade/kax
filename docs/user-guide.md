@@ -230,6 +230,10 @@ machine that has never been enrolled.
 What the relay does *not* keep: the plaintext of any conversation, and any key that can decrypt
 one. The architecture behind this is DESIGN.md §10.
 
+For the hosted relay, the complete list of what is stored, how long it is kept and who else
+handles it is in the [privacy notice](./legal/privacy-notice.md) (served at `/privacy` on the
+relay); the rules for using it are the [beta terms](./legal/beta-terms.md) (`/terms`).
+
 ### Relay-only mode
 
 A direct peer-to-peer connection is faster, but it reveals your IP address to the other peer.

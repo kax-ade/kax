@@ -14,6 +14,9 @@ import { defineConfig } from "vitest/config";
  */
 export default defineConfig({
   plugins: [react()],
+  // jsdom's own origin, so the register and welcome pages render as the hosted relay's by default
+  // and the legal links are there to test. `hosted.test.ts` covers every other origin directly.
+  define: { CADRE_OFFICIAL_RELAY_URL: JSON.stringify("http://localhost:3000") },
   test: {
     environment: "jsdom",
     include: ["src/**/*.test.{ts,tsx}"],

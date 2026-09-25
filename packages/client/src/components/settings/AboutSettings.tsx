@@ -8,11 +8,25 @@ import { APP_BUILD } from "../../platform/buildVersion.js";
 import { CopyDiagnostics } from "../CopyDiagnostics.js";
 import { buildDiagnostics, describeServerRequests, homeFromStateDir } from "../../diagnostics/bundle.js";
 import { clientTransportLog } from "../../diagnostics/clientLog.js";
+import { officialLegalUrls } from "../../platform/legalUrls.js";
+import { Button } from "../ui/button.js";
+import { LegalLinks } from "../signin/LegalLinks.js";
+import { loadThirdPartyNotices } from "./thirdPartyNotices.js";
 
-export function AboutSettings() {
+type Notices = { status: "hidden" } | { status: "loading" } | { status: "shown"; text: string } | { status: "failed" };
+
+export function AboutSettings({
+  officialRelayUrl,
+  loadNotices = loadThirdPartyNotices,
+}: {
+  /** The build's official relay by default (under `vite dev`, its own proxied origin); tests pin one. */
+  officialRelayUrl?: string;
+  loadNotices?: () => Promise<string>;
+} = {}) {
   const t = useT();
   const platform = usePlatform();
   const [version, setVersion] = useState("dev");
+  const [notices, setNotices] = useState<Notices>({ status: "hidden" });
   const connection = useSessionState((s) => s.connection);
   const transportMode = useSessionState((s) => s.transportMode);
   const servers = useSessionState((s) => s.servers);
@@ -31,6 +45,19 @@ export function AboutSettings() {
     void load();
     return () => { cancelled = true; };
   }, [platform]);
+
+  const toggleNotices = () => {
+    if (notices.status === "shown" || notices.status === "loading") {
+      setNotices({ status: "hidden" });
+      return;
+    }
+    setNotices({ status: "loading" });
+    loadNotices().then(
+      (text) => setNotices((current) => (current.status === "loading" ? { status: "shown", text } : current)),
+      () => setNotices((current) => (current.status === "loading" ? { status: "failed" } : current)),
+    );
+  };
+  const open = notices.status === "shown" || notices.status === "loading";
 
   return (
     <div className="flex flex-col gap-3 text-sm">
@@ -84,6 +111,34 @@ export function AboutSettings() {
             });
           }}
         />
+      </div>
+      {/* The non-affiliation disclaimer, DESIGN.md Appendix B (#753). The README carries the same text. */}
+      <p className="text-xs text-muted-foreground" data-testid="about-trademark">
+        {t("settings.about.trademark")}
+      </p>
+      <LegalLinks urls={officialLegalUrls(officialRelayUrl)} variant="hosted" />
+      <div className="flex flex-col gap-2">
+        <div className="flex items-center gap-3 text-xs text-muted-foreground">
+          <span>{t("settings.about.license")}</span>
+          <Button type="button" variant="outline" size="sm" aria-expanded={open} onClick={toggleNotices}>
+            {open ? t("settings.about.hideNotices") : t("settings.about.showNotices")}
+          </Button>
+        </div>
+        {notices.status === "loading" ? (
+          <p className="text-xs text-muted-foreground">{t("settings.about.noticesLoading")}</p>
+        ) : null}
+        {notices.status === "failed" ? (
+          <p className="text-xs text-destructive" role="alert">{t("settings.about.noticesFailed")}</p>
+        ) : null}
+        {notices.status === "shown" ? (
+          <pre
+            className="max-h-72 overflow-auto whitespace-pre rounded-md border border-border bg-muted/40 p-3 font-mono text-[11px] leading-relaxed"
+            aria-label={t("settings.about.noticesAria")}
+            tabIndex={0}
+          >
+            {notices.text}
+          </pre>
+        ) : null}
       </div>
     </div>
   );

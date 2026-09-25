@@ -4,6 +4,7 @@ import { describeFailure, isAltchaRefusal } from "../api-errors.js";
 import { EXPIRY_MARGIN_MS, solveForRegistration, type AltchaState } from "../altcha.js";
 import { useT } from "../i18n.js";
 import { nextPath } from "../next.js";
+import { LegalLinks } from "./LegalLinks.js";
 
 /**
  * The relay's own minimum, enforced by `registerRequest.valid()` in `accounts_writes.go`
@@ -297,6 +298,8 @@ export function Register({ navigate }: { navigate: (path: string) => void }): JS
           ) : null}
           {/* `role="alert"`: a refusal after a deliberate submit, once per attempt, not a keystroke. */}
           {error ? <div className="error" role="alert">{error}</div> : null}
+          {/* Above the button, so it is read before the click that agrees to it (#753). */}
+          <LegalLinks navigate={navigate} variant="consent" />
           <button type="submit" disabled={busy || proofPending || proofBroken || !canSubmit}>
             {busy ? t("register.submitting") : t("register.submit")}
           </button>

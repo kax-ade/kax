@@ -66,6 +66,7 @@ import {
   signInScenarioDescriptions,
   routedFetch,
   CADRE_VERSION,
+  AutoClickText,
 } from "./signin-scenarios.js";
 import { installVirtualRelay } from "./virtual-relay.js";
 import { PathPicker } from "../components/PathPicker.js";
@@ -11326,10 +11327,27 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "settings-about",
     title: "Settings - About",
-    description: "Settings modal open on About (app name, version, connection summary).",
+    description:
+      "Settings modal open on About: app name, version, connection summary, the non-affiliation "
+      + "disclaimer, the hosted relay's terms and privacy links (#753), and the third-party notices toggle.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       return renderComponent(store, controller, <SettingsModal open initialSection="about" onClose={() => {}} />);
+    },
+  },
+  {
+    id: "settings-about-notices",
+    title: "Settings - About, third-party notices open",
+    description:
+      "About with the bundled THIRD_PARTY_NOTICES expanded in place (#740): the same file the "
+      + "installer ships as a resource, scrollable inside the panel.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      return (
+        <AutoClickText text="Show third-party notices">
+          {renderComponent(store, controller, <SettingsModal open initialSection="about" onClose={() => {}} />)}
+        </AutoClickText>
+      );
     },
   },
   {

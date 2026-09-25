@@ -1,12 +1,44 @@
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { useT } from "./i18n.js";
 import { Account } from "./pages/Account.js";
 import { Device } from "./pages/Device.js";
+import { LegalLinks } from "./pages/LegalLinks.js";
 import { Login } from "./pages/Login.js";
 import { Register } from "./pages/Register.js";
 import { Verify } from "./pages/Verify.js";
 
 const NAVIGATE_EVENT = "cadre:navigate";
+
+/* Lazy: the markdown renderer and both documents are a third of the bundle, and only these two
+   routes need them. A chunk that fails to load -- a tab left open across a deploy that renamed it,
+   most often -- renders a sentence and a way on, not a blank page: there is no error boundary here,
+   so a rejected import would otherwise unmount the whole app. */
+const Legal = lazy(() => import("./pages/Legal.js").catch(() => ({ default: LegalUnavailable })));
+
+function LegalUnavailable(): JSX.Element {
+  const t = useT();
+  return (
+    <main className="shell">
+      <section className="panel">
+        <p className="error" role="alert">{t("legal.unavailable")}</p>
+        <div className="actions">
+          <button type="button" onClick={() => location.reload()}>{t("legal.reload")}</button>
+        </div>
+      </section>
+    </main>
+  );
+}
+
+function LegalLoading(): JSX.Element {
+  const t = useT();
+  return (
+    <main className="shell">
+      <section className="panel">
+        <p role="status">{t("legal.loading")}</p>
+      </section>
+    </main>
+  );
+}
 
 export function navigate(path: string): void {
   history.pushState(null, "", path);
@@ -48,6 +80,7 @@ function Welcome(): JSX.Element {
             {t("app.deleteAccount")}
           </a>
         </p>
+        <LegalLinks navigate={navigate} variant="footer" />
       </section>
     </main>
   );
@@ -72,6 +105,12 @@ export function App(): JSX.Element {
       break;
     case "/account":
       page = <Account navigate={navigate} />;
+      break;
+    case "/privacy":
+      page = <Suspense fallback={<LegalLoading />}><Legal doc="privacy" navigate={navigate} /></Suspense>;
+      break;
+    case "/terms":
+      page = <Suspense fallback={<LegalLoading />}><Legal doc="terms" navigate={navigate} /></Suspense>;
       break;
     default:
       page = <Welcome />;
@@ -101,6 +140,18 @@ export function App(): JSX.Element {
            not announced -- the failure the always-mounted regions in Register.tsx exist to avoid. */
         .hint:empty, .error:empty, .success:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0; }
         .success { color: #1f7a4d; }
+        /* The two documents are long prose: wider than a form, and left-aligned headings. */
+        .panel.legal { width: min(760px, 100%); }
+        .legal h1 { font-size: 26px; }
+        .legal h2 { margin: 24px 0 8px; font-size: 19px; }
+        .legal h3 { margin: 18px 0 6px; font-size: 16px; }
+        .legal li { color: #526070; line-height: 1.5; margin: 4px 0; }
+        .legal table { border-collapse: collapse; width: 100%; font-size: 14px; }
+        .legal th, .legal td { border: 1px solid #d7dee8; padding: 6px 8px; text-align: left; vertical-align: top; color: #344052; }
+        .legal blockquote { margin: 0; padding: 8px 14px; border-left: 4px solid #d99a1e; background: #fdf6e7; }
+        .legal code { font-size: 13px; }
+        a { color: #1769aa; }
+        .legal-links { margin-top: 16px; }
         .code { font-size: 28px; letter-spacing: 0.08em; font-weight: 700; color: #17202a; }
       `}</style>
       {page}
