@@ -296,6 +296,20 @@ If you were given an invite code, it is no longer worth anything: `cadre login <
 verbs still answer, with the command to run instead. What a *machine* enrols with is a
 workspace auth key: `cadre login <relay-url> --key <auth-key>`.
 
+### "This account was revoked on this device"
+
+The desktop app says this, naming the account and the relay, when the relay no longer accepts this
+device's key: the device was removed from the account somewhere else, for example from another of
+your devices. The relay is reachable; it is refusing this device on purpose, so the app stops
+retrying rather than showing the relay as disconnected.
+
+**Fix:** sign in to that account again on this device (the rail's **+**, then **Join a server**).
+A sign-in enrols a fresh device key, so it may ask you to approve this device from another one,
+or for your recovery code, before encrypted content opens again.
+
+"This account is suspended" is the other refusal of this kind: the relay's operator suspended the
+account, and only they can restore it.
+
 ---
 
 ## WebRTC is blocked, and everything is on the relay floor

@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import type { MachineInfo, RegistryEvent } from "@cadre/protocol";
+import { RelayCredentialRefusedError } from "@cadre/transport/client";
 import { createRelayRegistry, type RelayRegistryOptions } from "./registry.js";
 
 const identity = { userId: "u-1", publicKey: "pk", secretKey: "A".repeat(88) };
@@ -171,6 +172,29 @@ describe("relay registry client", () => {
     await expect(h.registry.start()).rejects.toThrow(/relay auth failed: 401/);
     expect(h.socketFactory).not.toHaveBeenCalled();
     expect(h.requestTo("/machines")).toBeUndefined();
+  });
+
+  /*
+   * #203 §F. A revoked device's key is refused for good, by a relay that is plainly reachable. The
+   * registry used to spend its four attempts on it, then call the relay offline and report
+   * `relay auth failed: 401` - the "Relay network disconnected" bar over a healthy relay, and the
+   * wrong sentence under it. Remove the `instanceof RelayCredentialRefusedError` early exit in
+   * `start` and this goes red on all three counts.
+   */
+  it("gives up at once on a revoked device, without calling the relay offline", async () => {
+    const h = harness({
+      verify: () => ({ ok: false, status: 403, json: async () => ({ error: "device revoked" }) }),
+      retry: { attempts: 4 },
+    });
+
+    const failure = await h.registry.start().then(() => undefined, (err: unknown) => err);
+
+    expect(failure).toBeInstanceOf(RelayCredentialRefusedError);
+    expect((failure as RelayCredentialRefusedError).reason).toBe("device-revoked");
+    expect(h.countOf("/auth/challenge")).toBe(1);
+    expect(h.sleeps).toEqual([]);
+    expect(h.reachability).toEqual([]);
+    expect(h.socketFactory).not.toHaveBeenCalled();
   });
 
   /*

@@ -26,7 +26,8 @@ import { useKeybindings } from "../hooks/useKeybindings.js";
 import { useRememberedSession } from "../hooks/useRememberedSession.js";
 import { usePlatform } from "../platform/context.js";
 import { useController, useSessionState, useStoreApi } from "../react/context.js";
-import { createRelayRegistry, MACHINE_LIST_UNAVAILABLE, onMachineRosterStale } from "../relay/registry.js";
+import { createRelayRegistry, onMachineRosterStale } from "../relay/registry.js";
+import { clearRegistryProblems, reportRegistryFailure } from "../relay/credentialRefusal.js";
 import { selectActiveServer, selectActiveRelayUrl, selectRequiresRelayAuth } from "../store/context.js";
 import { PortalOutlet } from "../workbench/portals.js";
 import { activeSessionEditor, draftPaneMachineId } from "../workbench/draftPane.js";
@@ -45,7 +46,7 @@ import { BUDDY_DEGRADED, BUDDY_REFERENCE_CAP, type BuddyLayoutHandle } from "../
 import { useWorkbenchStarted } from "../workbench/useWorkbenchStarted.js";
 import { WorkbenchProblems } from "../workbench/WorkbenchProblems.js";
 import { PluginWidgetLayer } from "./PluginWidgetLayer.js";
-import { clearWorkbenchProblem, reportWorkbenchProblem } from "../workbench/problems.js";
+import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { watchWorkbenchTheme } from "../workbench/theme.js";
 import { watchSessionLabels } from "./sessionLabels.js";
 import { useState } from "react";
@@ -565,12 +566,14 @@ export function AppShell() {
             timer sits beside the Retry button. Raised by a second review.
           */
           if (cancelledStart || outcome === "superseded") return;
-          clearWorkbenchProblem(MACHINE_LIST_UNAVAILABLE);
+          clearRegistryProblems();
           retryDelay = 4_000;
         })
         .catch((error: unknown) => {
           if (cancelledStart) return;
-          reportWorkbenchProblem(MACHINE_LIST_UNAVAILABLE, error, { retry: attempt });
+          // A revoked device or a suspended account is said as such, and not retried: the relay
+          // answered, and asking it again every minute cannot change its answer (#203 §F).
+          if (reportRegistryFailure(error, server, attempt) === "final") return;
           retryTimer = setTimeout(attempt, retryDelay);
           retryDelay = Math.min(60_000, retryDelay * 2);
         });
@@ -592,7 +595,7 @@ export function AppShell() {
       void registry.refresh().then(
         () => {
           if (cancelledStart) return;
-          clearWorkbenchProblem(MACHINE_LIST_UNAVAILABLE);
+          clearRegistryProblems();
           /*
             And the armed retry goes with it. A refresh that got through has a live socket behind it
             (`refreshRoster` opens one when there is none), and letting the timer fire afterwards
@@ -607,7 +610,8 @@ export function AppShell() {
           retryDelay = 4_000;
         },
         (error: unknown) => {
-          if (!cancelledStart) reportWorkbenchProblem(MACHINE_LIST_UNAVAILABLE, error, { retry: attempt });
+          // A device revoked mid-session is refused here first, and is told the same way.
+          if (!cancelledStart) reportRegistryFailure(error, server, attempt);
         },
       );
     });
@@ -619,7 +623,7 @@ export function AppShell() {
       if (retryTimer !== undefined) clearTimeout(retryTimer);
       // The notice goes with the registry it belonged to: its Retry is now inert, and a dead button
       // over a relay the user has already left is worse than no notice at all.
-      clearWorkbenchProblem(MACHINE_LIST_UNAVAILABLE);
+      clearRegistryProblems();
       registry.stop();
     };
   }, [server, setMachines, applyRegistryEvent, setRelayReachability]);

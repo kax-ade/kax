@@ -132,6 +132,64 @@ export async function relayKeyProof(
   return { challengeId, signature: signDetached(nonce, secretKey) };
 }
 
+/**
+ * Why the relay refused a key it could otherwise have authenticated (#203 §F).
+ *
+ * `device-revoked`: this device was signed out of the account from somewhere else, so its key no
+ * longer mints a token. `account-suspended`: the relay's operator suspended the account (#747).
+ * Both are answered 403 with a fixed `error` string by `/auth/verify`, and both are **terminal**:
+ * retrying the same key cannot succeed, and the remedy is a person's (sign in again, or ask the
+ * operator), which is why they are a type rather than a status buried in a message.
+ */
+export type RelayCredentialRefusal = "device-revoked" | "account-suspended";
+
+export class RelayCredentialRefusedError extends Error {
+  readonly reason: RelayCredentialRefusal;
+  readonly relayUrl: string;
+
+  constructor(reason: RelayCredentialRefusal, relayUrl: string) {
+    super(
+      reason === "device-revoked"
+        ? `this device was revoked on ${hostOf(relayUrl)}`
+        : `this account is suspended on ${hostOf(relayUrl)}`,
+    );
+    this.name = "RelayCredentialRefusedError";
+    this.reason = reason;
+    this.relayUrl = relayUrl;
+  }
+}
+
+/** The relay's own `error` strings for the two refusals (`services/api/internal/server`). */
+const REFUSALS: Record<string, RelayCredentialRefusal> = {
+  "device revoked": "device-revoked",
+  "account suspended": "account-suspended",
+};
+
+/**
+ * What a failed `/auth/verify` should throw. A 403 naming a refusal becomes a
+ * {@link RelayCredentialRefusedError}; anything else keeps the message it always had, so a caller
+ * matching on `relay auth failed: <status>` sees no change.
+ *
+ * Shared by {@link relayAuthenticate} and the GUI registry's own copy of the handshake, so the two
+ * cannot come to disagree about which answers are terminal.
+ */
+export async function relayVerifyFailure(res: Response, relayUrl: string): Promise<Error> {
+  if (res.status === 403) {
+    const body = (await res.json().catch(() => ({}))) as { error?: unknown };
+    const reason = typeof body.error === "string" ? REFUSALS[body.error] : undefined;
+    if (reason) return new RelayCredentialRefusedError(reason, relayUrl);
+  }
+  return new Error(`relay auth failed: ${res.status}`);
+}
+
+function hostOf(relayUrl: string): string {
+  try {
+    return new URL(relayUrl).host;
+  } catch {
+    return relayUrl;
+  }
+}
+
 /** Authenticate a user keypair against the 0a relay REST surface. Exported for the GUI registry client. */
 export async function relayAuthenticate(
   relayUrl: string, publicKey: string, secretKey: string, fetchImpl: typeof fetch = fetch,
@@ -146,7 +204,7 @@ export async function relayAuthenticate(
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ challengeId, signature: signDetached(nonce, secretKey) }),
   });
-  if (!verifyRes.ok) throw new Error(`relay auth failed: ${verifyRes.status}`);
+  if (!verifyRes.ok) throw await relayVerifyFailure(verifyRes, relayUrl);
   return ((await verifyRes.json()) as { token: string }).token;
 }
 

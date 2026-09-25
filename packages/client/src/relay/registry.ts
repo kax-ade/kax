@@ -1,6 +1,6 @@
 import { signDetached } from "@cadre/crypto";
 import { MachineInfo, RegistryEvent, type MachineInfo as MachineInfoData, type RegistryEvent as RegistryEventData } from "@cadre/protocol";
-import { createRelayWsSocket } from "@cadre/transport/client";
+import { RelayCredentialRefusedError, createRelayWsSocket, relayVerifyFailure } from "@cadre/transport/client";
 import type { RelayIdentity, RelaySocket, RelaySocketFactory } from "@cadre/transport/client";
 import type { RelayReachability } from "../store/context.js";
 
@@ -198,7 +198,9 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ challengeId, signature: sign(nonce, options.identity.secretKey) }),
     });
-    if (!verifyRes.ok) throw new Error(`relay auth failed: ${verifyRes.status}`);
+    // The transport's mapping, not a second one: a revoked device or a suspended account has to be
+    // recognised as terminal here exactly as it is on the session connection (#203 §F).
+    if (!verifyRes.ok) throw await relayVerifyFailure(verifyRes, options.relayUrl);
     return ((await verifyRes.json()) as { token: string }).token;
   }
 
@@ -369,6 +371,13 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
           // A stop is an unmount: there is nobody left to tell, so it abandons quietly rather than
           // rejecting into a handler whose component has gone.
           if (mine !== generation) return "superseded";
+          /*
+           * A refusal is final and is not an outage (#203 §F). The relay answered - it is reachable -
+           * and said this key will never mint a token, so retrying spends four round trips to learn
+           * nothing, and marking the relay offline would put up "Relay network disconnected" over a
+           * relay that is fine. Thrown straight away so the caller can say what actually happened.
+           */
+          if (error instanceof RelayCredentialRefusedError) throw error;
           // On the *last* attempt only. A retry in progress is not yet an outage, and reporting one
           // per attempt would put the bar up during the ordinary LAN blip these retries exist for.
           if (attempt >= attempts) {
