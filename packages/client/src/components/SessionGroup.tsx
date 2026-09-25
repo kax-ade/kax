@@ -291,7 +291,7 @@ export function SessionGroup({
           type="button"
           aria-label={t("session.chatList.loadMoreAria", { count: remaining, name: group.name })}
           className={cn(
-            "flex w-full items-center gap-1.5 rounded-md py-1.5 pl-2 pr-2 text-left text-2xs text-muted-foreground hover:bg-accent hover:text-foreground",
+            "flex w-full items-center gap-1.5 rounded-md py-1.5 pl-2 pr-2 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground",
             FOCUS_RING,
           )}
           onClick={() => {

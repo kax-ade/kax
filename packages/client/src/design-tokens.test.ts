@@ -45,6 +45,26 @@ function scan(pattern: RegExp, allow: ReadonlySet<string> = new Set()): Hit[] {
   return hits;
 }
 
+/** As {@link scan}, but across whole files, for patterns whose match spans lines. */
+function scanFiles(pattern: RegExp): Hit[] {
+  const hits: Hit[] = [];
+  for (const path of sourceFiles(SRC)) {
+    const file = relative(SRC, path).split("\\").join("/");
+    const text = readFileSync(path, "utf8");
+    for (const match of text.matchAll(pattern)) {
+      const line = text.slice(0, match.index).split("\n").length;
+      hits.push({ file, line, text: match[0].replace(/\s+/g, " ").slice(0, 120) });
+    }
+  }
+  return hits;
+}
+
+/** A `DialogTitle` whose literal `className` sets a size below the primitive's. Any attribute order. */
+const RESIZED_TITLE = /<DialogTitle\b[^>]*?\bclassName="(?=[^"]*\btext-(?:2xs|xs|sm|base)\b)[^"]*"/g;
+/** A menu or select label that sets its own size and weight, without opting out of the caps. */
+const RESTYLED_LABEL =
+  /<(?:DropdownMenuLabel|SelectLabel)\b[^>]*?\bclassName="(?=[^"]*\btext-(?:2xs|xs|sm)\b)(?=[^"]*\bfont-(?:medium|semibold|bold)\b)(?![^"]*\bnormal-case\b)[^"]*"/g;
+
 const report = (hits: Hit[]) => hits.map((hit) => `${hit.file}:${hit.line}  ${hit.text}`).join("\n");
 
 /**
@@ -96,10 +116,13 @@ describe("design tokens are the only source of type size and colour", () => {
 
   // The heading primitives carry the scale; a call site that restyles one is the drift this file
   // exists to stop. Ten dialogs had shrunk their title to body size, and the menu labels were
-  // hand-writing four spellings of the eyebrow. Layout classes are still welcome on both.
+  // hand-writing four spellings of the eyebrow. Layout classes are still welcome on both, and so is
+  // a label that opts *out* of the caps (`normal-case`), which a sentence or a machine name needs.
+  // Whole-file, because a JSX opening tag spans lines. A class computed in an expression is out of
+  // this net's reach; that is the limit of a textual guard, and the recipes are the answer to it.
   it("does not resize a dialog title or restyle a menu or select label's type", () => {
-    expect(report(scan(/<DialogTitle className="[^"]*\btext-(?:xs|sm|base)\b[^"]*"/g))).toBe("");
-    expect(report(scan(/<(?:DropdownMenuLabel|SelectLabel) className="[^"]*\btext-(?:2xs|xs|sm)\b[^"]*font-(?:medium|semibold)[^"]*"/g))).toBe("");
+    expect(report(scanFiles(RESIZED_TITLE))).toBe("");
+    expect(report(scanFiles(RESTYLED_LABEL))).toBe("");
   });
 
   // The patterns are the guard; a pattern that matches nothing guards nothing. Each is pinned
@@ -133,5 +156,11 @@ describe("design tokens are the only source of type size and colour", () => {
       "[color:#123456]",
     ]);
     expect(all(ARBITRARY_HEX, `"bg-[var(--primary)] text-[color:var(--x)]"`)).toEqual([]);
+    expect(all(RESIZED_TITLE, `<DialogTitle\n  id="t"\n  className="px-1 text-sm">`)).toHaveLength(1);
+    expect(all(RESIZED_TITLE, `<DialogTitle className="text-2xs">`)).toHaveLength(1);
+    expect(all(RESIZED_TITLE, `<DialogTitle className="sr-only"> <DialogTitle>`)).toEqual([]);
+    expect(all(RESTYLED_LABEL, `<SelectLabel className="font-semibold px-2 text-xs">`)).toHaveLength(1);
+    expect(all(RESTYLED_LABEL, `<DropdownMenuLabel className="text-xs font-normal normal-case">`)).toEqual([]);
+    expect(all(RESTYLED_LABEL, `<SelectLabel className="text-xs normal-case tracking-normal">`)).toEqual([]);
   });
 });
