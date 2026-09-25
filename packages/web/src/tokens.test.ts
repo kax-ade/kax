@@ -40,11 +40,25 @@ describe("the account pages use the desktop's default palette", () => {
     expect(tokens[token]?.toLowerCase()).toBe(expected!.toLowerCase());
   });
 
+  // The derived tokens, derived as the desktop derives them (theme/contrast.ts): the field and quiet
+  // button fill is an 8% foreground wash, its hover 14%, and the focus ring is the primary.
+  it.each([
+    ["--accent", "color-mix(in srgb, var(--foreground) 8%, transparent)"],
+    ["--accent-hover", "color-mix(in srgb, var(--foreground) 14%, transparent)"],
+    ["--ring", "var(--primary)"],
+  ])("derives %s as the desktop does", (token, expected) => {
+    expect(tokens[token]).toBe(expected);
+  });
+
   // Colour lives in the token block and nowhere else: a hex below it is a colour no token governs,
-  // which is how the old stylesheet ended up with a palette of its own.
+  // which is how the old stylesheet ended up with a palette of its own. The one exception is the
+  // black a button mixes towards on hover, and only in that exact shape.
   it("names no hex colour outside the :root block", () => {
-    const body = STYLES.replace(/:root\s*\{[\s\S]*?\n\s*\}/, "");
-    const stray = [...body.matchAll(/#[0-9a-fA-F]{3,8}\b/g)].map((m) => m[0]).filter((hex) => hex !== "#000");
+    const body = STYLES.replace(/:root\s*\{[\s\S]*?\n\s*\}/, "").replace(
+      /color-mix\(in srgb, var\(--(?:primary|destructive)\) 88%, #000\)/g,
+      "",
+    );
+    const stray = [...body.matchAll(/#[0-9a-fA-F]{3,8}\b/g)].map((m) => m[0]);
     expect(stray).toEqual([]);
   });
 });

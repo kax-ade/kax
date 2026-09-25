@@ -44,9 +44,10 @@ export const STYLES = `
     color: var(--foreground);
     background: var(--card);
     font-family: var(--font-body);
-    font-size: 14px;
   }
-  body { margin: 0; }
+  /* The body is 14px, the desktop's text-sm; the root stays at the browser's 16px so rem-based
+     tokens (--radius) measure what they measure in the app. */
+  body { margin: 0; font-size: 14px; }
   button, input { font: inherit; color: inherit; }
   .shell { min-height: 100vh; display: grid; place-items: center; padding: 24px; box-sizing: border-box; }
   /* The desktop dialog: the window surface, raised by shadow alone, radius-lg. */
@@ -67,6 +68,9 @@ export const STYLES = `
     border: 0; border-radius: var(--radius); background: var(--accent); font-weight: 400;
   }
   input::placeholder { color: var(--muted-foreground); }
+  /* 16px on narrow screens, as the desktop Input's \`text-base md:text-sm\` is: iOS Safari zooms the
+     page into any field set smaller than 16px when it takes focus. */
+  @media (max-width: 767px) { input { font-size: 16px; } }
   button {
     display: inline-flex; align-items: center; justify-content: center; gap: 8px;
     height: 36px; padding: 0 16px; border: 0; border-radius: var(--radius); cursor: pointer;
