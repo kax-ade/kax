@@ -303,9 +303,62 @@ func (s *Session) RevokeDevice(ctx context.Context, deviceID string, at time.Tim
 	return nil
 }
 
+// LockAccountForRevocation takes the account row **FOR UPDATE**, and a device revocation takes it
+// before anything else (#869). Refresh takes the same row FOR SHARE first (LockAccountForRefresh),
+// so the two serialise on one lock taken in one order:
+//
+//   - A refresh in flight when the revocation starts holds the share lock, so the revocation waits
+//     for it to commit -- and then its UPDATE sees the successor token the refresh inserted. Without
+//     this, a READ COMMITTED UPDATE that started before the refresh committed skips that successor
+//     and it survives the revocation, which a thief redeeming in a loop could win on purpose.
+//   - Without a common first lock the two paths took token and device rows in opposite orders and
+//     could deadlock, rolling the revocation back.
+//
+// A missing account is ErrNotFound; the caller's token verified a moment ago, so that is a
+// concurrent deletion.
+func (s *Session) LockAccountForRevocation(ctx context.Context, userID string) error {
+	return s.lockAccount(ctx, userID, "FOR UPDATE")
+}
+
+// LockAccountForRefresh is LockAccountForRevocation's shared half. Concurrent refreshes of one
+// account do not block each other; they only wait for a revocation.
+func (s *Session) LockAccountForRefresh(ctx context.Context, userID string) error {
+	return s.lockAccount(ctx, userID, "FOR SHARE")
+}
+
+func (s *Session) lockAccount(ctx context.Context, userID, mode string) error {
+	var one int
+	err := s.tx.QueryRowContext(ctx,
+		`SELECT 1 FROM public."User" WHERE "id" = $1 `+mode, userID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: no such account", ErrNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("accounts: locking an account: %w", err)
+	}
+	return nil
+}
+
+// RefreshTokenOwner reads which account a refresh token belongs to, **without** a lock, so refresh
+// can take the account lock before the token's (see LockAccountForRevocation). A token's owner
+// never changes, so reading it unlocked is exact.
+func (s *Session) RefreshTokenOwner(ctx context.Context, tokenHash string) (string, error) {
+	var userID string
+	err := s.tx.QueryRowContext(ctx,
+		`SELECT "userId" FROM public."RefreshToken" WHERE "tokenHash" = $1`, tokenHash).Scan(&userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("%w: no refresh token with that hash", ErrNotFound)
+	}
+	if err != nil {
+		return "", fmt.Errorf("accounts: reading a refresh token: %w", err)
+	}
+	return userID, nil
+}
+
 // RevokeDeviceCredentials is the half of a device revocation that makes it mean something (#869).
 //
-// In the revoking transaction, after OwnDevice (the authorization) and RevokeDevice:
+// In the revoking transaction, after LockAccountForRevocation, OwnDevice (the authorization) and
+// RevokeDevice:
 //
 //   - **Every live refresh token bound to the device** is revoked, so it cannot be rotated into a
 //     successor. The device flow binds its tokens, so this is the device's own sign-in.

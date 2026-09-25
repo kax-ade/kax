@@ -5,8 +5,9 @@ import (
 )
 
 // Migration 00016 (#869) revokes the refresh tokens that device revocations before the fix left
-// live: those bound to a revoked device, and an account's unbound tokens issued before one of its
-// devices was revoked. Everything else is left alone.
+// live: those bound to a revoked device, and every unbound token of an account with a revoked
+// device -- including one issued after the revocation, because before the fix a revoked device
+// could keep rotating its token into fresh rows. Everything else is left alone.
 func TestMigrationRevokesWhatAnEarlierDeviceRevocationLeftLive(t *testing.T) {
 	database, _ := openTestDB(t, "migrate_revoked_devices")
 	ctx := testContext(t)
@@ -34,8 +35,8 @@ func TestMigrationRevokesWhatAnEarlierDeviceRevocationLeftLive(t *testing.T) {
 		t.Fatalf("Migrate: %v", err)
 	}
 	want := map[string]bool{
-		"bound-to-revoked": true, "unbound-before": true,
-		"bound-to-live": false, "unbound-after": false, "other-account": false,
+		"bound-to-revoked": true, "unbound-before": true, "unbound-after": true,
+		"bound-to-live": false, "other-account": false,
 	}
 	for hash, revoked := range want {
 		var isRevoked bool

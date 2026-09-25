@@ -764,6 +764,20 @@ func (h *accountWriteHandlers) refresh(w http.ResponseWriter, r *http.Request) {
 			return errRouteBadRequest
 		}
 		presentedHash := hashBearerToken(body.RefreshToken)
+		// #869: the account lock first, shared, so a device revocation cannot run beside this
+		// rotation and miss the successor it inserts. See accounts.Session.LockAccountForRevocation.
+		owner, err := session.RefreshTokenOwner(ctx, presentedHash)
+		if errors.Is(err, accounts.ErrNotFound) {
+			return errRouteUnauthorized
+		}
+		if err != nil {
+			return err
+		}
+		if err := session.LockAccountForRefresh(ctx, owner); errors.Is(err, accounts.ErrNotFound) {
+			return errRouteUnauthorized
+		} else if err != nil {
+			return err
+		}
 		existing, err := session.RefreshTokenByHash(ctx, presentedHash)
 		if errors.Is(err, accounts.ErrNotFound) {
 			return errRouteUnauthorized
@@ -1377,6 +1391,12 @@ func (h *accountWriteHandlers) revokeDevice(w http.ResponseWriter, r *http.Reque
 	deviceID := r.PathValue("id")
 
 	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
+		// #869: the account lock before anything else; see accounts.Session.LockAccountForRevocation.
+		if err := session.LockAccountForRevocation(ctx, principal.ID); errors.Is(err, accounts.ErrNotFound) {
+			return errRouteUnauthorized
+		} else if err != nil {
+			return err
+		}
 		if err := session.OwnDevice(ctx, deviceID, principal.ID); errors.Is(err, accounts.ErrNotFound) {
 			return errRouteUnauthorized
 		} else if err != nil {
