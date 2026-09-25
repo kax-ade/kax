@@ -102,7 +102,22 @@ folders, and a workspace **project** can have a folder on several machines. When
 under a workspace project, its path on that machine is registered on the relay, so that other
 people in the project can see where it lives (see [§6](#6-what-the-relay-can-see)).
 
-In your **local workspace** every folder starts out as a project of its own. To group folders, open
+Your **local workspace** starts with no projects. A conversation CADRE finds on disk (a mirrored
+session) does not create one: it is listed once its folder is in a project. When nothing is open, the
+editor area shows this machine's page, which offers **Create project** and **Import all local
+sessions**. The import adds a project for every folder your local sessions ran in, with a worktree
+counted under its repository. A folder that is already in a project stays where it is, so running
+the import again adds nothing. A folder that is a project may publish its conversations to a
+workspace the machine is shared with, which is why none is added until you ask. A chat you start in
+CADRE registers its folder as a project, so it is always listed.
+
+If you used CADRE before this change, your local workspace keeps the folders it was already listing
+as projects. Folders that sessions reach later are not added until you import them or add them.
+
+In a shared workspace, the editor area shows a **Start** page when nothing is open, with **Create
+project** and **Search all chats**.
+
+To group folders in the local workspace, open
 a project's **⋯** menu in the chat list and choose **Add folder…**: pick a folder sessions have run
 in, a folder that is in another project, or **Browse…** for any other. A folder is in one project at
 a time, so adding it moves it; a project whose only folder moved away disappears, and a project that
