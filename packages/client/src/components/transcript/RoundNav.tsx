@@ -131,7 +131,9 @@ export function RoundNav({
         deliberately out of scope here: it needs a measure-and-reflow loop against a scroll box whose
         content changes size constantly, and the rail is useful without it.
       */
-      className="scrollbar-none flex w-7 shrink-0 flex-col items-center justify-center gap-1.5 overflow-y-auto py-3"
+      // Centred only while it fits: auto margins on the ends, not `justify-center`, so a long rail
+      // starts at its scroll origin instead of above it.
+      className="scrollbar-none flex w-7 shrink-0 flex-col items-center gap-1.5 overflow-y-auto py-3 [&>*:first-child]:mt-auto [&>*:last-child]:mb-auto"
     >
       {rounds.map((round) => {
         const running = round.key === runningKey;
@@ -183,7 +185,7 @@ export function RoundNav({
               trackpad and unreachable with a finger, so the button is the full 28px of the rail and
               the visible mark is the span.
             */
-            className={`flex h-4 w-full items-center justify-center rounded-sm ${FOCUS_RING_ROW}`}
+            className={`flex h-4 w-full shrink-0 items-center justify-center rounded-sm ${FOCUS_RING_ROW}`}
           >
             <span
               aria-hidden

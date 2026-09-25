@@ -85,7 +85,9 @@ function Mention({
          prose; only the vertical box needs correcting. */
       className={cn(
         "-my-0.5 rounded py-0.5 font-medium underline decoration-dotted underline-offset-2",
-        state === "linked" ? "text-inherit hover:decoration-solid" : "opacity-70 hover:opacity-100",
+        // Told apart by the dashed underline, not faded: opacity took the text (and its focus ring)
+        // to 2.9:1 inside a primary bubble.
+        state === "linked" ? "text-inherit hover:decoration-solid" : "text-inherit decoration-dashed",
       )}
     >
       {text}
