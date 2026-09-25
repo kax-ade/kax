@@ -618,6 +618,7 @@ export const session = {
     toolRunMore: "…",
   },
   queue: {
+    listAria: "排队中的消息",
     heading_one: "有 1 条消息在等待智能体",
     heading_other: "有 {{count}} 条消息在等待智能体",
     aria_one: "已排队 1 条消息",

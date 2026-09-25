@@ -112,7 +112,7 @@ export function InlineMentionMenu({
           id={menu.listId}
           role="listbox"
           aria-label={t("session.mentions.pickerAria")}
-          className="surface-pop absolute bottom-full left-2 z-30 mb-1 max-h-56 w-64 max-w-[calc(100%-1rem)] overflow-y-auto rounded-md border border-border bg-popover p-1 shadow-md"
+          className="surface-pop absolute bottom-full left-2 z-30 mb-1 max-h-56 w-64 max-w-[calc(100%-1rem)] overflow-y-auto rounded-md bg-popover p-1 shadow-md"
         >
           {menu.matches.map((person, index) => (
             <li
