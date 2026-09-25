@@ -92,6 +92,14 @@ describe("SettingsModal", () => {
   });
 
   /** The person's name is gone (design 2026-09-06 D4): it set an identity nobody reads. */
+  // One rail recipe for all three settings surfaces: the selected row steps out of the accent rail
+  // to the window surface. This dialog used to draw it accent-on-accent, unlike its two siblings.
+  it("marks the selected rail row with the shared rail state", () => {
+    renderModal(true);
+    const current = document.querySelector("[aria-label='settings sections'] [aria-current='page']");
+    expect(current?.className).toContain("bg-background");
+  });
+
   it("offers no display-name field anywhere in the dialog", () => {
     renderModal(true);
     expect(screen.queryByLabelText("display name")).toBeNull();

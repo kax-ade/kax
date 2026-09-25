@@ -453,7 +453,7 @@ export class PluginFrameController {
         if (this.disposed || this.iframe !== iframe || !this.host || this.reloadNotice) return;
         const notice = document.createElement("div");
         notice.setAttribute("role", "alert");
-        notice.style.cssText = "position:absolute;inset:0;overflow-y:auto;overflow-wrap:anywhere;padding:24px;background:var(--vscode-editor-background);color:var(--vscode-editor-foreground);font:14px/1.5 var(--font-body, system-ui);z-index:1";
+        notice.style.cssText = "position:absolute;inset:0;overflow-y:auto;overflow-wrap:anywhere;padding:24px;background:var(--background);color:var(--foreground);font:14px/1.5 var(--font-body, system-ui);z-index:1";
         notice.textContent = "The editor is waiting to recover changes from its previous frame. Keep this tab open to finish recovery. If it does not recover, close and reopen it to use the last saved draft.";
         this.host.style.position = "relative";
         this.host.appendChild(notice);
@@ -610,7 +610,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
       // Over the frame host rather than beside it: the frame host keeps its room while empty, so a
       // sibling would get half the column. The column is positioned for exactly this.
       const host = document.createElement("div");
-      host.style.cssText = "position:absolute;inset:0;display:none;background:var(--vscode-editor-background)";
+      host.style.cssText = "position:absolute;inset:0;display:none;background:var(--background)";
       host.setAttribute("data-cadre-plugin-placeholder-host", "");
       if (getComputedStyle(column).position === "static") column.style.position = "relative";
       column.appendChild(host);

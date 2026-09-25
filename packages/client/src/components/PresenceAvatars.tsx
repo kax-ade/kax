@@ -78,6 +78,8 @@ export function PresenceAvatars({ sessionId, fetchImpl }: {
           key={viewer.userId}
           userId={viewer.userId}
           sessionId={sessionId}
+          // A 24px box to hit around the 20px face, like the overflow count beside it.
+          className="inline-flex h-6 w-6 items-center justify-center rounded-full"
           label={t(
             relayScoped && viewer.verified !== true
               ? "session.profile.openCardUnverifiedAria"

@@ -5,7 +5,8 @@ import { Modal } from "../Modal.js";
 import { Button } from "../ui/button.js";
 import type { ProjectEntry } from "../session-list.js";
 import { ProjectGeneralSection } from "./GeneralSection.js";
-import { FOCUS_RING_ROW } from "../ui/focus.js";
+import { NAV_ROW, navRowState } from "../ui/nav.js";
+import { X } from "lucide-react";
 
 /**
  * Which page of project settings is open.
@@ -89,11 +90,7 @@ export function ProjectSettingsModal({
               aria-current={s.id === current.id ? "page" : undefined}
               // `bg-background` for the selected row, like its three siblings: this column is itself
               // `bg-accent`, so accent on accent would make the selection invisible.
-              className={cn(
-                "w-full rounded-md px-2 py-1 text-left text-xs",
-                FOCUS_RING_ROW,
-                s.id === current.id ? "bg-background font-medium" : "hover:bg-background/60",
-              )}
+              className={cn(NAV_ROW, "px-2", navRowState(s.id === current.id))}
               onClick={() => setSection(s.id)}
             >
               {t(s.labelKey)}
@@ -104,7 +101,7 @@ export function ProjectSettingsModal({
           <div className="flex items-center justify-between px-4 py-2">
             <span className="text-sm font-medium">{t(current.labelKey)}</span>
             <Button variant="ghost" size="icon" aria-label={t("project.settings.closeAria")} onClick={onClose}>
-              <span aria-hidden>&times;</span>
+              <X aria-hidden />
             </Button>
           </div>
           <div className="scrollbar-monaco flex-1 overflow-y-auto p-4">

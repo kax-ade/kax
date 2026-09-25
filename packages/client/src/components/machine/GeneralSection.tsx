@@ -313,7 +313,7 @@ export function GeneralSection({
           </div>
         ) : null}
         {error === undefined ? null : (
-          <p aria-label={t("machine.settings.renameErrorAria")} className="text-xs text-destructive">
+          <p role="alert" aria-label={t("machine.settings.renameErrorAria")} className="text-xs text-destructive">
             {error}
           </p>
         )}
@@ -472,7 +472,7 @@ function DefaultNameField({ machineId, mayEdit }: { machineId: string; mayEdit: 
         </p>
       )}
       {error === undefined ? null : (
-        <p aria-label={t("machine.settings.defaultNameErrorAria")} className="text-xs text-destructive">
+        <p role="alert" aria-label={t("machine.settings.defaultNameErrorAria")} className="text-xs text-destructive">
           {error}
         </p>
       )}

@@ -164,14 +164,14 @@ export function RecoveryConfigPanel({
         // Why Save is off, said rather than left to a disabled button.
         <p className="text-xs text-muted-foreground">{t("signin.recoveryConfig.needTwo")}</p>
       ) : null}
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Button type="button" onClick={() => void submit()} disabled={busy || (mode === "guardians" && selectedGuardians.length < 2) || (mode === "org-key" && selectedAdmins.length < 2)}>
           {mode === "none" ? <RotateCcw aria-hidden /> : mode === "guardians" ? <ShieldCheck aria-hidden /> : <KeyRound aria-hidden />}
           {busy ? t("signin.recoveryConfig.savingCta") : t("signin.recoveryConfig.saveCta")}
         </Button>
         {/* Always mounted: a status region that arrives together with its text is often not read. */}
         <span role="status" className="text-xs text-muted-foreground empty:hidden">{status}</span>
-        {error ? <span role="alert" className="text-xs text-destructive">{error}</span> : null}
+        {error ? <span role="alert" className="min-w-0 break-words text-xs text-destructive">{error}</span> : null}
       </div>
     </section>
   );
