@@ -1048,7 +1048,13 @@ mod tests {
             Some(Some(std::io::ErrorKind::ExecutableFileBusy)),
             "the first attempt must be refused as busy, or this test reproduces nothing"
         );
-        assert_eq!(attempts.into_inner(), 2);
+        // At least two, but not exactly two: a child another test forks in this process inherits
+        // the write descriptor too, until its own `exec`, so the second attempt may also be busy.
+        let attempts = attempts.into_inner();
+        assert!(
+            (2..=BUSY_RETRIES + 1).contains(&attempts),
+            "{attempts} attempts"
+        );
         assert_eq!(
             String::from_utf8_lossy(&output.stdout).trim(),
             "2.1.251 (Claude Code)"
