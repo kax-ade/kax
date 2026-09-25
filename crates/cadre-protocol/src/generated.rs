@@ -5908,6 +5908,8 @@ pub enum PrincipalKind {
 pub struct ProjectAddCmd {
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
+    #[serde(rename = "parentProjectId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub parent_project_id: Option<ProjectId>,
     pub path: String,
     #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<RequestId>,
@@ -5934,6 +5936,8 @@ pub struct ProjectInfo {
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
     pub name: String,
+    #[serde(rename = "parentProjectId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub parent_project_id: Option<ProjectId>,
     pub path: String,
     #[serde(rename = "projectId")]
     pub project_id: ProjectId,
@@ -8490,6 +8494,8 @@ pub struct SessionSummary {
     pub permission_mode: Option<PermissionMode>,
     #[serde(rename = "projectId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub project_id: Option<ProjectId>,
+    #[serde(rename = "repoRoot", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub repo_root: Option<String>,
     #[serde(rename = "sessionId")]
     pub session_id: SessionId,
     #[serde(rename = "startedAt")]

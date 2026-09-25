@@ -119,10 +119,13 @@ describe("buildSidebarTree", () => {
     });
     expect(names(result)).toEqual(["cadre"]);
     expect(rows(result)).toEqual([["a", "b"]]);
-    expect(result.groups[0]!.folders.map((f) => f.path)).toEqual(["C:/work/cadre", "C:/work/cadre-sidebar"]);
+    // And the worktree is not listed as a folder of the project either (#914).
+    expect(result.groups[0]!.folders.map((f) => f.path)).toEqual(["C:/work/cadre"]);
   });
 
-  it("gives each folder its own heading when grouping by folder", () => {
+  it("files a worktree's sessions under the checkout it was cut from when grouping by folder", () => {
+    // #914: a heading in this mode is a *folder*, and a worktree is not one. It used to get a heading
+    // of its own here, which showed one repository as several folders.
     const result = tree({
       view: { groupBy: "folder" },
       projects: [project("p-cadre", "cadre", "C:/work/cadre")],
@@ -132,10 +135,41 @@ describe("buildSidebarTree", () => {
         session("b", { cwd: "C:/work/cadre-sidebar", modifiedAt: "2026-06-15T10:00:00.000Z" }),
       ],
     });
-    expect(names(result)).toEqual(["cadre", "cadre-sidebar"]);
-    expect(rows(result)).toEqual([["a"], ["b"]]);
-    // Both folders still name the project they belong to, so the actions on the heading work.
-    expect(result.groups.map((group) => group.entryKey)).toEqual(["p-cadre", "p-cadre"]);
+    expect(names(result)).toEqual(["cadre"]);
+    expect(rows(result)).toEqual([["a", "b"]]);
+    expect(result.groups.map((group) => group.entryKey)).toEqual(["p-cadre"]);
+  });
+
+  it("places a worktree outside the repository by the repo root the daemon resolved", () => {
+    // No worktree listing at all -- nobody asked for one -- and the worktree is not under the
+    // repository's path. `repoRoot` is git's own answer, and it is enough on its own (#914).
+    for (const groupBy of ["project", "folder"] as const) {
+      const result = tree({
+        view: { groupBy },
+        projects: [project("p-cadre", "cadre", "C:/work/cadre")],
+        sessions: [
+          session("a", { cwd: "C:/work/cadre" }),
+          session("b", { cwd: "D:/elsewhere/cadre-sidebar", repoRoot: "C:/work/cadre" }),
+        ],
+      });
+      expect(names(result)).toEqual(["cadre"]);
+      expect(rows(result)[0]!.sort()).toEqual(["a", "b"]);
+    }
+  });
+
+  it("groups an unregistered repository's worktrees and subdirectories as one folder", () => {
+    // Nothing registered: every session is inferred, and keyed on the raw cwd each worktree -- the
+    // in-repo `.claude/worktrees/x` one and the one elsewhere on disk -- was a project of its own.
+    const result = tree({
+      sessions: [
+        session("main", { cwd: "C:/work/api", repoRoot: "C:/work/api" }),
+        session("inside", { cwd: "C:/work/api/.claude/worktrees/fix", repoRoot: "C:/work/api" }),
+        session("outside", { cwd: "E:/wt/api-feature", repoRoot: "C:/work/api" }),
+        session("deep", { cwd: "C:/work/api/packages/x", repoRoot: "C:/work/api" }),
+      ],
+    });
+    expect(names(result)).toEqual(["api"]);
+    expect(rows(result)[0]!.sort()).toEqual(["deep", "inside", "main", "outside"]);
   });
 
   it("lists a registered project with no sessions, but never an inferred one", () => {
@@ -349,36 +383,42 @@ describe("grouping by folder", () => {
     expect(result.groups.map((group) => group.entryKey).sort()).toEqual(["p-a", "p-b"]);
   });
 
-  it("lists an idle worktree of a registered project", () => {
+  it("lists an idle folder of a project, and no worktree heading", () => {
     // The project branch lists an idle project because that is where the `+` starting its first
-    // chat lives. Reading the same machine by folder must not make the idle checkout vanish.
+    // chat lives; by folder, an idle *folder* of a multi-folder project stays listed for the same
+    // reason. A worktree is not a folder, so it has no heading of its own (#914).
     const result = tree({
       view: { groupBy: "folder" },
-      projects: [project("p-cadre", "cadre", "C:/work/cadre")],
+      projects: [
+        project("p-cadre", "cadre", "C:/work/cadre"),
+        { ...project("p-docs", "docs", "C:/work/docs"), parentProjectId: "p-cadre" },
+      ],
       worktrees: new Map([["p-cadre", [worktree("p-cadre", "C:/work/cadre-sidebar", "feat/sidebar")]]]),
       sessions: [session("only", { cwd: "C:/work/cadre" })],
     });
-    expect(names(result).sort()).toEqual(["cadre", "cadre-sidebar"]);
-    const idle = result.groups.find((group) => group.name === "cadre-sidebar")!;
+    expect(names(result).sort()).toEqual(["cadre", "docs"]);
+    const idle = result.groups.find((group) => group.name === "docs")!;
     expect(idle.sessions).toEqual([]);
     expect(idle.entryKey).toBe("p-cadre");
   });
 });
 
 describe("foldersForEntry", () => {
-  it("puts the project's own checkout first and drops another machine's", () => {
+  it("puts the project's own checkout first, drops another machine's, and lists no worktree", () => {
     const model = buildChatListModel({
       machines: [machine("m-1", "Studio"), machine("m-2", "Laptop")],
       sessions: [],
       projects: [project("p-cadre", "cadre", "C:/work/cadre"), project("p-cadre-2", "cadre", "D:/elsewhere", "m-2")],
+      worktrees: new Map([["p-cadre", [
+        worktree("p-cadre", "C:/work/cadre-sidebar", "feat/sidebar"),
+        worktree("p-cadre", "C:/work/cadre", "main", true),
+      ]]]),
       transcripts: new Map(),
     });
     const entry = model.entries.find((e) => e.key === "p-cadre")!;
-    const folders = foldersForEntry(entry, "m-1", new Map([["p-cadre", [
-      worktree("p-cadre", "C:/work/cadre-sidebar", "feat/sidebar"),
-      worktree("p-cadre", "C:/work/cadre", "main", true),
-    ]]]));
-    expect(folders.map((f) => f.path)).toEqual(["C:/work/cadre", "C:/work/cadre-sidebar"]);
-    expect(folders.map((f) => f.name)).toEqual(["cadre", "cadre-sidebar"]);
+    // #914: a worktree is part of the checkout it was cut from, not a folder of its own.
+    const folders = foldersForEntry(entry, "m-1");
+    expect(folders.map((f) => f.path)).toEqual(["C:/work/cadre"]);
+    expect(folders.map((f) => f.name)).toEqual(["cadre"]);
   });
 });

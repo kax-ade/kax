@@ -569,6 +569,7 @@ mod tests {
 
     fn add(path: &std::path::Path, request_id: &str) -> ClientCommand {
         ClientCommand::ProjectAddCmd(ProjectAddCmd {
+            parent_project_id: None,
             r#type: ProjectAddCmd::TYPE.to_string(),
             machine_id: "m1".to_string(),
             path: path.display().to_string(),

@@ -33,7 +33,7 @@ use cadre_protocol::generated::{
 };
 
 pub use manager::{ProjectManager, ProjectManagerDeps, SpawnResolution};
-pub use registry::ProjectRegistry;
+pub use registry::{AddOutcome, ProjectRegistry};
 pub use store::{JsonProjectStore, ProjectStore, StoreError};
 pub use worktree_manager::{slug, WorktreeManager};
 pub use worktree_watcher::{
@@ -137,6 +137,9 @@ pub enum ProjectCommand {
         /// Threaded straight back onto the lifecycle event, so a client that asked can tell its
         /// own addition from somebody else's.
         request_id: Option<String>,
+        /// File the folder under this project, moving it if another holds it (#914). See
+        /// [`ProjectRegistry::add_filed`].
+        parent_project_id: Option<String>,
     },
     ProjectRemove {
         project_id: String,

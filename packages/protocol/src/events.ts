@@ -293,6 +293,20 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
    * which is exactly how it behaved.
    */
   titlePending: z.boolean().optional(),
+  /**
+   * The root of the **main working tree** of the git repository `cwd` is in, as the daemon resolved
+   * it — what a client groups a session by instead of the raw `cwd`.
+   *
+   * A session in a *linked* worktree (`<repo>/.claude/worktrees/x`, or any `git worktree add`
+   * location, including one outside the repository directory) names the repository it was cut from,
+   * not the worktree: grouping by `cwd` split one repository into one folder per worktree (#914).
+   * Resolved from git's own records (`.git` file → `gitdir:` → `commondir`), never from the shape of
+   * the path, which is why only the daemon can answer it — a browser tab has no filesystem.
+   *
+   * Absent when `cwd` is in no git working tree (or a daemon older than the field); a client falls
+   * back to `cwd`.
+   */
+  repoRoot: z.string().min(1).optional(),
   projectId: ProjectId.optional(),
   worktreeId: WorktreeId.optional(),
   status: SessionStatus,

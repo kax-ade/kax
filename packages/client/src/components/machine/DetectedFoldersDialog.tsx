@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { normalizePath } from "../machine-overview.js";
 import { relativeTime, type DiscoveredFolder } from "../session-list.js";
@@ -61,8 +61,20 @@ export function DetectedFoldersDialog({
   notice,
   onAdd,
   onClose,
+  title,
+  lead,
+  actions,
 }: {
   machineName: string;
+  /**
+   * The heading and lead, when the list is offered for something other than registering a folder --
+   * the local workspace's "add folder to project" (#914) reuses this whole dialog, filter, sort,
+   * grouping and per-row Add included, rather than growing a second list of folders.
+   */
+  title?: string;
+  lead?: string;
+  /** Beside Done: that dialog's Browse… for a folder no session has run in. */
+  actions?: ReactNode;
   /** This machine's unclaimed folders, already filtered to it. */
   folders: readonly DiscoveredFolder[];
   /** Whether Add may be offered at all -- the same gate as every control on the page. */
@@ -88,8 +100,8 @@ export function DetectedFoldersDialog({
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent showCloseButton={false} className="max-w-2xl">
         <DialogHeader className="space-y-1 text-left">
-          <DialogTitle className="text-sm">{t("machine.folders.detectedTitle", { machine: machineName })}</DialogTitle>
-          <DialogDescription className="text-xs">{t("machine.folders.detectedLead")}</DialogDescription>
+          <DialogTitle className="text-sm">{title ?? t("machine.folders.detectedTitle", { machine: machineName })}</DialogTitle>
+          <DialogDescription className="text-xs">{lead ?? t("machine.folders.detectedLead")}</DialogDescription>
         </DialogHeader>
 
         <div className="flex flex-col gap-2 text-sm">
@@ -203,7 +215,10 @@ export function DetectedFoldersDialog({
             <span className="text-2xs tabular-nums text-muted-foreground">
               {t("machine.folders.folderCount", { count: folders.length })}
             </span>
-            <Button variant="ghost" onClick={onClose}>{t("machine.folders.done")}</Button>
+            <span className="flex items-center gap-2">
+              {actions}
+              <Button variant="ghost" onClick={onClose}>{t("machine.folders.done")}</Button>
+            </span>
           </div>
         </div>
       </DialogContent>

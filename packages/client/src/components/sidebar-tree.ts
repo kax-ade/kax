@@ -1,5 +1,5 @@
 import type { SessionEventMsg, SessionSummary, WorktreeInfo } from "@cadre/protocol";
-import { folderName, normalizePath } from "./machine-overview.js";
+import { folderName, normalizePath, sessionFolder } from "./machine-overview.js";
 import { applyMachineSessionView, lastActivityAt, type ChatListModel, type ProjectEntry } from "./session-list.js";
 import type { MachineSessionView } from "../store/machineSessionView.js";
 import { projectPinKey } from "../store/pins.js";
@@ -135,27 +135,25 @@ function toFolder(path: string): SidebarFolder {
 }
 
 /**
- * Every directory one entry stands for, primary checkout first.
+ * Every folder one entry stands for on one machine, its own checkout first.
  *
- * Three sources, and none of them is complete on its own:
+ * Two sources, and neither is complete on its own:
  *
- * - `entry.checkouts` — the daemon projects this entry resolved to, one per machine;
- * - `worktrees` — what the daemon reported for those project ids, which is where a *sibling*
- *   worktree comes from. `projectIdForCwd` cannot find those by path: it matches prefixes and
- *   refuses `/work/cadre-sidebar` against `/work/cadre` on purpose, so without this record a
- *   worktree is a look-alike project rather than part of the one it was cut from;
+ * - `entry.checkouts` — the daemon projects this entry resolved to: one per machine for a shared
+ *   project, and in the local workspace every folder filed under the project (#914);
  * - `orgProject.checkouts` — the relay's view, which names checkouts on machines that have not
  *   registered (or not yet reported) the directory.
  *
- * Scoped to `machineId` for the first two, because this is one machine's list and another box's
- * checkout of the same project is not a folder on *this* one. Org checkouts are filtered the same
- * way for the same reason.
+ * **A worktree is not a folder** (#914). It used to be listed here, which gave every linked worktree
+ * a heading of its own when grouping by folder and a row of its own in the project card: one
+ * repository shown as several folders, which is the split the owner reported. A worktree's sessions
+ * are filed under the checkout it was cut from instead (see {@link buildSidebarTree}'s `folderFor`),
+ * and starting a chat in one is the composer's "run in" choice, not a folder.
+ *
+ * Scoped to `machineId`, because this is one machine's list and another box's checkout of the same
+ * project is not a folder on *this* one.
  */
-export function foldersForEntry(
-  entry: ProjectEntry,
-  machineId: string,
-  worktrees: Map<string, WorktreeInfo[]>,
-): SidebarFolder[] {
+export function foldersForEntry(entry: ProjectEntry, machineId: string): SidebarFolder[] {
   const seen = new Set<string>();
   const folders: SidebarFolder[] = [];
 
@@ -171,10 +169,6 @@ export function foldersForEntry(
     if (held.project.machineId !== machineId) continue;
     // The checkout's path when the relay named one, else the daemon's — `pathOption`'s own rule.
     add(held.checkout?.path ?? held.project.path);
-  }
-  for (const held of entry.checkouts) {
-    if (held.project.machineId !== machineId) continue;
-    for (const worktree of worktrees.get(held.project.projectId) ?? []) add(worktree.path);
   }
   for (const checkout of entry.orgProject?.checkouts ?? []) {
     if (checkout.machineId !== machineId) continue;
@@ -314,7 +308,7 @@ export function buildSidebarTree(input: SidebarTreeInput): SidebarTree {
           key,
           kind: "project",
           name: entry?.name ?? (folderName(bucket.sessions[0]?.cwd ?? "") || bucket.entryKey),
-          folders: entry ? foldersForEntry(entry, machineId, worktrees) : [],
+          folders: entry ? foldersForEntry(entry, machineId) : [],
           entry,
           entryKey: bucket.entryKey,
           sessions: [],
@@ -343,7 +337,7 @@ export function buildSidebarTree(input: SidebarTreeInput): SidebarTree {
       if (entry.kind !== "registered") continue;
       const key = `project:${entry.key}`;
       if (groups.has(key)) continue;
-      const folders = foldersForEntry(entry, machineId, worktrees);
+      const folders = foldersForEntry(entry, machineId);
       const here = entry.checkouts.some((held) => held.project.machineId === machineId)
         || entry.orgProject?.checkouts.some((checkout) => checkout.machineId === machineId) === true;
       if (!here) continue;
@@ -367,21 +361,49 @@ export function buildSidebarTree(input: SidebarTreeInput): SidebarTree {
       const held = rootsByEntry.get(entryKey);
       if (held) return held;
       const entry = entries.get(entryKey);
-      const roots = entry ? foldersForEntry(entry, machineId, worktrees) : [];
+      const roots = entry ? foldersForEntry(entry, machineId) : [];
       rootsByEntry.set(entryKey, roots);
       return roots;
     };
-    /** The innermost checkout of this entry containing `cwd`, else the directory itself. */
-    const folderFor = (entryKey: string, cwd: string): SidebarFolder => {
-      const path = normalizePath(cwd);
-      let best: { folder: SidebarFolder; length: number } | undefined;
-      for (const folder of rootsFor(entryKey)) {
-        const root = normalizePath(folder.path);
-        // The boundary rule `projectIdForCwd` uses: a prefix must end at a separator.
-        if (!root || (path !== root && !path.startsWith(`${root}/`))) continue;
-        if (!best || root.length > best.length) best = { folder, length: root.length };
+    /**
+     * Each worktree path of an entry -> the folder it was cut from, for daemons that predate
+     * `SessionSummary.repoRoot`: the worktree listing is the only other thing that can place a
+     * worktree outside the repository directory.
+     */
+    const worktreeRoots = (entryKey: string): { path: string; folder: SidebarFolder }[] => {
+      const entry = entries.get(entryKey);
+      const out: { path: string; folder: SidebarFolder }[] = [];
+      for (const held of entry?.checkouts ?? []) {
+        if (held.project.machineId !== machineId) continue;
+        const own = normalizePath(held.checkout?.path ?? held.project.path);
+        const folder = rootsFor(entryKey).find((candidate) => normalizePath(candidate.path) === own);
+        if (folder === undefined) continue;
+        for (const worktree of worktrees.get(held.project.projectId) ?? []) out.push({ path: worktree.path, folder });
       }
-      return best?.folder ?? toFolder(cwd);
+      return out;
+    };
+    /** The innermost of `roots` containing `path`, by the boundary rule `projectIdForCwd` uses. */
+    const innermost = <T>(path: string, roots: { path: string; value: T }[]): T | undefined => {
+      const target = normalizePath(path);
+      let best: { value: T; length: number } | undefined;
+      for (const { path: rootPath, value } of roots) {
+        const root = normalizePath(rootPath);
+        if (!root || (target !== root && !target.startsWith(`${root}/`))) continue;
+        if (!best || root.length > best.length) best = { value, length: root.length };
+      }
+      return best?.value;
+    };
+    /**
+     * The folder of this entry a session is filed under: the innermost folder containing its cwd,
+     * else the one containing the repository the daemon resolved it to (a linked worktree outside
+     * the repository, #914), else the one a listed worktree was cut from, else its own folder.
+     */
+    const folderFor = (entryKey: string, session: SessionSummary): SidebarFolder => {
+      const roots = rootsFor(entryKey).map((folder) => ({ path: folder.path, value: folder }));
+      return innermost(session.cwd, roots)
+        ?? (session.repoRoot === undefined ? undefined : innermost(session.repoRoot, roots))
+        ?? innermost(session.cwd, worktreeRoots(entryKey).map(({ path, folder }) => ({ path, value: folder })))
+        ?? toFolder(sessionFolder(session));
     };
     /*
       Keyed on the **entry and the folder**, JSON-encoded, not on the path alone.
@@ -419,7 +441,7 @@ export function buildSidebarTree(input: SidebarTreeInput): SidebarTree {
 
     for (const bucket of buckets) {
       for (const session of bucket.sessions) {
-        const group = ensure(bucket.entryKey, folderFor(bucket.entryKey, session.cwd));
+        const group = ensure(bucket.entryKey, folderFor(bucket.entryKey, session));
         group.sessions.push(session);
         group.sessionCount += 1;
         witness(group.key, [session]);
@@ -430,8 +452,8 @@ export function buildSidebarTree(input: SidebarTreeInput): SidebarTree {
 
       The project branch lists an idle *project* for the same reason -- it is where the `+` that
       starts its first chat lives -- and reading the same machine by folder must not make an idle
-      worktree disappear. Without this, a project whose only sessions are in its primary checkout
-      showed no heading at all for the worktree beside it, so there was no way to start one there.
+      folder of a multi-folder project disappear. A worktree is not a folder (see
+      `foldersForEntry`), so it gets no heading here either.
     */
     for (const entry of model.entries) {
       if (entry.kind !== "registered") continue;

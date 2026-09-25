@@ -6320,6 +6320,9 @@
         },
         "requestId": {
           "$ref": "#/$defs/RequestId"
+        },
+        "parentProjectId": {
+          "$ref": "#/$defs/ProjectId"
         }
       },
       "required": [
@@ -6359,6 +6362,9 @@
         "health": {
           "$ref": "#/$defs/VcsHealth",
           "default": "ok"
+        },
+        "parentProjectId": {
+          "$ref": "#/$defs/ProjectId"
         }
       },
       "required": [
@@ -9037,6 +9043,10 @@
         },
         "titlePending": {
           "type": "boolean"
+        },
+        "repoRoot": {
+          "type": "string",
+          "minLength": 1
         },
         "projectId": {
           "$ref": "#/$defs/ProjectId"

@@ -13,7 +13,7 @@ import { gotoScenario } from './_ready';
  * prefix test requires a boundary, deliberately, so that `cadre-fix` belonging to somebody else is
  * not swallowed. Only `WorktreeInfo.projectId` says these two are one project.
  */
-test('folds a worktree session under its project, and splits it out when grouping by folder', async ({ page }) => {
+test('folds a worktree session under its project, and under its checkout when grouping by folder', async ({ page }) => {
   await gotoScenario(page, 'sidebar-project-card');
 
   const chats = page.getByRole('region', { name: 'chats' });
@@ -24,23 +24,26 @@ test('folds a worktree session under its project, and splits it out when groupin
   // The worktree's own session is listed, under that one heading.
   await expect(chats.getByRole('button', { name: /^open session .*Rework the pane splitter/ })).toBeVisible();
 
-  // The other reading of the same machine: every checkout its own heading.
+  // The other reading of the same machine: a heading per *folder*, and a worktree is not one (#914)
+  // -- its sessions are filed under the checkout it was cut from.
   await gotoScenario(page, 'sidebar-group-by-folder');
   const folders = page.getByRole('region', { name: 'chats' }).getByRole('heading', { level: 3 });
-  await expect(folders.filter({ hasText: 'cadre-sidebar' })).toHaveCount(1);
+  await expect(folders.filter({ hasText: 'cadre-sidebar' })).toHaveCount(0);
+  await expect(folders.filter({ hasText: /^cadre$/ })).toHaveCount(1);
 });
 
 /**
  * The card is the only surface that can name *every* folder a project owns, which is why the path
  * moved here rather than onto the rows. A project with one checkout could have been served by the
- * old single `path` field; one with a worktree cut from it could not.
+ * old single `path` field; a local project with several folders filed under it (#914) could not.
  */
 test('the project card names every folder the project owns', async ({ page }) => {
   await gotoScenario(page, 'sidebar-project-card');
 
   const card = page.getByRole('dialog');
   await expect(card).toContainText('C:/work/cadre');
-  await expect(card).toContainText('C:/work/cadre-sidebar');
+  // A worktree is part of its checkout, not a folder the project owns (#914).
+  await expect(card).not.toContainText('C:/work/cadre-sidebar');
   // The count is what the project *holds*, not the number of rows the horizon let through.
   await expect(card).toContainText(/\d+ sessions/);
   await expect(card.getByText('Edit project')).toBeVisible();

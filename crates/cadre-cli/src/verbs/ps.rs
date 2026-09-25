@@ -338,6 +338,7 @@ mod tests {
 
     fn summary(machine_id: &str, session_id: &str, state: SessionState) -> SessionSummary {
         SessionSummary {
+            repo_root: None,
             permission_mode: None,
             conversation_id: None,
             cwd: "/repo".into(),

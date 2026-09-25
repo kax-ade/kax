@@ -22,6 +22,14 @@ export const project = {
     cancel: "Cancel",
     confirm: "Move it here",
   },
+  /** The local workspace's "add folder to project" dialog (#914). */
+  addFolder: {
+    title: "Add a folder to {{project}}",
+    lead: "Folders on {{machine}} that sessions have run in, or that are in another project. A folder is in one project at a time, so adding it here moves it.",
+    browse: "Browse…",
+    added: "Added {{path}} to {{project}}.",
+    failed: "Could not add {{path}}: {{message}}",
+  },
   addProjectDialog: {
     // NewOrgProjectDialog: a name, and nothing else.
     newProjectTitle: "New project",
