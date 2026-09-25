@@ -22,6 +22,48 @@ x-logging: &logging
     max-size: "${CADRE_LOG_MAX_SIZE:-10m}"
     max-file: "${CADRE_LOG_MAX_FILE:-5}"
 
+# ---------------------------------------------------------------------------------------
+# Archive storage is opt-in, and MinIO with it (#782).
+#
+# The `minio` service below is behind the `minio` profile, so the default stack neither
+# pulls nor starts it. That default is the supported "no archive storage" deployment:
+# every S3_* unset, which both Go services read as "this deployment keeps no objects".
+# It has to be the default because the pinned `minio/minio` image can no longer be pulled
+# (Docker Hub deleted the repository, Quay refuses anonymous pulls of the tag). While
+# MinIO sat in `cadre-relay`'s startup path, a missing image stopped a relay that never
+# touches S3.
+#
+# Turning archive storage on takes three settings in .env, and all three are needed:
+#
+#   S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY / S3_BUCKET   what the relay stores with
+#   COMPOSE_PROFILES=minio                                starts the object store
+#   CADRE_MINIO=true                                      says it is meant to be running
+#
+# CADRE_MINIO looks redundant with the profile, and it exists because compose cannot see
+# its own profiles from inside this file. It does two jobs, and both make a half-enabled
+# deployment refuse to start rather than quietly lose its archives:
+#
+#   - **The guard below.** If any S3_* is set but CADRE_MINIO is not, every compose
+#     command fails with the message below. The case it catches is the upgrade: a .env
+#     written before #782 configures S3 and has never heard of the profile. Without the
+#     guard, that stack would come up with the relay pointed at a `minio` that is no
+#     longer there. It would be healthy, and it would fail every archive upload.
+#     All three variables are checked, not only the bucket, because the relay counts
+#     any one of them as "archive storage is configured".
+#   - **`required` on cadre-relay's edge to minio.** With CADRE_MINIO=true the edge is
+#     required, so a missing `minio` profile fails as
+#     `service "cadre-relay" depends on undefined service "minio"`. Unset, it is `false`,
+#     and compose lets the relay start without the service.
+#
+# CADRE_MINIO=false while S3_* is set is not caught: it says "no bundled object store"
+# out loud, and compose cannot tell that apart from an operator who means it. backup.sh
+# refuses that state (S3 configured, no minio container), so the first scheduled backup
+# names it.
+#
+# `x-` because compose interpolates extension fields and ignores them otherwise. The value
+# is always empty when it does not fail.
+x-archive-guard: "${S3_ACCESS_KEY_ID:+${CADRE_MINIO:?S3_ACCESS_KEY_ID is set, so archive storage is on, but CADRE_MINIO is not. The bundled MinIO is opt-in since #782. To keep archives add COMPOSE_PROFILES=minio and CADRE_MINIO=true to .env. To run without archives, unset S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_BUCKET. See deploy/README.md, Archive storage.}}${S3_SECRET_ACCESS_KEY:+${CADRE_MINIO:?S3_SECRET_ACCESS_KEY is set, so archive storage is on, but CADRE_MINIO is not. The bundled MinIO is opt-in since #782. To keep archives add COMPOSE_PROFILES=minio and CADRE_MINIO=true to .env. To run without archives, unset S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_BUCKET. See deploy/README.md, Archive storage.}}${S3_BUCKET:+${CADRE_MINIO:?S3_BUCKET is set, so archive storage is on, but CADRE_MINIO is not. The bundled MinIO is opt-in since #782. To keep archives add COMPOSE_PROFILES=minio and CADRE_MINIO=true to .env. To run without archives, unset S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_BUCKET. See deploy/README.md, Archive storage.}}"
+
 services:
   # TLS terminator and path-splitting gateway, and the only service that publishes a
   # port (issue #5). See caddy/Caddyfile for the routing table, for why Caddy rather
@@ -312,12 +354,12 @@ services:
       # before the entrypoint below has created the bucket. A client archiving in the first
       # seconds after a cold start would get avoidable failures.
       #
-      # The honest cost, since an earlier draft of this comment got it wrong: this puts
-      # MinIO in the relay's startup path even when no S3_* is configured and the relay
-      # will never touch it. An unpullable image tag therefore still delays the relay. A
-      # deployment that genuinely wants no object store should put `minio` behind a compose
-      # profile rather than rely on this edge being soft.
-      minio: { condition: service_healthy }
+      # Required only when CADRE_MINIO=true. See `x-archive-guard` at the top for why that
+      # switch exists (#782). `minio` is behind a profile. Unset, `required: false` lets
+      # the default stack start the relay without it. Set, a missing profile is a startup
+      # error, not a relay that points at nothing. With the profile on, compose still
+      # waits for `service_healthy` either way.
+      minio: { condition: service_healthy, required: "${CADRE_MINIO:-false}" }
     restart: unless-stopped
     logging: *logging
     # Memory scales with open sockets: CADRE_RELAY_MAX_SOCKETS (default 20000) is the node's
@@ -496,44 +538,23 @@ services:
       start_period: 10s
 
   minio:
-    # Pinned to an exact release rather than a floating `latest` (issue #25).
+    # Opt-in (#782): see `x-archive-guard` at the top of this file. The default stack has
+    # no object store and never pulls this image.
+    profiles: ["minio"]
+    # **This image cannot be pulled any more.** Docker Hub deleted the `minio/minio`
+    # repository outright, not only this tag, and Quay answers 401 to an anonymous pull of
+    # the tag. MinIO stopped publishing community images in October 2025 and archived its
+    # repository. A host that already cached the image keeps working. A fresh host does not,
+    # so enabling the profile there needs a replacement image first. The candidates, and
+    # what each does to existing `miniodata` volumes and backups, are listed on #782. The
+    # choice is deferred until after the alpha, which runs with archive storage off.
     #
-    # **The pin is NOT checked by CI, despite what this comment used to claim.** It said
-    # ".github/workflows/relay-image.yml now brings this file up on every change under
-    # deploy/, so a dead tag fails in CI in about a minute" - that workflow was deleted in
-    # 0f2581b (the commit that split the stack into two Go services), and no workflow runs
-    # `docker compose` automatically today. `.github/workflows/deploy-drill.yml` does pull and
-    # run this pin, but only when someone dispatches it by hand (#744), so between drills the
-    # rot this comment was written to prevent is unguarded, which is exactly the shape of the
-    # original defect: a pinned tag nothing exercises. `docker compose config` would not
-    # close it either - it does not pull - so closing it needs a job that actually brings
-    # the stack up.
-    #
-    # This line used to read RELEASE.2025-06-01T00-00-00Z - an all-zeros timestamp no
-    # MinIO release has ever carried. Nothing caught it because nothing in CI ever ran
-    # this file. The blast radius was smaller than it looks now, and is smaller still
-    # after this change: `cadre-relay` used to wait on a one-shot that waited on minio, so
-    # an unpullable image stopped the relay from starting at all. That chain is gone - the
-    # relay's edge to minio is start-order only - so a dead tag now costs archives rather
-    # than the stack.
-    #
-    # The trade that pin lost is worth stating, because the same trade is being taken
-    # again here. An exact tag is reproducible - two hosts brought up a month apart run
-    # the same object store - but it rots in silence, since nothing about a compose file
-    # notices that a tag stopped existing (or never did). A floating tag mostly does not
-    # rot (it can still be deleted or repointed - `latest` is a mutable pointer, not a
-    # guarantee) but it never reproduces: the deployment changes underneath you on a
-    # `docker compose pull`, which for the component holding transcript archives is the
-    # worse failure. So: exact pin kept, and the rot answered where it belongs -
-    # `.github/workflows/relay-image.yml` now brings this file up on every change under
-    # deploy/, so a dead tag fails in CI in about a minute instead of in someone's first
-    # deployment.
-    #
-    # There is only one image to bump now. `minio/mc` used to be pinned beside this one for
-    # the `minio-bucket-init` one-shot, and the two version independently - one string
-    # could not be correct for both, which is likely how a placeholder timestamp got
-    # written into both lines. Provisioning the bucket from this service removed the second
-    # pin along with the second container.
+    # Pinned to an exact release rather than a floating `latest` (issue #25). An exact tag
+    # is reproducible: two hosts brought up a month apart run the same object store. It
+    # rots in silence, though, and this one did, because nothing about a compose file
+    # notices when a tag stops existing. `.github/workflows/deploy-drill.yml` is the job
+    # that brings the stack up. It runs weekly, and with this profile off, because it
+    # cannot pull the image either.
     #
     # A `-cpuv1` variant of this tag exists for hosts older than x86-64-v2; the default
     # image requires that instruction set.

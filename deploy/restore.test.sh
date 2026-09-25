@@ -359,6 +359,32 @@ check "says it could not query the writers" out_has "could not query whether the
 check "never reaches the database drop when ps fails" bash -c "! grep -q 'recreating the database' '$work/out'"
 STUB_PS_STATUS=0
 
+# --- 5c. Objects in the backup, no minio service in the project (#782) -----
+# minio is behind a profile now, so a backup taken on an archiving stack can meet a project
+# with the profile off. That must be refused before the prompt and before the drop, by name,
+# not on compose's bare "no such service" from `up -d minio` after the database is gone.
+printf 'not really a tarball' > "$work/backup/minio-data.tar.gz"
+minio_sha="$(sha "$work/backup/minio-data.tar.gz")"
+cp "$work/backup/manifest.json" "$work/manifest.saved"
+sed "s|\"postgres.dump\": { \"bytes\": 0, \"sha256\": \"\([0-9a-f]*\)\" }|\"postgres.dump\": { \"bytes\": 0, \"sha256\": \"\\1\" },\\
+    \"minio-data.tar.gz\": { \"bytes\": 20, \"sha256\": \"$minio_sha\" }|" \
+  "$work/manifest.saved" > "$work/backup/manifest.json"
+no_minio="$(printf '%s\n' $services_list | grep -vx minio | tr '\n' ' ')"
+services_list="$no_minio"
+RESTORE_FLAGS="" run_restore objects-no-minio "caddy cadre-api cadre-relay postgres redis"
+check "refuses a backup with objects when the project has no minio service" test "$(cat "$work/status")" -ne 0
+check "says why, and names the profile that fixes it" out_has "has no minio service. MinIO is opt-in since #782: set COMPOSE_PROFILES=minio"
+check "refuses before the confirmation prompt" bash -c "! grep -q \"Type 'restore'\" '$work/out'"
+check "stops nothing when it refuses for want of minio" bash -c "! grep -Eq ' stop ' '$work/log'"
+services_list="$saved"
+# The same backup with minio in the project gets past that check to the minio step. (It goes
+# no further here: the stub has no `docker inspect`, so the volume never resolves.)
+run_restore objects-with-minio "caddy cadre-api cadre-relay postgres redis minio"
+check "a backup with objects gets past the check when the project has minio" out_has "resolving the minio volume"
+check "and is not refused for want of a minio service" bash -c "! grep -q 'has no minio service' '$work/out'"
+cp "$work/manifest.saved" "$work/backup/manifest.json"
+rm -f "$work/backup/minio-data.tar.gz"
+
 # --- 6. The real compose file still has the writers ------------------------
 # The list above is derived from deploy/docker-compose.yml, so this is the assertion that
 # `cadre-relay` and `cadre-api` are still what this deployment calls them.

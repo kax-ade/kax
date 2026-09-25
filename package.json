@@ -22,7 +22,7 @@
     "check:workflow-runner-tools": "node scripts/check-workflow-runner-tools.mjs",
     "check:workflow-shared-state": "node scripts/check-workflow-shared-state.mjs",
     "check:workflow-machine-scope": "node scripts/check-workflow-machine-scope.mjs",
-    "test:deploy": "bash deploy/restore.test.sh && bash deploy/offsite.test.sh && bash deploy/turn-tls.test.sh",
+    "test:deploy": "bash deploy/restore.test.sh && bash deploy/backup.test.sh && bash deploy/offsite.test.sh && bash deploy/turn-tls.test.sh",
     "check:public-scrub": "node scripts/check-public-scrub.mjs",
     "check:official-relay-url": "node scripts/check-official-relay-url.mjs",
     "check:third-party-notices": "node scripts/third-party-notices.mjs --check",
