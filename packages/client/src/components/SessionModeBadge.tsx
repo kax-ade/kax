@@ -6,7 +6,7 @@ import type { SessionSummary } from "@cadre/protocol";
 import { useSessionState } from "../react/context.js";
 import { useT, type MessageKey } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
-import { FOCUS_RING } from "./ui/focus.js";
+import { FOCUS_RING, FOCUS_RING_ROW } from "./ui/focus.js";
 import { ROW_BADGE_CLASS } from "./ThisMachineBadge.js";
 import { terminalAvailability, type TerminalAvailability } from "./SpawnModeChoice.js";
 
@@ -418,7 +418,9 @@ export function SessionModeBadge({ session }: { session: SessionSummary }) {
                would have stopped matching the moment the panel left that subtree. */
             data-testid="session-mode-badge-panel"
             aria-label={t("session.sessionPanel.modeBadgePanelAria", { mode: modeName })}
-            className="surface-pop fixed z-50 max-h-[60dvh] w-80 space-y-1.5 overflow-y-auto rounded-md bg-popover [overflow-wrap:anywhere] scrollbar-monaco p-2.5 text-left text-xs text-popover-foreground shadow-md"
+            // Focusable, so a long explanation can be scrolled from the keyboard: nothing inside it is.
+            tabIndex={0}
+            className={`surface-pop fixed z-50 max-h-[60dvh] w-80 space-y-1.5 overflow-y-auto rounded-md bg-popover [overflow-wrap:anywhere] scrollbar-monaco p-2.5 text-left text-xs text-popover-foreground shadow-md ${FOCUS_RING_ROW}`}
             style={{ top: placement.top, right: placement.right, maxWidth: placement.maxWidth }}
           >
             <p className="text-xs font-medium text-foreground">{modeName}</p>

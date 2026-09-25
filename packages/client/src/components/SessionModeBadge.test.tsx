@@ -99,6 +99,9 @@ describe("SessionModeBadge", () => {
 
     const panel = open();
     expect(badge.getAttribute("aria-controls")).toBe(panel.id);
+    // The panel scrolls when its explanation is long, and nothing inside it takes focus, so the
+    // panel itself does: that is the keyboard's way to scroll it.
+    expect(panel.tabIndex).toBe(0);
   });
 
   it("closes again on Escape, and hands focus back to the badge", () => {
