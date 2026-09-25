@@ -21,6 +21,8 @@ fn a_state_dir() -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("state");
     std::fs::create_dir(&root).expect("root");
+    // Adopted first, as the daemon's start does: hardening refuses an unmarked folder (#882).
+    cadred::paths::ensure_state_dir(&root).expect("state dir");
     std::fs::write(root.join("cadre.db"), "").expect("db");
     (dir, root)
 }

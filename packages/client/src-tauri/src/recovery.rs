@@ -32,9 +32,11 @@
 //! the loss of this machine, so where it belongs is a decision only the user can make — and
 //! `~/Downloads` is the most-synced, most-scraped directory on a consumer machine (design §4).
 //!
-//! The written file inherits the ACL of wherever the user put it; nothing here tightens it. That is
-//! the same trade the design already names for `~/.cadre`, and a mode this command chose would in any
-//! case be meaningless on Windows, which is what this app ships on.
+//! The file is written the way `cadre accounts export-recovery-key` writes the recovery key (#882):
+//! into a fresh temp file beside the target, created exclusively and owner-only (`0o600`) where the
+//! OS has modes, then renamed over the chosen path. So it is never readable by other local users,
+//! a link already sitting at the chosen path is replaced rather than written through, and a failed
+//! write leaves any earlier file intact. On Windows it inherits the ACL of wherever the user put it.
 
 use std::path::Path;
 
@@ -119,9 +121,50 @@ pub fn save_recovery_kit(
     let Some(path) = pick_text_file(app, &name)? else {
         return Ok(false);
     };
-    std::fs::write(&path, contents)
+    write_private_replacing(&path, contents.as_bytes())
         .map_err(|err| format!("could not save to {}: {err}", path.display()))?;
     Ok(true)
+}
+
+/// Write `contents` to `path` owner-only, replacing whatever is there without writing through it.
+///
+/// The native dialog has already asked about overwriting, so an existing file is replaced. The bytes
+/// go into `<name>.partial-<id>` beside it, created `O_EXCL` and `0o600`, and are renamed over the
+/// target: a rename replaces a symlink or hard link instead of following it, and the kit is this
+/// user's own file from the first byte. Visible rather than a dotfile, so a crash between the write
+/// and the rename leaves a copy the user can see and delete.
+pub fn write_private_replacing(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a file path"))?;
+    let dir = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => std::path::PathBuf::from("."),
+    };
+    let temp = dir.join(format!(
+        "{}.partial-{}",
+        file_name.to_string_lossy(),
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    ));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    // Opened first and on its own: if `create_new` fails, the name belongs to something this call
+    // did not create, and cleaning up must not delete it.
+    let mut file = options.open(&temp)?;
+    let written = file.write_all(contents).and_then(|()| file.sync_all());
+    // Closed before the rename and before any cleanup: Windows refuses both on an open file.
+    drop(file);
+    let result = written.and_then(|()| std::fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
 }
 
 /// Put up the native save dialog for one `.txt` file and answer the path the user chose, or `None`
@@ -151,7 +194,44 @@ pub fn pick_text_file(
 
 #[cfg(test)]
 mod tests {
-    use super::{checked_contents, checked_file_name, MAX_KIT_LEN, MAX_NAME_LEN};
+    use super::{
+        checked_contents, checked_file_name, write_private_replacing, MAX_KIT_LEN, MAX_NAME_LEN,
+    };
+
+    /// #882: the kit is written owner-only, and a link at the chosen path is replaced rather than
+    /// followed into whatever it names.
+    #[cfg(unix)]
+    #[test]
+    fn the_kit_is_owner_only_and_a_link_at_the_target_is_not_followed() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("cadre-kit-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir(&dir).unwrap();
+        let out = dir.join("kit.txt");
+        write_private_replacing(&out, b"code").unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), b"code");
+        assert_eq!(
+            std::fs::metadata(&out).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, "untouched").unwrap();
+        let linked = dir.join("linked.txt");
+        std::os::unix::fs::symlink(&victim, &linked).unwrap();
+        write_private_replacing(&linked, b"code").unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "untouched");
+        assert!(!std::fs::symlink_metadata(&linked)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read(&linked).unwrap(), b"code");
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            3,
+            "no partial file is left"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn accepts_the_name_the_app_actually_suggests() {

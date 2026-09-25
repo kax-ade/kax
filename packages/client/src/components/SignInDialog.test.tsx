@@ -1,6 +1,6 @@
 import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { generateSigningKeyPair } from "@cadre/crypto";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
@@ -363,6 +363,13 @@ describe("SignInDialog relay choice", () => {
 });
 
 describe("SignInDialog", () => {
+  /*
+   * Each case starts with no joined servers. A server an earlier case persisted is a root this device
+   * "already holds", and enrolment refuses to mint over one (#882), so without this the cases would
+   * depend on their order.
+   */
+  beforeEach(() => localStorage.clear());
+
   it("saves the server before showing the one-time recovery code", async () => {
     /*
      * The relay has already committed the provisioning by the time this screen appears. If the
