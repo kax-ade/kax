@@ -478,6 +478,10 @@ pub struct StubRest {
     /// How many times `/machines/:id/keys` has been asked. The one-shot re-fetch is counted, not
     /// timed.
     pub key_fetches: Arc<std::sync::atomic::AtomicUsize>,
+    /// When set, the next `/keys` call snapshots the grant list **as it is then**, and answers with
+    /// that snapshot only once the test notifies `keys_gate`: a fetch overtaken by a pushed grant.
+    pub gate_next_keys: Arc<std::sync::atomic::AtomicBool>,
+    pub keys_gate: Arc<tokio::sync::Notify>,
 }
 
 impl std::fmt::Debug for StubRest {
@@ -502,6 +506,8 @@ impl StubRest {
             gate_first_ice: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             grants: Arc::new(Mutex::new(Vec::new())),
             key_fetches: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            gate_next_keys: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            keys_gate: Arc::new(tokio::sync::Notify::new()),
         })
     }
 
@@ -644,6 +650,12 @@ impl HttpTransport for StubRest {
                 "the grant fetch must carry the bearer"
             );
             let grants = self.grants.lock().expect("grants mutex").clone();
+            if self
+                .gate_next_keys
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                self.keys_gate.notified().await;
+            }
             return json(serde_json::Value::Array(grants));
         }
         if request.url.ends_with("/shares") {

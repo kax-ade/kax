@@ -423,6 +423,12 @@ impl Grantees {
         self.by_user.remove(user_id).is_some()
     }
 
+    /// Whether `user_id` is entitled to keys here right now: the owner, or a current grantee.
+    #[must_use]
+    pub fn holds(&self, user_id: &str) -> bool {
+        self.by_user.contains_key(user_id)
+    }
+
     /// Every (userId, device) pair entitled to a key — **one item per device**, so a caller that
     /// seals once per item reaches all of a user's signed-in machines rather than the first.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &GranteeDevice)> {

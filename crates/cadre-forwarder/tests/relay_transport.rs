@@ -799,6 +799,163 @@ async fn an_unopenable_scope_is_reported_once_however_many_frames_arrive() {
     );
 }
 
+/// Issue #870: a revocation rotates every scope key. A reply the machine queued on a data channel
+/// under the old key can arrive after the new grant, so the key a grant replaced still opens inbound
+/// frames -- and commands go out under the new one. Red before the fix: the old-key frame is dropped.
+#[tokio::test]
+async fn a_frame_under_the_key_a_rotation_replaced_still_opens() {
+    let harness = connected(|_| {}).await;
+    let rotated = generate_symmetric_key();
+    let grant = harness.grant(FrameScope::Session, &rotated, Some("s-1"));
+    harness.relay.push(
+        "key.grant",
+        serde_json::json!({ "type": "key.grant", "grant": grant }),
+    );
+    until("the rotated grant to land", || {
+        harness.deliver(
+            FrameScope::Session,
+            Some("s-1"),
+            &rotated,
+            &a_session_event("s-1", "status"),
+        );
+        !harness.events.lock().expect("events mutex").is_empty()
+    })
+    .await;
+    settle().await;
+    let before = harness.events.lock().expect("events mutex").len();
+
+    harness.deliver(
+        FrameScope::Session,
+        Some("s-1"),
+        &harness.session_key,
+        &a_session_event("s-1", "assistant_text"),
+    );
+    until("the frame under the replaced key", || {
+        harness.events.lock().expect("events mutex").len() == before + 1
+    })
+    .await;
+
+    let sent_before = harness.frames().len();
+    harness
+        .client
+        .send(&session_input("s-1", "after the rotation"));
+    let frames = harness.wait_for_frames(sent_before + 1).await;
+    assert!(
+        open(&frames[sent_before], &rotated).is_some(),
+        "a command after the rotation must be sealed under the new key"
+    );
+}
+
+/// Issue #870, from the independent review: a grant fetch already in flight when a rotated grant is
+/// pushed returns the rows as they stood before it. Applying them would put the old key back -- the
+/// one a revoked user holds -- and demote the new one to the inbound fallback, where it keeps frames
+/// opening and so hides the rollback while every command goes out under the old key. Red before the
+/// fix: the command after the stale fetch is sealed under the old key.
+#[tokio::test]
+async fn a_fetch_overtaken_by_a_pushed_rotation_does_not_reinstate_the_old_key() {
+    let harness = connected(|_| {}).await;
+    let fetches = harness.rest.key_fetches();
+    // A miss starts a fetch, which snapshots the old grants and stalls.
+    harness
+        .rest
+        .gate_next_keys
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    harness.deliver(
+        FrameScope::Session,
+        Some("s-unknown"),
+        &generate_symmetric_key(),
+        &a_session_event("s-unknown", "status"),
+    );
+    until("the stalled fetch", || {
+        harness.rest.key_fetches() == fetches + 1
+    })
+    .await;
+
+    let rotated = generate_symmetric_key();
+    let grant = harness.grant(FrameScope::Session, &rotated, Some("s-1"));
+    harness.relay.push(
+        "key.grant",
+        serde_json::json!({ "type": "key.grant", "grant": grant }),
+    );
+    until("the pushed rotation to land", || {
+        harness.deliver(
+            FrameScope::Session,
+            Some("s-1"),
+            &rotated,
+            &a_session_event("s-1", "status"),
+        );
+        !harness.events.lock().expect("events mutex").is_empty()
+    })
+    .await;
+
+    harness.rest.keys_gate.notify_one();
+    settle().await;
+    settle().await;
+
+    let sent_before = harness.frames().len();
+    harness
+        .client
+        .send(&session_input("s-1", "after the stale fetch"));
+    let frames = harness.wait_for_frames(sent_before + 1).await;
+    assert!(
+        open(&frames[sent_before], &rotated).is_some(),
+        "the stale fetch put the pre-rotation key back"
+    );
+}
+
+/// Issue #870: two fetches can answer out of order, and no client-side ordering can tell which saw
+/// the newer rows. A fetched key equal to the one the scope's current key replaced is a rollback, and
+/// is ignored. Red before the rule: the command after the stale fetch is sealed under the old key.
+#[tokio::test]
+async fn a_later_fetch_cannot_roll_a_rotated_key_back() {
+    let harness = connected(|_| {}).await;
+    let rotated = generate_symmetric_key();
+    let fetch_serving = |key: &str| {
+        harness.rest.grants.lock().expect("grants mutex").clear();
+        harness
+            .rest
+            .grant(&harness.grant(FrameScope::Machine, &harness.machine_key, None));
+        harness
+            .rest
+            .grant(&harness.grant(FrameScope::Session, key, Some("s-1")));
+    };
+    let miss = |session: &str| {
+        harness.deliver(
+            FrameScope::Session,
+            Some(session),
+            &generate_symmetric_key(),
+            &a_session_event(session, "status"),
+        );
+    };
+    fetch_serving(&rotated);
+    let fetches = harness.rest.key_fetches();
+    miss("s-miss-1");
+    until("the fetch with the rotated key", || {
+        harness.rest.key_fetches() == fetches + 1
+    })
+    .await;
+    settle().await;
+    // A stale answer, as a fetch the relay served before the rotation would give.
+    fetch_serving(&harness.session_key);
+    let fetches = harness.rest.key_fetches();
+    miss("s-miss-2");
+    until("the stale fetch", || {
+        harness.rest.key_fetches() == fetches + 1
+    })
+    .await;
+    settle().await;
+
+    let sent_before = harness.frames().len();
+    harness
+        .client
+        .send(&session_input("s-1", "after the stale fetch"));
+    let frames = harness.wait_for_frames(sent_before + 1).await;
+    assert!(
+        open(&frames[sent_before], &rotated).is_some(),
+        "a later stale fetch rolled the rotated key back"
+    );
+}
+
 /// "accepts live key.grant events".
 #[tokio::test]
 async fn a_pushed_key_grant_makes_its_session_readable() {
