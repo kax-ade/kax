@@ -400,17 +400,13 @@ export function registerThreeDPreviewerBridge(deps: ThreeDPreviewerBridgeDeps): 
       modelAccess.ready = false;
       modelAccess.references = new Set();
       modelAccess.totalBytes = 0;
-      try {
-        const read = await readFenced(live, path);
-        if (isViewerRefusal(read)) return read;
-        modelAccess.references = referencesOf(read.bytes);
-        modelAccess.totalBytes = read.accountedBytes;
-        modelAccess.ready = true;
-        remember(key, modelAccess);
-        return pluginBridgeBinaryResult(read.bytes, { path: relative as string, size: read.bytes.byteLength });
-      } catch (error) {
-        throw error;
-      }
+      const read = await readFenced(live, path);
+      if (isViewerRefusal(read)) return read;
+      modelAccess.references = referencesOf(read.bytes);
+      modelAccess.totalBytes = read.accountedBytes;
+      modelAccess.ready = true;
+      remember(key, modelAccess);
+      return pluginBridgeBinaryResult(read.bytes, { path: relative as string, size: read.bytes.byteLength });
     });
   });
 

@@ -61,6 +61,7 @@ export function RelayCheckStep({
    */
   useEffect(() => {
     void check(relayUrl);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one probe per address; `check` is absent on purpose, see above
   }, [relayUrl]);
 
   const host = hostOf(relayUrl);

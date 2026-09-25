@@ -27,7 +27,7 @@ import {
   type CadreThinkingData,
   type CadreTimeDividerData,
 } from "./convert.js";
-import { LOG_LEVELS, type LogLevel } from "./levels.js";
+import { type LogLevel } from "./levels.js";
 import { dataPartName } from "./rounds.js";
 import { PLAN_MARK, planProgress } from "./board.js";
 
@@ -89,9 +89,6 @@ import { PLAN_MARK, planProgress } from "./board.js";
 function partName(type: `data-${string}`): string {
   return type.slice("data-".length);
 }
-
-/** Longer payloads start collapsed. Same threshold the hand-written transcript used. */
-const DETAIL_THRESHOLD = 200;
 
 /**
  * The measure a bubble wraps at: **the pane it is in, less a gutter.**

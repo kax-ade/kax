@@ -13,7 +13,7 @@ import {
   generateSymmetricKey,
   secretboxSeal,
 } from "@cadre/crypto";
-import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, OrgProjectNode, PluginScopeLevelMsg, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, SlashCommand, Vendor, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
+import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, PluginScopeLevelMsg, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, SlashCommand, Vendor, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
@@ -28,8 +28,7 @@ import type { Platform } from "../platform/types.js";
 import { BUILD_VERSION } from "../platform/buildVersion.js";
 import type { RoutableSession } from "../workbench/services.js";
 import { explorerRoots, explorerScope, type WorkspaceRootSpec } from "../workbench/roots.js";
-import { ORG_PROJECT_PREFIX, buildChatListModel, pathOption, type ProjectEntry } from "../components/session-list.js";
-import { detectWindows } from "../workbench/fsProvider.js";
+import { ORG_PROJECT_PREFIX, buildChatListModel, type ProjectEntry } from "../components/session-list.js";
 import { setFileDecorations, worktreeFileDecorations } from "../workbench/fileDecorations.js";
 import { pathStylesOf } from "../workbench/hostPlatform.js";
 import { reportWorkbenchProblem } from "../workbench/problems.js";
@@ -2571,6 +2570,7 @@ function WorkbenchBoot({
         if (!cancelled) setReady(true);
       });
     return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a scenario boots once, from its own knobs; the callbacks it closes over are rebuilt each render
   }, [machineId, openPath, dirty, buddy, openSecondSession, openPlugin]);
 
   // `data-workbench-boot` is rendered in *both* states, and that is the point: it is how
@@ -4569,41 +4569,6 @@ function seedOrgUnenrolledWorkspace(store: StoreApi<SessionState>): void {
  */
 function withoutRelayDial(controller: Controller): Controller {
   return { ...controller, connectRelayFanout: async () => {} };
-}
-
-/** The org project the per-session path picker is shot against: two checkouts, both on one machine. */
-const SPAWN_ORG_PROJECT: OrgProjectNode = {
-  projectId: "org-project-cadre",
-  workspaceId: "workspace-core",
-  name: "cadre",
-  createdAt: "2026-06-25T00:00:00.000Z",
-  checkouts: [
-    { checkoutId: "co-studio", projectId: "org-project-cadre", machineId: "machine-studio", path: "C:/work/cadre", daemonProjectId: "project-cadre", createdAt: "2026-06-25T00:00:00.000Z" },
-    // No `daemonProjectId`: a path a teammate registered on this machine that this daemon has not
-    // been told about. Choosing it registers it on the way to the spawn, which is why the dialog can
-    // offer paths it holds no `ProjectInfo` for.
-    { checkoutId: "co-review", projectId: "org-project-cadre", machineId: "machine-studio", path: "C:/work/cadre-review", daemonProjectId: null, createdAt: "2026-06-25T00:00:00.000Z" },
-  ],
-};
-
-/**
- * `/machines/{id}/owner` answering 200, through the `fetchImpl` seam the hook takes.
- *
- * A screenshot cannot wait on a relay, and ownership is what decides whether "New path" is offered
- * at all - so the two-step login and the probe are answered here rather than mocked at the module
- * boundary. 401 is the interesting *other* answer and it is a different scenario.
- */
-function ownedMachineFetch(): typeof fetch {
-  return (async (url: string) => {
-    if (String(url).endsWith("/auth/challenge")) {
-      return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) }) };
-    }
-    if (String(url).endsWith("/auth/verify")) return { ok: true, status: 200, json: async () => ({ token: "scenario-token" }) };
-    if (String(url).includes("/owner")) {
-      return { ok: true, status: 200, json: async () => ({ userId: RELAY_USER.userId, publicKey: RELAY_USER.publicKey }) };
-    }
-    throw new Error(`ownedMachineFetch: unexpected ${String(url)}`);
-  }) as unknown as typeof fetch;
 }
 
 /**

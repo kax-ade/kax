@@ -310,10 +310,9 @@ export function LinkedPaths({ text }: { text: string }) {
     <>
       {segments.map((segment, index) =>
         segment.kind === "text" ? (
-          // eslint-disable-next-line react/no-array-index-key -- segments are positional by nature
+          // Index keys, here and below: segments are positional by nature.
           <span key={index}>{segment.text}</span>
         ) : (
-          // eslint-disable-next-line react/no-array-index-key -- ditto
           <FileLink key={index} target={segment.ref}>
             {segment.text}
           </FileLink>

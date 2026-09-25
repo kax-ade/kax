@@ -502,6 +502,7 @@ function Fence({ children, className }: { children?: ReactNode; className: strin
       live = false;
     };
     // `source` is rebuilt every render; its two fields are the whole input to the tokenizer.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- see the line above
   }, [code, language, source !== null]);
 
   const html = tokens && tokens.code === code && tokens.language === language ? tokens.html : null;

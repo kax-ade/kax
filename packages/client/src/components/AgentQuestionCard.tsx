@@ -123,6 +123,7 @@ export function AgentQuestionCard({ state, onAnswer, readOnlyReason }: AgentQues
     return () => {
       const active = document.activeElement;
       const heldFocus =
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- read at cleanup time on purpose: the question is whether this still holds focus *now*
         active === null || active === document.body || container.current?.contains(active) === true;
       const target = cameFrom.current;
       cameFrom.current = null;

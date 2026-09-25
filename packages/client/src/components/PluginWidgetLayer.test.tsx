@@ -1,12 +1,11 @@
 import { act, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import type { MachinePluginStateMsg } from "@cadre/protocol";
 import { createSessionStore } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
 import { AppProvider } from "../react/context.js";
 import { claudeSession, seedSession } from "../scenarios/seed.js";
 import { PluginWidgetLayer } from "./PluginWidgetLayer.js";
-import { resetPluginRegistry, setMachinePlugins as mirrorMachinePlugins } from "../workbench/pluginRegistry.js";
+import { resetPluginRegistry } from "../workbench/pluginRegistry.js";
 
 const targets = vi.hoisted(() => [] as { pluginId: string; machineId?: string; sessionId?: string }[]);
 vi.mock("../workbench/pluginPane.js", () => ({
@@ -16,14 +15,6 @@ vi.mock("../workbench/pluginPane.js", () => ({
     dispose(): void {}
   },
 }));
-
-const pet: MachinePluginStateMsg = {
-  enabled: true,
-  manifest: {
-    id: "desktop-pet", name: "Desktop Pet", version: "1", permissions: [],
-    contributions: [{ kind: "widget", id: "desktop-pet.widget", title: "Desktop Pet", entry: "desktop-pet.html", scope: { min: "app", max: "app" } }],
-  },
-};
 
 afterEach(() => { targets.length = 0; resetPluginRegistry(); });
 

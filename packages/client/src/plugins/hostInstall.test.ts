@@ -5,7 +5,7 @@ import { pluginAgentTarget } from "./agentTarget.js";
  * itself, and what one `installPluginHost` owns.
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { File as NodeFile } from "node:buffer";
 import type {
   ClientCommandMsg,

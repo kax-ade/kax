@@ -1,4 +1,3 @@
-import { beforeAll, afterAll } from "vitest";
 
 // jsdom in Node requires --localstorage-file flag at runtime to enable localStorage.
 // As a workaround for vitest, we provide a minimal localStorage implementation.
@@ -82,6 +81,7 @@ if (typeof Blob !== "undefined" && !Blob.prototype.stream) {
    * whole fix: `blob.arrayBuffer()` resolves to an `ArrayBuffer`, so the value already matches.
    */
   Blob.prototype.stream = function stream(this: Blob): ReadableStream<Uint8Array<ArrayBuffer>> {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- `start` below is a method with a `this` of its own
     const blob = this;
     return new ReadableStream<Uint8Array<ArrayBuffer>>({
       async start(controller) {

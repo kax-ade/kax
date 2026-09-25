@@ -165,7 +165,7 @@ export function GeneralSection({
     generation.current += 1;
     // `current` is deliberately absent: this arm is the *machine* changing. The roster following is
     // the effect below, which is conditional rather than unconditional.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the machine changing, not its name, see above
   }, [machineId]);
 
   useEffect(() => {

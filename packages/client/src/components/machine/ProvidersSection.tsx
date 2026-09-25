@@ -737,8 +737,6 @@ export function ProvidersSection({
         .catch(() => undefined);
     }, 750);
     return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `checkingFor` is `vendor`+`path`,
-    // both already here, and naming it would reset the timer on every unrelated field of `snapshot`.
   }, [stillChecking, checkingFor, snapshot, busy, controller, machineId]);
 
   if (offline) {
@@ -1238,7 +1236,7 @@ function DaemonRestartLine({ daemon }: { daemon: LocalDaemonControls }) {
     setConfirming(false);
     link.current?.focus();
     // Only the nonce: the other fields move on every poll, and this must not toggle on them.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only the boot nonce, see above
   }, [boot]);
   if (restarting) {
     // `tabIndex={-1}` and focused, because the button that was just pressed is gone: without this a

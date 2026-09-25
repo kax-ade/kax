@@ -109,8 +109,8 @@ export function useSidebarTree(now: number): SidebarTreeModel {
       pinnedSessions,
       pinnedProjects,
     }),
-    [model, machineId, view.sort, view.window, view.groupBy, worktrees, transcripts, liveEventAt,
-      now, activeSessionId, pinnedSessions, pinnedProjects],
+    [model, machineId, view.sort, view.window, view.groupBy, view.pageSize, worktrees, transcripts,
+      liveEventAt, now, activeSessionId, pinnedSessions, pinnedProjects],
   );
 
   /*

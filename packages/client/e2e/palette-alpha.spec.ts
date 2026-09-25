@@ -203,10 +203,6 @@ async function resolvedColor(page: Page, value: string): Promise<string> {
   }, value);
 }
 
-async function resolvedToken(page: Page, token: string): Promise<string> {
-  return resolvedColor(page, `var(${token})`);
-}
-
 /**
  * Hover `locator` and wait for `transition-colors` to land exactly on `--accent`.
  *

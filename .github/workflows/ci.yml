@@ -296,6 +296,7 @@ jobs:
         run: chmod +x "$RUNNER_TEMP/cadre-bin/cadre"
 
       - name: Install
+        id: install
         run: pnpm install --frozen-lockfile
 
       - name: Build
@@ -473,11 +474,19 @@ jobs:
         run: go test -race -count=1 ./...
         working-directory: services/api
 
-      # #737, the Go half of the lint floor: `gofmt -l` and a pinned `staticcheck` over both Go
-      # modules (`scripts/lint-go.mjs`). Last in the job, and `!cancelled()`, so a lint failure
-      # hides no test result and a test failure no lint verdict.
+      # #737, the lint floor. `pnpm lint` is ESLint over every package from the root
+      # (`eslint.config.mjs` says what it checks and why each rule it turns off is off); `lint:go`
+      # is `gofmt -l` and a pinned `staticcheck` over both Go modules (`scripts/lint-go.mjs`). The
+      # Rust half runs in `crates-linux`, which already holds a warm target. Last in the job, and
+      # run whenever `Install` succeeded, so a lint failure hides no test result and a test failure
+      # no lint verdict. Not bare `!cancelled()`: after a failed setup that would add a second red
+      # step (`pnpm: not found`) that says nothing about the code.
+      - name: Lint (TypeScript)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm lint
+
       - name: Lint (Go)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm lint:go
 
   # `services/api`'s database-backed suites, run against a real Postgres and a real Redis.
@@ -979,6 +988,7 @@ jobs:
       # coverage. Sixteen tests depend on this step; without it the job is red for a reason that
       # has nothing to do with the change under review.
       - name: Build the Go relay for the live interop suite
+        id: relay
         working-directory: services/api
         run: go build -o "${{ runner.temp }}/cadre-relay" ./cmd/cadre-relay
 
@@ -1050,7 +1060,8 @@ jobs:
       # next reader starts from a mechanism instead of from "it fails on `main` too".
       - name: Test
         # Runs even when `Format` failed: a formatting slip must not hide whether the tests pass.
-        if: ${{ !cancelled() }}
+        # Keyed on the relay build, the last setup step, so a broken setup still skips it.
+        if: ${{ !cancelled() && steps.relay.outcome == 'success' }}
         timeout-minutes: 30
         env:
           CADRE_GO_RELAY_BIN: ${{ runner.temp }}/cadre-relay
@@ -1062,7 +1073,7 @@ jobs:
       # which is how this workspace already records them (`too_many_arguments` and friends), not a
       # flag here. `--all-features` so feature-gated code is linted too.
       - name: Clippy
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.relay.outcome == 'success' }}
         timeout-minutes: 20
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
