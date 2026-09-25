@@ -398,7 +398,7 @@ fn cadre_spawn_reading_another_state_dir_fails_fast_instead_of_hanging() {
     std::io::Read::read_to_string(&mut child.stderr.take().expect("stderr"), &mut stderr).expect("read");
     assert_eq!(status.code(), Some(1), "{stderr}");
     assert!(
-        stderr.contains("connection closed") && stderr.contains("state directory"),
+        stderr.contains("the daemon closed the connection") && stderr.contains("found none"),
         "the refusal must say the connection closed and name the likely cause: {stderr}"
     );
     drop(daemon);

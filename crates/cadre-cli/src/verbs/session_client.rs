@@ -248,6 +248,10 @@ struct Session {
     /// Whether adopting a session must be followed by a `session.attach` — see
     /// [`SessionTransport::session_events_require_attach`] and issue #181.
     attach_on_adopt: bool,
+    /// Whether this run's `client.hello` carried a loopback token. Read only by the sentence a
+    /// silent close ends with, because the likely cause differs: no token means this CLI found no
+    /// `daemon.lock` for the URL it dialled, a token means the lock belongs to some other daemon.
+    token_sent: bool,
     /// Woken when the run has an answer it cannot wait for: a correlated spawn refusal, or the
     /// connection closing under it.
     failed: tokio::sync::Notify,
@@ -381,9 +385,21 @@ impl Session {
     fn closed_error(&self) -> Option<RunSessionError> {
         let state = self.state.lock().expect("session state");
         let info = state.closed.clone()?;
-        let unsent = if Self::ready(&state).is_none() { state.buffered.len() } else { 0 };
+        let adopted = Self::ready(&state).is_some();
+        let unsent = if adopted { 0 } else { state.buffered.len() };
         drop(state);
-        Some(closed_error(info, self.client.transport_info().mode, unsent))
+        // The token hint only for the close that looks like a refusal: a direct connection, closed
+        // with no status before anything was adopted. A session that was running proves the token
+        // was accepted, and a close that carries a code has said something else.
+        let refusal_shaped = self.client.transport_info().mode == TransportMode::Direct
+            && !adopted
+            && matches!(info.code, None | Some(1005));
+        let hint = refusal_shaped.then_some(if self.token_sent {
+            TokenHint::Refused
+        } else {
+            TokenHint::NoneFound
+        });
+        Some(closed_error(info, hint, unsent))
     }
 
     /// `respond` — always `scope: "once"`. A CLI answering for a session it may share must not
@@ -590,10 +606,12 @@ impl Session {
 ///
 /// # Errors
 ///
-/// Only [`SessionTransport::connect`] can fail. The TypeScript's `runSession` rejects with
-/// whatever `connect()` threw and `cli.ts` prints it as `error: <message>`; the cleanup in the
-/// `finally` runs either way, which is what the "unsubscribes even when connect() rejects" test
-/// pins.
+/// [`RunSessionError::Transport`] when [`SessionTransport::connect`] fails — the TypeScript's
+/// `runSession` rejects with whatever `connect()` threw and `cli.ts` prints it as
+/// `error: <message>`. [`RunSessionError::Spawn`] / [`RunSessionError::Attach`] when the spawn or
+/// attach produced no session, and [`RunSessionError::Closed`] when the connection went away under
+/// the run (#799). The cleanup in the `finally` runs on every path, which is what the "unsubscribes
+/// even when connect() rejects" test pins.
 pub async fn run_session(options: RunSessionOptions) -> Result<(), RunSessionError> {
     let RunSessionOptions {
         client,
@@ -619,6 +637,7 @@ pub async fn run_session(options: RunSessionOptions) -> Result<(), RunSessionErr
         lock,
         spawning,
         spawn_request_id: spawning.then(mint_request_id),
+        token_sent: token.is_some(),
         failed: tokio::sync::Notify::new(),
         settled: tokio::sync::Notify::new(),
         stdout,
@@ -933,33 +952,54 @@ async fn drive(
     }))
 }
 
+/// Which likely cause a silent direct close is annotated with. See [`closed_error`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TokenHint {
+    /// No token went out: this CLI found no `daemon.lock` token for the URL it dialled.
+    NoneFound,
+    /// A token went out and the daemon hung up anyway: the lock is some other daemon's.
+    Refused,
+}
+
+/// The transport's own words for a close nobody explained (`cadre-transport`'s pump). Replaced
+/// rather than quoted, because "connection closed: the daemon connection closed" says it twice.
+const GENERIC_DAEMON_CLOSE: &str = "the daemon connection closed";
+
 /// The sentence a run ends with when its connection closed under it (#799).
 ///
 /// Says the close code and reason when the transport has them, because those are what tell a
-/// protocol refusal from a daemon exit. A **direct** connection also gets the likeliest cause of a
-/// silent close named: the daemon refuses a `client.hello` whose loopback token it does not
-/// recognise by closing without a reason, and the usual way a CLI ends up with the wrong token is
-/// reading `daemon.lock` from a different state directory than the daemon it dialled.
-fn closed_error(info: TransportCloseInfo, mode: TransportMode, unsent: usize) -> RunSessionError {
-    let reason = info
-        .reason
-        .as_deref()
-        .filter(|reason| !reason.is_empty())
-        .unwrap_or("the connection closed");
+/// protocol refusal from a daemon exit. A close shaped like a loopback-token refusal — the daemon
+/// refuses a `client.hello` it does not recognise by closing without a status — also gets the
+/// likeliest cause named, which is the CLI reading a different state directory than the daemon it
+/// dialled, or dialling it by an address the lock does not record.
+fn closed_error(info: TransportCloseInfo, hint: Option<TokenHint>, unsent: usize) -> RunSessionError {
+    let reason = info.reason.as_deref().filter(|reason| !reason.is_empty());
+    let what = match reason {
+        None => "the connection closed".to_string(),
+        Some(GENERIC_DAEMON_CLOSE) => "the daemon closed the connection".to_string(),
+        Some(reason) => format!("connection closed: {reason}"),
+    };
     let code = info.code.map(|code| format!(" (close code {code})")).unwrap_or_default();
-    let hint = if mode == TransportMode::Direct {
-        ". If the daemon refused this CLI's loopback token, check that `cadre` reads the same state \
-         directory as the daemon it dialled (CADRE_CONFIG_DIR, `daemon.lock`), or restart it with \
-         `cadre up`"
-    } else {
-        ""
+    let hint = match hint {
+        None => "",
+        Some(TokenHint::NoneFound) => {
+            ". It closes a connection that presents no loopback token, and this CLI found none: it \
+             reads the token from `daemon.lock` in its state directory (CADRE_CONFIG_DIR, else \
+             ~/.cadre), and only for the lock's own `ws://127.0.0.1:<port>` URL — check that the \
+             daemon was started with the same state directory and that --url matches it"
+        }
+        Some(TokenHint::Refused) => {
+            ". It closes a connection whose loopback token it does not recognise: the `daemon.lock` \
+             this CLI read belongs to a different daemon — check that CADRE_CONFIG_DIR (else \
+             ~/.cadre) is the state directory of the daemon at this URL"
+        }
     };
     let discarded = match unsent {
         0 => String::new(),
         1 => " (1 line was not delivered)".to_string(),
         many => format!(" ({many} lines were not delivered)"),
     };
-    let message = format!("connection closed: {reason}{code}{hint}{discarded}");
+    let message = format!("{what}{code}{hint}{discarded}");
     RunSessionError::Closed { info, message }
 }
 
@@ -1416,9 +1456,88 @@ mod tests {
         };
         assert_eq!(info.code, Some(4001));
         assert!(message.contains("go away") && message.contains("close code 4001"), "{message}");
-        // The fake reports `Direct`, so the likeliest cause of a silent close is named.
-        assert!(message.contains("state directory"), "{message}");
+        // A close that carries a status has said why; the token guess would be noise beside it.
+        assert!(!message.contains("state directory"), "{message}");
         assert!(message.contains("1 line was not delivered"), "{message}");
+    }
+
+    /// The close a refused token produces — no status, before anything was adopted — names the
+    /// likely cause, and which one depends on whether this run sent a token at all.
+    #[tokio::test]
+    async fn a_silent_close_before_adoption_names_the_token_cause_it_can_see() {
+        // The harness sends a token, so the lock it came from is the suspect.
+        let client = Arc::new(FakeTransport::default());
+        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        flush().await;
+        client.hang_up(None, "the daemon connection closed");
+        let message = harness.await_error().await.to_string();
+        assert!(message.starts_with("the daemon closed the connection"), "{message}");
+        assert!(message.contains("belongs to a different daemon"), "{message}");
+
+        // No token at all: the CLI found no lock for this URL.
+        let client = Arc::new(FakeTransport::default());
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let transport = Arc::clone(&client);
+        let run = tokio::spawn(async move {
+            run_session(RunSessionOptions {
+                client: transport,
+                start: spawn_start(),
+                permissions: PermissionPolicy::Allow,
+                user_id: "u".to_string(),
+                name: "cli".to_string(),
+                token: None,
+                lock: false,
+                stdout: Arc::new(|_: &str| {}),
+                stderr: Arc::new(|_: &str| {}),
+                input: rx,
+            })
+            .await
+        });
+        flush().await;
+        client.hang_up(None, "the daemon connection closed");
+        let message = tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .expect("prompt")
+            .expect("join")
+            .expect_err("a close is a failure")
+            .to_string();
+        assert!(message.contains("found none") && message.contains("state directory"), "{message}");
+    }
+
+    /// A refusal the daemon stamped with this run's spawn, followed by the socket closing: the
+    /// daemon's own sentence wins, because it says why and the close only says that it happened.
+    #[tokio::test]
+    async fn a_refusal_outranks_the_close_that_follows_it() {
+        let client = Arc::new(FakeTransport::default());
+        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        flush().await;
+        let request_id = spawn_request_id(&client);
+        client.emit(&spawn_refusal(Some(&request_id), "no adapter for vendor claude (id fake)"));
+        client.hang_up(None, "the daemon connection closed");
+        let err = tokio::time::timeout(Duration::from_secs(5), harness.await_error())
+            .await
+            .expect("prompt");
+        assert!(
+            matches!(&err, RunSessionError::Spawn(message) if message.contains("no adapter")),
+            "{err:?}"
+        );
+    }
+
+    /// A relay spawn still waiting for its session ends on a terminal relay close, inside its
+    /// minute-long deadline, and is not told to check a loopback token it never used.
+    #[tokio::test]
+    async fn a_relay_spawn_ends_on_a_terminal_close_without_the_token_hint() {
+        let client = Arc::new(FakeTransport::relay());
+        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        flush().await;
+        client.hang_up(None, "the relay closed this connection");
+        let err = tokio::time::timeout(Duration::from_secs(5), harness.await_error())
+            .await
+            .expect("well inside the spawn deadline");
+        let message = err.to_string();
+        assert!(matches!(err, RunSessionError::Closed { .. }), "{message}");
+        assert!(message.contains("the relay closed this connection"), "{message}");
+        assert!(!message.contains("state directory"), "{message}");
     }
 
     /// The same close, with stdin already at EOF (`echo hi | cadre spawn`): the post-loop wait for
@@ -1474,6 +1593,9 @@ mod tests {
             .await
             .expect("the run must end promptly once the connection closed");
         assert!(matches!(err, RunSessionError::Closed { .. }), "{err:?}");
+        // A running session proves the token was accepted; the daemon went away for another
+        // reason, and pointing at the state directory would send the user the wrong way.
+        assert!(!err.to_string().contains("state directory"), "{err}");
         assert!(*client.closed.lock().expect("closed"), "the finally still closes the transport");
     }
 

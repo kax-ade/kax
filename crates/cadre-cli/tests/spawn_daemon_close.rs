@@ -130,7 +130,10 @@ async fn assert_spawn_fails_fast(goodbye: Goodbye, name: &str) -> String {
          socket (#799). stderr so far:\n{stderr}"
     );
     assert_eq!(code, Some(1), "a closed connection is a failure; stderr:\n{stderr}");
-    assert!(stderr.contains("connection closed"), "the close must be named; stderr:\n{stderr}");
+    assert!(
+        stderr.contains("connection closed") || stderr.contains("closed the connection"),
+        "the close must be named; stderr:\n{stderr}"
+    );
     stderr
 }
 
