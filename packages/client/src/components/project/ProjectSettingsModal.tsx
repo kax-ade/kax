@@ -5,6 +5,7 @@ import { Modal } from "../Modal.js";
 import { Button } from "../ui/button.js";
 import type { ProjectEntry } from "../session-list.js";
 import { ProjectGeneralSection } from "./GeneralSection.js";
+import { FOCUS_RING_ROW } from "../ui/focus.js";
 
 /**
  * Which page of project settings is open.
@@ -90,6 +91,7 @@ export function ProjectSettingsModal({
               // `bg-accent`, so accent on accent would make the selection invisible.
               className={cn(
                 "w-full rounded-md px-2 py-1 text-left text-xs",
+                FOCUS_RING_ROW,
                 s.id === current.id ? "bg-background font-medium" : "hover:bg-background/60",
               )}
               onClick={() => setSection(s.id)}

@@ -361,10 +361,12 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                   </Select>
                 )}
                 {member.role === "owner" ? null : (
-                  <button
+                  <Button
                     type="button"
+                    size="xs"
+                    variant="ghost"
                     aria-label={`remove ${member.displayName}`}
-                    className="shrink-0 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-destructive disabled:opacity-60"
+                    className="shrink-0 text-muted-foreground hover:text-destructive"
                     disabled={locked || !canManage}
                     // The role refusal outranks the outage - see the role picker above.
                     title={
@@ -377,7 +379,7 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                     }
                   >
                     Remove
-                  </button>
+                  </Button>
                 )}
               </li>
             ))}

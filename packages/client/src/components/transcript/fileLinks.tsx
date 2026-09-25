@@ -42,6 +42,7 @@ import {
   type ScopeContext,
   type ScopeRoot,
 } from "./pathScope.js";
+import { FOCUS_RING } from "../ui/focus.js";
 
 /** Everything a link needs that a transcript can answer once. */
 export interface FileLinkHost {
@@ -279,6 +280,7 @@ export function FileLink({ target, children }: { target: FileRef; children: Reac
          as a double space because the text run after it already begins with the writer's own. */
       className={cn(
         "-my-0.5 rounded py-0.5 text-left underline decoration-dotted underline-offset-2 hover:decoration-solid",
+        FOCUS_RING,
         missing || failure ? "opacity-60" : "text-inherit",
         failure ? "decoration-destructive" : "",
       )}

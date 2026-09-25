@@ -2423,15 +2423,17 @@ function ModelsGroup({
           `busy` still disables it, because a write in flight is computed from the list on screen and
           a refresh replaces that list underneath it.
         */}
-        <button
+        <Button
           type="button"
+          size="xs"
+          variant="ghost"
           disabled={refreshing || busy}
           onClick={onRefresh}
           title={t("machine.providers.models.refreshWhy", { vendor: label })}
-          className={`shrink-0 rounded px-1.5 py-0.5 text-xs text-muted-foreground underline underline-offset-2 hover:bg-accent hover:text-foreground disabled:cursor-default disabled:no-underline disabled:opacity-60 ${FOCUS_RING}`}
+          className="shrink-0 text-muted-foreground"
         >
           {t(refreshing ? "machine.providers.models.refreshing" : "machine.providers.models.refresh")}
-        </button>
+        </Button>
       </div>
       <p className="text-xs text-muted-foreground">
         {t("machine.providers.models.lead", { machine: machineName, vendor: label })}

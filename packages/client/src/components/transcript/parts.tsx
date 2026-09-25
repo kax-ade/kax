@@ -30,6 +30,7 @@ import {
 import { type LogLevel } from "./levels.js";
 import { dataPartName } from "./rounds.js";
 import { PLAN_MARK, planProgress } from "./board.js";
+import { FOCUS_RING } from "../ui/focus.js";
 
 /**
  * Renderers for every part the converter emits (spec §8.1).
@@ -913,7 +914,7 @@ function Toggle({
       */
       {...(open ? { "aria-controls": bodyId } : {})}
       ref={buttonRef}
-      className="flex shrink-0 items-start gap-1.5 text-left hover:opacity-80"
+      className={`flex shrink-0 items-start gap-1.5 rounded-sm text-left hover:opacity-80 ${FOCUS_RING}`}
       onClick={onToggle}
     >
       {children}

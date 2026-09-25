@@ -15,6 +15,7 @@ import { UserCard } from "../UserCard.js";
 import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "../relayOffline.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 import { Switch } from "../ui/switch.js";
+import { Button } from "../ui/button.js";
 
 /**
  * Who may use this machine: a grid of workspace roles, and a list of people.
@@ -121,16 +122,17 @@ export function PermissionsSection({
     return (
       <div className="flex flex-col items-start gap-2 text-sm">
         <p className="text-destructive">{t("machine.permissions.loadFailed", { message: error })}</p>
-        <button
+        <Button
           type="button"
-          className="rounded-md bg-accent px-2 py-1 text-xs hover:opacity-90"
+          size="xs"
+          variant="outline"
           onClick={() => {
             setError(undefined);
             void reload();
           }}
         >
           {t("machine.permissions.retry")}
-        </button>
+        </Button>
       </div>
     );
   }
