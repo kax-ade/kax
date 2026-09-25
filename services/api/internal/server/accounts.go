@@ -372,6 +372,10 @@ func (h *accountHandlers) verify(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Past the block above, a device row here is a revoked one whose key no machine holds (#871
+	// refuses the overlap outright). Remembered for the 403 below rather than answered here, so the
+	// machine lookup still decides first.
+	revokedDevice := err == nil && device.Revoked()
 
 	machineID, err := h.routes.Identity.MachineIDByPublicKey(r.Context(), publicKey)
 	switch {
@@ -390,10 +394,19 @@ func (h *accountHandlers) verify(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.mintAndWriteBound(w, r, tokens.KindMachine, machineID, thumbprint)
+	case errors.Is(err, identity.ErrNotFound) && revokedDevice:
+		// A revoked device's own key (#203 §F). Still no token -- the device stays revoked -- but
+		// a 403 that says so, because the bare 401 below made the desktop report "sign in failed"
+		// for what is really "this device was signed out of the account from elsewhere", and the
+		// remedy differs. This tells nothing to anyone who does not hold that device's secret key:
+		// the signature above was verified, so the only caller who can reach this line is the
+		// device itself, learning that its own key was revoked. Same reasoning, and the same
+		// status, as the suspension answer `mintAndWriteBound` gives a key holder (#747).
+		writeDeviceRevoked(w)
 	case errors.Is(err, identity.ErrNotFound):
-		// A key that is neither a live device's nor a machine's. The signature was valid, which
-		// is exactly the fact that must not be distinguishable from an invalid one: both are
-		// 401, so a caller cannot use this route to test whether a key is enrolled.
+		// A key that is neither a device's nor a machine's. The signature was valid, which is
+		// exactly the fact that must not be distinguishable from an invalid one: both are 401, so
+		// a caller cannot use this route to test whether a key it does not hold is enrolled.
 		writeUnauthorized(w)
 	default:
 		writeInternalError(w)

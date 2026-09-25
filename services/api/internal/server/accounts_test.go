@@ -1254,9 +1254,14 @@ func TestVerifyRefusesAnUnknownKeyAndAReplay(t *testing.T) {
 		name      string
 		publicKey string
 		sign      func(nonce string) string
+		// What the refusal says. A revoked device is told so (#203 §F): only the holder of its
+		// secret key can get this far, so the distinction leaks nothing to anyone else, and it is
+		// what lets the desktop say "this device was signed out" instead of "sign-in failed".
+		wantStatus int
+		wantError  string
 	}{
-		{"a key nobody has enrolled", strangerPublic, strangerSign},
-		{"a revoked device's key", revokedPublic, revokedSign},
+		{"a key nobody has enrolled", strangerPublic, strangerSign, http.StatusUnauthorized, "unauthorized"},
+		{"a revoked device's key", revokedPublic, revokedSign, http.StatusForbidden, "device revoked"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			issued := decode[struct {
@@ -1265,13 +1270,28 @@ func TestVerifyRefusesAnUnknownKeyAndAReplay(t *testing.T) {
 			}](t, h.post(t, "/auth/challenge", "", map[string]any{
 				"publicKey": testCase.publicKey,
 			}), http.StatusOK)
-			recorder := h.post(t, "/auth/verify", "", map[string]any{
+			refused := decode[struct {
+				Error string  `json:"error"`
+				Token *string `json:"token"`
+			}](t, h.post(t, "/auth/verify", "", map[string]any{
 				"challengeId": issued.ChallengeID, "signature": testCase.sign(issued.Nonce),
-			})
-			if recorder.Code != http.StatusUnauthorized {
-				t.Errorf("status %d, want 401: %s", recorder.Code, recorder.Body.String())
+			}), testCase.wantStatus)
+			if refused.Error != testCase.wantError || refused.Token != nil {
+				t.Errorf("answered %+v, want error %q and no token", refused, testCase.wantError)
 			}
 		})
+	}
+
+	// A bad signature over a revoked device's key is still the anonymous 401: being told "revoked"
+	// requires proving possession of the key, or the route would become an enrolment oracle.
+	forged := decode[struct {
+		ChallengeID string `json:"challengeId"`
+		Nonce       string `json:"nonce"`
+	}](t, h.post(t, "/auth/challenge", "", map[string]any{"publicKey": revokedPublic}), http.StatusOK)
+	if recorder := h.post(t, "/auth/verify", "", map[string]any{
+		"challengeId": forged.ChallengeID, "signature": strangerSign(forged.Nonce),
+	}); recorder.Code != http.StatusUnauthorized {
+		t.Errorf("a forged signature over a revoked key answered %d, want 401: %s", recorder.Code, recorder.Body.String())
 	}
 
 	// A replay of a successful verification, which the challenge store refuses by consuming.
@@ -1291,6 +1311,34 @@ func TestVerifyRefusesAnUnknownKeyAndAReplay(t *testing.T) {
 		"challengeId": issued.ChallengeID, "signature": signature,
 	}); recorder.Code != http.StatusUnauthorized {
 		t.Errorf("a replayed challenge answered %d, want 401", recorder.Code)
+	}
+}
+
+// The revoked-device answer must not shadow the machine lookup: `verify` asks the device space
+// first, and a key that is a revoked device *and* a live machine has always authenticated as the
+// machine. Reordering the 403 ahead of that lookup would lock the machine out.
+func TestARevokedDeviceKeyThatIsAlsoAMachineStillAuthenticatesAsTheMachine(t *testing.T) {
+	h := newAccountHarness(t, "acct_verify_revoked_machine", harnessOptions{})
+	dbtest.SeedUser(t, h.dsn, "u-1", "One", "one@example.com")
+	dbtest.SeedWorkspace(t, h.dsn, "w-1", "Core")
+	public, sign := testKeyPair(t)
+	dbtest.SeedDevice(t, h.dsn, "d-dead", "u-1", public, "cli", "gone", true)
+	dbtest.SeedMachine(t, h.dsn, "m-1", public, "build box", "u-1", "w-1")
+
+	issued := decode[struct {
+		ChallengeID string `json:"challengeId"`
+		Nonce       string `json:"nonce"`
+	}](t, h.post(t, "/auth/challenge", "", map[string]any{"publicKey": public}), http.StatusOK)
+	verified := decode[struct {
+		Principal struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+		} `json:"principal"`
+	}](t, h.post(t, "/auth/verify", "", map[string]any{
+		"challengeId": issued.ChallengeID, "signature": sign(issued.Nonce),
+	}), http.StatusOK)
+	if verified.Principal.Kind != "machine" || verified.Principal.ID != "m-1" {
+		t.Errorf("resolved %+v, want machine/m-1", verified.Principal)
 	}
 }
 
