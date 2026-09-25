@@ -230,7 +230,10 @@ pub struct ShareRefresh {
 /// kind of assumption that rots without anyone noticing.
 fn devices_of(devices: Option<&Vec<DeviceKey>>, public_key: &str) -> Vec<GranteeDevice> {
     let Some(devices) = devices.filter(|devices| !devices.is_empty()) else {
-        return vec![GranteeDevice { device_id: None, public_key: public_key.to_owned() }];
+        return vec![GranteeDevice {
+            device_id: None,
+            public_key: public_key.to_owned(),
+        }];
     };
     let mut seen: BTreeSet<Option<&str>> = BTreeSet::new();
     devices
@@ -316,7 +319,11 @@ impl Grantees {
     /// "oldest device first" ordering, which is the order grants go out in.
     pub fn admit(&mut self, share: &MachineShareInfo) -> bool {
         let devices = devices_of(share.devices.as_ref(), &share.public_key);
-        if self.by_user.get(&share.user_id).is_some_and(|held| *held == devices) {
+        if self
+            .by_user
+            .get(&share.user_id)
+            .is_some_and(|held| *held == devices)
+        {
             return false;
         }
         self.by_user.insert(share.user_id.clone(), devices);
@@ -393,7 +400,9 @@ impl Grantees {
         // The owner is a grantee by ownership, so a share list that does not mention them — the
         // usual case — must not remove them.
         if let Some((user_id, devices)) = &self.owner {
-            self.by_user.entry(user_id.clone()).or_insert_with(|| devices.clone());
+            self.by_user
+                .entry(user_id.clone())
+                .or_insert_with(|| devices.clone());
         }
         ShareRefresh { dropped, republish }
     }
@@ -469,7 +478,9 @@ mod tests {
                     })
                     .collect(),
             ),
-            public_key: devices.first().map_or_else(String::new, |(_, key)| (*key).to_owned()),
+            public_key: devices
+                .first()
+                .map_or_else(String::new, |(_, key)| (*key).to_owned()),
             ..share(user, "")
         }
     }
@@ -478,7 +489,11 @@ mod tests {
         grantees
             .iter()
             .map(|(user, device)| {
-                (user.to_owned(), device.device_id.clone(), device.public_key.clone())
+                (
+                    user.to_owned(),
+                    device.device_id.clone(),
+                    device.public_key.clone(),
+                )
             })
             .collect()
     }
@@ -508,7 +523,10 @@ mod tests {
         });
         assert!(grantees.admit(&share("u-gone", "k1")));
         let refreshed = grantees.replace_shares(&[share("u-stays", "k2")], &BTreeSet::new());
-        let users: Vec<String> = held(&grantees).into_iter().map(|(user, _, _)| user).collect();
+        let users: Vec<String> = held(&grantees)
+            .into_iter()
+            .map(|(user, _, _)| user)
+            .collect();
         assert_eq!(users, vec!["u-owner", "u-stays"]);
         // Reported, because their *role* has to be retracted too and that is not this type's to do.
         assert_eq!(refreshed.dropped, vec!["u-gone".to_owned()]);
@@ -539,7 +557,10 @@ mod tests {
         // ...and a sharee is.
         assert!(grantees.admit(&share("u-a", "k1")));
         assert!(grantees.revoke("u-a"));
-        assert!(!grantees.revoke("u-a"), "a second revocation is not new information");
+        assert!(
+            !grantees.revoke("u-a"),
+            "a second revocation is not new information"
+        );
         assert_eq!(
             held(&grantees),
             vec![("u-owner".to_owned(), None, "owner-key".to_owned())]
@@ -561,8 +582,15 @@ mod tests {
             &[share("u-fresh", "k-stale"), share("u-revoked", "k-old")],
             &["u-fresh", "u-revoked"].into_iter().collect(),
         );
-        assert_eq!(refreshed, ShareRefresh::default(), "a live-named user is not reconciled");
-        assert_eq!(held(&grantees), vec![("u-fresh".to_owned(), None, "k-fresh".to_owned())]);
+        assert_eq!(
+            refreshed,
+            ShareRefresh::default(),
+            "a live-named user is not reconciled"
+        );
+        assert_eq!(
+            held(&grantees),
+            vec![("u-fresh".to_owned(), None, "k-fresh".to_owned())]
+        );
     }
 
     /// A relay that says nothing about devices still gets a grantee, sealed to the one key it named
@@ -575,7 +603,10 @@ mod tests {
     fn a_relay_that_names_no_devices_still_yields_one_grantee() {
         let mut grantees = Grantees::new();
         assert!(grantees.admit(&share("u-a", "k1")));
-        assert_eq!(held(&grantees), vec![("u-a".to_owned(), None, "k1".to_owned())]);
+        assert_eq!(
+            held(&grantees),
+            vec![("u-a".to_owned(), None, "k1".to_owned())]
+        );
     }
 
     /// One user, two devices: both are entitled, in the relay's order, each with its own id.
@@ -585,11 +616,18 @@ mod tests {
     #[test]
     fn every_device_of_one_user_is_entitled() {
         let mut grantees = Grantees::new();
-        assert!(grantees.admit(&share_with_devices("u-a", &[("d-laptop", "k1"), ("d-desk", "k2")])));
+        assert!(grantees.admit(&share_with_devices(
+            "u-a",
+            &[("d-laptop", "k1"), ("d-desk", "k2")]
+        )));
         assert_eq!(
             held(&grantees),
             vec![
-                ("u-a".to_owned(), Some("d-laptop".to_owned()), "k1".to_owned()),
+                (
+                    "u-a".to_owned(),
+                    Some("d-laptop".to_owned()),
+                    "k1".to_owned()
+                ),
                 ("u-a".to_owned(), Some("d-desk".to_owned()), "k2".to_owned()),
             ]
         );
@@ -602,12 +640,22 @@ mod tests {
         let mut grantees = Grantees::new();
         assert!(grantees.admit(&share_with_devices("u-a", &[("d-laptop", "k1")])));
         assert!(!grantees.admit(&share_with_devices("u-a", &[("d-laptop", "k1")])));
-        assert!(grantees.admit(&share_with_devices("u-a", &[("d-laptop", "k1"), ("d-desk", "k2")])));
+        assert!(grantees.admit(&share_with_devices(
+            "u-a",
+            &[("d-laptop", "k1"), ("d-desk", "k2")]
+        )));
         assert!(grantees.admit(&share_with_devices("u-a", &[("d-laptop", "k1")])));
         // ...and the reduced set is what is *held*, not merely what was reported as news. An
         // implementation that returned true and kept both would pass every assertion above while
         // handing the retired machine every rotated key. (Raised by an independent review.)
-        assert_eq!(held(&grantees), vec![("u-a".to_owned(), Some("d-laptop".to_owned()), "k1".to_owned())]);
+        assert_eq!(
+            held(&grantees),
+            vec![(
+                "u-a".to_owned(),
+                Some("d-laptop".to_owned()),
+                "k1".to_owned()
+            )]
+        );
     }
 
     /// Two entries sharing a device id collapse to the first.
@@ -621,16 +669,32 @@ mod tests {
     fn devices_sharing_an_id_collapse_rather_than_racing_for_one_row() {
         let mut grantees = Grantees::new();
         assert!(grantees.admit(&share_with_devices("u-a", &[("d-1", "k1"), ("d-1", "k2")])));
-        assert_eq!(held(&grantees), vec![("u-a".to_owned(), Some("d-1".to_owned()), "k1".to_owned())]);
+        assert_eq!(
+            held(&grantees),
+            vec![("u-a".to_owned(), Some("d-1".to_owned()), "k1".to_owned())]
+        );
 
         let mut unnamed = share("u-b", "k1");
         unnamed.devices = Some(vec![
-            DeviceKey { device_id: None, public_key: "k1".to_owned(), cert: None, sig: None },
-            DeviceKey { device_id: None, public_key: "k2".to_owned(), cert: None, sig: None },
+            DeviceKey {
+                device_id: None,
+                public_key: "k1".to_owned(),
+                cert: None,
+                sig: None,
+            },
+            DeviceKey {
+                device_id: None,
+                public_key: "k2".to_owned(),
+                cert: None,
+                sig: None,
+            },
         ]);
         assert!(grantees.admit(&unnamed));
         assert_eq!(
-            held(&grantees).into_iter().filter(|(user, _, _)| user == "u-b").collect::<Vec<_>>(),
+            held(&grantees)
+                .into_iter()
+                .filter(|(user, _, _)| user == "u-b")
+                .collect::<Vec<_>>(),
             vec![("u-b".to_owned(), None, "k1".to_owned())]
         );
     }
@@ -646,7 +710,10 @@ mod tests {
         let mut empty = share("u-a", "k1");
         empty.devices = Some(Vec::new());
         assert!(grantees.admit(&empty));
-        assert_eq!(held(&grantees), vec![("u-a".to_owned(), None, "k1".to_owned())]);
+        assert_eq!(
+            held(&grantees),
+            vec![("u-a".to_owned(), None, "k1".to_owned())]
+        );
     }
 
     /// A refresh prunes a *device* the relay no longer lists, not only a withdrawn user.
@@ -657,10 +724,22 @@ mod tests {
     #[test]
     fn replacing_shares_drops_a_device_the_relay_no_longer_lists() {
         let mut grantees = Grantees::new();
-        assert!(grantees.admit(&share_with_devices("u-a", &[("d-laptop", "k1"), ("d-gone", "k2")])));
-        grantees
-            .replace_shares(&[share_with_devices("u-a", &[("d-laptop", "k1")])], &BTreeSet::new());
-        assert_eq!(held(&grantees), vec![("u-a".to_owned(), Some("d-laptop".to_owned()), "k1".to_owned())]);
+        assert!(grantees.admit(&share_with_devices(
+            "u-a",
+            &[("d-laptop", "k1"), ("d-gone", "k2")]
+        )));
+        grantees.replace_shares(
+            &[share_with_devices("u-a", &[("d-laptop", "k1")])],
+            &BTreeSet::new(),
+        );
+        assert_eq!(
+            held(&grantees),
+            vec![(
+                "u-a".to_owned(),
+                Some("d-laptop".to_owned()),
+                "k1".to_owned()
+            )]
+        );
     }
 
     /// The owner's device set is read the same way a sharee's is.
@@ -669,8 +748,18 @@ mod tests {
         let mut grantees = Grantees::new();
         grantees.set_owner(&MachineOwnerResponse {
             devices: Some(vec![
-                DeviceKey { device_id: Some("d-1".to_owned()), public_key: "k1".to_owned(), cert: None, sig: None },
-                DeviceKey { device_id: Some("d-2".to_owned()), public_key: "k2".to_owned(), cert: None, sig: None },
+                DeviceKey {
+                    device_id: Some("d-1".to_owned()),
+                    public_key: "k1".to_owned(),
+                    cert: None,
+                    sig: None,
+                },
+                DeviceKey {
+                    device_id: Some("d-2".to_owned()),
+                    public_key: "k2".to_owned(),
+                    cert: None,
+                    sig: None,
+                },
             ]),
             display_name: "Owner".to_owned(),
             public_key: "k1".to_owned(),
@@ -682,8 +771,16 @@ mod tests {
         assert_eq!(
             held(&grantees),
             vec![
-                ("u-owner".to_owned(), Some("d-1".to_owned()), "k1".to_owned()),
-                ("u-owner".to_owned(), Some("d-2".to_owned()), "k2".to_owned()),
+                (
+                    "u-owner".to_owned(),
+                    Some("d-1".to_owned()),
+                    "k1".to_owned()
+                ),
+                (
+                    "u-owner".to_owned(),
+                    Some("d-2".to_owned()),
+                    "k2".to_owned()
+                ),
             ]
         );
     }

@@ -141,7 +141,9 @@ impl WorktreeWatcher {
     }
 }
 
-async fn refresh_once(options: &WorktreeWatcherOptions) -> Result<WorktreeStatusEvent, ProjectError> {
+async fn refresh_once(
+    options: &WorktreeWatcherOptions,
+) -> Result<WorktreeStatusEvent, ProjectError> {
     let status = options
         .provider
         .status(
@@ -178,19 +180,20 @@ impl ProjectWorktreeWatcher for WorktreeWatcher {
             return Ok(());
         }
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            let Ok(event) = res else { return };
-            // `ignoreInitial: true` has no notify counterpart because notify has no initial
-            // scan — it reports changes from the moment it is armed and nothing about what was
-            // already there. Same outcome, one fewer option.
-            if event
-                .paths
-                .iter()
-                .any(|path| !is_unwatched(&path.to_string_lossy()))
-            {
-                let _ = tx.send(());
-            }
-        })?;
+        let mut watcher =
+            notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                let Ok(event) = res else { return };
+                // `ignoreInitial: true` has no notify counterpart because notify has no initial
+                // scan — it reports changes from the moment it is armed and nothing about what was
+                // already there. Same outcome, one fewer option.
+                if event
+                    .paths
+                    .iter()
+                    .any(|path| !is_unwatched(&path.to_string_lossy()))
+                {
+                    let _ = tx.send(());
+                }
+            })?;
         watcher.watch(
             Path::new(&self.options.worktree.path),
             notify::RecursiveMode::Recursive,
@@ -205,9 +208,9 @@ impl ProjectWorktreeWatcher for WorktreeWatcher {
             while rx.recv().await.is_some() {
                 loop {
                     match tokio::time::timeout(debounce, rx.recv()).await {
-                        Ok(Some(())) => {} // another event: restart the quiet period
+                        Ok(Some(())) => {}  // another event: restart the quiet period
                         Ok(None) => return, // the watcher went away
-                        Err(_) => break,   // quiet for `debounce`
+                        Err(_) => break,    // quiet for `debounce`
                     }
                 }
                 if let Ok(event) = refresh_once(&options).await {

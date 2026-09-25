@@ -33,7 +33,11 @@
 
 /// Every origin a Tauri webview presents on some platform. [`tauri_origins`] is the subset this
 /// platform's webview uses, and the only one the policy admits.
-pub const TAURI_ORIGINS: &[&str] = &["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"];
+pub const TAURI_ORIGINS: &[&str] = &[
+    "tauri://localhost",
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+];
 
 /// The Tauri webview's origins **on this platform**, compared case-insensitively.
 #[must_use]
@@ -61,7 +65,10 @@ pub struct OriginPolicy {
 impl Default for OriginPolicy {
     /// This platform's Tauri origins, plus loopback `http` in a debug build. No extras.
     fn default() -> Self {
-        Self { allow_loopback_http: cfg!(debug_assertions), extra: Vec::new() }
+        Self {
+            allow_loopback_http: cfg!(debug_assertions),
+            extra: Vec::new(),
+        }
     }
 }
 
@@ -84,7 +91,9 @@ impl OriginPolicy {
     pub fn allows(&self, origin: Option<&str>) -> bool {
         let Some(origin) = origin else { return true };
         let origin = origin.trim().to_ascii_lowercase();
-        if tauri_origins().contains(&origin.as_str()) || self.extra.iter().any(|allowed| *allowed == origin) {
+        if tauri_origins().contains(&origin.as_str())
+            || self.extra.iter().any(|allowed| *allowed == origin)
+        {
             return true;
         }
         self.allow_loopback_http && is_loopback_http_origin(&origin)
@@ -103,12 +112,16 @@ pub fn parse_origin_list(raw: &str) -> Vec<String> {
 /// `http://localhost[:port]`, `http://127.0.0.1[:port]` or `http://[::1][:port]`, and nothing
 /// that merely starts with one of those (`http://localhost.evil.example` is a different host).
 fn is_loopback_http_origin(origin: &str) -> bool {
-    let Some(authority) = origin.strip_prefix("http://") else { return false };
+    let Some(authority) = origin.strip_prefix("http://") else {
+        return false;
+    };
     let host = if let Some(rest) = authority.strip_prefix("[::1]") {
         if rest.is_empty() {
             return true;
         }
-        let Some(port) = rest.strip_prefix(':') else { return false };
+        let Some(port) = rest.strip_prefix(':') else {
+            return false;
+        };
         return is_port(port);
     } else {
         authority
@@ -132,11 +145,17 @@ mod tests {
     use super::*;
 
     fn release() -> OriginPolicy {
-        OriginPolicy { allow_loopback_http: false, extra: Vec::new() }
+        OriginPolicy {
+            allow_loopback_http: false,
+            extra: Vec::new(),
+        }
     }
 
     fn dev() -> OriginPolicy {
-        OriginPolicy { allow_loopback_http: true, extra: Vec::new() }
+        OriginPolicy {
+            allow_loopback_http: true,
+            extra: Vec::new(),
+        }
     }
 
     #[test]
@@ -148,7 +167,10 @@ mod tests {
     fn this_platforms_tauri_origin_is_allowed_in_any_build_and_in_any_case() {
         for origin in tauri_origins() {
             assert!(release().allows(Some(origin)), "{origin}");
-            assert!(release().allows(Some(&origin.to_ascii_uppercase())), "{origin} upper-cased");
+            assert!(
+                release().allows(Some(&origin.to_ascii_uppercase())),
+                "{origin} upper-cased"
+            );
         }
     }
 
@@ -156,9 +178,18 @@ mod tests {
     /// local web server on 80/443 could present it; on Windows the webview owns it.
     #[test]
     fn another_platforms_tauri_origin_is_refused() {
-        for origin in TAURI_ORIGINS.iter().filter(|origin| !tauri_origins().contains(origin)) {
-            assert!(!release().allows(Some(origin)), "{origin} is not this platform's webview");
-            assert!(!dev().allows(Some(origin)), "{origin} is not this platform's webview");
+        for origin in TAURI_ORIGINS
+            .iter()
+            .filter(|origin| !tauri_origins().contains(origin))
+        {
+            assert!(
+                !release().allows(Some(origin)),
+                "{origin} is not this platform's webview"
+            );
+            assert!(
+                !dev().allows(Some(origin)),
+                "{origin} is not this platform's webview"
+            );
         }
     }
 
@@ -174,14 +205,22 @@ mod tests {
             // The relay-served browser build is deliberately absent (#746).
             "https://cadre.gear.dev",
         ] {
-            assert!(!release().allows(Some(origin)), "release allowed {origin:?}");
+            assert!(
+                !release().allows(Some(origin)),
+                "release allowed {origin:?}"
+            );
             assert!(!dev().allows(Some(origin)), "dev allowed {origin:?}");
         }
     }
 
     #[test]
     fn loopback_http_is_a_development_allowance_only() {
-        for origin in ["http://localhost:3000", "http://127.0.0.1:3100", "http://[::1]:5173", "http://localhost"] {
+        for origin in [
+            "http://localhost:3000",
+            "http://127.0.0.1:3100",
+            "http://[::1]:5173",
+            "http://localhost",
+        ] {
             assert!(dev().allows(Some(origin)), "dev refused {origin}");
             assert!(!release().allows(Some(origin)), "release allowed {origin}");
         }
@@ -209,11 +248,17 @@ mod tests {
             extra: parse_origin_list(" https://Staging.Example/ , ,* "),
         };
         assert!(policy.allows(Some("https://staging.example")));
-        assert!(!policy.allows(Some("https://attacker.example")), "`*` must not be a wildcard");
+        assert!(
+            !policy.allows(Some("https://attacker.example")),
+            "`*` must not be a wildcard"
+        );
     }
 
     #[test]
     fn the_default_tracks_the_build_profile() {
-        assert_eq!(OriginPolicy::default().allow_loopback_http, cfg!(debug_assertions));
+        assert_eq!(
+            OriginPolicy::default().allow_loopback_http,
+            cfg!(debug_assertions)
+        );
     }
 }

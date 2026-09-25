@@ -21,15 +21,31 @@ pub const REQUEST_TIMEOUT_MS: u64 = 120_000;
 
 /// The child inherits what an OS needs to run a program and nothing else — no provider secrets.
 const ALLOWED_ENV_NAMES: &[&str] = &[
-    "PATH", "HOME", "USERPROFILE", "TEMP", "TMP", "TMPDIR", "SYSTEMROOT", "WINDIR", "COMSPEC",
-    "PATHEXT", "LANG", "LC_ALL",
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "LANG",
+    "LC_ALL",
 ];
 
 #[must_use]
-pub fn filtered_service_env(source: impl IntoIterator<Item = (String, String)>) -> Vec<(String, String)> {
+pub fn filtered_service_env(
+    source: impl IntoIterator<Item = (String, String)>,
+) -> Vec<(String, String)> {
     source
         .into_iter()
-        .filter(|(name, _)| ALLOWED_ENV_NAMES.iter().any(|allowed| allowed.eq_ignore_ascii_case(name)))
+        .filter(|(name, _)| {
+            ALLOWED_ENV_NAMES
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(name))
+        })
         .collect()
 }
 
@@ -51,7 +67,9 @@ pub struct NodeLauncher {
 
 impl std::fmt::Debug for NodeLauncher {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NodeLauncher").field("service", &self.service).finish_non_exhaustive()
+        f.debug_struct("NodeLauncher")
+            .field("service", &self.service)
+            .finish_non_exhaustive()
     }
 }
 
@@ -76,14 +94,22 @@ impl NodeLauncher {
 
     #[must_use]
     pub fn with_resolver(node: NodeResolver, service: impl Into<PathBuf>) -> Self {
-        Self { node, service: service.into(), plugin_id: None }
+        Self {
+            node,
+            service: service.into(),
+            plugin_id: None,
+        }
     }
 }
 
 impl Launcher for NodeLauncher {
     fn spawn(&self) -> std::io::Result<Child> {
         // Re-resolve after installation/repair; a missing bundle must not pin a failed path forever.
-        let service = self.plugin_id.as_deref().map(configured_service).unwrap_or_else(|| self.service.clone());
+        let service = self
+            .plugin_id
+            .as_deref()
+            .map(configured_service)
+            .unwrap_or_else(|| self.service.clone());
         if !service.is_file() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -92,7 +118,8 @@ impl Launcher for NodeLauncher {
         }
         // Resolved per spawn, not per launcher: a Node chosen or downloaded in Settings has to
         // take effect on the next call, and the store's cache makes the ask cheap.
-        let node = (self.node)().map_err(|reason| std::io::Error::new(std::io::ErrorKind::NotFound, reason))?;
+        let node = (self.node)()
+            .map_err(|reason| std::io::Error::new(std::io::ErrorKind::NotFound, reason))?;
         let mut command = tokio::process::Command::new(&node);
         // CREATE_NO_WINDOW: tokio's `Command` has its own `creation_flags`, so no std trait is needed.
         #[cfg(windows)]
@@ -115,26 +142,41 @@ impl Launcher for NodeLauncher {
 pub(crate) fn configured_service(plugin_id: &str) -> PathBuf {
     resolve_service(
         plugin_id,
-        std::env::var_os("CADRE_PLUGIN_ROOT").map(PathBuf::from).as_deref(),
+        std::env::var_os("CADRE_PLUGIN_ROOT")
+            .map(PathBuf::from)
+            .as_deref(),
         &std::env::current_exe().unwrap_or_default(),
         &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
     )
 }
 
-fn resolve_service(plugin_id: &str, explicit_root: Option<&Path>, exe: &Path, cwd: &Path) -> PathBuf {
+fn resolve_service(
+    plugin_id: &str,
+    explicit_root: Option<&Path>,
+    exe: &Path,
+    cwd: &Path,
+) -> PathBuf {
     if let Some(root) = explicit_root {
         return root.join(plugin_id).join("service.mjs");
     }
     // A daemon started directly (or before the desktop) does not inherit Tauri's environment.
     // Resolve the resources shipped beside this executable, never another installed app.
     if let Some(bin) = exe.parent() {
-        for root in [bin.join("../Resources/plugin-bundles"), bin.join("plugin-bundles")] {
+        for root in [
+            bin.join("../Resources/plugin-bundles"),
+            bin.join("plugin-bundles"),
+        ] {
             let candidate = root.join(plugin_id).join("service.mjs");
-            if candidate.is_file() { return candidate; }
+            if candidate.is_file() {
+                return candidate;
+            }
         }
     }
     let relative = Path::new("plugins").join(plugin_id).join("service.mjs");
-    exe.ancestors().skip(1).take(6).chain(cwd.ancestors().take(3))
+    exe.ancestors()
+        .skip(1)
+        .take(6)
+        .chain(cwd.ancestors().take(3))
         .map(|root| root.join(&relative))
         .find(|candidate| candidate.is_file())
         .unwrap_or_else(|| cwd.join(&relative))
@@ -172,7 +214,9 @@ pub struct Supervisor {
 
 impl std::fmt::Debug for Supervisor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Supervisor").field("epoch", &self.epoch()).finish_non_exhaustive()
+        f.debug_struct("Supervisor")
+            .field("epoch", &self.epoch())
+            .finish_non_exhaustive()
     }
 }
 
@@ -219,7 +263,11 @@ impl Supervisor {
     }
 
     fn kill_child(&self) {
-        let mut child = self.state.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut child = self
+            .state
+            .child
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(mut child) = child.take() {
             let _ = child.start_kill();
         }
@@ -244,12 +292,30 @@ impl Supervisor {
             return Err(disabled());
         }
         if slot.is_none() {
-            let mut child = self.launcher.spawn().map_err(|error| unavailable(&error.to_string()))?;
-            let stdin = child.stdin.take().ok_or_else(|| unavailable("stdin was not piped"))?;
-            let stdout = child.stdout.take().ok_or_else(|| unavailable("stdout was not piped"))?;
-            *self.state.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(child);
+            let mut child = self
+                .launcher
+                .spawn()
+                .map_err(|error| unavailable(&error.to_string()))?;
+            let stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| unavailable("stdin was not piped"))?;
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| unavailable("stdout was not piped"))?;
+            *self
+                .state
+                .child
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(child);
             let epoch = self.state.epoch.fetch_add(1, Ordering::SeqCst) + 1;
-            *slot = Some(Run { stdin, stdout, next_id: 1, epoch });
+            *slot = Some(Run {
+                stdin,
+                stdout,
+                next_id: 1,
+                epoch,
+            });
         }
         let run = slot.as_mut().expect("run installed");
         let id = run.next_id;
@@ -258,20 +324,29 @@ impl Supervisor {
         let request = ServiceRequest::new(id, op, workspace, can_write, body).with_secret(secret);
         let frame = Frame::encode(&request, blob)
             .map_err(|error| StudioError::new("REQUEST_TOO_LARGE", error.to_string()))?;
-        let exchanged = tokio::time::timeout(std::time::Duration::from_millis(REQUEST_TIMEOUT_MS), async {
-            write_frame(&mut run.stdin, &frame).await?;
-            read_frame(&mut run.stdout).await
-        })
+        let exchanged = tokio::time::timeout(
+            std::time::Duration::from_millis(REQUEST_TIMEOUT_MS),
+            async {
+                write_frame(&mut run.stdin, &frame).await?;
+                read_frame(&mut run.stdout).await
+            },
+        )
         .await;
         self.state.last_used_ms.store(now_ms(), Ordering::SeqCst);
         let reply = match exchanged {
             Ok(Ok(Some(frame))) => match frame.decode::<ServiceResponse>() {
-                Err(error) => return self.fail_run(&mut slot, &format!("malformed answer: {error}")),
+                Err(error) => {
+                    return self.fail_run(&mut slot, &format!("malformed answer: {error}"))
+                }
                 Ok(response) if response.id != id => {
                     return self.fail_run(&mut slot, "the service answered a different request")
                 }
                 Ok(response) => match response.into_result() {
-                    Ok(value) => ServiceReply { value, blob: frame.blob, epoch },
+                    Ok(value) => ServiceReply {
+                        value,
+                        blob: frame.blob,
+                        epoch,
+                    },
                     Err(error) => return Err(error.into()),
                 },
             },
@@ -313,7 +388,8 @@ impl Supervisor {
     }
 
     fn admits(&self, generation: u64) -> bool {
-        self.state.enabled.load(Ordering::SeqCst) && self.state.generation.load(Ordering::SeqCst) == generation
+        self.state.enabled.load(Ordering::SeqCst)
+            && self.state.generation.load(Ordering::SeqCst) == generation
     }
 
     fn fail_run<T>(&self, slot: &mut Option<Run>, reason: &str) -> StudioResult<T> {
@@ -328,7 +404,10 @@ fn now_ms() -> u64 {
 }
 
 fn unavailable(reason: &str) -> StudioError {
-    StudioError::recoverable("SERVICE_UNAVAILABLE", format!("The plugin service is unavailable: {reason}"))
+    StudioError::recoverable(
+        "SERVICE_UNAVAILABLE",
+        format!("The plugin service is unavailable: {reason}"),
+    )
 }
 
 fn disabled() -> StudioError {
@@ -371,10 +450,13 @@ process.stdin.on("data", (chunk) => {
         if let Some(over) = std::env::var_os("CADRE_PLUGIN_NODE") {
             return PathBuf::from(over);
         }
-        crate::node_runtime::system_candidates(std::env::var_os("PATH").as_deref(), &crate::node_runtime::extra_dirs(None))
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "node.exe" } else { "node" }))
+        crate::node_runtime::system_candidates(
+            std::env::var_os("PATH").as_deref(),
+            &crate::node_runtime::extra_dirs(None),
+        )
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "node.exe" } else { "node" }))
     }
 
     impl Launcher for EchoLauncher {
@@ -401,7 +483,10 @@ process.stdin.on("data", (chunk) => {
             ("OPENAI_API_KEY".into(), "secret".into()),
             ("Temp".into(), "/tmp".into()),
         ]);
-        assert_eq!(values.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["PATH", "Temp"]);
+        assert_eq!(
+            values.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            ["PATH", "Temp"]
+        );
     }
 
     #[test]
@@ -415,7 +500,8 @@ process.stdin.on("data", (chunk) => {
 
     #[test]
     fn packaged_service_resolves_without_environment_from_any_working_directory() {
-        let root = std::env::temp_dir().join(format!("cadre-service-path-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("cadre-service-path-{}", uuid::Uuid::new_v4()));
         let contents = root.join("Gear Cadre.app/Contents");
         let bundle = contents.join("Resources/plugin-bundles/asset-studio");
         std::fs::create_dir_all(&bundle).unwrap();
@@ -424,9 +510,15 @@ process.stdin.on("data", (chunk) => {
         let exe = contents.join("MacOS/cadre");
         for cwd in [root.join("home/.cadre"), root.join("other-project")] {
             let service = resolve_service("asset-studio", None, &exe, &cwd);
-            assert_eq!(service.canonicalize().unwrap(), bundle.join("service.mjs").canonicalize().unwrap());
+            assert_eq!(
+                service.canonicalize().unwrap(),
+                bundle.join("service.mjs").canonicalize().unwrap()
+            );
             let explicit = root.join("explicit");
-            assert_eq!(resolve_service("asset-studio", Some(&explicit), &exe, &cwd), explicit.join("asset-studio/service.mjs"));
+            assert_eq!(
+                resolve_service("asset-studio", Some(&explicit), &exe, &cwd),
+                explicit.join("asset-studio/service.mjs")
+            );
         }
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -436,7 +528,15 @@ process.stdin.on("data", (chunk) => {
         let supervisor = echo_supervisor();
         let generation = supervisor.generation();
         let reply = supervisor
-            .call(generation, "ping", "/ws", true, serde_json::json!({ "n": 1 }), Some("k".into()), vec![7; 3])
+            .call(
+                generation,
+                "ping",
+                "/ws",
+                true,
+                serde_json::json!({ "n": 1 }),
+                Some("k".into()),
+                vec![7; 3],
+            )
             .await
             .unwrap();
         assert_eq!(reply.value["op"], "ping");
@@ -446,19 +546,63 @@ process.stdin.on("data", (chunk) => {
         assert_eq!(reply.value["blob"], 3);
         assert_eq!(reply.blob, vec![7; 3]);
         assert_eq!(reply.epoch, 1);
-        let error = supervisor.call(generation, "fail", "/ws", false, serde_json::Value::Null, None, vec![]).await;
+        let error = supervisor
+            .call(
+                generation,
+                "fail",
+                "/ws",
+                false,
+                serde_json::Value::Null,
+                None,
+                vec![],
+            )
+            .await;
         assert_eq!(error.unwrap_err().code, "BOOM");
-        let again = supervisor.call(generation, "ping", "/ws", false, serde_json::Value::Null, None, vec![]).await;
-        assert_eq!(again.unwrap().epoch, 1, "a domain error does not restart the child");
+        let again = supervisor
+            .call(
+                generation,
+                "ping",
+                "/ws",
+                false,
+                serde_json::Value::Null,
+                None,
+                vec![],
+            )
+            .await;
+        assert_eq!(
+            again.unwrap().epoch,
+            1,
+            "a domain error does not restart the child"
+        );
     }
 
     #[tokio::test]
     async fn a_malformed_answer_kills_the_run_and_the_next_call_restarts() {
         let supervisor = echo_supervisor();
         let generation = supervisor.generation();
-        let broken = supervisor.call(generation, "garbage", "/ws", false, serde_json::Value::Null, None, vec![]).await;
+        let broken = supervisor
+            .call(
+                generation,
+                "garbage",
+                "/ws",
+                false,
+                serde_json::Value::Null,
+                None,
+                vec![],
+            )
+            .await;
         assert_eq!(broken.unwrap_err().code, "SERVICE_UNAVAILABLE");
-        let reply = supervisor.call(generation, "ping", "/ws", false, serde_json::Value::Null, None, vec![]).await;
+        let reply = supervisor
+            .call(
+                generation,
+                "ping",
+                "/ws",
+                false,
+                serde_json::Value::Null,
+                None,
+                vec![],
+            )
+            .await;
         assert_eq!(reply.unwrap().epoch, 2);
     }
 
@@ -470,10 +614,23 @@ process.stdin.on("data", (chunk) => {
     async fn stop_if_idle_spares_a_child_that_was_used_while_it_waited_for_the_lock() {
         let supervisor = echo_supervisor();
         let generation = supervisor.generation();
-        let first = supervisor.call(generation, "ping", "/ws", false, serde_json::Value::Null, None, vec![]).await;
+        let first = supervisor
+            .call(
+                generation,
+                "ping",
+                "/ws",
+                false,
+                serde_json::Value::Null,
+                None,
+                vec![],
+            )
+            .await;
         assert_eq!(first.unwrap().epoch, 1);
         // The child has been idle for longer than the threshold...
-        supervisor.state.last_used_ms.store(now_ms() - IDLE_SHUTDOWN_MS - 1, Ordering::SeqCst);
+        supervisor
+            .state
+            .last_used_ms
+            .store(now_ms() - IDLE_SHUTDOWN_MS - 1, Ordering::SeqCst);
         // ...and a call is in flight, holding the lock, when the sweeper ticks.
         let in_flight = supervisor.state.run.lock().await;
         let sweeper = {
@@ -482,22 +639,66 @@ process.stdin.on("data", (chunk) => {
         };
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         // The in-flight call completes: it used the child just now, then releases the lock.
-        supervisor.state.last_used_ms.store(now_ms(), Ordering::SeqCst);
+        supervisor
+            .state
+            .last_used_ms
+            .store(now_ms(), Ordering::SeqCst);
         drop(in_flight);
-        assert!(!sweeper.await.unwrap(), "a child used moments ago is not idle");
-        let next = supervisor.call(generation, "ping", "/ws", false, serde_json::Value::Null, None, vec![]).await;
-        assert_eq!(next.unwrap().epoch, 1, "the same run answers, so its tokens are still redeemable");
+        assert!(
+            !sweeper.await.unwrap(),
+            "a child used moments ago is not idle"
+        );
+        let next = supervisor
+            .call(
+                generation,
+                "ping",
+                "/ws",
+                false,
+                serde_json::Value::Null,
+                None,
+                vec![],
+            )
+            .await;
+        assert_eq!(
+            next.unwrap().epoch,
+            1,
+            "the same run answers, so its tokens are still redeemable"
+        );
     }
 
     #[tokio::test]
     async fn stop_if_idle_stops_a_child_nobody_has_used() {
         let supervisor = echo_supervisor();
         let generation = supervisor.generation();
-        supervisor.call(generation, "ping", "/ws", false, serde_json::Value::Null, None, vec![]).await.unwrap();
-        supervisor.state.last_used_ms.store(now_ms() - IDLE_SHUTDOWN_MS - 1, Ordering::SeqCst);
+        supervisor
+            .call(
+                generation,
+                "ping",
+                "/ws",
+                false,
+                serde_json::Value::Null,
+                None,
+                vec![],
+            )
+            .await
+            .unwrap();
+        supervisor
+            .state
+            .last_used_ms
+            .store(now_ms() - IDLE_SHUTDOWN_MS - 1, Ordering::SeqCst);
         assert!(supervisor.stop_if_idle().await);
         assert!(!supervisor.stop_if_idle().await, "nothing left to stop");
-        let next = supervisor.call(generation, "ping", "/ws", false, serde_json::Value::Null, None, vec![]).await;
+        let next = supervisor
+            .call(
+                generation,
+                "ping",
+                "/ws",
+                false,
+                serde_json::Value::Null,
+                None,
+                vec![],
+            )
+            .await;
         assert_eq!(next.unwrap().epoch, 2, "the next call starts a fresh run");
     }
 
@@ -508,19 +709,53 @@ process.stdin.on("data", (chunk) => {
         let hung = {
             let supervisor = Arc::clone(&supervisor);
             tokio::spawn(async move {
-                supervisor.call(generation, "hang", "/ws", false, serde_json::Value::Null, None, vec![]).await
+                supervisor
+                    .call(
+                        generation,
+                        "hang",
+                        "/ws",
+                        false,
+                        serde_json::Value::Null,
+                        None,
+                        vec![],
+                    )
+                    .await
             })
         };
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         let started = std::time::Instant::now();
         supervisor.disable();
         let outcome = hung.await.unwrap();
-        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
         assert_eq!(outcome.unwrap_err().code, "SERVICE_UNAVAILABLE");
-        let stale = supervisor.call(generation, "ping", "/ws", false, serde_json::Value::Null, None, vec![]).await;
+        let stale = supervisor
+            .call(
+                generation,
+                "ping",
+                "/ws",
+                false,
+                serde_json::Value::Null,
+                None,
+                vec![],
+            )
+            .await;
         assert!(stale.is_err(), "the old generation stays refused");
         supervisor.enable();
-        let fresh = supervisor.call(supervisor.generation(), "ping", "/ws", false, serde_json::Value::Null, None, vec![]).await;
+        let fresh = supervisor
+            .call(
+                supervisor.generation(),
+                "ping",
+                "/ws",
+                false,
+                serde_json::Value::Null,
+                None,
+                vec![],
+            )
+            .await;
         assert_eq!(fresh.unwrap().epoch, 2);
     }
 }

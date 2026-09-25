@@ -113,7 +113,13 @@ pub fn read_choices(state_dir: &Path) -> Vec<(Vendor, StoredChoice)> {
                     .filter(|value| !value.is_empty())
                     .map(str::to_string)
             };
-            (vendor, StoredChoice { method: text("method"), path: text("path") })
+            (
+                vendor,
+                StoredChoice {
+                    method: text("method"),
+                    path: text("path"),
+                },
+            )
         })
         .collect()
 }
@@ -143,11 +149,15 @@ pub fn choice_version(choice: &StoredChoice) -> String {
             None => hasher.update([b'n']),
         }
     }
-    hasher.finalize().iter().take(8).fold(String::new(), |mut out, byte| {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{byte:02x}");
-        out
-    })
+    hasher
+        .finalize()
+        .iter()
+        .take(8)
+        .fold(String::new(), |mut out, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
 }
 
 /// The resolver-facing form of a stored choice. `None` keeps the original rule.
@@ -155,7 +165,9 @@ fn configured(choice: &StoredChoice) -> Option<ConfiguredExecutable> {
     match choice.method.as_deref()? {
         "auto" => Some(ConfiguredExecutable::Search),
         "env" => Some(ConfiguredExecutable::Env),
-        "path" => Some(ConfiguredExecutable::Path(choice.path.clone().unwrap_or_default())),
+        "path" => Some(ConfiguredExecutable::Path(
+            choice.path.clone().unwrap_or_default(),
+        )),
         // A method this build does not know. Keeping the original rule is the safe reading: it is
         // what this build did before any method existed.
         _ => None,
@@ -206,7 +218,9 @@ pub fn assess(
         Some(VendorVersion::Unavailable { .. }) => {
             return (ProviderExecutableState::Rejected, None);
         }
-        Some(VendorVersion::Inconclusive { .. }) => return (ProviderExecutableState::Unverified, None),
+        Some(VendorVersion::Inconclusive { .. }) => {
+            return (ProviderExecutableState::Unverified, None)
+        }
         Some(VendorVersion::Known { raw, .. } | VendorVersion::Unreadable { raw }) => raw,
     };
     let state = if matches!(dated, Some(VendorVersion::Known { .. })) {
@@ -215,7 +229,11 @@ pub fn assess(
         ProviderExecutableState::Unverified
     };
     let needle = marker(vendor);
-    let file_name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_lowercase();
+    let file_name = path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .to_lowercase();
     let named = banner.to_lowercase().contains(needle) || file_name.contains(needle);
     let warning = (!named).then(|| {
         format!(
@@ -263,7 +281,10 @@ pub fn write(
     let method = method.to_string();
     let path = path.map(str::trim).map(str::to_string);
     // Refused rather than cut: a truncated path is a *different* path, stored under a success.
-    if path.as_ref().is_some_and(|p| p.chars().count() > MAX_PATH_CHARS) {
+    if path
+        .as_ref()
+        .is_some_and(|p| p.chars().count() > MAX_PATH_CHARS)
+    {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!("the path is longer than {MAX_PATH_CHARS} characters"),
@@ -282,13 +303,19 @@ pub fn write(
                 .filter(|value| !value.is_empty())
                 .map(str::to_string)
         };
-        let current = StoredChoice { method: text("method"), path: text("path") };
+        let current = StoredChoice {
+            method: text("method"),
+            path: text("path"),
+        };
         let next_path = match path {
             None => current.path.clone(),
             Some(p) if p.is_empty() => None,
             Some(p) => Some(p),
         };
-        let next = StoredChoice { method: Some(method), path: next_path };
+        let next = StoredChoice {
+            method: Some(method),
+            path: next_path,
+        };
         if let Some(expected) = expected {
             // Idempotent like every other CAS in `paths.rs`: a retried write that already landed
             // is a success, not a conflict.
@@ -371,7 +398,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "cadre-executables-{tag}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -392,72 +422,132 @@ mod tests {
     fn a_renamed_genuine_cli_is_still_accepted() {
         // The one-sided rule: identity is advisory. A banner that names the product is enough even
         // when the file does not.
-        let (state, warning) =
-            assess(Vendor::Codex, &Ok("/opt/tools/cx".into()), Some(&known("codex-cli 0.147.0")));
+        let (state, warning) = assess(
+            Vendor::Codex,
+            &Ok("/opt/tools/cx".into()),
+            Some(&known("codex-cli 0.147.0")),
+        );
         assert_eq!(state, ProviderExecutableState::Ok);
         assert_eq!(warning, None);
         // Gemini prints a bare version, so the file name is what vouches for it.
-        let (state, warning) =
-            assess(Vendor::Gemini, &Ok("/usr/bin/gemini".into()), Some(&known("0.55.1")));
+        let (state, warning) = assess(
+            Vendor::Gemini,
+            &Ok("/usr/bin/gemini".into()),
+            Some(&known("0.55.1")),
+        );
         assert_eq!(state, ProviderExecutableState::Ok);
         assert_eq!(warning, None);
     }
 
     #[test]
     fn a_program_that_names_no_vendor_is_accepted_with_a_warning_never_refused() {
-        let (state, warning) =
-            assess(Vendor::Claude, &Ok("/usr/bin/node".into()), Some(&known("v22.12.0")));
-        assert_eq!(state, ProviderExecutableState::Ok, "a doubt must not become a refusal");
+        let (state, warning) = assess(
+            Vendor::Claude,
+            &Ok("/usr/bin/node".into()),
+            Some(&known("v22.12.0")),
+        );
+        assert_eq!(
+            state,
+            ProviderExecutableState::Ok,
+            "a doubt must not become a refusal"
+        );
         assert!(warning.expect("a warning").contains("Claude Code"));
     }
 
     #[test]
     fn only_evidence_no_genuine_cli_can_produce_refuses() {
         let path = Ok("/usr/bin/claude".to_string());
-        let failed = VendorVersion::Unavailable { reason: "exited with 1".into() };
-        assert_eq!(assess(Vendor::Claude, &path, Some(&failed)).0, ProviderExecutableState::Rejected);
+        let failed = VendorVersion::Unavailable {
+            reason: "exited with 1".into(),
+        };
+        assert_eq!(
+            assess(Vendor::Claude, &path, Some(&failed)).0,
+            ProviderExecutableState::Rejected
+        );
         assert_eq!(
             assess(Vendor::Claude, &Err("not found".into()), None).0,
             ProviderExecutableState::Missing
         );
         // A slow first run and an unrecognised banner are both accepted: neither is evidence
         // against a correct CLI.
-        let slow = VendorVersion::Inconclusive { reason: "10s".into() };
-        let reworded = VendorVersion::Unreadable { raw: "Claude Code (preview)".into() };
+        let slow = VendorVersion::Inconclusive {
+            reason: "10s".into(),
+        };
+        let reworded = VendorVersion::Unreadable {
+            raw: "Claude Code (preview)".into(),
+        };
         for dated in [Some(&slow), Some(&reworded)] {
-            assert_eq!(assess(Vendor::Claude, &path, dated).0, ProviderExecutableState::Unverified);
+            assert_eq!(
+                assess(Vendor::Claude, &path, dated).0,
+                ProviderExecutableState::Unverified
+            );
         }
         // Nothing read yet is its own state, so the page can say "checking" rather than polling a
         // program that has already been reported as unreadable for good.
-        assert_eq!(assess(Vendor::Claude, &path, None).0, ProviderExecutableState::Checking);
+        assert_eq!(
+            assess(Vendor::Claude, &path, None).0,
+            ProviderExecutableState::Checking
+        );
     }
 
     #[test]
     fn a_choice_round_trips_keeps_its_path_across_methods_and_reaches_the_resolvers() {
         let dir = temp_dir("roundtrip");
-        write(&dir, Vendor::Gemini, &ProviderExecutableMethod::Path, Some("/opt/g/gemini"), None)
-            .unwrap();
+        write(
+            &dir,
+            Vendor::Gemini,
+            &ProviderExecutableMethod::Path,
+            Some("/opt/g/gemini"),
+            None,
+        )
+        .unwrap();
         let choice = read_choice(&dir, Vendor::Gemini);
         assert_eq!(choice.method.as_deref(), Some("path"));
         assert_eq!(choice.path.as_deref(), Some("/opt/g/gemini"));
-        assert_eq!(configured(&choice), Some(ConfiguredExecutable::Path("/opt/g/gemini".into())));
+        assert_eq!(
+            configured(&choice),
+            Some(ConfiguredExecutable::Path("/opt/g/gemini".into()))
+        );
 
         // Switching away keeps the path, so switching back restores it.
-        write(&dir, Vendor::Gemini, &ProviderExecutableMethod::Auto, None, None).unwrap();
+        write(
+            &dir,
+            Vendor::Gemini,
+            &ProviderExecutableMethod::Auto,
+            None,
+            None,
+        )
+        .unwrap();
         let choice = read_choice(&dir, Vendor::Gemini);
         assert_eq!(choice.method.as_deref(), Some("auto"));
         assert_eq!(choice.path.as_deref(), Some("/opt/g/gemini"));
         assert_eq!(configured(&choice), Some(ConfiguredExecutable::Search));
-        write(&dir, Vendor::Gemini, &ProviderExecutableMethod::Path, None, None).unwrap();
-        assert_eq!(read_choice(&dir, Vendor::Gemini).path.as_deref(), Some("/opt/g/gemini"));
+        write(
+            &dir,
+            Vendor::Gemini,
+            &ProviderExecutableMethod::Path,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            read_choice(&dir, Vendor::Gemini).path.as_deref(),
+            Some("/opt/g/gemini")
+        );
     }
 
     #[test]
     fn an_overlong_path_is_refused_rather_than_stored_as_another_one() {
         let dir = temp_dir("long");
         let long = format!("/{}", "a".repeat(MAX_PATH_CHARS));
-        let err =
-            write(&dir, Vendor::Claude, &ProviderExecutableMethod::Path, Some(&long), None).unwrap_err();
+        let err = write(
+            &dir,
+            Vendor::Claude,
+            &ProviderExecutableMethod::Path,
+            Some(&long),
+            None,
+        )
+        .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
         assert_eq!(read_choice(&dir, Vendor::Claude), StoredChoice::default());
     }
@@ -474,24 +564,55 @@ mod tests {
             "path": "/tmp/anything",
         }))
         .unwrap();
-        let answered = answer(&store, false, &|| "2026-09-24T00:00:00Z".into(), &command, &|_| {
-            panic!("a refused write must not be answered with a result")
-        })
+        let answered = answer(
+            &store,
+            false,
+            &|| "2026-09-24T00:00:00Z".into(),
+            &command,
+            &|_| panic!("a refused write must not be answered with a result"),
+        )
         .expect("the command is this module's");
-        assert!(matches!(answered, DaemonEvent::SessionEvent(_)), "{answered:?}");
-        assert_eq!(read_choice(&dir, Vendor::Claude), StoredChoice::default(), "nothing stored");
+        assert!(
+            matches!(answered, DaemonEvent::SessionEvent(_)),
+            "{answered:?}"
+        );
+        assert_eq!(
+            read_choice(&dir, Vendor::Claude),
+            StoredChoice::default(),
+            "nothing stored"
+        );
     }
 
     #[test]
     fn a_stale_token_is_refused_and_a_retried_write_is_not() {
         let dir = temp_dir("cas");
         let before = choice_version(&read_choice(&dir, Vendor::Codex));
-        write(&dir, Vendor::Codex, &ProviderExecutableMethod::Env, None, Some(&before)).unwrap();
+        write(
+            &dir,
+            Vendor::Codex,
+            &ProviderExecutableMethod::Env,
+            None,
+            Some(&before),
+        )
+        .unwrap();
         // The same write again under the old token: already true, so accepted.
-        write(&dir, Vendor::Codex, &ProviderExecutableMethod::Env, None, Some(&before)).unwrap();
+        write(
+            &dir,
+            Vendor::Codex,
+            &ProviderExecutableMethod::Env,
+            None,
+            Some(&before),
+        )
+        .unwrap();
         // A different write under the old token is somebody else's edit being overwritten.
-        let err = write(&dir, Vendor::Codex, &ProviderExecutableMethod::Auto, None, Some(&before))
-            .unwrap_err();
+        let err = write(
+            &dir,
+            Vendor::Codex,
+            &ProviderExecutableMethod::Auto,
+            None,
+            Some(&before),
+        )
+        .unwrap_err();
         assert!(crate::paths::is_stale_model_list(&err));
     }
 
@@ -519,8 +640,10 @@ mod tests {
         };
         // An npm shim whose interpreter is missing: a correct CLI in a broken environment. The
         // shell's 127 is not evidence against the program, so it must not be refused.
-        let missing_runtime =
-            script("gemini", "#!/usr/bin/env cadre-no-such-interpreter\necho x\n");
+        let missing_runtime = script(
+            "gemini",
+            "#!/usr/bin/env cadre-no-such-interpreter\necho x\n",
+        );
 
         let probe = cadre_adapter::version::VersionProbe::new();
         for (path, expected) in [
@@ -541,9 +664,21 @@ mod tests {
     #[test]
     fn nothing_stored_reports_what_the_original_rule_amounts_to() {
         let none = StoredChoice::default();
-        assert_eq!(effective_method(&none, None), ProviderExecutableMethod::Auto);
-        assert_eq!(effective_method(&none, Some("/x/claude")), ProviderExecutableMethod::Env);
-        let chosen = StoredChoice { method: Some("auto".into()), path: None };
-        assert_eq!(effective_method(&chosen, Some("/x/claude")), ProviderExecutableMethod::Auto);
+        assert_eq!(
+            effective_method(&none, None),
+            ProviderExecutableMethod::Auto
+        );
+        assert_eq!(
+            effective_method(&none, Some("/x/claude")),
+            ProviderExecutableMethod::Env
+        );
+        let chosen = StoredChoice {
+            method: Some("auto".into()),
+            path: None,
+        };
+        assert_eq!(
+            effective_method(&chosen, Some("/x/claude")),
+            ProviderExecutableMethod::Auto
+        );
     }
 }

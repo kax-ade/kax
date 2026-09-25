@@ -74,7 +74,9 @@ use crate::authorizer::{
     authorize_shell, owns_terminal, ElevationProbe, ShellAuthorizerDeps, ShellDenialReason,
     ShellRequester, ShellRoleResolver,
 };
-use crate::bytes::{RealShellProcess, ShellBytes, ShellBytesFactory, ShellBytesRequest, ShellProcess, ShellSink};
+use crate::bytes::{
+    RealShellProcess, ShellBytes, ShellBytesFactory, ShellBytesRequest, ShellProcess, ShellSink,
+};
 use crate::cwd::check_cwd;
 use crate::registry::ShellProcessRegistry;
 
@@ -217,7 +219,9 @@ impl Inner {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -228,7 +232,9 @@ pub struct ShellManager {
 
 impl std::fmt::Debug for ShellManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ShellManager").field("count", &self.count()).finish_non_exhaustive()
+        f.debug_struct("ShellManager")
+            .field("count", &self.count())
+            .finish_non_exhaustive()
     }
 }
 
@@ -332,16 +338,22 @@ impl ShellManagerBuilder {
                 limits: self.limits,
                 flavor: self.flavor,
                 role_for: self.role_for,
-                is_elevated: self
-                    .is_elevated
-                    .unwrap_or_else(|| Arc::new(|| cadre_adapter::pty::is_elevated(
-                        cadre_adapter::path_search::Platform::host(),
-                        &std::env::vars().collect(),
-                        &cadre_adapter::pty::shell::can_list_dir,
-                    ))),
-                spawn: self.spawn.unwrap_or_else(|| Arc::new(RealShellProcess::spawn)),
+                is_elevated: self.is_elevated.unwrap_or_else(|| {
+                    Arc::new(|| {
+                        cadre_adapter::pty::is_elevated(
+                            cadre_adapter::path_search::Platform::host(),
+                            &std::env::vars().collect(),
+                            &cadre_adapter::pty::shell::can_list_dir,
+                        )
+                    })
+                }),
+                spawn: self
+                    .spawn
+                    .unwrap_or_else(|| Arc::new(RealShellProcess::spawn)),
                 bytes: self.bytes,
-                new_id: self.new_id.unwrap_or_else(|| Arc::new(|| uuid::Uuid::new_v4().to_string())),
+                new_id: self
+                    .new_id
+                    .unwrap_or_else(|| Arc::new(|| uuid::Uuid::new_v4().to_string())),
                 now: self.now.unwrap_or_else(|| {
                     Arc::new(|| {
                         chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
@@ -456,7 +468,9 @@ impl ShellManager {
 
     fn open(&self, command: &cadre_protocol::generated::ShellOpen, ctx: &Arc<ReplyContext>) {
         let request_id = command.request_id.as_deref();
-        let Some(principal) = self.principal_for(ctx, request_id, None) else { return };
+        let Some(principal) = self.principal_for(ctx, request_id, None) else {
+            return;
+        };
 
         /*
          * **Phase one: every decision, under one lock, ending in a reservation.**
@@ -503,7 +517,11 @@ impl ShellManager {
              * charging from the first point past the limit check is the same argument applied to
              * the same set of exits rather than to the one that existed when it was written.
              */
-            state.opens.entry(principal.clone()).or_default().push((self.inner.now_ms)());
+            state
+                .opens
+                .entry(principal.clone())
+                .or_default()
+                .push((self.inner.now_ms)());
             /*
              * A named project has to **be** one.
              *
@@ -514,7 +532,11 @@ impl ShellManager {
              */
             let mut project_cwd = None;
             if let Some(project_id) = command.project_id.as_deref() {
-                project_cwd = self.inner.cwd_for_project.as_ref().and_then(|f| f(project_id));
+                project_cwd = self
+                    .inner
+                    .cwd_for_project
+                    .as_ref()
+                    .and_then(|f| f(project_id));
                 if project_cwd.is_none() {
                     drop(state);
                     reply_error(
@@ -562,7 +584,12 @@ impl ShellManager {
                 || state.opening.contains_key(&terminal_id)
             {
                 drop(state);
-                reply_error(ctx, "could not name a terminal; try again", request_id, None);
+                reply_error(
+                    ctx,
+                    "could not name a terminal; try again",
+                    request_id,
+                    None,
+                );
                 return;
             }
             state.opening.insert(
@@ -590,7 +617,12 @@ impl ShellManager {
                 // A cwd that does not exist, a shell that is not executable, a PTY that could not
                 // be allocated. Reported rather than propagated: the caller asked for a panel and
                 // gets a refusal it can render.
-                reply_error(ctx, &format!("could not start a terminal: {err}"), request_id, None);
+                reply_error(
+                    ctx,
+                    &format!("could not start a terminal: {err}"),
+                    request_id,
+                    None,
+                );
                 return;
             }
         };
@@ -655,7 +687,12 @@ impl ShellManager {
             if let Some(inner) = weak.upgrade() {
                 // Natural exit reaps exactly the way an explicit close does (§5), including
                 // clearing the ring.
-                retire(&inner, &exit_id, ShellClosedReason::Exited, Some(i64::from(exit_code)));
+                retire(
+                    &inner,
+                    &exit_id,
+                    ShellClosedReason::Exited,
+                    Some(i64::from(exit_code)),
+                );
             }
         }));
 
@@ -673,7 +710,10 @@ impl ShellManager {
          * find it and do the full teardown — ring cleared, process killed, registry record removed.
          */
         let decision = authorize_shell(&requester_of(ctx), &self.inner.auth_deps());
-        if !decision.principal().is_some_and(|p| owns_terminal(p, &principal)) {
+        if !decision
+            .principal()
+            .is_some_and(|p| owns_terminal(p, &principal))
+        {
             retire(&self.inner, &terminal_id, ShellClosedReason::Revoked, None);
             reply_error(ctx, ShellDenialReason::NotOwner.message(), request_id, None);
             return;
@@ -687,7 +727,9 @@ impl ShellManager {
     }
 
     fn list(&self, request_id: Option<&str>, ctx: &Arc<ReplyContext>) {
-        let Some(principal) = self.principal_for(ctx, request_id, None) else { return };
+        let Some(principal) = self.principal_for(ctx, request_id, None) else {
+            return;
+        };
         // The list is *derived from* authorization rather than filtered for presentation. An
         // unauthorized caller never reaches this line, and an authorized one sees only its own — so
         // there is no id here for anyone to then `shell.input` at.
@@ -708,14 +750,18 @@ impl ShellManager {
     }
 
     fn attach(&self, terminal_id: &str, wants_binary: bool, ctx: &Arc<ReplyContext>) {
-        let Some(principal) = self.principal_for(ctx, None, Some(terminal_id)) else { return };
-        let Some((bytes, owner, controlling)) = self.with_terminal(&principal, terminal_id, ctx, |t| {
-            (
-                Arc::clone(&t.bytes),
-                t.owner_user_id.clone(),
-                t.controller.as_deref() == Some(ctx.connection_id()),
-            )
-        }) else {
+        let Some(principal) = self.principal_for(ctx, None, Some(terminal_id)) else {
+            return;
+        };
+        let Some((bytes, owner, controlling)) =
+            self.with_terminal(&principal, terminal_id, ctx, |t| {
+                (
+                    Arc::clone(&t.bytes),
+                    t.owner_user_id.clone(),
+                    t.controller.as_deref() == Some(ctx.connection_id()),
+                )
+            })
+        else {
             return;
         };
         // Same three-part negotiation as `pty.attach`: the client must be able to receive bytes,
@@ -736,8 +782,11 @@ impl ShellManager {
     }
 
     fn detach(&self, terminal_id: &str, ctx: &Arc<ReplyContext>) {
-        let Some(principal) = self.principal_for(ctx, None, Some(terminal_id)) else { return };
-        let Some(bytes) = self.with_terminal(&principal, terminal_id, ctx, |t| Arc::clone(&t.bytes))
+        let Some(principal) = self.principal_for(ctx, None, Some(terminal_id)) else {
+            return;
+        };
+        let Some(bytes) =
+            self.with_terminal(&principal, terminal_id, ctx, |t| Arc::clone(&t.bytes))
         else {
             return;
         };
@@ -745,7 +794,9 @@ impl ShellManager {
     }
 
     fn input(&self, terminal_id: &str, data_b64: &str, ctx: &Arc<ReplyContext>) {
-        let Some(principal) = self.principal_for(ctx, None, Some(terminal_id)) else { return };
+        let Some(principal) = self.principal_for(ctx, None, Some(terminal_id)) else {
+            return;
+        };
         let Some((bytes, holds)) = self.with_terminal(&principal, terminal_id, ctx, |t| {
             (Arc::clone(&t.bytes), keyboard_state(t, ctx.connection_id()))
         }) else {
@@ -760,14 +811,21 @@ impl ShellManager {
         // so a lenient decode here would silently deliver a *different* byte string to a live shell
         // than the one the sender wrote.
         let Ok(data) = base64::engine::general_purpose::STANDARD.decode(data_b64) else {
-            reply_error(ctx, "this terminal input is not valid base64", None, Some(terminal_id));
+            reply_error(
+                ctx,
+                "this terminal input is not valid base64",
+                None,
+                Some(terminal_id),
+            );
             return;
         };
         bytes.write(&data);
     }
 
     fn resize(&self, terminal_id: &str, cols: i64, rows: i64, ctx: &Arc<ReplyContext>) {
-        let Some(principal) = self.principal_for(ctx, None, Some(terminal_id)) else { return };
+        let Some(principal) = self.principal_for(ctx, None, Some(terminal_id)) else {
+            return;
+        };
         let Some((bytes, holds)) = self.with_terminal(&principal, terminal_id, ctx, |t| {
             (Arc::clone(&t.bytes), keyboard_state(t, ctx.connection_id()))
         }) else {
@@ -791,8 +849,11 @@ impl ShellManager {
     }
 
     fn snapshot(&self, terminal_id: &str, ctx: &Arc<ReplyContext>) {
-        let Some(principal) = self.principal_for(ctx, None, Some(terminal_id)) else { return };
-        let Some(bytes) = self.with_terminal(&principal, terminal_id, ctx, |t| Arc::clone(&t.bytes))
+        let Some(principal) = self.principal_for(ctx, None, Some(terminal_id)) else {
+            return;
+        };
+        let Some(bytes) =
+            self.with_terminal(&principal, terminal_id, ctx, |t| Arc::clone(&t.bytes))
         else {
             return;
         };
@@ -803,17 +864,29 @@ impl ShellManager {
     }
 
     fn claim(&self, terminal_id: &str, ctx: &Arc<ReplyContext>) {
-        let Some(principal) = self.principal_for(ctx, None, Some(terminal_id)) else { return };
+        let Some(principal) = self.principal_for(ctx, None, Some(terminal_id)) else {
+            return;
+        };
         let already = {
             let mut state = self.inner.lock();
             let Some(terminal) = state.terminals.get_mut(terminal_id) else {
                 drop(state);
-                reply_error(ctx, ShellDenialReason::NotOwner.message(), None, Some(terminal_id));
+                reply_error(
+                    ctx,
+                    ShellDenialReason::NotOwner.message(),
+                    None,
+                    Some(terminal_id),
+                );
                 return;
             };
             if !owns_terminal(&principal, &terminal.owner_user_id) {
                 drop(state);
-                reply_error(ctx, ShellDenialReason::NotOwner.message(), None, Some(terminal_id));
+                reply_error(
+                    ctx,
+                    ShellDenialReason::NotOwner.message(),
+                    None,
+                    Some(terminal_id),
+                );
                 return;
             }
             if terminal.controller.as_deref() == Some(ctx.connection_id()) {
@@ -834,7 +907,9 @@ impl ShellManager {
     }
 
     fn close(&self, terminal_id: &str, ctx: &Arc<ReplyContext>) {
-        let Some(principal) = self.principal_for(ctx, None, Some(terminal_id)) else { return };
+        let Some(principal) = self.principal_for(ctx, None, Some(terminal_id)) else {
+            return;
+        };
         /*
          * Idempotent (§5), and **the same answer for "gone" as for "not yours"**.
          *
@@ -919,7 +994,10 @@ impl ShellManager {
     /// a crash — the pty master going away does not kill the child on either platform. This is the
     /// startup half of that contract, and its safety argument is in [`ShellProcessRegistry`].
     pub fn reconcile_orphans(&self) -> Vec<crate::registry::ShellProcessRecord> {
-        self.inner.registry.as_ref().map_or_else(Vec::new, |r| r.reconcile())
+        self.inner
+            .registry
+            .as_ref()
+            .map_or_else(Vec::new, |r| r.reconcile())
     }
 
     /// §5: all shells die with `cadred`.
@@ -960,7 +1038,12 @@ impl ShellManager {
             }
             _ => {
                 drop(state);
-                reply_error(ctx, ShellDenialReason::NotOwner.message(), None, Some(terminal_id));
+                reply_error(
+                    ctx,
+                    ShellDenialReason::NotOwner.message(),
+                    None,
+                    Some(terminal_id),
+                );
                 None
             }
         }
@@ -996,7 +1079,12 @@ impl ShellManager {
             .terminals
             .values()
             .map(|t| (&t.owner_user_id, t.project_id.as_deref()))
-            .chain(state.opening.values().map(|r| (&r.owner_user_id, r.project_id.as_deref())));
+            .chain(
+                state
+                    .opening
+                    .values()
+                    .map(|r| (&r.owner_user_id, r.project_id.as_deref())),
+            );
         let mut mine = 0usize;
         let mut in_project = 0usize;
         for (owner, project) in counted {
@@ -1038,8 +1126,15 @@ impl ShellManager {
 /// Idempotency is structural rather than a flag: the terminal is *removed from the map* under the
 /// lock, so a second caller finds nothing and returns. A `closing` boolean would leave a window in
 /// which two threads both see `false`.
-fn retire(inner: &Arc<Inner>, terminal_id: &str, reason: ShellClosedReason, exit_code: Option<i64>) {
-    let Some(terminal) = inner.lock().terminals.remove(terminal_id) else { return };
+fn retire(
+    inner: &Arc<Inner>,
+    terminal_id: &str,
+    reason: ShellClosedReason,
+    exit_code: Option<i64>,
+) {
+    let Some(terminal) = inner.lock().terminals.remove(terminal_id) else {
+        return;
+    };
     /*
      * **`dispose` first, and the order is load-bearing.**
      *
@@ -1069,7 +1164,9 @@ fn retire(inner: &Arc<Inner>, terminal_id: &str, reason: ShellClosedReason, exit
     );
     // Forced when the daemon itself is going away: the graceful path escalates on a *timer*, and a
     // process about to exit cannot promise to still be here when it fires.
-    terminal.process.close(reason == ShellClosedReason::DaemonStopping);
+    terminal
+        .process
+        .close(reason == ShellClosedReason::DaemonStopping);
     if let Some(registry) = &inner.registry {
         registry.remove(terminal_id);
     }
@@ -1093,7 +1190,11 @@ fn retire(inner: &Arc<Inner>, terminal_id: &str, reason: ShellClosedReason, exit
 /// it, because `role_for` is caller-supplied code: a resolver that consulted the manager would
 /// deadlock on a lock held across the fan-out.
 fn broadcast_from(inner: &Arc<Inner>, terminal_id: &str, event: &DaemonEvent) {
-    let owner = inner.lock().terminals.get(terminal_id).map(|t| t.owner_user_id.clone());
+    let owner = inner
+        .lock()
+        .terminals
+        .get(terminal_id)
+        .map(|t| t.owner_user_id.clone());
     // A terminal that is no longer in the map has nobody this event could honestly be addressed to.
     // `retire` does not come through here for exactly that reason: it removes the terminal first
     // and then calls [`broadcast_to_owner`] with the owner it took out of the map.
@@ -1112,7 +1213,9 @@ fn broadcast_to_owner(inner: &Arc<Inner>, owner: &str, event: &DaemonEvent) {
     let deps = inner.auth_deps();
     for viewer in viewers {
         let decision = authorize_shell(&requester_of(&viewer), &deps);
-        let Some(principal) = decision.principal() else { continue };
+        let Some(principal) = decision.principal() else {
+            continue;
+        };
         if owns_terminal(principal, owner) {
             viewer.reply(event);
         }
@@ -1122,7 +1225,9 @@ fn broadcast_to_owner(inner: &Arc<Inner>, owner: &str, event: &DaemonEvent) {
 fn broadcast_writer(inner: &Arc<Inner>, terminal_id: &str) {
     let (owner, controller, viewers) = {
         let state = inner.lock();
-        let Some(terminal) = state.terminals.get(terminal_id) else { return };
+        let Some(terminal) = state.terminals.get(terminal_id) else {
+            return;
+        };
         (
             terminal.owner_user_id.clone(),
             terminal.controller.clone(),
@@ -1136,7 +1241,9 @@ fn broadcast_writer(inner: &Arc<Inner>, terminal_id: &str) {
     let deps = inner.auth_deps();
     for viewer in viewers {
         let decision = authorize_shell(&requester_of(&viewer), &deps);
-        let Some(principal) = decision.principal() else { continue };
+        let Some(principal) = decision.principal() else {
+            continue;
+        };
         if !owns_terminal(principal, &owner) {
             continue;
         }
@@ -1167,7 +1274,10 @@ struct AuthorizedSink {
 impl AuthorizedSink {
     fn still_allowed(&self) -> bool {
         let decision = authorize_shell(&requester_of(&self.ctx), &self.deps);
-        if decision.principal().is_some_and(|p| owns_terminal(p, &self.owner)) {
+        if decision
+            .principal()
+            .is_some_and(|p| owns_terminal(p, &self.owner))
+        {
             return true;
         }
         if let Some(bytes) = self.bytes.upgrade() {
@@ -1219,7 +1329,9 @@ impl Keyboard {
             // Unreachable by construction — every caller matches `Held` first — but a `_ => ""`
             // here would be a refusal with no text if that ever stopped being true.
             Self::Held => "this view holds this terminal's keyboard",
-            Self::HeldByAnother => "another view holds this terminal's keyboard; claim it to take over",
+            Self::HeldByAnother => {
+                "another view holds this terminal's keyboard; claim it to take over"
+            }
             Self::Unheld => "no view holds this terminal's keyboard; claim it first",
         }
     }

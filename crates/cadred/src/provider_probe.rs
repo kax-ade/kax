@@ -86,8 +86,7 @@ pub type ProbeProviders = Arc<
                 dyn std::future::Future<Output = Option<cadre_protocol::generated::DaemonEvent>>
                     + Send,
             >,
-        >
-        + Send
+        > + Send
         + Sync,
 >;
 
@@ -207,7 +206,9 @@ fn store_verdict(state_dir: &Path, vendor: Vendor, verdict: StoredVerdict) {
     let _guard = cache_lock().lock().unwrap_or_else(|e| e.into_inner());
     let mut cache = read_cache(state_dir);
     cache.insert(vendor_wire_name(vendor).to_string(), verdict);
-    let Ok(text) = serde_json::to_string_pretty(&cache) else { return };
+    let Ok(text) = serde_json::to_string_pretty(&cache) else {
+        return;
+    };
     let _ = std::fs::create_dir_all(state_dir);
     /*
       **Written beside and renamed over**, rather than written in place.
@@ -269,7 +270,10 @@ fn cache_key(store: &ProvidersStore, vendor: Vendor, executables: &Executables) 
     use sha2::Digest as _;
     let mut parts: Vec<String> = Vec::new();
     parts.push(format!("vendor={}", vendor_wire_name(vendor)));
-    parts.push(format!("route={}", route_wire(store.resolved_route(vendor))));
+    parts.push(format!(
+        "route={}",
+        route_wire(store.resolved_route(vendor))
+    ));
     parts.push(format!(
         "config={}",
         crate::paths::provider_config_version(
@@ -278,7 +282,9 @@ fn cache_key(store: &ProvidersStore, vendor: Vendor, executables: &Executables) 
     ));
     parts.push(format!(
         "default-model={}",
-        crate::models::ModelsStore::new(store.state_dir()).default_model(vendor).unwrap_or_default()
+        crate::models::ModelsStore::new(store.state_dir())
+            .default_model(vendor)
+            .unwrap_or_default()
     ));
     for name in ambient_auth_names(vendor) {
         match std::env::var(name) {
@@ -292,7 +298,11 @@ fn cache_key(store: &ProvidersStore, vendor: Vendor, executables: &Executables) 
         // `--version` warms asynchronously after daemon startup. Its transition from None to
         // Some must not invalidate a paid probe against the same file. Path + size + mtime below
         // already identify the executable and still invalidate an actual vendor upgrade.
-        if let Some(stat) = report.path.as_deref().and_then(|path| std::fs::metadata(path).ok()) {
+        if let Some(stat) = report
+            .path
+            .as_deref()
+            .and_then(|path| std::fs::metadata(path).ok())
+        {
             parts.push(format!("size={}", stat.len()));
             // Rendered as a duration since the epoch rather than as a formatted date: this is
             // compared, never displayed, and a platform whose mtime is unavailable contributes
@@ -324,7 +334,11 @@ fn cache_key(store: &ProvidersStore, vendor: Vendor, executables: &Executables) 
     }
 
     let digest = sha2::Sha256::digest(parts.join("\n").as_bytes());
-    digest.iter().take(8).map(|byte| format!("{byte:02x}")).collect()
+    digest
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// The variables a vendor reads from its **own** environment when CADRE injects nothing.
@@ -334,7 +348,11 @@ fn cache_key(store: &ProvidersStore, vendor: Vendor, executables: &Executables) 
 /// under a running daemon is a state with much larger problems than a stale verdict.
 fn ambient_auth_names(vendor: Vendor) -> &'static [&'static str] {
     match vendor {
-        Vendor::Claude => &["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"],
+        Vendor::Claude => &[
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_API_KEY",
+        ],
         Vendor::Codex => &["OPENAI_BASE_URL", "OPENAI_API_KEY"],
         _ => &[],
     }
@@ -364,7 +382,10 @@ fn route_wire(route: ProviderAuthMode) -> String {
 #[must_use]
 pub fn verdicts(store: &ProvidersStore, executables: &Executables) -> Vec<(Vendor, ProviderProbe)> {
     let cache = read_cache(store.state_dir());
-    let held = in_flight().lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let held = in_flight()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     crate::providers::VENDORS
         .iter()
         .map(|vendor| {
@@ -396,7 +417,9 @@ pub fn verdicts(store: &ProvidersStore, executables: &Executables) -> Vec<(Vendo
                 );
             }
             let key = cache_key(store, *vendor, executables);
-            let stored = cache.get(vendor_wire_name(*vendor)).filter(|entry| entry.key == key);
+            let stored = cache
+                .get(vendor_wire_name(*vendor))
+                .filter(|entry| entry.key == key);
             let probe = match stored {
                 Some(entry) => ProviderProbe {
                     state: if entry.passed {
@@ -497,10 +520,23 @@ pub async fn answer_probe(
         Some(named) if !named.is_empty() => named.clone(),
         _ => advertised().capabilities,
     };
-    probe(registry, store, executables, &wanted, cmd.force.unwrap_or(false), now).await;
+    probe(
+        registry,
+        store,
+        executables,
+        &wanted,
+        cmd.force.unwrap_or(false),
+        now,
+    )
+    .await;
     // Read *after* the probes, so the frame carries the verdicts this command produced rather than
     // the ones it replaced.
-    Some(crate::providers::result(store, &|| advertised(), executables, cmd.request_id.clone()))
+    Some(crate::providers::result(
+        store,
+        &|| advertised(),
+        executables,
+        cmd.request_id.clone(),
+    ))
 }
 
 async fn probe_one(
@@ -516,7 +552,10 @@ async fn probe_one(
     let key = cache_key(store, vendor, executables);
     if !force {
         let cache = read_cache(store.state_dir());
-        if cache.get(vendor_wire_name(vendor)).is_some_and(|entry| entry.key == key) {
+        if cache
+            .get(vendor_wire_name(vendor))
+            .is_some_and(|entry| entry.key == key)
+        {
             return;
         }
     }
@@ -530,7 +569,9 @@ async fn probe_one(
       sees `probing`, which is what closes the loop (an independent review caught that an earlier
       comment here claimed the second asker read the first's verdict — it does not).
     */
-    let Some(_guard) = InFlightGuard::claim(vendor) else { return };
+    let Some(_guard) = InFlightGuard::claim(vendor) else {
+        return;
+    };
     let route = store.resolved_route(vendor);
     let outcome = spend_a_turn(registry, vendor).await;
     store_verdict(
@@ -648,7 +689,10 @@ async fn one_turn(
     mut events: dm::EventStream,
     vendor: Vendor,
 ) -> Result<(), String> {
-    session.send(PROBE_PROMPT).await.map_err(|e| e.to_string())?;
+    session
+        .send(PROBE_PROMPT)
+        .await
+        .map_err(|e| e.to_string())?;
 
     let mut verdict: Result<(), String> = Err(format!(
         "{} started but produced no reply",
@@ -670,7 +714,10 @@ async fn one_turn(
             }
             EventKind::Error => {
                 verdict = Err(error_text(&event.data).unwrap_or_else(move || {
-                    format!("{} reported an error with no message", vendor_wire_name(vendor))
+                    format!(
+                        "{} reported an error with no message",
+                        vendor_wire_name(vendor)
+                    )
                 }));
                 break;
             }
@@ -713,12 +760,22 @@ mod tests {
         struct RecordingAdapter(Mutex<Option<dm::SpawnOptions>>);
         #[async_trait::async_trait]
         impl dm::AgentAdapter for RecordingAdapter {
-            fn id(&self) -> &str { "claude" }
-            fn vendor(&self) -> Vendor { Vendor::Claude }
-            fn capabilities(&self) -> dm::AdapterCapabilities {
-                dm::AdapterCapabilities { interactive_approvals: true, mode: None }
+            fn id(&self) -> &str {
+                "claude"
             }
-            async fn start(&self, opts: dm::SpawnOptions) -> Result<dm::StartedAgent, dm::AgentError> {
+            fn vendor(&self) -> Vendor {
+                Vendor::Claude
+            }
+            fn capabilities(&self) -> dm::AdapterCapabilities {
+                dm::AdapterCapabilities {
+                    interactive_approvals: true,
+                    mode: None,
+                }
+            }
+            async fn start(
+                &self,
+                opts: dm::SpawnOptions,
+            ) -> Result<dm::StartedAgent, dm::AgentError> {
                 *self.0.lock().unwrap() = Some(opts);
                 Err(dm::AgentError::new("recorded without starting a vendor"))
             }
@@ -729,8 +786,14 @@ mod tests {
         assert!(spend_a_turn(&registry, Vendor::Claude).await.is_err());
         let recorded = adapter.0.lock().unwrap();
         let opts = recorded.as_ref().expect("the probe reached the adapter");
-        assert_eq!(opts.args.get("persistSession"), Some(&serde_json::json!(false)));
-        assert!(!Path::new(&opts.cwd).exists(), "the scratch directory was cleaned up");
+        assert_eq!(
+            opts.args.get("persistSession"),
+            Some(&serde_json::json!(false))
+        );
+        assert!(
+            !Path::new(&opts.cwd).exists(),
+            "the scratch directory was cleaned up"
+        );
     }
 
     fn store(dir: &Path) -> ProvidersStore {
@@ -745,20 +808,34 @@ mod tests {
         std::fs::write(&binary, b"binary-v1").unwrap();
         let mut executables: Executables = serde_json::from_value(serde_json::json!([
             ["claude", {"path": binary}]
-        ])).unwrap();
+        ]))
+        .unwrap();
         let cold = cache_key(&store, Vendor::Claude, &executables);
         executables[0].1.version = Some("2.1.268".into());
-        assert_eq!(cold, cache_key(&store, Vendor::Claude, &executables),
-            "warming --version is not a change to the executable or credentials");
+        assert_eq!(
+            cold,
+            cache_key(&store, Vendor::Claude, &executables),
+            "warming --version is not a change to the executable or credentials"
+        );
         let modified = std::fs::metadata(&binary).unwrap().modified().unwrap();
         std::fs::write(&binary, b"binary-v2").unwrap();
-        std::fs::File::options().write(true).open(&binary).unwrap()
-            .set_modified(modified + Duration::from_secs(2)).unwrap();
-        assert_ne!(cold, cache_key(&store, Vendor::Claude, &executables),
-            "a same-size replacement must invalidate through mtime");
+        std::fs::File::options()
+            .write(true)
+            .open(&binary)
+            .unwrap()
+            .set_modified(modified + Duration::from_secs(2))
+            .unwrap();
+        assert_ne!(
+            cold,
+            cache_key(&store, Vendor::Claude, &executables),
+            "a same-size replacement must invalidate through mtime"
+        );
         std::fs::write(&binary, b"a genuinely different binary").unwrap();
-        assert_ne!(cold, cache_key(&store, Vendor::Claude, &executables),
-            "replacing the binary must still invalidate the verdict");
+        assert_ne!(
+            cold,
+            cache_key(&store, Vendor::Claude, &executables),
+            "replacing the binary must still invalidate the verdict"
+        );
     }
 
     /// Serialises the cases that read or write [`in_flight`].
@@ -775,7 +852,9 @@ mod tests {
     /// production code does it: a panic in one case must not cascade into unrelated failures.
     fn in_flight_lock() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner())
+        LOCK.get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     #[test]
@@ -826,7 +905,13 @@ mod tests {
 
         // Move one input the key covers — the route — and the same file must stop answering.
         store
-            .set(Vendor::Claude, &ProviderAuthMode::SettingsFile, None, &[], None)
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::SettingsFile,
+                None,
+                &[],
+                None,
+            )
             .expect("switching mode");
         assert_eq!(
             claude(&store).state,
@@ -873,7 +958,11 @@ mod tests {
         let message = event
             .event
             .data
-            .and_then(|data| data.get("message").and_then(|m| m.as_str()).map(str::to_string))
+            .and_then(|data| {
+                data.get("message")
+                    .and_then(|m| m.as_str())
+                    .map(str::to_string)
+            })
             .unwrap_or_default();
         assert!(message.contains("owner"), "{message}");
         assert!(
@@ -930,11 +1019,23 @@ mod tests {
             models: Vec::new(),
         };
         store
-            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[profile("sk-old")], None)
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[profile("sk-old")],
+                None,
+            )
             .expect("first token");
         let before = cache_key(&store, Vendor::Claude, &Vec::new());
         store
-            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[profile("sk-new")], None)
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[profile("sk-new")],
+                None,
+            )
             .expect("rotated token");
         assert_ne!(before, cache_key(&store, Vendor::Claude, &Vec::new()));
     }
@@ -990,7 +1091,10 @@ mod tests {
             .expect("storing a profile");
 
         let key = cache_key(&store, Vendor::Claude, &Vec::new());
-        assert!(!key.contains(TOKEN), "the key is a digest, not the value: {key}");
+        assert!(
+            !key.contains(TOKEN),
+            "the key is a digest, not the value: {key}"
+        );
         store_verdict(
             store.state_dir(),
             Vendor::Claude,
@@ -1003,7 +1107,10 @@ mod tests {
             },
         );
         let written = std::fs::read_to_string(cache_path(store.state_dir())).expect("the cache");
-        assert!(!written.contains(TOKEN), "the cache file must hold no credential: {written}");
+        assert!(
+            !written.contains(TOKEN),
+            "the cache file must hold no credential: {written}"
+        );
 
         // And the frame: `ProviderProbe` has no `key` field at all, so serialising a verdict cannot
         // carry the digest off the machine either.
@@ -1013,7 +1120,10 @@ mod tests {
             .expect("claude is reported");
         let frame = serde_json::to_string(&probe).expect("a probe serialises");
         assert!(!frame.contains(TOKEN), "{frame}");
-        assert!(!frame.contains("key"), "no digest crosses the wire: {frame}");
+        assert!(
+            !frame.contains("key"),
+            "no digest crosses the wire: {frame}"
+        );
     }
 
     /// A digest is only useful if it moves. Two stores whose only difference is the endpoint a

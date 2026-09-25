@@ -61,7 +61,11 @@ pub(crate) fn require_success(result: ExecResult, what: &str) -> Result<String, 
     }
     if result.code != Some(0) {
         let detail = result.stderr.trim();
-        let detail = if detail.is_empty() { result.stdout.trim() } else { detail };
+        let detail = if detail.is_empty() {
+            result.stdout.trim()
+        } else {
+            detail
+        };
         return Err(if detail.is_empty() {
             format!("{what} failed (exit {:?})", result.code)
         } else {
@@ -86,7 +90,11 @@ pub fn list(native_cli: &Path) -> Result<String, String> {
     let body = require_success(result, "reading this machine's accounts")?;
     let body = body.trim();
     // An empty store still has to parse as a list on the other side.
-    Ok(if body.is_empty() { "[]".to_string() } else { body.to_string() })
+    Ok(if body.is_empty() {
+        "[]".to_string()
+    } else {
+        body.to_string()
+    })
 }
 
 /// Split out so the flags can be asserted without a binary to run. `--all` is the load-bearing one.
@@ -111,7 +119,9 @@ pub fn upsert(native_cli: &Path, account_json: String) -> Result<String, String>
     let args = vec!["accounts".to_string(), "upsert".to_string()];
     let result =
         exec::run_engine_with_stdin(native_cli, &args, &[], STORE_TIMEOUT, Some(account_json))?;
-    Ok(require_success(result, "writing an account")?.trim().to_string())
+    Ok(require_success(result, "writing an account")?
+        .trim()
+        .to_string())
 }
 
 /// `cadre accounts export-recovery-key --out <path>`, writing the account root to a file the
@@ -133,7 +143,9 @@ pub fn export_recovery_key(
 ) -> Result<String, String> {
     let args = export_args(relay_url, user_id, out)?;
     let result = exec::run_engine(native_cli, &args, &[], STORE_TIMEOUT)?;
-    Ok(require_success(result, "exporting the recovery key")?.trim().to_string())
+    Ok(require_success(result, "exporting the recovery key")?
+        .trim()
+        .to_string())
 }
 
 /// Split out so the argv is assertable without a binary to run, as [`list_args`] is.
@@ -182,7 +194,12 @@ mod tests {
     /// webview could be made to reach another way.
     #[test]
     fn the_export_names_the_file_and_accepts_the_dialogs_overwrite() {
-        let args = export_args("https://relay.test", "u-dee", "/home/you/cadre-recovery-key.txt").unwrap();
+        let args = export_args(
+            "https://relay.test",
+            "u-dee",
+            "/home/you/cadre-recovery-key.txt",
+        )
+        .unwrap();
         assert_eq!(
             args,
             vec![
@@ -197,7 +214,10 @@ mod tests {
                 "--force",
             ],
         );
-        assert!(export_args("https://r", "u", "--force").is_err(), "a path may not arrive as a flag");
+        assert!(
+            export_args("https://r", "u", "--force").is_err(),
+            "a path may not arrive as a flag"
+        );
         assert!(export_args("https://r", "--machine-only", "/k.txt").is_err());
         assert!(export_args("https://r", "u", "").is_err());
     }
@@ -229,8 +249,14 @@ mod tests {
     /// is a problem when no shell is involved.
     #[test]
     fn an_ordinary_relay_url_and_user_id_pass() {
-        assert_eq!(checked_value("relayUrl", "https://relay.test").unwrap(), "https://relay.test");
-        assert_eq!(checked_value("userId", "user_123-abc").unwrap(), "user_123-abc");
+        assert_eq!(
+            checked_value("relayUrl", "https://relay.test").unwrap(),
+            "https://relay.test"
+        );
+        assert_eq!(
+            checked_value("userId", "user_123-abc").unwrap(),
+            "user_123-abc"
+        );
     }
 
     fn result(code: Option<i32>, stdout: &str, stderr: &str, timed_out: bool) -> ExecResult {
@@ -247,7 +273,12 @@ mod tests {
     #[test]
     fn a_refusal_surfaces_the_clis_own_sentence() {
         let err = require_success(
-            result(Some(1), "", "error: dee is already signed out on https://r\n", false),
+            result(
+                Some(1),
+                "",
+                "error: dee is already signed out on https://r\n",
+                false,
+            ),
             "signing out",
         )
         .expect_err("must fail");
@@ -263,13 +294,19 @@ mod tests {
 
     #[test]
     fn a_timeout_is_reported_as_one_rather_than_as_an_exit_code() {
-        let err = require_success(result(None, "", "", true), "reading this machine's accounts")
-            .expect_err("must fail");
+        let err = require_success(
+            result(None, "", "", true),
+            "reading this machine's accounts",
+        )
+        .expect_err("must fail");
         assert!(err.contains("timed out"), "{err}");
     }
 
     #[test]
     fn a_clean_exit_returns_stdout() {
-        assert_eq!(require_success(result(Some(0), "[]\n", "", false), "listing").unwrap(), "[]\n");
+        assert_eq!(
+            require_success(result(Some(0), "[]\n", "", false), "listing").unwrap(),
+            "[]\n"
+        );
     }
 }

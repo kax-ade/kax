@@ -33,7 +33,10 @@ use crate::asset_studio::{StudioError, StudioResult};
 pub const UI_STUDIO_PLUGIN_ID: &str = "ui-studio";
 pub const UI_STUDIO_SERVICE_CONTRIBUTION: &str = "ui-studio.service";
 pub const UI_STUDIO_EDITOR_CONTRIBUTION: &str = "ui-studio.editor";
-pub const CONTRIBUTIONS: [&str; 2] = [UI_STUDIO_SERVICE_CONTRIBUTION, UI_STUDIO_EDITOR_CONTRIBUTION];
+pub const CONTRIBUTIONS: [&str; 2] = [
+    UI_STUDIO_SERVICE_CONTRIBUTION,
+    UI_STUDIO_EDITOR_CONTRIBUTION,
+];
 
 /// How often an idle child is looked for. The studio's sweeper runs on its token TTL; this plugin
 /// mints none, so the period is its own.
@@ -42,24 +45,63 @@ const SWEEP_PERIOD_MS: u64 = 60_000;
 /// Every endpoint the upstream `apply()` dispatches -- `plugins/ui-studio/contract.ts`'s
 /// list, verbatim. The endpoint *is* the `plugin.call` method.
 pub const METHODS: &[&str] = &[
-    "status", "project.discover", "scene.list", "scene.open", "scene.preview",
-    "layout.list", "layout.open", "layout.head", "layout.copy", "layout.copyLocal", "layout.save",
-    "layout.rebaseScene", "layout.importScene", "layout.startCapture", "layout.captureStatus", "layout.cancelCapture", "asset.list", "asset.thumbnail",
-    "design.suggest", "design.create", "design.createBlank", "design.open", "design.save",
-    "design.preview", "design.lint", "design.export", "design.verify",
-    "context.list", "context.save", "draft.save",
+    "status",
+    "project.discover",
+    "scene.list",
+    "scene.open",
+    "scene.preview",
+    "layout.list",
+    "layout.open",
+    "layout.head",
+    "layout.copy",
+    "layout.copyLocal",
+    "layout.save",
+    "layout.rebaseScene",
+    "layout.importScene",
+    "layout.startCapture",
+    "layout.captureStatus",
+    "layout.cancelCapture",
+    "asset.list",
+    "asset.thumbnail",
+    "design.suggest",
+    "design.create",
+    "design.createBlank",
+    "design.open",
+    "design.save",
+    "design.preview",
+    "design.lint",
+    "design.export",
+    "design.verify",
+    "context.list",
+    "context.save",
+    "draft.save",
 ];
 
 /// Mutating endpoints require a writing role. Starting or cancelling trusted game execution
 /// additionally requires the machine owner; the service enforces that separate capability too.
 const WRITE_METHODS: &[&str] = &[
-    "layout.copy", "layout.copyLocal", "layout.save", "layout.rebaseScene", "layout.importScene", "layout.startCapture", "layout.cancelCapture",
-    "design.create", "design.createBlank", "design.save", "design.export", "context.save", "draft.save",
+    "layout.copy",
+    "layout.copyLocal",
+    "layout.save",
+    "layout.rebaseScene",
+    "layout.importScene",
+    "layout.startCapture",
+    "layout.cancelCapture",
+    "design.create",
+    "design.createBlank",
+    "design.save",
+    "design.export",
+    "context.save",
+    "draft.save",
 ];
 
 #[must_use]
 pub fn access_of(method: &str) -> FsAccess {
-    if WRITE_METHODS.contains(&method) { FsAccess::Write } else { FsAccess::Read }
+    if WRITE_METHODS.contains(&method) {
+        FsAccess::Write
+    } else {
+        FsAccess::Read
+    }
 }
 
 /// Who a call resolved to, once identity and authorisation are both settled.
@@ -85,7 +127,9 @@ struct Inner {
 
 impl std::fmt::Debug for Router {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Router").field("supervisor", &self.inner.supervisor).finish_non_exhaustive()
+        f.debug_struct("Router")
+            .field("supervisor", &self.inner.supervisor)
+            .finish_non_exhaustive()
     }
 }
 
@@ -103,7 +147,11 @@ impl Router {
     }
 
     #[must_use]
-    pub fn with_supervisor(authorizer: StudioAuthorizer, state_dir: impl Into<PathBuf>, supervisor: Arc<Supervisor>) -> Self {
+    pub fn with_supervisor(
+        authorizer: StudioAuthorizer,
+        state_dir: impl Into<PathBuf>,
+        supervisor: Arc<Supervisor>,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 authorizer,
@@ -136,7 +184,11 @@ impl Router {
     }
 
     pub fn set_enabled(&self, enabled: bool) {
-        if enabled { self.inner.supervisor.enable() } else { self.disable() }
+        if enabled {
+            self.inner.supervisor.enable()
+        } else {
+            self.disable()
+        }
     }
 
     fn ensure_sweeper(&self) {
@@ -146,7 +198,8 @@ impl Router {
         if self.inner.sweeper.set(()).is_ok() {
             let router = self.clone();
             tokio::spawn(async move {
-                let mut ticker = tokio::time::interval(std::time::Duration::from_millis(SWEEP_PERIOD_MS));
+                let mut ticker =
+                    tokio::time::interval(std::time::Duration::from_millis(SWEEP_PERIOD_MS));
                 ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {
                     ticker.tick().await;
@@ -165,7 +218,12 @@ impl Router {
 
     /// The same, under the generation the caller read beside its own enabled check, so a
     /// `disable` that lands between that check and this call is caught rather than borrowed from.
-    pub async fn handle_authorized(&self, call: PluginCall, ctx: Arc<dyn ReplyContext>, generation: u64) {
+    pub async fn handle_authorized(
+        &self,
+        call: PluginCall,
+        ctx: Arc<dyn ReplyContext>,
+        generation: u64,
+    ) {
         self.ensure_sweeper();
         let outcome = match self.resolve(&call, ctx.as_ref(), generation).await {
             Ok(caller) => self.dispatch(&call, &caller).await,
@@ -174,38 +232,82 @@ impl Router {
         reply(ctx.as_ref(), &call, outcome);
     }
 
-    async fn resolve(&self, call: &PluginCall, ctx: &dyn ReplyContext, generation: u64) -> StudioResult<Caller> {
+    async fn resolve(
+        &self,
+        call: &PluginCall,
+        ctx: &dyn ReplyContext,
+        generation: u64,
+    ) -> StudioResult<Caller> {
         if call.plugin_id != UI_STUDIO_PLUGIN_ID {
-            return Err(StudioError::denied("no-policy", "That call is not addressed to UI Studio."));
+            return Err(StudioError::denied(
+                "no-policy",
+                "That call is not addressed to UI Studio.",
+            ));
         }
         if !CONTRIBUTIONS.contains(&call.contribution_id.as_str()) {
-            return Err(StudioError::denied("no-policy", "UI Studio has no such contribution."));
+            return Err(StudioError::denied(
+                "no-policy",
+                "UI Studio has no such contribution.",
+            ));
         }
         let session_id = call.context.session_id.clone();
         let requester = cadre_fs::requester_of(ctx);
-        let workspace = self.inner.authorizer.resolve_context(&call.context, &requester, access_of(&call.method)).await?;
-        if matches!(call.method.as_str(), "layout.startCapture" | "layout.cancelCapture") && workspace.role != cadre_protocol::generated::Role::Owner {
-            return Err(StudioError::denied("capture-owner-only", "Only the machine owner can run or cancel game scripts for runtime capture."));
+        let workspace = self
+            .inner
+            .authorizer
+            .resolve_context(&call.context, &requester, access_of(&call.method))
+            .await?;
+        if matches!(
+            call.method.as_str(),
+            "layout.startCapture" | "layout.cancelCapture"
+        ) && workspace.role != cadre_protocol::generated::Role::Owner
+        {
+            return Err(StudioError::denied(
+                "capture-owner-only",
+                "Only the machine owner can run or cancel game scripts for runtime capture.",
+            ));
         }
-        Ok(Caller { workspace, session_id, generation })
+        Ok(Caller {
+            workspace,
+            session_id,
+            generation,
+        })
     }
 
     /// One frame to the child. Everything authorisation decided is in the workspace and the write
     /// bit; the plugin's configured settings (`<state_dir>/ui-studio.json`, what the Plugin
     /// Store wrote) ride along as `config`, read per call so a changed Godot path lands on the next
     /// render rather than the next daemon.
-    async fn dispatch(&self, call: &PluginCall, caller: &Caller) -> StudioResult<serde_json::Value> {
+    async fn dispatch(
+        &self,
+        call: &PluginCall,
+        caller: &Caller,
+    ) -> StudioResult<serde_json::Value> {
         let method = call.method.as_str();
         if !METHODS.contains(&method) {
-            return Err(StudioError::new("UNKNOWN_METHOD", format!("UI Studio has no '{method}' endpoint.")));
+            return Err(StudioError::new(
+                "UNKNOWN_METHOD",
+                format!("UI Studio has no '{method}' endpoint."),
+            ));
         }
         let params = call.params.clone().unwrap_or(serde_json::Value::Null);
-        let config = serde_json::Value::Object(crate::paths::read_plugin_config(&self.inner.state_dir, UI_STUDIO_PLUGIN_ID));
+        let config = serde_json::Value::Object(crate::paths::read_plugin_config(
+            &self.inner.state_dir,
+            UI_STUDIO_PLUGIN_ID,
+        ));
         let body = serde_json::json!({ "config": config, "params": params, "canCapture": caller.workspace.role == cadre_protocol::generated::Role::Owner });
         let answered = self
             .inner
             .supervisor
-            .call(caller.generation, method, &caller.workspace.root, caller.workspace.can_write(), body, None, Vec::new())
+            .call(
+                caller.generation,
+                method,
+                &caller.workspace.root,
+                caller.workspace.can_write(),
+                body,
+                None,
+                Vec::new(),
+            )
             .await?;
         Ok(answered.value)
     }
@@ -244,7 +346,11 @@ mod tests {
     fn call(method: &str, params: serde_json::Value) -> PluginCall {
         PluginCall {
             r#type: PluginCall::TYPE.to_string(),
-            context: PluginContextRef { workspace_path: None, machine_id: "m1".into(), session_id: Some("s1".into()) },
+            context: PluginContextRef {
+                workspace_path: None,
+                machine_id: "m1".into(),
+                session_id: Some("s1".into()),
+            },
             plugin_id: UI_STUDIO_PLUGIN_ID.into(),
             contribution_id: UI_STUDIO_EDITOR_CONTRIBUTION.into(),
             instance_id: Some("tab-1".into()),
@@ -256,7 +362,9 @@ mod tests {
 
     fn result_of(wire: &Wire) -> serde_json::Value {
         let events = wire.events.lock().unwrap();
-        let DaemonEvent::PluginResult(result) = &events[0] else { panic!("{:?}", events[0]) };
+        let DaemonEvent::PluginResult(result) = &events[0] else {
+            panic!("{:?}", events[0])
+        };
         result.result.clone().unwrap()
     }
 
@@ -266,15 +374,21 @@ mod tests {
         let workspace = dir.to_string_lossy().into_owned();
         let roots = {
             let cwd = workspace.clone();
-            cadre_fs::FsRootSources::new().sessions(move || vec![cadre_fs::RootSource::new("s1", cwd.clone())]).build()
+            cadre_fs::FsRootSources::new()
+                .sessions(move || vec![cadre_fs::RootSource::new("s1", cwd.clone())])
+                .build()
         };
-        let fs = Arc::new(cadre_fs::FsAuthorizer::new(roots, Arc::new(move |_: &cadre_fs::FsRequester| role)));
+        let fs = Arc::new(cadre_fs::FsAuthorizer::new(
+            roots,
+            Arc::new(move |_: &cadre_fs::FsRequester| role),
+        ));
         let authorizer = StudioAuthorizer::new(Arc::new(OneSession(workspace)), fs);
         Router::with_supervisor(authorizer, dir, echo_supervisor())
     }
 
     fn temp_dir(label: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("cadred-ui-studio-{label}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("cadred-ui-studio-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
@@ -283,10 +397,19 @@ mod tests {
     #[tokio::test]
     async fn a_read_is_framed_with_the_configured_settings_and_the_workspace_and_no_secret() {
         let dir = temp_dir("read");
-        std::fs::write(dir.join("ui-studio.json"), r#"{"godotPath":"/opt/godot","renderTimeoutMs":"45000"}"#).unwrap();
+        std::fs::write(
+            dir.join("ui-studio.json"),
+            r#"{"godotPath":"/opt/godot","renderTimeoutMs":"45000"}"#,
+        )
+        .unwrap();
         let router = router(&dir, Some(cadre_protocol::generated::Role::Owner));
         let wire = Arc::new(Wire::default());
-        router.handle(call("scene.list", serde_json::json!({ "projectId": "p1" })), wire.clone()).await;
+        router
+            .handle(
+                call("scene.list", serde_json::json!({ "projectId": "p1" })),
+                wire.clone(),
+            )
+            .await;
         let result = result_of(&wire);
         assert_eq!(result["ok"], true, "{result}");
         let echoed = &result["value"];
@@ -313,7 +436,10 @@ mod tests {
         request.context.workspace_path = Some(dir.to_string_lossy().into_owned());
         router.handle(request, wire.clone()).await;
         assert_eq!(result_of(&wire)["ok"], true);
-        assert_eq!(result_of(&wire)["value"]["workspace"], dir.to_string_lossy().as_ref());
+        assert_eq!(
+            result_of(&wire)["value"]["workspace"],
+            dir.to_string_lossy().as_ref()
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -322,13 +448,21 @@ mod tests {
         let dir = temp_dir("observer");
         let router = router(&dir, Some(cadre_protocol::generated::Role::Observer));
         let wire = Arc::new(Wire::default());
-        router.handle(call("design.save", serde_json::json!({})), wire.clone()).await;
+        router
+            .handle(call("design.save", serde_json::json!({})), wire.clone())
+            .await;
         let result = result_of(&wire);
         assert_eq!(result["ok"], false, "{result}");
         assert_eq!(result["error"]["denial"], "read-only-role");
-        assert_eq!(router.supervisor().epoch(), 0, "the child was never started");
+        assert_eq!(
+            router.supervisor().epoch(),
+            0,
+            "the child was never started"
+        );
         let read = Arc::new(Wire::default());
-        router.handle(call("layout.list", serde_json::json!({})), read.clone()).await;
+        router
+            .handle(call("layout.list", serde_json::json!({})), read.clone())
+            .await;
         assert_eq!(result_of(&read)["value"]["canWrite"], false);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -338,14 +472,32 @@ mod tests {
         let dir = temp_dir("capture-owner");
         let router = router(&dir, Some(cadre_protocol::generated::Role::Collaborator));
         let wire = Arc::new(Wire::default());
-        router.handle(call("layout.startCapture", serde_json::json!({ "allowScripts": true, "canCapture": true })), wire.clone()).await;
+        router
+            .handle(
+                call(
+                    "layout.startCapture",
+                    serde_json::json!({ "allowScripts": true, "canCapture": true }),
+                ),
+                wire.clone(),
+            )
+            .await;
         let result = result_of(&wire);
         assert_eq!(result["ok"], false, "{result}");
         assert_eq!(result["error"]["denial"], "capture-owner-only");
-        assert_eq!(router.supervisor().epoch(), 0, "scripts were refused before starting the service");
+        assert_eq!(
+            router.supervisor().epoch(),
+            0,
+            "scripts were refused before starting the service"
+        );
         let write = Arc::new(Wire::default());
-        router.handle(call("design.save", serde_json::json!({})), write.clone()).await;
-        assert_eq!(result_of(&write)["ok"], true, "ordinary layout editing remains allowed");
+        router
+            .handle(call("design.save", serde_json::json!({})), write.clone())
+            .await;
+        assert_eq!(
+            result_of(&write)["ok"],
+            true,
+            "ordinary layout editing remains allowed"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -354,7 +506,9 @@ mod tests {
         let dir = temp_dir("unknown");
         let router = router(&dir, Some(cadre_protocol::generated::Role::Owner));
         let wire = Arc::new(Wire::default());
-        router.handle(call("readDownload", serde_json::json!({})), wire.clone()).await;
+        router
+            .handle(call("readDownload", serde_json::json!({})), wire.clone())
+            .await;
         assert_eq!(result_of(&wire)["error"]["code"], "UNKNOWN_METHOD");
         let foreign = Arc::new(Wire::default());
         let mut other = call("status", serde_json::json!({}));
@@ -366,7 +520,10 @@ mod tests {
 
     #[test]
     fn the_access_split_is_thirteen_writes_and_the_rest_reads() {
-        let writes = METHODS.iter().filter(|m| access_of(m) == FsAccess::Write).count();
+        let writes = METHODS
+            .iter()
+            .filter(|m| access_of(m) == FsAccess::Write)
+            .count();
         assert_eq!(writes, 13);
         assert_eq!(METHODS.len(), 30);
         assert_eq!(access_of("scene.preview"), FsAccess::Read);
@@ -384,7 +541,12 @@ mod tests {
         let mut ids: Vec<String> = manifest
             .contributions
             .iter()
-            .map(|c| serde_json::to_value(c).unwrap()["id"].as_str().unwrap().to_string())
+            .map(|c| {
+                serde_json::to_value(c).unwrap()["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
             .collect();
         ids.sort();
         let mut expected: Vec<String> = CONTRIBUTIONS.iter().map(|c| c.to_string()).collect();

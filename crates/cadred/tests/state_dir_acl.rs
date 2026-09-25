@@ -29,7 +29,10 @@ fn a_state_dir() -> (tempfile::TempDir, std::path::PathBuf) {
 fn the_state_dir_is_owner_and_system_only_with_inheritance_off() {
     let (_temp, root) = a_state_dir();
 
-    assert!(apply_owner_only_acl(&root).expect("apply"), "the first apply must change it");
+    assert!(
+        apply_owner_only_acl(&root).expect("apply"),
+        "the first apply must change it"
+    );
 
     let sddl = dacl_sddl(&root).expect("read dacl");
     assert!(is_protected(&sddl), "inheritance is still on: {sddl}");
@@ -40,13 +43,23 @@ fn the_state_dir_is_owner_and_system_only_with_inheritance_off() {
     // come back as its SID or as a well-known alias (`LA` for a runner's built-in administrator),
     // and either way it must be *this* user, not some other two-letter group such as `BA`.
     let desired = desired_dacl_sddl().expect("desired");
-    assert_eq!(aces(&sddl), aces(&desired), "applied {sddl}, asked for {desired}");
+    assert_eq!(
+        aces(&sddl),
+        aces(&desired),
+        "applied {sddl}, asked for {desired}"
+    );
 
     // A file that existed before the ACL inherits exactly the same two, and nothing else.
-    assert_eq!(trustees(&dacl_sddl(&root.join("cadre.db")).expect("child")), who);
+    assert_eq!(
+        trustees(&dacl_sddl(&root.join("cadre.db")).expect("child")),
+        who
+    );
 
     // And the command the acceptance box names.
-    let out = std::process::Command::new("icacls").arg(&root).output().expect("icacls");
+    let out = std::process::Command::new("icacls")
+        .arg(&root)
+        .output()
+        .expect("icacls");
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let lines: Vec<&str> = text.lines().filter(|line| line.contains(":(")).collect();
     assert_eq!(lines.len(), 2, "{text}");

@@ -40,7 +40,10 @@ pub fn token_for(lock_json: &str, url: &str) -> Option<String> {
 /// `localhost` may resolve to it first; handing the token to either could give it to them. A
 /// daemon URL spelled that way dials without the token and is refused, which is the loud failure.
 fn loopback_port(url: &str) -> Option<u16> {
-    let rest = url.get(..5).filter(|scheme| scheme.eq_ignore_ascii_case("ws://")).map(|_| &url[5..])?;
+    let rest = url
+        .get(..5)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("ws://"))
+        .map(|_| &url[5..])?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     if authority.contains('@') {
         return None;
@@ -60,7 +63,9 @@ fn loopback_port(url: &str) -> Option<u16> {
 #[tauri::command]
 pub fn cadre_loopback_token(url: String) -> Result<Option<String>, String> {
     let path = crate::paths::state_dir()?.join("daemon.lock");
-    let Ok(raw) = std::fs::read_to_string(path) else { return Ok(None) };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Ok(None);
+    };
     Ok(token_for(&raw, &url))
 }
 
@@ -72,7 +77,11 @@ mod tests {
 
     #[test]
     fn the_locked_daemons_own_url_gets_the_token() {
-        for url in ["ws://127.0.0.1:7878", "WS://127.0.0.1:7878/", "ws://127.0.0.1:7878/?x=1"] {
+        for url in [
+            "ws://127.0.0.1:7878",
+            "WS://127.0.0.1:7878/",
+            "ws://127.0.0.1:7878/?x=1",
+        ] {
             assert_eq!(token_for(LOCK, url).as_deref(), Some("tok"), "{url}");
         }
     }

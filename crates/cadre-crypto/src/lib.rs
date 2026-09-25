@@ -120,8 +120,7 @@ pub use secretbox::{
 pub use shamir::{combine_shares, split_shares, split_shares_with_rng};
 pub use sign::{
     generate_signing_key_pair, sign_detached, signing_key_matches_public_key,
-    signing_key_pair_from_seed, verify_detached,
-    SigningKeyPairB64,
+    signing_key_pair_from_seed, verify_detached, SigningKeyPairB64,
 };
 
 /// Everything that can go wrong on the way *in* to a primitive.

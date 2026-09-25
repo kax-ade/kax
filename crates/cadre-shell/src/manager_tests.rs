@@ -85,23 +85,35 @@ struct FakeBytes {
 
 impl std::fmt::Debug for FakeBytes {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FakeBytes").field("terminal_id", &self.terminal_id).finish_non_exhaustive()
+        f.debug_struct("FakeBytes")
+            .field("terminal_id", &self.terminal_id)
+            .finish_non_exhaustive()
     }
 }
 
 impl FakeBytes {
     /// Push one frame at every subscriber, the way a real byte path would.
     fn emit(&self, event: &DaemonEvent) {
-        let sinks: Vec<Arc<dyn ShellSink>> =
-            self.sinks.lock().unwrap().values().map(Arc::clone).collect();
+        let sinks: Vec<Arc<dyn ShellSink>> = self
+            .sinks
+            .lock()
+            .unwrap()
+            .values()
+            .map(Arc::clone)
+            .collect();
         for sink in sinks {
             sink.send(event);
         }
     }
 
     fn emit_binary(&self) {
-        let sinks: Vec<Arc<dyn ShellSink>> =
-            self.sinks.lock().unwrap().values().map(Arc::clone).collect();
+        let sinks: Vec<Arc<dyn ShellSink>> = self
+            .sinks
+            .lock()
+            .unwrap()
+            .values()
+            .map(Arc::clone)
+            .collect();
         let header = BinaryFrameHeader {
             r#type: "shell.output".to_string(),
             request_id: format!("shell:{}", self.terminal_id),
@@ -143,7 +155,10 @@ impl FakeBytes {
 impl ShellBytes for FakeBytes {
     fn attach(&self, connection_id: &str, sink: Arc<dyn ShellSink>) {
         self.log.push(format!("attach:{connection_id}"));
-        self.sinks.lock().unwrap().insert(connection_id.to_string(), sink);
+        self.sinks
+            .lock()
+            .unwrap()
+            .insert(connection_id.to_string(), sink);
     }
 
     fn detach(&self, connection_id: &str) {
@@ -152,7 +167,8 @@ impl ShellBytes for FakeBytes {
     }
 
     fn write(&self, data: &[u8]) {
-        self.log.push(format!("write:{}", String::from_utf8_lossy(data)));
+        self.log
+            .push(format!("write:{}", String::from_utf8_lossy(data)));
     }
 
     fn resize(&self, cols: u16, rows: u16) {
@@ -207,7 +223,9 @@ struct FakeProcess {
 
 impl std::fmt::Debug for FakeProcess {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FakeProcess").field("pid", &self.pid).finish_non_exhaustive()
+        f.debug_struct("FakeProcess")
+            .field("pid", &self.pid)
+            .finish_non_exhaustive()
     }
 }
 
@@ -240,7 +258,8 @@ struct Recorder {
 
 impl ReplyChannel for Recorder {
     fn reply(&self, event: &DaemonEvent) {
-        self.log.push(format!("{}<-{}", self.name, event_name(event)));
+        self.log
+            .push(format!("{}<-{}", self.name, event_name(event)));
         self.events.lock().unwrap().push(event.clone());
     }
     fn supports_binary(&self) -> bool {
@@ -367,7 +386,10 @@ impl Harness {
                 retained: AtomicU64::new(1024),
                 on_activity: request.on_activity,
             });
-            factory_map.lock().unwrap().insert(request.terminal_id, Arc::clone(&made));
+            factory_map
+                .lock()
+                .unwrap()
+                .insert(request.terminal_id, Arc::clone(&made));
             made as Arc<dyn ShellBytes>
         });
 
@@ -449,10 +471,16 @@ impl Harness {
             binary: Mutex::new(Vec::new()),
             raw,
         });
-        let ctx =
-            Arc::new(ReplyContext::new(id.to_string(), local, Arc::clone(&recorder) as Arc<dyn ReplyChannel>));
+        let ctx = Arc::new(ReplyContext::new(
+            id.to_string(),
+            local,
+            Arc::clone(&recorder) as Arc<dyn ReplyChannel>,
+        ));
         if !user.is_empty() {
-            ctx.set_identity(CallerIdentity { user_id: user.to_string(), name: user.to_string() });
+            ctx.set_identity(CallerIdentity {
+                user_id: user.to_string(),
+                name: user.to_string(),
+            });
         }
         Connection { ctx, recorder }
     }
@@ -462,11 +490,21 @@ impl Harness {
     }
 
     fn bytes_for(&self, terminal_id: &str) -> Arc<FakeBytes> {
-        Arc::clone(self.bytes.lock().unwrap().get(terminal_id).expect("no such byte path"))
+        Arc::clone(
+            self.bytes
+                .lock()
+                .unwrap()
+                .get(terminal_id)
+                .expect("no such byte path"),
+        )
     }
 
     fn fire_exit(&self, index: usize, code: i32) {
-        let listener = self.processes.lock().unwrap()[index].exit.lock().unwrap().take();
+        let listener = self.processes.lock().unwrap()[index]
+            .exit
+            .lock()
+            .unwrap()
+            .take();
         listener.expect("no exit listener registered")(code);
     }
 }
@@ -476,7 +514,10 @@ impl Harness {
 // ------------------------------------------------------------------ //
 
 fn target(terminal_id: &str) -> ShellPtyTarget {
-    ShellPtyTarget { kind: ShellPtyTarget::KIND.to_string(), terminal_id: terminal_id.to_string() }
+    ShellPtyTarget {
+        kind: ShellPtyTarget::KIND.to_string(),
+        terminal_id: terminal_id.to_string(),
+    }
 }
 
 fn open(cwd: Option<&str>, project: Option<&str>) -> ClientCommand {
@@ -567,10 +608,20 @@ fn a_remote_owner_is_refused_every_shell_operation_and_never_becomes_a_viewer() 
             target: target(&terminal_id),
         }),
     ] {
-        assert!(h.manager.handle(&command, &remote.ctx), "the manager ignored a shell command");
+        assert!(
+            h.manager.handle(&command, &remote.ctx),
+            "the manager ignored a shell command"
+        );
     }
-    assert_eq!(remote.names(), vec!["shell.error"; 9], "an operation slipped past the locality check");
-    assert!(remote.errors().iter().all(|m| m.contains("did not come from this machine")));
+    assert_eq!(
+        remote.names(),
+        vec!["shell.error"; 9],
+        "an operation slipped past the locality check"
+    );
+    assert!(remote
+        .errors()
+        .iter()
+        .all(|m| m.contains("did not come from this machine")));
     // Nothing it sent may have made it a broadcast recipient.
     assert_eq!(h.manager.count(), 1);
     h.manager.handle(&close(&terminal_id), &local.ctx);
@@ -583,13 +634,22 @@ fn a_remote_owner_is_refused_every_shell_operation_and_never_becomes_a_viewer() 
 #[test]
 fn a_collaborator_cannot_open_a_terminal_and_is_told_so_without_learning_anything_else() {
     let h = Harness::new();
-    h.roles.lock().unwrap().insert("u-collab".to_string(), Role::Collaborator);
+    h.roles
+        .lock()
+        .unwrap()
+        .insert("u-collab".to_string(), Role::Collaborator);
     let c = h.owner("c1", "u-collab");
     h.manager.handle(&open(None, None), &c.ctx);
     assert_eq!(c.names(), vec!["shell.error"]);
-    assert_eq!(c.errors()[0], "this caller's role does not permit a terminal on this machine");
+    assert_eq!(
+        c.errors()[0],
+        "this caller's role does not permit a terminal on this machine"
+    );
     assert_eq!(h.manager.count(), 0);
-    assert!(h.log.entries().iter().all(|e| !e.starts_with("spawn:")), "a refusal spawned a shell");
+    assert!(
+        h.log.entries().iter().all(|e| !e.starts_with("spawn:")),
+        "a refusal spawned a shell"
+    );
 }
 
 #[test]
@@ -631,8 +691,14 @@ fn list_returns_only_this_principals_terminals() {
     h.manager.handle(&open(Some(r"C:\b"), None), &b.ctx);
     b.clear();
     h.manager.handle(&list(), &b.ctx);
-    let DaemonEvent::ShellListResult(result) = &b.events()[0] else { panic!("not a list result") };
-    assert_eq!(result.terminals.len(), 1, "one owner saw another's terminal");
+    let DaemonEvent::ShellListResult(result) = &b.events()[0] else {
+        panic!("not a list result")
+    };
+    assert_eq!(
+        result.terminals.len(),
+        1,
+        "one owner saw another's terminal"
+    );
     assert_eq!(result.terminals[0].cwd, r"C:\b");
 }
 
@@ -667,15 +733,29 @@ fn a_withdrawn_role_stops_the_byte_stream_on_the_next_frame_not_on_the_next_comm
 
     c.clear();
     bytes.emit(&bytes.snapshot());
-    assert_eq!(c.names(), vec!["shell.snapshot"], "an attached owner received nothing");
+    assert_eq!(
+        c.names(),
+        vec!["shell.snapshot"],
+        "an attached owner received nothing"
+    );
 
-    h.roles.lock().unwrap().insert("u1".to_string(), Role::Observer);
+    h.roles
+        .lock()
+        .unwrap()
+        .insert("u1".to_string(), Role::Observer);
     c.clear();
     bytes.emit(&bytes.snapshot());
-    assert!(c.names().is_empty(), "bytes reached a principal whose role was withdrawn");
+    assert!(
+        c.names().is_empty(),
+        "bytes reached a principal whose role was withdrawn"
+    );
     // And the subscription is dropped rather than merely filtered, so the byte path stops doing
     // work for a viewer that will never be allowed another frame.
-    assert_eq!(bytes.subscriber_count(), 0, "the dead subscription was left in place");
+    assert_eq!(
+        bytes.subscriber_count(),
+        0,
+        "the dead subscription was left in place"
+    );
 }
 
 #[test]
@@ -690,7 +770,10 @@ fn the_binary_path_is_gated_by_the_same_check_as_the_text_path() {
     bytes.emit_binary();
     assert_eq!(c.recorder.binary.lock().unwrap().len(), 1);
 
-    h.roles.lock().unwrap().insert("u1".to_string(), Role::Observer);
+    h.roles
+        .lock()
+        .unwrap()
+        .insert("u1".to_string(), Role::Observer);
     bytes.emit_binary();
     assert_eq!(
         c.recorder.binary.lock().unwrap().len(),
@@ -755,7 +838,10 @@ fn the_opener_holds_the_keyboard_and_a_second_view_must_claim_it() {
     h.manager.handle(&attach(&terminal_id, false), &b.ctx);
     b.clear();
     h.manager.handle(&input(&terminal_id, "aGk="), &b.ctx);
-    assert_eq!(b.errors(), vec!["another view holds this terminal's keyboard; claim it to take over"]);
+    assert_eq!(
+        b.errors(),
+        vec!["another view holds this terminal's keyboard; claim it to take over"]
+    );
     assert!(
         !h.log.entries().iter().any(|e| e.starts_with("write:")),
         "a view without the keyboard wrote to the shell"
@@ -774,8 +860,14 @@ fn the_opener_holds_the_keyboard_and_a_second_view_must_claim_it() {
             })
             .expect("no shell.writer")
     };
-    assert!(writer_of(&b), "the claimant was not told it holds the keyboard");
-    assert!(!writer_of(&a), "the previous holder was not told it lost it");
+    assert!(
+        writer_of(&b),
+        "the claimant was not told it holds the keyboard"
+    );
+    assert!(
+        !writer_of(&a),
+        "the previous holder was not told it lost it"
+    );
 
     h.manager.handle(&input(&terminal_id, "aGk="), &b.ctx);
     assert!(h.log.entries().contains(&"write:hi".to_string()));
@@ -792,7 +884,10 @@ fn resize_follows_the_writer_and_tells_every_viewer_the_new_shape() {
 
     b.clear();
     h.manager.handle(&resize(&terminal_id, 132, 43), &b.ctx);
-    assert_eq!(b.errors(), vec!["another view holds this terminal's keyboard; claim it to take over"]);
+    assert_eq!(
+        b.errors(),
+        vec!["another view holds this terminal's keyboard; claim it to take over"]
+    );
     assert!(!h.log.entries().iter().any(|e| e.starts_with("resize:")));
 
     a.clear();
@@ -813,8 +908,13 @@ fn geometry_outside_the_schemas_range_is_clamped_rather_than_allocated() {
     let c = h.owner("c1", "u1");
     h.manager.handle(&open(Some(r"C:\a"), None), &c.ctx);
     let terminal_id = c.opened_id();
-    h.manager.handle(&resize(&terminal_id, i64::from(i32::MAX), -5), &c.ctx);
-    assert!(h.log.entries().contains(&"resize:1000x1".to_string()), "{:?}", h.log.entries());
+    h.manager
+        .handle(&resize(&terminal_id, i64::from(i32::MAX), -5), &c.ctx);
+    assert!(
+        h.log.entries().contains(&"resize:1000x1".to_string()),
+        "{:?}",
+        h.log.entries()
+    );
 }
 
 #[test]
@@ -828,7 +928,10 @@ fn a_view_that_holds_no_keyboard_is_told_to_claim_one() {
 
     let b = h.owner("c-b", "u1");
     h.manager.handle(&input(&terminal_id, "aGk="), &b.ctx);
-    assert_eq!(b.errors(), vec!["no view holds this terminal's keyboard; claim it first"]);
+    assert_eq!(
+        b.errors(),
+        vec!["no view holds this terminal's keyboard; claim it first"]
+    );
 }
 
 #[test]
@@ -838,7 +941,8 @@ fn malformed_base64_is_refused_rather_than_delivered_as_different_bytes() {
     h.manager.handle(&open(Some(r"C:\a"), None), &c.ctx);
     let terminal_id = c.opened_id();
     c.clear();
-    h.manager.handle(&input(&terminal_id, "not!base64!"), &c.ctx);
+    h.manager
+        .handle(&input(&terminal_id, "not!base64!"), &c.ctx);
     assert_eq!(c.errors(), vec!["this terminal input is not valid base64"]);
     assert!(!h.log.entries().iter().any(|e| e.starts_with("write:")));
 }
@@ -856,7 +960,10 @@ fn a_relative_cwd_is_refused_before_anything_is_spawned() {
     h.manager.handle(&open(Some("."), None), &c.ctx);
     assert_eq!(c.names(), vec!["shell.error"]);
     assert!(c.errors()[0].contains("absolute path"), "{}", c.errors()[0]);
-    assert!(!h.log.entries().iter().any(|e| e.starts_with("spawn:")), "a refused cwd spawned a shell");
+    assert!(
+        !h.log.entries().iter().any(|e| e.starts_with("spawn:")),
+        "a refused cwd spawned a shell"
+    );
     assert_eq!(h.manager.count(), 0);
 }
 
@@ -864,12 +971,16 @@ fn a_relative_cwd_is_refused_before_anything_is_spawned() {
 fn the_cwd_rules_follow_the_injected_flavor_so_a_posix_path_is_not_judged_by_windows_rules() {
     let posix = Harness::with(ShellLimits::default(), cadre_fs::paths::Flavor::Posix);
     let c = posix.owner("c1", "u1");
-    posix.manager.handle(&open(Some("/srv/project"), None), &c.ctx);
+    posix
+        .manager
+        .handle(&open(Some("/srv/project"), None), &c.ctx);
     assert_eq!(c.names(), vec!["shell.opened"]);
     // The same string is rooted-but-driveless on Windows, where it binds to the daemon's drive.
     let windows = Harness::new();
     let w = windows.owner("c1", "u1");
-    windows.manager.handle(&open(Some("/srv/project"), None), &w.ctx);
+    windows
+        .manager
+        .handle(&open(Some("/srv/project"), None), &w.ctx);
     assert_eq!(w.names(), vec!["shell.error"]);
 }
 
@@ -889,13 +1000,17 @@ fn a_named_project_decides_the_cwd_when_the_caller_gives_none() {
     let h = Harness::new();
     let c = h.owner("c1", "u1");
     h.manager.handle(&open(None, Some("p1")), &c.ctx);
-    let DaemonEvent::ShellOpened(opened) = &c.events()[0] else { panic!("not opened") };
+    let DaemonEvent::ShellOpened(opened) = &c.events()[0] else {
+        panic!("not opened")
+    };
     assert_eq!(opened.terminal.cwd, r"C:\projects\p1");
     assert_eq!(opened.terminal.project_id.as_deref(), Some("p1"));
     // …and with neither, the daemon's configured default.
     let c2 = h.owner("c2", "u1");
     h.manager.handle(&open(None, None), &c2.ctx);
-    let DaemonEvent::ShellOpened(opened) = &c2.events()[0] else { panic!("not opened") };
+    let DaemonEvent::ShellOpened(opened) = &c2.events()[0] else {
+        panic!("not opened")
+    };
     assert_eq!(opened.terminal.cwd, r"C:\default");
 }
 
@@ -906,7 +1021,10 @@ fn a_named_project_decides_the_cwd_when_the_caller_gives_none() {
 #[test]
 fn the_per_principal_cap_is_counted_not_estimated() {
     let h = Harness::with(
-        ShellLimits { per_principal: 2, ..ShellLimits::default() },
+        ShellLimits {
+            per_principal: 2,
+            ..ShellLimits::default()
+        },
         cadre_fs::paths::Flavor::Windows,
     );
     let c = h.owner("c1", "u1");
@@ -914,7 +1032,10 @@ fn the_per_principal_cap_is_counted_not_estimated() {
         h.manager.handle(&open(Some(r"C:\a"), None), &c.ctx);
     }
     assert_eq!(h.manager.count(), 2);
-    assert_eq!(c.errors(), vec!["you already have 2 terminals open, which is the limit"]);
+    assert_eq!(
+        c.errors(),
+        vec!["you already have 2 terminals open, which is the limit"]
+    );
 }
 
 #[test]
@@ -922,7 +1043,10 @@ fn the_per_project_cap_counts_across_principals_and_the_per_principal_one_does_n
     // §5 asks for a per-*project* cap; one that stopped at the caller's own terminals would be a
     // second per-principal cap wearing a project's name.
     let h = Harness::with(
-        ShellLimits { per_project: 2, ..ShellLimits::default() },
+        ShellLimits {
+            per_project: 2,
+            ..ShellLimits::default()
+        },
         cadre_fs::paths::Flavor::Windows,
     );
     let a = h.owner("c-a", "u-a");
@@ -931,7 +1055,10 @@ fn the_per_project_cap_counts_across_principals_and_the_per_principal_one_does_n
     h.manager.handle(&open(None, Some("p1")), &b.ctx);
     b.clear();
     h.manager.handle(&open(None, Some("p1")), &b.ctx);
-    assert_eq!(b.errors(), vec!["this project already has 2 terminals open, which is the limit"]);
+    assert_eq!(
+        b.errors(),
+        vec!["this project already has 2 terminals open, which is the limit"]
+    );
     // …while a terminal outside the project is unaffected.
     b.clear();
     h.manager.handle(&open(Some(r"C:\elsewhere"), None), &b.ctx);
@@ -943,7 +1070,11 @@ fn the_global_cap_is_the_one_that_is_not_redundant() {
     // Individually bounded rings are collectively unbounded, and a per-principal cap alone
     // multiplies by however many principals exist.
     let h = Harness::with(
-        ShellLimits { global: 2, per_principal: 8, ..ShellLimits::default() },
+        ShellLimits {
+            global: 2,
+            per_principal: 8,
+            ..ShellLimits::default()
+        },
         cadre_fs::paths::Flavor::Windows,
     );
     let a = h.owner("c-a", "u-a");
@@ -952,7 +1083,10 @@ fn the_global_cap_is_the_one_that_is_not_redundant() {
     h.manager.handle(&open(Some(r"C:\a"), None), &a.ctx);
     h.manager.handle(&open(Some(r"C:\b"), None), &b.ctx);
     h.manager.handle(&open(Some(r"C:\c"), None), &c.ctx);
-    assert_eq!(c.errors(), vec!["this daemon is already running 2 terminals, which is its limit"]);
+    assert_eq!(
+        c.errors(),
+        vec!["this daemon is already running 2 terminals, which is its limit"]
+    );
 }
 
 #[test]
@@ -960,7 +1094,10 @@ fn a_failing_open_still_costs_a_rate_token() {
     // The one case with no other bound: a caller whose every open fails adds nothing to the
     // terminal count, so no count cap ever engages.
     let h = Harness::with(
-        ShellLimits { open_burst: 3, ..ShellLimits::default() },
+        ShellLimits {
+            open_burst: 3,
+            ..ShellLimits::default()
+        },
         cadre_fs::paths::Flavor::Windows,
     );
     *h.spawn_fails.lock().unwrap() = true;
@@ -971,8 +1108,15 @@ fn a_failing_open_still_costs_a_rate_token() {
     assert_eq!(h.manager.count(), 0);
     let errors = c.errors();
     assert_eq!(errors.len(), 4);
-    assert!(errors[0].starts_with("could not start a terminal"), "{}", errors[0]);
-    assert_eq!(errors[3], "too many terminals opened just now; wait a moment (limit 3 per 10s)");
+    assert!(
+        errors[0].starts_with("could not start a terminal"),
+        "{}",
+        errors[0]
+    );
+    assert_eq!(
+        errors[3],
+        "too many terminals opened just now; wait a moment (limit 3 per 10s)"
+    );
 }
 
 #[test]
@@ -980,7 +1124,10 @@ fn a_refused_cwd_costs_a_rate_token_too() {
     // Same argument, one exit earlier: a refusal that costs nothing is a refusal a caller can
     // repeat as fast as the socket allows.
     let h = Harness::with(
-        ShellLimits { open_burst: 2, ..ShellLimits::default() },
+        ShellLimits {
+            open_burst: 2,
+            ..ShellLimits::default()
+        },
         cadre_fs::paths::Flavor::Windows,
     );
     let c = h.owner("c1", "u1");
@@ -1010,11 +1157,26 @@ fn every_terminal_ends_the_same_way_and_the_flush_happens_before_anybody_is_told
     let dispose = h.log.index_of("dispose").expect("no dispose");
     let clear = h.log.index_of("clear_ring").expect("no clear_ring");
     let told = h.log.index_of("c1<-shell.closed").expect("nobody was told");
-    assert!(dispose < told, "the pending batch was not flushed before shell.closed: {:?}", h.log.entries());
-    assert!(clear < told, "the ring was still live when the viewer was told: {:?}", h.log.entries());
+    assert!(
+        dispose < told,
+        "the pending batch was not flushed before shell.closed: {:?}",
+        h.log.entries()
+    );
+    assert!(
+        clear < told,
+        "the ring was still live when the viewer was told: {:?}",
+        h.log.entries()
+    );
     assert_eq!(h.manager.count(), 0);
-    assert_eq!(h.retired.lock().unwrap()[0].reason, ShellClosedReason::Closed);
-    assert_eq!(h.retired.lock().unwrap()[0].retained_bytes, 0, "the ring was not cleared");
+    assert_eq!(
+        h.retired.lock().unwrap()[0].reason,
+        ShellClosedReason::Closed
+    );
+    assert_eq!(
+        h.retired.lock().unwrap()[0].retained_bytes,
+        0,
+        "the ring was not cleared"
+    );
 }
 
 #[test]
@@ -1024,7 +1186,9 @@ fn a_shell_that_exits_on_its_own_reaps_exactly_the_way_an_explicit_close_does() 
     h.manager.handle(&open(Some(r"C:\a"), None), &c.ctx);
     c.clear();
     h.fire_exit(0, 3);
-    let DaemonEvent::ShellClosed(closed) = &c.events()[0] else { panic!("not closed") };
+    let DaemonEvent::ShellClosed(closed) = &c.events()[0] else {
+        panic!("not closed")
+    };
     assert_eq!(closed.reason, ShellClosedReason::Exited);
     assert_eq!(closed.exit_code, Some(3));
     assert_eq!(h.manager.count(), 0);
@@ -1040,8 +1204,15 @@ fn closing_twice_is_idempotent_and_the_process_is_killed_once() {
     let terminal_id = c.opened_id();
     h.manager.handle(&close(&terminal_id), &c.ctx);
     h.manager.handle(&close(&terminal_id), &c.ctx);
-    assert_eq!(h.processes.lock().unwrap()[0].closes.lock().unwrap().len(), 1);
-    assert_eq!(h.retired.lock().unwrap().len(), 1, "one terminal retired twice");
+    assert_eq!(
+        h.processes.lock().unwrap()[0].closes.lock().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        h.retired.lock().unwrap().len(),
+        1,
+        "one terminal retired twice"
+    );
 }
 
 #[test]
@@ -1054,7 +1225,11 @@ fn revoking_a_principal_takes_the_retained_output_with_it() {
     h.manager.handle(&open(Some(r"C:\a"), None), &a.ctx);
     h.manager.handle(&open(Some(r"C:\b"), None), &b.ctx);
     h.manager.revoke("u-a");
-    assert_eq!(h.manager.count(), 1, "revocation took somebody else's terminal too");
+    assert_eq!(
+        h.manager.count(),
+        1,
+        "revocation took somebody else's terminal too"
+    );
     let retired = h.retired.lock().unwrap();
     assert_eq!(retired.len(), 1);
     assert_eq!(retired[0].reason, ShellClosedReason::Revoked);
@@ -1075,7 +1250,11 @@ fn a_disconnect_keeps_the_terminal_but_drops_the_subscription_and_the_keyboard()
 
     h.manager.on_disconnect("c-a");
     assert_eq!(h.manager.count(), 1, "a reload closed the terminal");
-    assert_eq!(bytes.subscriber_count(), 0, "frames are still being built for a dead socket");
+    assert_eq!(
+        bytes.subscriber_count(),
+        0,
+        "frames are still being built for a dead socket"
+    );
 
     // The same principal comes back on a new connection and can take the keyboard.
     let b = h.owner("c-b", "u1");
@@ -1096,7 +1275,11 @@ fn stop_all_kills_every_shell_forcibly_and_refuses_new_ones() {
     h.manager.stop_all();
     assert_eq!(h.manager.count(), 0);
     for process in h.processes.lock().unwrap().iter() {
-        assert_eq!(*process.closes.lock().unwrap(), vec![true], "a shutdown close was not forced");
+        assert_eq!(
+            *process.closes.lock().unwrap(),
+            vec![true],
+            "a shutdown close was not forced"
+        );
     }
     assert_eq!(
         c.events()
@@ -1117,7 +1300,10 @@ fn an_ordinary_close_is_not_forced() {
     h.manager.handle(&open(Some(r"C:\a"), None), &c.ctx);
     let terminal_id = c.opened_id();
     h.manager.handle(&close(&terminal_id), &c.ctx);
-    assert_eq!(*h.processes.lock().unwrap()[0].closes.lock().unwrap(), vec![false]);
+    assert_eq!(
+        *h.processes.lock().unwrap()[0].closes.lock().unwrap(),
+        vec![false]
+    );
 }
 
 #[test]
@@ -1150,13 +1336,18 @@ fn terminal_activity_reaches_the_owner_and_nobody_else() {
     b.clear();
 
     let bytes = h.bytes_for(&terminal_id);
-    (bytes.on_activity)(DaemonEvent::ShellActivity(cadre_protocol::generated::ShellActivity {
-        r#type: cadre_protocol::generated::ShellActivity::TYPE.to_string(),
-        terminal_id: terminal_id.clone(),
-        idle: true,
-    }));
+    (bytes.on_activity)(DaemonEvent::ShellActivity(
+        cadre_protocol::generated::ShellActivity {
+            r#type: cadre_protocol::generated::ShellActivity::TYPE.to_string(),
+            terminal_id: terminal_id.clone(),
+            idle: true,
+        },
+    ));
     assert_eq!(a.names(), vec!["shell.activity"]);
-    assert!(b.names().is_empty(), "another principal was told about this terminal");
+    assert!(
+        b.names().is_empty(),
+        "another principal was told about this terminal"
+    );
 }
 
 #[test]
@@ -1232,15 +1423,25 @@ fn a_role_withdrawn_while_the_shell_was_starting_leaves_no_terminal_behind() {
     let h = Harness::new();
     let roles = Arc::clone(&h.roles);
     *h.during_spawn.lock().unwrap() = Some(Box::new(move || {
-        roles.lock().unwrap().insert("u1".to_string(), Role::Observer);
+        roles
+            .lock()
+            .unwrap()
+            .insert("u1".to_string(), Role::Observer);
     }));
     let c = h.owner("c1", "u1");
     h.manager.handle(&open(Some(r"C:\a"), None), &c.ctx);
 
-    assert_eq!(h.manager.count(), 0, "an orphan terminal survived the revocation");
+    assert_eq!(
+        h.manager.count(),
+        0,
+        "an orphan terminal survived the revocation"
+    );
     assert_eq!(c.errors(), vec!["no such terminal"]);
     // Retired properly rather than merely forgotten: process killed, ring cleared, record removed.
-    assert_eq!(*h.processes.lock().unwrap()[0].closes.lock().unwrap(), vec![false]);
+    assert_eq!(
+        *h.processes.lock().unwrap()[0].closes.lock().unwrap(),
+        vec![false]
+    );
     let retired = h.retired.lock().unwrap();
     assert_eq!(retired.len(), 1);
     assert_eq!(retired[0].reason, ShellClosedReason::Revoked);
@@ -1264,7 +1465,10 @@ fn a_shutdown_that_lands_while_a_shell_is_starting_still_kills_it() {
     assert_eq!(h.manager.count(), 0);
     assert_eq!(c.errors(), vec!["this daemon is shutting down"]);
     // Forced, like every other shutdown close — and it must not have been left running.
-    assert_eq!(*h.processes.lock().unwrap()[0].closes.lock().unwrap(), vec![true]);
+    assert_eq!(
+        *h.processes.lock().unwrap()[0].closes.lock().unwrap(),
+        vec![true]
+    );
 }
 
 #[test]
@@ -1316,7 +1520,10 @@ fn the_manager_lock_is_not_held_while_the_byte_path_is_being_built() {
             true,
             recorder as Arc<dyn ReplyChannel>,
         ));
-        ctx.set_identity(CallerIdentity { user_id: "u1".to_string(), name: "u1".to_string() });
+        ctx.set_identity(CallerIdentity {
+            user_id: "u1".to_string(),
+            name: "u1".to_string(),
+        });
         manager.handle(&open(Some(r"C:\a"), None), &ctx);
         let _ = tx.send(manager.count());
     });
@@ -1350,7 +1557,11 @@ fn a_terminal_id_that_is_already_in_use_is_refused_rather_than_inserted_over() {
     c.clear();
     manager.handle(&open(Some(r"C:\b"), None), &c.ctx);
     assert_eq!(c.errors(), vec!["could not name a terminal; try again"]);
-    assert_eq!(manager.count(), 1, "a live terminal was replaced by a colliding id");
+    assert_eq!(
+        manager.count(),
+        1,
+        "a live terminal was replaced by a colliding id"
+    );
     // …and the second open never reached a spawn, so there is no unreachable process.
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
@@ -1362,14 +1573,19 @@ fn a_reservation_counts_against_the_caps_while_the_shell_is_still_starting() {
     // can only run at all because the lock is not held there, which is the same property the
     // deadlock test asserts, applied to the caps.
     let h = Harness::with(
-        ShellLimits { global: 1, ..ShellLimits::default() },
+        ShellLimits {
+            global: 1,
+            ..ShellLimits::default()
+        },
         cadre_fs::paths::Flavor::Windows,
     );
     let manager = Arc::downgrade(&h.manager);
     let refusals = Arc::new(Mutex::new(Vec::<String>::new()));
     let collected = Arc::clone(&refusals);
     *h.during_spawn.lock().unwrap() = Some(Box::new(move || {
-        let Some(manager) = manager.upgrade() else { return };
+        let Some(manager) = manager.upgrade() else {
+            return;
+        };
         struct Collect(Arc<Mutex<Vec<String>>>);
         impl ReplyChannel for Collect {
             fn reply(&self, event: &DaemonEvent) {
@@ -1383,7 +1599,10 @@ fn a_reservation_counts_against_the_caps_while_the_shell_is_still_starting() {
             true,
             Arc::new(Collect(Arc::clone(&collected))) as Arc<dyn ReplyChannel>,
         ));
-        ctx.set_identity(CallerIdentity { user_id: "u2".to_string(), name: "u2".to_string() });
+        ctx.set_identity(CallerIdentity {
+            user_id: "u2".to_string(),
+            name: "u2".to_string(),
+        });
         manager.handle(&open(Some(r"C:\b"), None), &ctx);
     }));
     let c = h.owner("c1", "u1");

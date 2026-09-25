@@ -54,7 +54,11 @@ pub struct NormalizedEvent {
 impl NormalizedEvent {
     #[must_use]
     pub fn new(kind: EventKind, data: Value) -> Self {
-        Self { kind, data, occurred_at: None }
+        Self {
+            kind,
+            data,
+            occurred_at: None,
+        }
     }
 
     /// Say when the vendor recorded this happening. See [`NormalizedEvent::occurred_at`].
@@ -115,7 +119,10 @@ impl SpawnOptions {
     /// A `SpawnOptions` for `cwd` and nothing else — the shape most tests want.
     #[must_use]
     pub fn new(cwd: impl Into<String>) -> Self {
-        Self { cwd: cwd.into(), ..Self::default() }
+        Self {
+            cwd: cwd.into(),
+            ..Self::default()
+        }
     }
 
     /// A string-valued `args` key, or `None` when it is absent, not a string, or empty.
@@ -142,7 +149,10 @@ impl SpawnOptions {
     /// infinity) from becoming a poll interval.
     #[must_use]
     pub fn arg_num(&self, key: &str) -> Option<f64> {
-        self.args.get(key).and_then(Value::as_f64).filter(|n| n.is_finite())
+        self.args
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite())
     }
 }
 
@@ -170,7 +180,9 @@ impl std::fmt::Debug for Subscription {
 impl Subscription {
     #[must_use]
     pub fn new(cancel: impl FnOnce() + Send + 'static) -> Self {
-        Self { inner: Some(Box::new(cancel)) }
+        Self {
+            inner: Some(Box::new(cancel)),
+        }
     }
 
     /// Unsubscribe now instead of at drop.
@@ -300,7 +312,9 @@ pub enum ApprovalScope {
 #[derive(Debug, thiserror::Error)]
 pub enum AdapterError {
     /// `ReadOnlySessionError`: a transcript mirror asked to send or to answer a permission.
-    #[error("this session is not CADRE's to write to: something outside it holds the conversation")]
+    #[error(
+        "this session is not CADRE's to write to: something outside it holds the conversation"
+    )]
     ReadOnlySession,
     /// A spawn argument the adapter needs is missing or malformed.
     #[error("{0}")]
@@ -470,7 +484,9 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
     /// which cannot happen becomes a *reported* T1, never a silent nothing. A default of "cannot"
     /// is why this is not a required method.
     async fn set_model(&self, _model: &str) -> Result<(), AdapterError> {
-        Err(AdapterError::Other("this session cannot change model in place".into()))
+        Err(AdapterError::Other(
+            "this session cannot change model in place".into(),
+        ))
     }
 
     /// Put the *vendor* in a permission mode, without restarting the process.
@@ -495,7 +511,9 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
     /// Stop the turn in progress without ending the session — §4.2's "explicitly interrupts".
     /// `stop()` already interrupts on its way out, so a T1 rebind never needs this; a T0 does.
     async fn interrupt(&self) -> Result<InterruptOutcome, AdapterError> {
-        Err(AdapterError::Other("this session cannot interrupt a running turn".into()))
+        Err(AdapterError::Other(
+            "this session cannot interrupt a running turn".into(),
+        ))
     }
 
     /// The vendor's own session/thread id, when the adapter can surface one. The daemon claims
@@ -665,9 +683,11 @@ mod tests {
     #[test]
     fn arg_readers_reject_the_shapes_read_args_rejects() {
         let mut opts = SpawnOptions::new("/tmp");
-        opts.args.insert("sessionId".into(), Value::String(String::new()));
+        opts.args
+            .insert("sessionId".into(), Value::String(String::new()));
         opts.args.insert("resume".into(), Value::from(7));
-        opts.args.insert("forkSession".into(), Value::String("true".into()));
+        opts.args
+            .insert("forkSession".into(), Value::String("true".into()));
         opts.args.insert("pollMs".into(), Value::from(250));
         // An empty string is not a session id; a number is not a string; only a literal `true`
         // is a flag. All three would have been accepted by a coercing reader.

@@ -23,10 +23,7 @@
 //! port keeps returning to: a second copy of a user-visible string is a string that drifts, and
 //! both CLIs answer the same machine until PR 7.
 
-pub mod ps;
-pub mod ps_verb;
 pub mod accounts_verb;
-pub mod recovery_key_verb;
 pub mod attach_verb;
 pub mod enroll_verb;
 pub mod invite;
@@ -34,6 +31,9 @@ pub mod login_verb;
 pub mod logout_verb;
 pub mod machine_verb;
 pub mod pair;
+pub mod ps;
+pub mod ps_verb;
+pub mod recovery_key_verb;
 pub mod relay_rest;
 pub mod run_verb;
 pub mod run_wrapper;

@@ -107,7 +107,12 @@ impl HistoryService {
         index: Arc<MirrorIndex>,
         task_output_root: PathBuf,
     ) -> Arc<Self> {
-        Arc::new(Self { index, locate, manager, task_output_root })
+        Arc::new(Self {
+            index,
+            locate,
+            manager,
+            task_output_root,
+        })
     }
 
     /// Read one window of a background shell's output (`session.taskOutput`).
@@ -123,7 +128,8 @@ impl HistoryService {
         if vendor != Vendor::Claude {
             return task_output_failed(cmd, "only a Claude session has background shells");
         }
-        let path = match task_output::output_path(&self.task_output_root, &transcript, &cmd.task_id) {
+        let path = match task_output::output_path(&self.task_output_root, &transcript, &cmd.task_id)
+        {
             Ok(path) => path,
             Err(err) => return task_output_failed(cmd, &err.to_string()),
         };
@@ -135,11 +141,18 @@ impl HistoryService {
             Some(o) => match u64::try_from(o) {
                 Ok(o) => Some(o),
                 Err(_) => {
-                    return task_output_failed(cmd, &task_output::TaskOutputError::InvalidOffset.to_string())
+                    return task_output_failed(
+                        cmd,
+                        &task_output::TaskOutputError::InvalidOffset.to_string(),
+                    )
                 }
             },
         };
-        let max_bytes = clamp_u64(cmd.max_bytes, task_output::MAX_BYTES, task_output::MAX_BYTES_DEFAULT);
+        let max_bytes = clamp_u64(
+            cmd.max_bytes,
+            task_output::MAX_BYTES,
+            task_output::MAX_BYTES_DEFAULT,
+        );
         let root = self.task_output_root.clone();
         let outcome = tokio::task::spawn_blocking(move || {
             task_output::read_window(&root, &path, offset, max_bytes)
@@ -161,7 +174,10 @@ impl HistoryService {
             Err(err) => {
                 // Answered rather than dropped, for the reason `history` gives above.
                 eprintln!("[cadre] the task output read panicked: {err}");
-                task_output_failed(cmd, &task_output::TaskOutputError::Unreadable("panic".into()).to_string())
+                task_output_failed(
+                    cmd,
+                    &task_output::TaskOutputError::Unreadable("panic".into()).to_string(),
+                )
             }
         }
     }
@@ -189,7 +205,11 @@ impl HistoryService {
 
         let req = HistoryRequest {
             before,
-            max_bytes: clamp_u64(cmd.max_bytes, HISTORY_MAX_BYTES_MAX, HistoryRequest::default().max_bytes),
+            max_bytes: clamp_u64(
+                cmd.max_bytes,
+                HISTORY_MAX_BYTES_MAX,
+                HistoryRequest::default().max_bytes,
+            ),
             max_lines: clamp_usize(
                 cmd.max_lines,
                 HISTORY_MAX_LINES_MAX,
@@ -197,8 +217,7 @@ impl HistoryService {
             ),
         };
 
-        let outcome =
-            tokio::task::spawn_blocking(move || read_window(&path, vendor, &req)).await;
+        let outcome = tokio::task::spawn_blocking(move || read_window(&path, vendor, &req)).await;
         match outcome {
             Ok(Ok(window)) => into_result(cmd, &window),
             Ok(Err(err)) => failed(cmd, &err.to_string()),
@@ -216,19 +235,29 @@ impl HistoryService {
     async fn target(&self, session_id: &str) -> Option<(PathBuf, Vendor)> {
         // (1) The mirror index. A tracked transcript whose session is not on the roster yet still
         // counts: discovery tracks the file before it registers the session.
-        if let Some(tracked) =
-            self.index.transcripts().into_iter().find(|t| t.session_id == session_id)
+        if let Some(tracked) = self
+            .index
+            .transcripts()
+            .into_iter()
+            .find(|t| t.session_id == session_id)
         {
             return Some((tracked.path, tracked.vendor));
         }
         // (2) One vendor-root walk, for a session CADRE spawned. Uncapped, unlike the search's
         // sixty-four, because this is a *single* lookup for a session the caller named rather than
         // a sweep over the roster — the cap there exists to bound a browse-everything query.
-        let entry =
-            self.manager.search_roster().into_iter().find(|e| e.session_id == session_id)?;
+        let entry = self
+            .manager
+            .search_roster()
+            .into_iter()
+            .find(|e| e.session_id == session_id)?;
         let path = self
             .locate
-            .locate(entry.vendor, &entry.session_id, entry.vendor_session_id.as_deref())
+            .locate(
+                entry.vendor,
+                &entry.session_id,
+                entry.vendor_session_id.as_deref(),
+            )
             .await?;
         Some((path, entry.vendor))
     }
@@ -236,11 +265,15 @@ impl HistoryService {
 
 /// A bound the client may lower but not raise, defaulting when it names none.
 fn clamp_u64(value: Option<i64>, max: u64, fallback: u64) -> u64 {
-    value.and_then(|v| u64::try_from(v).ok()).map_or(fallback, |v| v.clamp(1, max))
+    value
+        .and_then(|v| u64::try_from(v).ok())
+        .map_or(fallback, |v| v.clamp(1, max))
 }
 
 fn clamp_usize(value: Option<i64>, max: usize, fallback: usize) -> usize {
-    value.and_then(|v| usize::try_from(v).ok()).map_or(fallback, |v| v.clamp(1, max))
+    value
+        .and_then(|v| usize::try_from(v).ok())
+        .map_or(fallback, |v| v.clamp(1, max))
 }
 
 fn into_result(cmd: &SessionHistoryCmd, window: &HistoryWindow) -> SessionHistoryResult {
@@ -248,7 +281,11 @@ fn into_result(cmd: &SessionHistoryCmd, window: &HistoryWindow) -> SessionHistor
         // Only when there is more to fetch. A cursor on a window that reached the start would
         // invite a client to keep asking, and every answer would be the same empty page.
         cursor: window.has_more.then(|| {
-            HistoryCursor { offset: window.start, session: cmd.session_id.clone() }.encode()
+            HistoryCursor {
+                offset: window.start,
+                session: cmd.session_id.clone(),
+            }
+            .encode()
         }),
         error: None,
         events: window.events.clone(),
@@ -354,7 +391,11 @@ impl RelayHistoryHost {
         history: Arc<HistoryService>,
         manager: &SessionManager,
     ) -> Self {
-        Self { history, inner, role_for: machine_role_resolver(manager) }
+        Self {
+            history,
+            inner,
+            role_for: machine_role_resolver(manager),
+        }
     }
 }
 
@@ -372,7 +413,9 @@ impl ForwarderHost for RelayHistoryHost {
             // `session.taskOutput` rides the same decorator: same transcript, same gate.
             if let Some(cmd) = task_output_command(&command) {
                 if (self.role_for)(caller).is_none() {
-                    caller.reply(DaemonEvent::SessionTaskOutputResult(task_output_refusal(cmd)));
+                    caller.reply(DaemonEvent::SessionTaskOutputResult(task_output_refusal(
+                        cmd,
+                    )));
                     return;
                 }
                 let result = self.history.task_output(cmd).await;
@@ -463,7 +506,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "cadred-history-{name}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
@@ -560,17 +606,30 @@ mod tests {
             let result = service.history(&command).await;
             assert!(result.error.is_none(), "page {page}: {result:?}");
             assert_eq!(result.session_id, "s-mirrored");
-            assert_eq!(result.machine_id, "m1", "the reply echoes the machine addressed");
+            assert_eq!(
+                result.machine_id, "m1",
+                "the reply echoes the machine addressed"
+            );
             assert_eq!(result.request_id, "r1");
             let mut window = texts(&result);
             window.extend(seen);
             seen = window;
             if !result.has_more {
-                assert!(result.cursor.is_none(), "a finished page offers nothing to resume from");
+                assert!(
+                    result.cursor.is_none(),
+                    "a finished page offers nothing to resume from"
+                );
                 break;
             }
-            let next = result.cursor.clone().expect("a window with more below carries a cursor");
-            assert_ne!(Some(&next), before.as_ref(), "page {page} handed back its own cursor");
+            let next = result
+                .cursor
+                .clone()
+                .expect("a window with more below carries a cursor");
+            assert_ne!(
+                Some(&next),
+                before.as_ref(),
+                "page {page} handed back its own cursor"
+            );
             before = Some(next);
         }
         assert_eq!(
@@ -589,8 +648,14 @@ mod tests {
         let result = service.history(&cmd("s-nowhere")).await;
         assert!(result.error.is_some(), "{result:?}");
         assert!(result.events.is_empty());
-        assert!(!result.has_more, "an error must not invite a client to page");
-        assert_eq!(result.request_id, "r1", "a refusal must correlate, or it never settles");
+        assert!(
+            !result.has_more,
+            "an error must not invite a client to page"
+        );
+        assert_eq!(
+            result.request_id, "r1",
+            "a refusal must correlate, or it never settles"
+        );
     }
 
     /// **A cursor issued for one session is refused against another.**
@@ -629,7 +694,10 @@ mod tests {
         small.max_bytes = None;
         small.max_lines = Some(3);
         let result = service.history(&small).await;
-        assert_eq!(texts(&result), vec!["message 9", "message 10", "message 11"]);
+        assert_eq!(
+            texts(&result),
+            vec!["message 9", "message 10", "message 11"]
+        );
         assert!(result.has_more);
 
         // Past the ceiling, and a nonsense negative: both land on something legal rather than
@@ -639,7 +707,11 @@ mod tests {
         absurd.max_lines = Some(-4);
         let result = service.history(&absurd).await;
         assert!(result.error.is_none(), "{result:?}");
-        assert_eq!(texts(&result).len(), 12, "clamped up to a legal window, not down to nothing");
+        assert_eq!(
+            texts(&result).len(),
+            12,
+            "clamped up to a legal window, not down to nothing"
+        );
     }
 
     /* -------------------------------------------------------------- *
@@ -655,7 +727,11 @@ mod tests {
         std::fs::write(&transcript, "").unwrap();
         let root = dir.join("tmp");
         if let Some(text) = output {
-            let tasks = root.join("claude").join("C--repo").join("0195-sess").join("tasks");
+            let tasks = root
+                .join("claude")
+                .join("C--repo")
+                .join("0195-sess")
+                .join("tasks");
             std::fs::create_dir_all(&tasks).unwrap();
             std::fs::write(tasks.join("bn0zrmlgx.output"), text).unwrap();
         }
@@ -707,15 +783,31 @@ mod tests {
         let (transcript, root) = claude_layout(&dir, Some("building...\n"));
         let service = task_service(&manager, transcript, Vendor::Claude, root.clone());
 
-        let first = service.task_output(&task_cmd("s-mirrored", "bn0zrmlgx", None)).await;
+        let first = service
+            .task_output(&task_cmd("s-mirrored", "bn0zrmlgx", None))
+            .await;
         assert_eq!(first.error, None, "{first:?}");
         assert_eq!(first.text, "building...\n");
         assert_eq!((first.offset, first.size), (12, 12));
-        assert_eq!((first.request_id.as_str(), first.machine_id.as_str(), first.task_id.as_str()), ("r1", "m1", "bn0zrmlgx"));
+        assert_eq!(
+            (
+                first.request_id.as_str(),
+                first.machine_id.as_str(),
+                first.task_id.as_str()
+            ),
+            ("r1", "m1", "bn0zrmlgx")
+        );
 
-        let file = root.join("claude").join("C--repo").join("0195-sess").join("tasks").join("bn0zrmlgx.output");
+        let file = root
+            .join("claude")
+            .join("C--repo")
+            .join("0195-sess")
+            .join("tasks")
+            .join("bn0zrmlgx.output");
         std::fs::write(&file, "building...\ndone\n").unwrap();
-        let more = service.task_output(&task_cmd("s-mirrored", "bn0zrmlgx", Some(first.offset))).await;
+        let more = service
+            .task_output(&task_cmd("s-mirrored", "bn0zrmlgx", Some(first.offset)))
+            .await;
         assert_eq!(more.text, "done\n");
         assert_eq!((more.offset, more.size), (17, 17));
     }
@@ -728,7 +820,9 @@ mod tests {
         let manager = manager();
         let (transcript, root) = claude_layout(&dir, None);
         let service = task_service(&manager, transcript, Vendor::Claude, root);
-        let result = service.task_output(&task_cmd("s-mirrored", "bn0zrmlgx", None)).await;
+        let result = service
+            .task_output(&task_cmd("s-mirrored", "bn0zrmlgx", None))
+            .await;
         assert_eq!(result.error.as_deref(), Some("not found"), "{result:?}");
         assert_eq!((result.offset, result.size), (0, 0));
     }
@@ -739,20 +833,38 @@ mod tests {
         let manager = manager();
         let (transcript, root) = claude_layout(&dir, Some("x"));
         let service = task_service(&manager, transcript.clone(), Vendor::Claude, root.clone());
-        let result = service.task_output(&task_cmd("s-mirrored", "../../etc/passwd", None)).await;
+        let result = service
+            .task_output(&task_cmd("s-mirrored", "../../etc/passwd", None))
+            .await;
         assert!(result.error.is_some(), "{result:?}");
         assert!(result.text.is_empty());
 
         let codex = task_service(&manager, transcript, Vendor::Codex, root);
-        let result = codex.task_output(&task_cmd("s-mirrored", "bn0zrmlgx", None)).await;
-        assert!(result.error.as_deref().unwrap_or_default().contains("Claude"), "{result:?}");
+        let result = codex
+            .task_output(&task_cmd("s-mirrored", "bn0zrmlgx", None))
+            .await;
+        assert!(
+            result
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Claude"),
+            "{result:?}"
+        );
 
-        let unknown = service.task_output(&task_cmd("s-nowhere", "bn0zrmlgx", None)).await;
+        let unknown = service
+            .task_output(&task_cmd("s-nowhere", "bn0zrmlgx", None))
+            .await;
         assert!(unknown.error.is_some());
-        assert_eq!(unknown.request_id, "r1", "a refusal must correlate, or it never settles");
+        assert_eq!(
+            unknown.request_id, "r1",
+            "a refusal must correlate, or it never settles"
+        );
 
         // A negative offset names no position and is not read as "the tail" (which `None` means).
-        let negative = service.task_output(&task_cmd("s-mirrored", "bn0zrmlgx", Some(-1))).await;
+        let negative = service
+            .task_output(&task_cmd("s-mirrored", "bn0zrmlgx", Some(-1)))
+            .await;
         assert!(negative.error.is_some(), "{negative:?}");
         assert!(negative.text.is_empty());
     }
@@ -829,10 +941,17 @@ mod tests {
         .await;
 
         let results = wire.results();
-        assert_eq!(results.len(), 1, "the refusal is a reply, not a silence: {results:?}");
+        assert_eq!(
+            results.len(),
+            1,
+            "the refusal is a reply, not a silence: {results:?}"
+        );
         assert_eq!(results[0].request_id, "r1");
         assert!(results[0].error.is_some(), "{:?}", results[0]);
-        assert!(results[0].events.is_empty(), "a refused read leaks no history");
+        assert!(
+            results[0].events.is_empty(),
+            "a refused read leaks no history"
+        );
     }
 
     /// The same gate, for the same reason, on `session.taskOutput`: a stranger's read of a shell's
@@ -871,8 +990,16 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(results.len(), 2, "both answered, neither dropped: {results:?}");
-        assert!(results[0].error.is_some(), "the stranger is refused: {:?}", results[0]);
+        assert_eq!(
+            results.len(),
+            2,
+            "both answered, neither dropped: {results:?}"
+        );
+        assert!(
+            results[0].error.is_some(),
+            "the stranger is refused: {:?}",
+            results[0]
+        );
         assert!(results[0].text.is_empty(), "a refused read leaks no output");
         assert_eq!(results[1].error, None, "the sharee reads: {:?}", results[1]);
         assert_eq!(results[1].text, "hi\n");
@@ -891,8 +1018,11 @@ mod tests {
         );
 
         let wire = Arc::new(Wire::default());
-        host.handle(ClientCommand::SessionHistoryCmd(cmd("s-mirrored")), &wire.local_caller())
-            .await;
+        host.handle(
+            ClientCommand::SessionHistoryCmd(cmd("s-mirrored")),
+            &wire.local_caller(),
+        )
+        .await;
         host.handle(
             ClientCommand::SessionHistoryCmd(cmd("s-mirrored")),
             &wire.relay_caller("guest"),
@@ -927,7 +1057,10 @@ mod tests {
         )
         .await;
 
-        assert!(wire.results().is_empty(), "a session.list is not a history result");
+        assert!(
+            wire.results().is_empty(),
+            "a session.list is not a history result"
+        );
         assert!(
             !wire.events.lock().unwrap().is_empty(),
             "the inner host answered session.list, so the passthrough is real"
@@ -978,10 +1111,15 @@ mod tests {
 
         let reply = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                let found = channel.events.lock().unwrap().iter().find_map(|event| match event {
-                    DaemonEvent::SessionHistoryResult(r) => Some(r.clone()),
-                    _ => None,
-                });
+                let found = channel
+                    .events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find_map(|event| match event {
+                        DaemonEvent::SessionHistoryResult(r) => Some(r.clone()),
+                        _ => None,
+                    });
                 if let Some(found) = found {
                     return found;
                 }
@@ -989,11 +1127,16 @@ mod tests {
             }
         })
         .await
-        .expect("the local socket must answer session.history; a dropped command reads as a timeout");
+        .expect(
+            "the local socket must answer session.history; a dropped command reads as a timeout",
+        );
 
         assert_eq!(reply.request_id, "r1");
         assert!(reply.error.is_none(), "{reply:?}");
-        assert!(!reply.events.is_empty(), "the same reader answers on both surfaces: {reply:?}");
+        assert!(
+            !reply.events.is_empty(),
+            "the same reader answers on both surfaces: {reply:?}"
+        );
     }
 
     /// The same silent failure mode for `session.taskOutput`: drop the dispatch branch in
@@ -1026,10 +1169,15 @@ mod tests {
 
         let reply = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                let found = channel.events.lock().unwrap().iter().find_map(|event| match event {
-                    DaemonEvent::SessionTaskOutputResult(r) => Some(r.clone()),
-                    _ => None,
-                });
+                let found = channel
+                    .events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find_map(|event| match event {
+                        DaemonEvent::SessionTaskOutputResult(r) => Some(r.clone()),
+                        _ => None,
+                    });
                 if let Some(found) = found {
                     return found;
                 }
@@ -1037,7 +1185,9 @@ mod tests {
             }
         })
         .await
-        .expect("the local socket must answer session.taskOutput; a dropped command reads as a timeout");
+        .expect(
+            "the local socket must answer session.taskOutput; a dropped command reads as a timeout",
+        );
 
         assert_eq!(reply.request_id, "r1");
         assert_eq!(reply.error, None, "{reply:?}");

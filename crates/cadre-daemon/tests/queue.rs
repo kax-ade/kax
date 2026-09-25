@@ -60,7 +60,10 @@ fn queue_now(out: &Sink) -> Vec<String> {
 }
 
 fn sent(h: &Harness) -> Vec<String> {
-    h.adapter.last_session().map(|session| session.sent()).unwrap_or_default()
+    h.adapter
+        .last_session()
+        .map(|session| session.sent())
+        .unwrap_or_default()
 }
 
 /// Every `user_message` on the wire, as `(text, fullText)`.
@@ -70,8 +73,13 @@ fn user_messages(out: &Sink) -> Vec<(String, Option<String>)> {
         .map(|e| {
             let data = e.event.data.unwrap_or(Value::Null);
             (
-                data.get("text").and_then(Value::as_str).unwrap_or_default().to_string(),
-                data.get("fullText").and_then(Value::as_str).map(str::to_string),
+                data.get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                data.get("fullText")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
             )
         })
         .collect()
@@ -86,7 +94,10 @@ async fn busy() -> (Harness, cadre_daemon::testing::EventQueue) {
     let h = Harness::build(HarnessOptions::default());
     h.spawn(&quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
     let queue = h.adapter.last_session().expect("one session").queue();
-    queue.push(NormalizedEvent::new(EventKind::AssistantText, json!({ "text": "working" })));
+    queue.push(NormalizedEvent::new(
+        EventKind::AssistantText,
+        json!({ "text": "working" }),
+    ));
     h.settle().await;
     h.out.clear();
     (h, queue)
@@ -94,7 +105,10 @@ async fn busy() -> (Harness, cadre_daemon::testing::EventQueue) {
 
 /// End the turn the way both vendors do.
 async fn end_turn(h: &Harness, queue: &cadre_daemon::testing::EventQueue) {
-    queue.push(NormalizedEvent::new(EventKind::Status, json!({ "phase": "result" })));
+    queue.push(NormalizedEvent::new(
+        EventKind::Status,
+        json!({ "phase": "result" }),
+    ));
     h.settle().await;
 }
 
@@ -105,11 +119,23 @@ async fn end_turn(h: &Harness, queue: &cadre_daemon::testing::EventQueue) {
 async fn a_message_sent_mid_turn_waits_and_reaches_no_agent() {
     let (h, _queue) = busy().await;
 
-    h.manager.handle(queued("also check the win path"), &quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
+    h.manager
+        .handle(
+            queued("also check the win path"),
+            &quiet_ctx("c-1", Some(("u-1", "Ann"))),
+        )
+        .await;
     h.settle().await;
 
-    assert_eq!(queue_now(&h.out), vec!["also check the win path".to_string()]);
-    assert_eq!(sent(&h), Vec::<String>::new(), "a queued message must not reach the agent");
+    assert_eq!(
+        queue_now(&h.out),
+        vec!["also check the win path".to_string()]
+    );
+    assert_eq!(
+        sent(&h),
+        Vec::<String>::new(),
+        "a queued message must not reach the agent"
+    );
     // Nothing enters the numbered stream either: it has not been said to anybody yet.
     assert_eq!(user_messages(&h.out), vec![]);
     h.manager.stop_all().await;
@@ -121,12 +147,19 @@ async fn without_the_flag_a_mid_turn_message_is_sent_straight_through() {
     let (h, _queue) = busy().await;
 
     h.manager
-        .handle(input_as(("u-1", "Ann"), "straight through", false), &quiet_ctx("c-1", Some(("u-1", "Ann"))))
+        .handle(
+            input_as(("u-1", "Ann"), "straight through", false),
+            &quiet_ctx("c-1", Some(("u-1", "Ann"))),
+        )
         .await;
     h.settle().await;
 
     assert_eq!(sent(&h), vec!["straight through".to_string()]);
-    assert_eq!(queue_states(&h.out), Vec::<Vec<String>>::new(), "nothing was queued, so nothing is announced");
+    assert_eq!(
+        queue_states(&h.out),
+        Vec::<Vec<String>>::new(),
+        "nothing was queued, so nothing is announced"
+    );
     h.manager.stop_all().await;
 }
 
@@ -137,7 +170,12 @@ async fn an_idle_session_sends_through_even_with_the_flag() {
     h.spawn(&quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
     h.out.clear();
 
-    h.manager.handle(queued("nothing is running"), &quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
+    h.manager
+        .handle(
+            queued("nothing is running"),
+            &quiet_ctx("c-1", Some(("u-1", "Ann"))),
+        )
+        .await;
     h.settle().await;
 
     assert_eq!(sent(&h), vec!["nothing is running".to_string()]);
@@ -152,7 +190,9 @@ async fn the_queue_flushes_as_one_turn_when_the_agent_finishes() {
     let (h, agent) = busy().await;
     let ctx = quiet_ctx("c-1", Some(("u-1", "Ann")));
 
-    h.manager.handle(queued("also check the win path"), &ctx).await;
+    h.manager
+        .handle(queued("also check the win path"), &ctx)
+        .await;
     h.manager.handle(queued("and add a test"), &ctx).await;
     h.settle().await;
     assert_eq!(sent(&h), Vec::<String>::new());
@@ -173,7 +213,11 @@ async fn the_queue_flushes_as_one_turn_when_the_agent_finishes() {
             ("and add a test".to_string(), None),
         ]
     );
-    assert_eq!(queue_now(&h.out), Vec::<String>::new(), "the strip is told to disappear");
+    assert_eq!(
+        queue_now(&h.out),
+        Vec::<String>::new(),
+        "the strip is told to disappear"
+    );
     h.manager.stop_all().await;
 }
 
@@ -195,10 +239,16 @@ async fn a_multi_author_queue_is_labelled_and_the_label_is_declared() {
         .await;
 
     h.manager
-        .handle(input_as(("u-1", "Ann"), "check the win path", true), &quiet_ctx("c-1", Some(("u-1", "Ann"))))
+        .handle(
+            input_as(("u-1", "Ann"), "check the win path", true),
+            &quiet_ctx("c-1", Some(("u-1", "Ann"))),
+        )
         .await;
     h.manager
-        .handle(input_as(("u-2", "Bob"), "don't touch the schema", true), &quiet_ctx("c-2", Some(("u-2", "Bob"))))
+        .handle(
+            input_as(("u-2", "Bob"), "don't touch the schema", true),
+            &quiet_ctx("c-2", Some(("u-2", "Bob"))),
+        )
         .await;
     h.settle().await;
 
@@ -209,9 +259,15 @@ async fn a_multi_author_queue_is_labelled_and_the_label_is_declared() {
         vec!["From Ann: check the win path\n\nFrom Bob: don't touch the schema".to_string()]
     );
     let seen = user_messages(&h.out);
-    assert_eq!(seen[0].0, "check the win path", "the bubble is what Ann typed");
+    assert_eq!(
+        seen[0].0, "check the win path",
+        "the bubble is what Ann typed"
+    );
     assert_eq!(seen[0].1.as_deref(), Some("From Ann: check the win path"));
-    assert_eq!(seen[1].1.as_deref(), Some("From Bob: don't touch the schema"));
+    assert_eq!(
+        seen[1].1.as_deref(),
+        Some("From Bob: don't touch the schema")
+    );
     // The span says how much was added, so a reader can see the difference is CADRE's and not a
     // person's. `From Ann: ` is ten characters.
     let spans = h
@@ -236,21 +292,39 @@ async fn a_multi_author_queue_is_labelled_and_the_label_is_declared() {
 #[tokio::test]
 async fn only_a_clean_finish_releases_the_queue() {
     for (label, event) in [
-        ("error", NormalizedEvent::new(EventKind::Error, json!({ "message": "rate limited" }))),
+        (
+            "error",
+            NormalizedEvent::new(EventKind::Error, json!({ "message": "rate limited" })),
+        ),
         (
             "exited",
-            NormalizedEvent::new(EventKind::Status, json!({ "phase": "exited", "exitCode": 0 })),
+            NormalizedEvent::new(
+                EventKind::Status,
+                json!({ "phase": "exited", "exitCode": 0 }),
+            ),
         ),
-        ("rebound", NormalizedEvent::new(EventKind::BindingChanged, json!({ "mode": "sdk" }))),
+        (
+            "rebound",
+            NormalizedEvent::new(EventKind::BindingChanged, json!({ "mode": "sdk" })),
+        ),
     ] {
         let (h, agent) = busy().await;
-        h.manager.handle(queued("still waiting"), &quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
+        h.manager
+            .handle(
+                queued("still waiting"),
+                &quiet_ctx("c-1", Some(("u-1", "Ann"))),
+            )
+            .await;
         h.settle().await;
 
         agent.push(event);
         h.settle().await;
 
-        assert_eq!(sent(&h), Vec::<String>::new(), "{label} must not release the queue");
+        assert_eq!(
+            sent(&h),
+            Vec::<String>::new(),
+            "{label} must not release the queue"
+        );
         assert_eq!(
             queue_now(&h.out),
             vec!["still waiting".to_string()],
@@ -296,16 +370,24 @@ async fn the_next_delivered_message_carries_a_held_queue_in_front_of_itself() {
     h.manager.handle(queued("queued first"), &ctx).await;
     h.settle().await;
     // A settle that holds, so the queue is still waiting with the session idle.
-    agent.push(NormalizedEvent::new(EventKind::Error, json!({ "message": "rate limited" })));
+    agent.push(NormalizedEvent::new(
+        EventKind::Error,
+        json!({ "message": "rate limited" }),
+    ));
     h.settle().await;
     assert_eq!(sent(&h), Vec::<String>::new());
 
-    h.manager.handle(input_as(("u-1", "Ann"), "typed second", false), &ctx).await;
+    h.manager
+        .handle(input_as(("u-1", "Ann"), "typed second", false), &ctx)
+        .await;
     h.settle().await;
 
     assert_eq!(sent(&h), vec!["queued first\n\ntyped second".to_string()]);
     assert_eq!(
-        user_messages(&h.out).iter().map(|m| m.0.clone()).collect::<Vec<_>>(),
+        user_messages(&h.out)
+            .iter()
+            .map(|m| m.0.clone())
+            .collect::<Vec<_>>(),
         vec!["queued first".to_string(), "typed second".to_string()],
         "the log order is the send order"
     );
@@ -323,7 +405,11 @@ async fn flush_interrupts_the_running_turn_and_then_sends() {
     let ctx = quiet_ctx("c-1", Some(("u-1", "Ann")));
     h.manager.handle(queued("do this instead"), &ctx).await;
     h.settle().await;
-    assert_eq!(sent(&h), Vec::<String>::new(), "still waiting before the flush");
+    assert_eq!(
+        sent(&h),
+        Vec::<String>::new(),
+        "still waiting before the flush"
+    );
 
     h.manager.handle(flush_cmd("u-1"), &ctx).await;
     h.settle().await;
@@ -334,7 +420,11 @@ async fn flush_interrupts_the_running_turn_and_then_sends() {
         .session_events(EventKind::StateUpdate)
         .into_iter()
         .filter_map(|e| {
-            e.event.data?.get("stopReason").and_then(Value::as_str).map(str::to_string)
+            e.event
+                .data?
+                .get("stopReason")
+                .and_then(Value::as_str)
+                .map(str::to_string)
         })
         .collect();
     assert!(
@@ -351,12 +441,21 @@ async fn issue_646_a_failed_interrupt_keeps_the_queue_waiting() {
     let ctx = common::ctx("c-1", Some(("u-1", "Ann")), &replies);
     h.manager.handle(queued("do this instead"), &ctx).await;
     h.settle().await;
-    h.adapter.last_session().unwrap().fail_interrupt("interrupt refused");
+    h.adapter
+        .last_session()
+        .unwrap()
+        .fail_interrupt("interrupt refused");
     h.out.clear();
     h.manager.handle(flush_cmd("u-1"), &ctx).await;
     h.settle().await;
-    assert!(replies.errors().iter().any(|s| s.contains("interrupt refused")));
-    assert!(sent(&h).is_empty(), "must not send into an unconfirmed running turn");
+    assert!(replies
+        .errors()
+        .iter()
+        .any(|s| s.contains("interrupt refused")));
+    assert!(
+        sent(&h).is_empty(),
+        "must not send into an unconfirmed running turn"
+    );
     assert!(h.out.session_events(EventKind::StateUpdate).is_empty());
     h.manager.stop_all().await;
 }
@@ -369,21 +468,38 @@ async fn issue_646_natural_completion_during_stop_does_not_advance_the_queue() {
     let agent = h.adapter.last_session().unwrap();
     let gate = std::sync::Arc::new(tokio::sync::Notify::new());
     agent.hold_interrupt(gate.clone());
-    let stop = h.manager.handle(ClientCommand::SessionInterrupt(cadre_protocol::generated::SessionInterrupt {
-        r#type: "session.interrupt".into(), session_id: SESSION.into(), user_id: "u-1".into(),
-    }), &ctx);
+    let stop = h.manager.handle(
+        ClientCommand::SessionInterrupt(cadre_protocol::generated::SessionInterrupt {
+            r#type: "session.interrupt".into(),
+            session_id: SESSION.into(),
+            user_id: "u-1".into(),
+        }),
+        &ctx,
+    );
     let while_stopping = async {
         for _ in 0..1000 {
-            if agent.interrupts() == 1 { break; }
+            if agent.interrupts() == 1 {
+                break;
+            }
             tokio::task::yield_now().await;
         }
         assert_eq!(agent.interrupts(), 1);
         end_turn(&h, &events).await;
-        assert!(sent(&h).is_empty(), "a normal completion while Stop awaits must hold the queue");
+        assert!(
+            sent(&h).is_empty(),
+            "a normal completion while Stop awaits must hold the queue"
+        );
         let replies = Sink::new();
-        h.manager.handle(input_as(("u-1", "Ann"), "new turn", false),
-            &common::ctx("c-1", Some(("u-1", "Ann")), &replies)).await;
-        assert!(replies.errors().iter().any(|e| e.contains("interruption in progress")));
+        h.manager
+            .handle(
+                input_as(("u-1", "Ann"), "new turn", false),
+                &common::ctx("c-1", Some(("u-1", "Ann")), &replies),
+            )
+            .await;
+        assert!(replies
+            .errors()
+            .iter()
+            .any(|e| e.contains("interruption in progress")));
         gate.notify_one();
     };
     tokio::join!(stop, while_stopping);
@@ -401,23 +517,34 @@ async fn issue_646_queueable_input_waits_during_stop_and_flush() {
         let agent = h.adapter.last_session().unwrap();
         let gate = std::sync::Arc::new(tokio::sync::Notify::new());
         agent.hold_interrupt(gate.clone());
-        let command = if flush { flush_cmd("u-1") } else {
+        let command = if flush {
+            flush_cmd("u-1")
+        } else {
             ClientCommand::SessionInterrupt(cadre_protocol::generated::SessionInterrupt {
-                r#type: "session.interrupt".into(), session_id: SESSION.into(), user_id: "u-1".into(),
+                r#type: "session.interrupt".into(),
+                session_id: SESSION.into(),
+                user_id: "u-1".into(),
             })
         };
         let interrupt = h.manager.handle(command, &ctx);
         let concurrent_input = async {
             for _ in 0..1000 {
-                if agent.interrupts() == 1 { break; }
+                if agent.interrupts() == 1 {
+                    break;
+                }
                 tokio::task::yield_now().await;
             }
             assert_eq!(agent.interrupts(), 1);
             // Even after the vendor's natural completion has made the lifecycle idle,
             // the still-pending interrupt must keep this input in the queue.
             end_turn(&h, &events).await;
-            h.manager.handle(queued("send after confirmation"), &ctx).await;
-            assert!(replies.errors().is_empty(), "queueable input must not be refused");
+            h.manager
+                .handle(queued("send after confirmation"), &ctx)
+                .await;
+            assert!(
+                replies.errors().is_empty(),
+                "queueable input must not be refused"
+            );
             assert_eq!(queue_now(&h.out), ["send after confirmation"]);
             assert!(sent(&h).is_empty());
             gate.notify_one();
@@ -428,7 +555,10 @@ async fn issue_646_queueable_input_waits_during_stop_and_flush() {
             assert_eq!(sent(&h), ["send after confirmation"]);
             assert!(queue_now(&h.out).is_empty());
         } else {
-            assert!(sent(&h).is_empty(), "Stop must keep the queued message waiting");
+            assert!(
+                sent(&h).is_empty(),
+                "Stop must keep the queued message waiting"
+            );
             assert_eq!(queue_now(&h.out), ["send after confirmation"]);
         }
         h.manager.stop_all().await;
@@ -442,39 +572,69 @@ async fn issue_646_stop_waits_for_an_already_idle_vendors_queued_completion() {
     h.manager.handle(queued("later"), &ctx).await;
     let agent = h.adapter.last_session().unwrap();
     agent.already_idle_on_interrupt();
-    let stop = h.manager.handle(ClientCommand::SessionInterrupt(cadre_protocol::generated::SessionInterrupt {
-        r#type: "session.interrupt".into(), session_id: SESSION.into(), user_id: "u-1".into(),
-    }), &ctx);
+    let stop = h.manager.handle(
+        ClientCommand::SessionInterrupt(cadre_protocol::generated::SessionInterrupt {
+            r#type: "session.interrupt".into(),
+            session_id: SESSION.into(),
+            user_id: "u-1".into(),
+        }),
+        &ctx,
+    );
     let pending_completion = async {
         for _ in 0..1000 {
-            if agent.interrupts() == 1 { break; }
+            if agent.interrupts() == 1 {
+                break;
+            }
             tokio::task::yield_now().await;
         }
         assert_eq!(agent.interrupts(), 1);
         let replies = Sink::new();
-        h.manager.handle(input_as(("u-1", "Ann"), "new turn", false),
-            &common::ctx("c-1", Some(("u-1", "Ann")), &replies)).await;
-        assert!(replies.errors().iter().any(|e| e.contains("interruption in progress")));
+        h.manager
+            .handle(
+                input_as(("u-1", "Ann"), "new turn", false),
+                &common::ctx("c-1", Some(("u-1", "Ann")), &replies),
+            )
+            .await;
+        assert!(replies
+            .errors()
+            .iter()
+            .any(|e| e.contains("interruption in progress")));
         end_turn(&h, &events).await;
     };
     tokio::join!(stop, pending_completion);
     h.settle().await;
     assert!(sent(&h).is_empty());
-    h.manager.handle(input_as(("u-1", "Ann"), "now", false), &ctx).await;
-    assert!(!sent(&h).is_empty(), "the next message is accepted once the completion was processed");
+    h.manager
+        .handle(input_as(("u-1", "Ann"), "now", false), &ctx)
+        .await;
+    assert!(
+        !sent(&h).is_empty(),
+        "the next message is accepted once the completion was processed"
+    );
     h.manager.stop_all().await;
 }
 
 #[tokio::test]
 async fn issue_646_vendor_cancellation_holds_the_queue() {
     let (h, agent) = busy().await;
-    h.manager.handle(queued("wait for my next instruction"), &quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
+    h.manager
+        .handle(
+            queued("wait for my next instruction"),
+            &quiet_ctx("c-1", Some(("u-1", "Ann"))),
+        )
+        .await;
     h.settle().await;
-    agent.push(NormalizedEvent::new(EventKind::Status, json!({
-        "phase": "turn/completed", "detail": { "turn": { "status": "interrupted" } }
-    })));
+    agent.push(NormalizedEvent::new(
+        EventKind::Status,
+        json!({
+            "phase": "turn/completed", "detail": { "turn": { "status": "interrupted" } }
+        }),
+    ));
     h.settle().await;
-    assert!(sent(&h).is_empty(), "vendor cancellation must not auto-flush the queue");
+    assert!(
+        sent(&h).is_empty(),
+        "vendor cancellation must not auto-flush the queue"
+    );
     h.manager.stop_all().await;
 }
 
@@ -498,7 +658,10 @@ async fn a_late_flush_does_not_deliver_into_a_turn_that_started_meanwhile() {
     // The queue went on the settle, which is the ordinary path — so re-queue and re-run work to
     // reach the state the guard is about: armed, then busy again.
     h.out.clear();
-    agent.push(NormalizedEvent::new(EventKind::AssistantText, json!({ "text": "off again" })));
+    agent.push(NormalizedEvent::new(
+        EventKind::AssistantText,
+        json!({ "text": "off again" }),
+    ));
     h.settle().await;
     h.manager.handle(queued("later still"), &ctx).await;
     h.settle().await;
@@ -510,7 +673,11 @@ async fn a_late_flush_does_not_deliver_into_a_turn_that_started_meanwhile() {
     cadre_daemon::testing::flush_queue_now(&h.manager, SESSION).await;
     h.settle().await;
 
-    assert_eq!(sent(&h).len(), before, "a running turn must not be sent into");
+    assert_eq!(
+        sent(&h).len(),
+        before,
+        "a running turn must not be sent into"
+    );
     assert_eq!(
         queue_now(&h.out),
         vec!["later still".to_string()],
@@ -528,16 +695,23 @@ async fn the_cap_refuses_rather_than_dropping_the_oldest() {
     let (h, _agent) = busy().await;
     let ctx = quiet_ctx("c-1", Some(("u-1", "Ann")));
     for i in 0..32 {
-        h.manager.handle(input_as(("u-1", "Ann"), &format!("m{i}"), true), &ctx).await;
+        h.manager
+            .handle(input_as(("u-1", "Ann"), &format!("m{i}"), true), &ctx)
+            .await;
     }
     h.settle().await;
     assert_eq!(queue_now(&h.out).len(), 32);
 
-    h.manager.handle(input_as(("u-1", "Ann"), "one too many", true), &ctx).await;
+    h.manager
+        .handle(input_as(("u-1", "Ann"), "one too many", true), &ctx)
+        .await;
     h.settle().await;
 
     assert_eq!(queue_now(&h.out).len(), 32, "the cap held");
-    assert!(queue_now(&h.out).contains(&"m0".to_string()), "the oldest was kept, not discarded");
+    assert!(
+        queue_now(&h.out).contains(&"m0".to_string()),
+        "the oldest was kept, not discarded"
+    );
     assert!(
         !queue_now(&h.out).contains(&"one too many".to_string()),
         "and the new one was refused rather than silently accepted"
@@ -562,7 +736,10 @@ async fn an_observer_cannot_queue() {
         .await;
 
     h.manager
-        .handle(input_as(("u-2", "Bob"), "let me in", true), &quiet_ctx("c-2", Some(("u-2", "Bob"))))
+        .handle(
+            input_as(("u-2", "Bob"), "let me in", true),
+            &quiet_ctx("c-2", Some(("u-2", "Bob"))),
+        )
         .await;
     h.settle().await;
 
@@ -607,7 +784,11 @@ async fn remove_takes_only_your_own_message_out() {
         )
         .await;
     h.settle().await;
-    assert_eq!(queue_now(&h.out).len(), 2, "a colleague cannot withdraw your message");
+    assert_eq!(
+        queue_now(&h.out).len(),
+        2,
+        "a colleague cannot withdraw your message"
+    );
 
     h.manager
         .handle(
@@ -641,10 +822,16 @@ async fn clear_takes_out_only_your_own_messages() {
         )
         .await;
     h.manager
-        .handle(input_as(("u-1", "Ann"), "mine", true), &quiet_ctx("c-1", Some(("u-1", "Ann"))))
+        .handle(
+            input_as(("u-1", "Ann"), "mine", true),
+            &quiet_ctx("c-1", Some(("u-1", "Ann"))),
+        )
         .await;
     h.manager
-        .handle(input_as(("u-2", "Bob"), "theirs", true), &quiet_ctx("c-2", Some(("u-2", "Bob"))))
+        .handle(
+            input_as(("u-2", "Bob"), "theirs", true),
+            &quiet_ctx("c-2", Some(("u-2", "Bob"))),
+        )
         .await;
     h.settle().await;
 
@@ -691,12 +878,17 @@ async fn a_mention_is_held_rather_than_queued() {
             len: 4,
         }];
     }
-    h.manager.handle(command, &quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
+    h.manager
+        .handle(command, &quiet_ctx("c-1", Some(("u-1", "Ann"))))
+        .await;
     h.settle().await;
 
     assert_eq!(queue_now(&h.out), Vec::<String>::new(), "not queued");
     assert_eq!(
-        user_messages(&h.out).iter().map(|m| m.0.clone()).collect::<Vec<_>>(),
+        user_messages(&h.out)
+            .iter()
+            .map(|m| m.0.clone())
+            .collect::<Vec<_>>(),
         vec!["@Bob thoughts?".to_string()],
         "logged now, so Bob can read it"
     );
@@ -712,21 +904,31 @@ async fn a_flush_the_agent_refuses_says_so_in_the_stream() {
     });
     h.spawn(&quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
     let agent = h.adapter.last_session().expect("one session").queue();
-    agent.push(NormalizedEvent::new(EventKind::AssistantText, json!({ "text": "working" })));
+    agent.push(NormalizedEvent::new(
+        EventKind::AssistantText,
+        json!({ "text": "working" }),
+    ));
     h.settle().await;
     h.out.clear();
 
-    h.manager.handle(queued("please"), &quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
+    h.manager
+        .handle(queued("please"), &quiet_ctx("c-1", Some(("u-1", "Ann"))))
+        .await;
     h.settle().await;
     end_turn(&h, &agent).await;
 
     assert!(
-        h.out.error_text().contains("the queued messages were not delivered"),
+        h.out
+            .error_text()
+            .contains("the queued messages were not delivered"),
         "the refusal is in the numbered stream, where the claim was: {}",
         h.out.error_text()
     );
     assert_eq!(
-        user_messages(&h.out).iter().map(|m| m.0.clone()).collect::<Vec<_>>(),
+        user_messages(&h.out)
+            .iter()
+            .map(|m| m.0.clone())
+            .collect::<Vec<_>>(),
         vec!["please".to_string()],
         "the text is not lost with the delivery"
     );
@@ -739,7 +941,9 @@ async fn a_flush_the_agent_refuses_says_so_in_the_stream() {
 #[tokio::test]
 async fn the_queue_is_broadcast_rather_than_answered_to_its_sender() {
     let (h, _agent) = busy().await;
-    h.manager.handle(queued("waiting"), &quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
+    h.manager
+        .handle(queued("waiting"), &quiet_ctx("c-1", Some(("u-1", "Ann"))))
+        .await;
     h.settle().await;
 
     let states: Vec<QueueState> = h
@@ -753,6 +957,9 @@ async fn the_queue_is_broadcast_rather_than_answered_to_its_sender() {
         .collect();
     assert_eq!(states.len(), 1);
     assert_eq!(states[0].session_id, SESSION);
-    assert_eq!(states[0].entries[0].name, "Ann", "the entry says who is waiting");
+    assert_eq!(
+        states[0].entries[0].name, "Ann",
+        "the entry says who is waiting"
+    );
     h.manager.stop_all().await;
 }

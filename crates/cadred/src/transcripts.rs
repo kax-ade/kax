@@ -51,7 +51,15 @@ enum Layout {
 /// Example: `C:\Users\you` -> `C--Users-you` (the colon and the backslash each become a dash).
 #[must_use]
 pub fn claude_project_hash_for(cwd: &str) -> String {
-    cwd.chars().map(|c| if matches!(c, ':' | '\\' | '/' | '.') { '-' } else { c }).collect()
+    cwd.chars()
+        .map(|c| {
+            if matches!(c, ':' | '\\' | '/' | '.') {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 #[async_trait::async_trait]
@@ -116,9 +124,13 @@ impl cadre_daemon::VendorTranscriptPath for VendorTranscripts {
 
 fn jsonl_files(root: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
         for entry in entries.flatten() {
-            let Ok(kind) = entry.file_type() else { continue };
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
             let path = entry.path();
             if kind.is_dir() {
                 walk(&path, out);
@@ -142,13 +154,24 @@ mod tests {
         // The exact mangling, because a near-miss produces a plausible path that holds no file and
         // makes layer 3 silently restore nothing.
         assert_eq!(claude_project_hash_for("C:\\Users\\you"), "C--Users-you");
-        assert_eq!(claude_project_hash_for("/home/ada/proj.v2"), "-home-ada-proj-v2");
+        assert_eq!(
+            claude_project_hash_for("/home/ada/proj.v2"),
+            "-home-ada-proj-v2"
+        );
     }
 
     #[test]
     fn codex_has_no_computable_transcript_path() {
-        assert_eq!(VendorTranscripts.path_for(Vendor::Codex, "abc", "/tmp"), None);
-        let claude = VendorTranscripts.path_for(Vendor::Claude, "abc", "/tmp").expect("claude path");
-        assert!(claude.ends_with("-tmp/abc.jsonl") || claude.ends_with("-tmp\\abc.jsonl"), "{claude:?}");
+        assert_eq!(
+            VendorTranscripts.path_for(Vendor::Codex, "abc", "/tmp"),
+            None
+        );
+        let claude = VendorTranscripts
+            .path_for(Vendor::Claude, "abc", "/tmp")
+            .expect("claude path");
+        assert!(
+            claude.ends_with("-tmp/abc.jsonl") || claude.ends_with("-tmp\\abc.jsonl"),
+            "{claude:?}"
+        );
     }
 }

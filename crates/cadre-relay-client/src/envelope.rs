@@ -141,13 +141,21 @@ impl Envelope {
     /// every fire-and-forget client message.
     #[must_use]
     pub fn new(name: impl Into<String>, data: Value) -> Self {
-        Self { name: name.into(), id: None, data: Some(data) }
+        Self {
+            name: name.into(),
+            id: None,
+            data: Some(data),
+        }
     }
 
     /// An envelope carrying a correlation id, which is what asks the relay for an `ack` (§5).
     #[must_use]
     pub fn correlated(name: impl Into<String>, id: impl Into<String>, data: Value) -> Self {
-        Self { name: name.into(), id: Some(id.into()), data: Some(data) }
+        Self {
+            name: name.into(),
+            id: Some(id.into()),
+            data: Some(data),
+        }
     }
 }
 
@@ -190,7 +198,11 @@ pub fn decode_envelope(raw: &str) -> Result<Envelope, MalformedEnvelope> {
         Some(_) => return Err(MalformedEnvelope),
     };
 
-    Ok(Envelope { name, id, data: members.remove("data") })
+    Ok(Envelope {
+        name,
+        id,
+        data: members.remove("data"),
+    })
 }
 
 /// Serialize one envelope, with absent members omitted.
@@ -254,7 +266,12 @@ mod tests {
                 Some(r#"{"type":"session.join","sessionId":"s-1"}"#),
             ),
             (r#"{"type":"x","data":[1,2]}"#, "x", None, Some("[1,2]")),
-            (r#"{"type":"from-the-future"}"#, "from-the-future", None, None),
+            (
+                r#"{"type":"from-the-future"}"#,
+                "from-the-future",
+                None,
+                None,
+            ),
             // An id that is present and empty is *not* absent: the relay acks it.
             (r#"{"type":"room","id":""}"#, "room", Some(""), None),
             // A duplicated key takes the last occurrence, as JavaScript does.
@@ -276,7 +293,10 @@ mod tests {
 
         let limit = "i".repeat(MAX_CORRELATION_ID_LENGTH);
         let raw = format!(r#"{{"type":"room","id":"{limit}"}}"#);
-        assert_eq!(decode_envelope(&raw).expect("an id at the limit").id, Some(limit));
+        assert_eq!(
+            decode_envelope(&raw).expect("an id at the limit").id,
+            Some(limit)
+        );
     }
 
     /// §2's rejections. Every one of these is *ignored* by the relay rather than refused, which
@@ -333,13 +353,21 @@ mod tests {
             r#"{"type":"frame","data":{"a":1}}"#
         );
         assert_eq!(
-            encode_envelope(&Envelope { name: "ack".into(), id: Some("7".into()), data: None }),
+            encode_envelope(&Envelope {
+                name: "ack".into(),
+                id: Some("7".into()),
+                data: None
+            }),
             r#"{"type":"ack","id":"7"}"#
         );
         // ...and an id that is present and empty survives, which `skip_serializing_if =
         // "String::is_empty"` could not express.
         assert_eq!(
-            encode_envelope(&Envelope { name: "ack".into(), id: Some(String::new()), data: None }),
+            encode_envelope(&Envelope {
+                name: "ack".into(),
+                id: Some(String::new()),
+                data: None
+            }),
             r#"{"type":"ack","id":""}"#
         );
     }
@@ -352,7 +380,12 @@ mod tests {
         let payload = serde_json::json!({});
         let encoded = encode_envelope(&Envelope::new(event::FRAME, payload.clone()));
         assert_eq!(encoded.len() - payload.to_string().len(), 24, "{encoded}");
-        const { assert!(24 <= SOCKET_IO_ENVELOPE_BYTES, "the envelope must fit the reserve") };
+        const {
+            assert!(
+                24 <= SOCKET_IO_ENVELOPE_BYTES,
+                "the envelope must fit the reserve"
+            )
+        };
     }
 
     /// [`MAX_SOCKET_MESSAGE_BYTES`] and [`MAX_FRAME_BYTES`] are a **second copy** of

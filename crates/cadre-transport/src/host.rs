@@ -124,7 +124,12 @@ impl ReplyContext {
     /// never what the caller claimed — see [`Self::local`].
     #[must_use]
     pub fn new(connection_id: String, local: bool, channel: Arc<dyn ReplyChannel>) -> Self {
-        Self { connection_id, local, identity: Mutex::new(None), channel }
+        Self {
+            connection_id,
+            local,
+            identity: Mutex::new(None),
+            channel,
+        }
     }
 
     /// Stable id for the originating connection (socket), for presence/attachment tracking.
@@ -148,7 +153,10 @@ impl ReplyContext {
     /// Identity asserted via `client.hello`, if the connection has sent one.
     #[must_use]
     pub fn identity(&self) -> Option<CallerIdentity> {
-        self.identity.lock().expect("ReplyContext identity mutex poisoned").clone()
+        self.identity
+            .lock()
+            .expect("ReplyContext identity mutex poisoned")
+            .clone()
     }
 
     /// Transport owns socket->identity; the daemon reads it off the context.
@@ -156,7 +164,10 @@ impl ReplyContext {
     /// Called by the server on every accepted `client.hello`, including a repeat one — a rename
     /// has to land here or the host keeps answering with the old name.
     pub fn set_identity(&self, identity: CallerIdentity) {
-        *self.identity.lock().expect("ReplyContext identity mutex poisoned") = Some(identity);
+        *self
+            .identity
+            .lock()
+            .expect("ReplyContext identity mutex poisoned") = Some(identity);
     }
 
     /// Send an event to this one caller.
@@ -230,7 +241,9 @@ impl Drop for Subscription {
 
 impl std::fmt::Debug for Subscription {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("Subscription").field(&self.0.is_some()).finish()
+        f.debug_tuple("Subscription")
+            .field(&self.0.is_some())
+            .finish()
     }
 }
 

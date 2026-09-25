@@ -302,16 +302,17 @@ impl MockClient {
 
     /// Index of the first call with this name, for ordering assertions.
     pub fn order_of(&self, name: &str) -> Option<usize> {
-        self.calls()
-            .iter()
-            .position(|call| call.name() == name)
+        self.calls().iter().position(|call| call.name() == name)
     }
 
     fn record(&self, call: Call) {
         self.calls.lock().expect("mock calls poisoned").push(call);
     }
 
-    fn take<T: Clone>(&self, pick: impl FnOnce(&mut MockClientScripts) -> &mut Script<T>) -> Result<T> {
+    fn take<T: Clone>(
+        &self,
+        pick: impl FnOnce(&mut MockClientScripts) -> &mut Script<T>,
+    ) -> Result<T> {
         let mut scripts = self.scripts.lock().expect("mock scripts poisoned");
         pick(&mut scripts).take()
     }
@@ -374,11 +375,7 @@ impl ArchiveClientLike for MockClient {
         self.take(|s| &mut s.confirm_chunk)
     }
 
-    async fn post_key_wrap(
-        &self,
-        session_id: &str,
-        body: ArchiveKeyWrapPostRequest,
-    ) -> Result<()> {
+    async fn post_key_wrap(&self, session_id: &str, body: ArchiveKeyWrapPostRequest) -> Result<()> {
         let nth = self.count("postKeyWrap");
         self.record(Call::PostKeyWrap(session_id.to_owned(), to_value(&body)));
         let gate = self
@@ -472,7 +469,9 @@ impl TranscriptSource for FakeTranscript {
 
     async fn read_bytes(&self, _path: &Path, from: u64, to: u64) -> Result<Vec<u8>> {
         let guard = self.inner.lock().expect("transcript poisoned");
-        let from = usize::try_from(from).unwrap_or(usize::MAX).min(guard.1.len());
+        let from = usize::try_from(from)
+            .unwrap_or(usize::MAX)
+            .min(guard.1.len());
         let to = usize::try_from(to).unwrap_or(usize::MAX).min(guard.1.len());
         Ok(guard.1[from..to].to_vec())
     }
@@ -503,7 +502,10 @@ impl TranscriptSource for ZeroTranscript {
     }
 
     async fn read_bytes(&self, _path: &Path, from: u64, to: u64) -> Result<Vec<u8>> {
-        Ok(vec![0u8; usize::try_from(to.saturating_sub(from)).unwrap_or(0)])
+        Ok(vec![
+            0u8;
+            usize::try_from(to.saturating_sub(from)).unwrap_or(0)
+        ])
     }
 }
 

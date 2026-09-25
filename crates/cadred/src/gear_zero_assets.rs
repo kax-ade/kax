@@ -87,7 +87,10 @@ fn reveal_target(root: &Path, relative: &str) -> Result<std::path::PathBuf> {
         .canonicalize()
         .map_err(|e| fail("REVEAL_FAILED", &e.to_string()))?;
     if !path.starts_with(&root) || !path.is_file() {
-        return Err(fail("INVALID_PATH", "Only files in the current project can be revealed."));
+        return Err(fail(
+            "INVALID_PATH",
+            "Only files in the current project can be revealed.",
+        ));
     }
     Ok(path)
 }
@@ -136,7 +139,10 @@ impl Router {
             return Err(fail("PLUGIN_DISABLED", "The plugin is disabled."));
         }
         if self.0.views.lock().unwrap().get(owner) != Some(&view) {
-            return Err(fail("REQUEST_CHANGED", "The environment or account changed. Please retry."));
+            return Err(fail(
+                "REQUEST_CHANGED",
+                "The environment or account changed. Please retry.",
+            ));
         }
         Ok(())
     }
@@ -153,13 +159,19 @@ impl Router {
             ));
         }
         if account["canBrowseGeneratedAssets"] != true {
-            return Err(fail("ADMIN_REQUIRED", "The asset library is currently available to site administrators only."));
+            return Err(fail(
+                "ADMIN_REQUIRED",
+                "The asset library is currently available to site administrators only.",
+            ));
         }
         Ok(account)
     }
     fn same_credential(&self, server: &str, credential: &str) -> Result<()> {
         if self.0.client.secret(server, "token").as_deref() != Some(credential) {
-            return Err(fail("ACCOUNT_CHANGED", "The account changed. Reload the asset library."));
+            return Err(fail(
+                "ACCOUNT_CHANGED",
+                "The account changed. Reload the asset library.",
+            ));
         }
         Ok(())
     }
@@ -177,7 +189,10 @@ impl Router {
             ));
         }
         if self.0.authorizer.role_of(&requester_of(ctx)) != Some(Role::Owner) {
-            return Err(fail("OWNER_REQUIRED", "Only the local machine owner can use the asset library."));
+            return Err(fail(
+                "OWNER_REQUIRED",
+                "Only the local machine owner can use the asset library.",
+            ));
         }
         if call.plugin_id != PLUGIN_ID
             || !matches!(
@@ -185,7 +200,10 @@ impl Router {
                 "gear-zero-assets.editor" | "gear-zero-assets.service"
             )
         {
-            return Err(fail("UNKNOWN_METHOD", "This plugin does not support this operation."));
+            return Err(fail(
+                "UNKNOWN_METHOD",
+                "This plugin does not support this operation.",
+            ));
         }
         let owner = format!(
             "{}:{}:{}:{}",
@@ -266,11 +284,10 @@ impl Router {
                     json!({"status":result["status"]})
                 }
                 "auth.logout" => {
-                    let _auth = self
-                        .0
-                        .auth_lock
-                        .try_lock()
-                        .map_err(|_| fail("BUSY", "Wait for the account operation to finish."))?;
+                    let _auth =
+                        self.0.auth_lock.try_lock().map_err(|_| {
+                            fail("BUSY", "Wait for the account operation to finish.")
+                        })?;
                     (self.0.client.account_change_allowed)(&server)?;
                     self.0
                         .client
@@ -403,7 +420,10 @@ impl Router {
                     .await
                     .map_err(|e| fail("REVEAL_FAILED", &e.to_string()))?;
                 if !status.success() {
-                    return Err(fail("REVEAL_FAILED", "Unable to reveal the file in Finder."));
+                    return Err(fail(
+                        "REVEAL_FAILED",
+                        "Unable to reveal the file in Finder.",
+                    ));
                 }
                 json!({"done":true})
             }
@@ -490,7 +510,10 @@ impl Router {
         params: &Value,
     ) -> Result<Value> {
         if !ctx.supports_binary() {
-            return Err(fail("BINARY_REQUIRED", "This connection does not support preview files."));
+            return Err(fail(
+                "BINARY_REQUIRED",
+                "This connection does not support preview files.",
+            ));
         }
         let token = string(params, "token")?;
         let pending = {
@@ -499,7 +522,10 @@ impl Router {
                 .get(token)
                 .is_some_and(|p| p.owner == owner && p.expires > Instant::now())
             {
-                return Err(fail("DOWNLOAD_INVALID", "Preview expired. Select the asset again."));
+                return Err(fail(
+                    "DOWNLOAD_INVALID",
+                    "Preview expired. Select the asset again.",
+                ));
             }
             map.remove(token).unwrap()
         };
@@ -583,7 +609,10 @@ fn validate_path(path: &str) -> Result<()> {
             .split('/')
             .any(|p| p.is_empty() || p == "." || p == ".." || p.starts_with('.'))
     {
-        return Err(fail("INVALID_PATH", "Choose a regular file path within the project."));
+        return Err(fail(
+            "INVALID_PATH",
+            "Choose a regular file path within the project.",
+        ));
     }
     Ok(())
 }
@@ -609,7 +638,8 @@ fn write_asset_checked<G>(
     }
     let mut created = CreatedDirectories(Vec::new());
     validate_path(path)?;
-    let io = |e: rustix::io::Errno| fail("IMPORT_IO", &format!("Unable to write to the project: {e}"));
+    let io =
+        |e: rustix::io::Errno| fail("IMPORT_IO", &format!("Unable to write to the project: {e}"));
     let mut parent = open(
         root,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW,
@@ -650,7 +680,10 @@ fn write_asset_checked<G>(
                 .map_err(|e| fail("IMPORT_IO", &e.to_string()))?
                 .is_file()
             {
-                return Err(fail("PATH_EXISTS", "The destination is not a regular file. Choose another name."));
+                return Err(fail(
+                    "PATH_EXISTS",
+                    "The destination is not a regular file. Choose another name.",
+                ));
             }
             let mut existing = Vec::new();
             file.take(MAX_BYTES as u64 + 1)
@@ -659,7 +692,10 @@ fn write_asset_checked<G>(
             if existing == bytes {
                 return Ok(false);
             }
-            return Err(fail("PATH_EXISTS", "A file with different content already exists. Choose another filename."));
+            return Err(fail(
+                "PATH_EXISTS",
+                "A file with different content already exists. Choose another filename.",
+            ));
         }
         Err(rustix::io::Errno::NOENT) => {}
         Err(e) => return Err(io(e)),
@@ -687,7 +723,10 @@ fn write_asset_checked<G>(
         )
         .map_err(|e| {
             if e == rustix::io::Errno::EXIST {
-                fail("PATH_EXISTS", "The destination file was just created. Rename it or retry.")
+                fail(
+                    "PATH_EXISTS",
+                    "The destination file was just created. Rename it or retry.",
+                )
             } else {
                 io(e)
             }
@@ -709,7 +748,10 @@ fn write_asset_checked<G>(
     _bytes: &[u8],
     _before_commit: impl Fn() -> Result<G>,
 ) -> Result<bool> {
-    Err(fail("LOCAL_MAC_REQUIRED", "Only local macOS connections are supported."))
+    Err(fail(
+        "LOCAL_MAC_REQUIRED",
+        "Only local macOS connections are supported.",
+    ))
 }
 
 impl ServicePlugin for Router {
@@ -756,7 +798,10 @@ impl ServicePlugin for Router {
             if call.method.starts_with("auth.") {
                 if let Err(error) = &mut result {
                     if error.code == "DOWNLOAD_TIMEOUT" {
-                        *error = fail("LOGIN_TIMEOUT", "The account operation timed out. Connect your account again.");
+                        *error = fail(
+                            "LOGIN_TIMEOUT",
+                            "The account operation timed out. Connect your account again.",
+                        );
                     }
                 }
             }

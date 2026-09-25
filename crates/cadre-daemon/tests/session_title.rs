@@ -26,11 +26,11 @@ use std::sync::Arc;
 
 use cadre_daemon::testing::FakeAdapter;
 use cadre_daemon::{AgentAdapter, SpawnOptions};
+use cadre_protocol::generated::SessionStatus;
 use cadre_protocol::generated::{
     ClientCommand, DaemonEvent, SessionRename, SessionSummary, Vendor,
 };
 use common::{quiet_ctx, Harness, HarnessOptions};
-use cadre_protocol::generated::SessionStatus;
 
 const ALICE: (&str, &str) = ("u-a", "Alice");
 
@@ -88,9 +88,7 @@ fn lifecycle_count(h: &Harness, session_id: &str) -> usize {
     h.out
         .events()
         .into_iter()
-        .filter(|e| {
-            matches!(e, DaemonEvent::SessionLifecycle(l) if l.session_id == session_id)
-        })
+        .filter(|e| matches!(e, DaemonEvent::SessionLifecycle(l) if l.session_id == session_id))
         .count()
 }
 
@@ -105,15 +103,24 @@ async fn harness() -> Harness {
 #[tokio::test]
 async fn a_derived_title_replaces_the_folder_name() {
     let h = harness().await;
-    assert_eq!(summary_of(&h, "s-mirror").name, "cadre", "the folder, to begin with");
+    assert_eq!(
+        summary_of(&h, "s-mirror").name,
+        "cadre",
+        "the folder, to begin with"
+    );
     assert_eq!(summary_of(&h, "s-mirror").title, None);
 
-    h.manager.mark_title("s-mirror", Some("Replace SSH key on remote host"));
+    h.manager
+        .mark_title("s-mirror", Some("Replace SSH key on remote host"));
 
     let row = summary_of(&h, "s-mirror");
     assert_eq!(row.name, "Replace SSH key on remote host");
     assert_eq!(row.title.as_deref(), Some("Replace SSH key on remote host"));
-    assert_eq!(lifecycle_count(&h, "s-mirror"), 1, "the row is re-broadcast, or nobody sees it");
+    assert_eq!(
+        lifecycle_count(&h, "s-mirror"),
+        1,
+        "the row is re-broadcast, or nobody sees it"
+    );
 }
 
 /// Tier 1 beats tier 2, whichever order they arrive in — half one.
@@ -123,12 +130,21 @@ async fn a_derived_title_replaces_the_folder_name() {
 #[tokio::test]
 async fn a_derived_title_never_overwrites_a_name_a_person_chose() {
     let h = harness().await;
-    h.manager.handle(rename("s-mirror", "the deploy one"), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(
+            rename("s-mirror", "the deploy one"),
+            &quiet_ctx("c-a", Some(ALICE)),
+        )
+        .await;
 
-    h.manager.mark_title("s-mirror", Some("Replace SSH key on remote host"));
+    h.manager
+        .mark_title("s-mirror", Some("Replace SSH key on remote host"));
 
     let row = summary_of(&h, "s-mirror");
-    assert_eq!(row.name, "the deploy one", "a derived title took the name a person typed");
+    assert_eq!(
+        row.name, "the deploy one",
+        "a derived title took the name a person typed"
+    );
     assert_eq!(
         row.title.as_deref(),
         Some("Replace SSH key on remote host"),
@@ -140,9 +156,15 @@ async fn a_derived_title_never_overwrites_a_name_a_person_chose() {
 #[tokio::test]
 async fn a_rename_beats_a_title_that_arrived_first() {
     let h = harness().await;
-    h.manager.mark_title("s-mirror", Some("Replace SSH key on remote host"));
+    h.manager
+        .mark_title("s-mirror", Some("Replace SSH key on remote host"));
 
-    h.manager.handle(rename("s-mirror", "the deploy one"), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(
+            rename("s-mirror", "the deploy one"),
+            &quiet_ctx("c-a", Some(ALICE)),
+        )
+        .await;
 
     let row = summary_of(&h, "s-mirror");
     assert_eq!(row.name, "the deploy one");
@@ -156,13 +178,24 @@ async fn a_rename_beats_a_title_that_arrived_first() {
 #[tokio::test]
 async fn clearing_a_name_falls_back_to_the_derived_title() {
     let h = harness().await;
-    h.manager.mark_title("s-mirror", Some("Replace SSH key on remote host"));
-    h.manager.handle(rename("s-mirror", "the deploy one"), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .mark_title("s-mirror", Some("Replace SSH key on remote host"));
+    h.manager
+        .handle(
+            rename("s-mirror", "the deploy one"),
+            &quiet_ctx("c-a", Some(ALICE)),
+        )
+        .await;
     assert_eq!(summary_of(&h, "s-mirror").name, "the deploy one");
 
-    h.manager.handle(rename("s-mirror", "   "), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(rename("s-mirror", "   "), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
 
-    assert_eq!(summary_of(&h, "s-mirror").name, "Replace SSH key on remote host");
+    assert_eq!(
+        summary_of(&h, "s-mirror").name,
+        "Replace SSH key on remote host"
+    );
 }
 
 /// And with nothing derived, clearing goes all the way to the folder — never to the empty string.
@@ -173,9 +206,16 @@ async fn clearing_a_name_falls_back_to_the_derived_title() {
 #[tokio::test]
 async fn clearing_a_name_with_nothing_derived_falls_back_to_the_folder() {
     let h = harness().await;
-    h.manager.handle(rename("s-mirror", "the deploy one"), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(
+            rename("s-mirror", "the deploy one"),
+            &quiet_ctx("c-a", Some(ALICE)),
+        )
+        .await;
 
-    h.manager.handle(rename("s-mirror", ""), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(rename("s-mirror", ""), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
 
     assert_eq!(summary_of(&h, "s-mirror").name, "cadre");
 }
@@ -188,22 +228,34 @@ async fn clearing_a_name_with_nothing_derived_falls_back_to_the_folder() {
 #[tokio::test]
 async fn an_unchanged_title_is_not_re_broadcast() {
     let h = harness().await;
-    h.manager.mark_title("s-mirror", Some("Replace SSH key on remote host"));
+    h.manager
+        .mark_title("s-mirror", Some("Replace SSH key on remote host"));
     assert_eq!(lifecycle_count(&h, "s-mirror"), 1);
 
-    h.manager.mark_title("s-mirror", Some("Replace SSH key on remote host"));
+    h.manager
+        .mark_title("s-mirror", Some("Replace SSH key on remote host"));
 
-    assert_eq!(lifecycle_count(&h, "s-mirror"), 1, "the same title was broadcast twice");
+    assert_eq!(
+        lifecycle_count(&h, "s-mirror"),
+        1,
+        "the same title was broadcast twice"
+    );
 
-    h.manager.mark_title("s-mirror", Some("Rotate the deploy key instead"));
-    assert_eq!(lifecycle_count(&h, "s-mirror"), 2, "a changed title is a real update");
+    h.manager
+        .mark_title("s-mirror", Some("Rotate the deploy key instead"));
+    assert_eq!(
+        lifecycle_count(&h, "s-mirror"),
+        2,
+        "a changed title is a real update"
+    );
 }
 
 /// A title for a session nothing knows about is dropped, not stored against nothing.
 #[tokio::test]
 async fn a_title_for_an_unknown_session_is_ignored() {
     let h = harness().await;
-    h.manager.mark_title("s-nobody", Some("Replace SSH key on remote host"));
+    h.manager
+        .mark_title("s-nobody", Some("Replace SSH key on remote host"));
     assert!(h.out.events().is_empty(), "{:?}", h.out.events().len());
 }
 
@@ -227,8 +279,7 @@ async fn a_remembered_title_is_on_the_first_roster_after_a_restart() {
     use cadre_daemon_support::conversation::store::SqliteConversationStore;
     use cadre_daemon_support::mirror_title::MirrorTitleStore;
 
-    let dir = std::env::temp_dir()
-        .join(format!("cadre-title-restart-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("cadre-title-restart-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
     let path = dir.join("cadre.db");
@@ -242,11 +293,21 @@ async fn a_remembered_title_is_on_the_first_roster_after_a_restart() {
         });
         h.manager.hydrate_mirror_titles().await;
         discovered(&h, "s-mirror");
-        assert_eq!(summary_of(&h, "s-mirror").name, "cadre", "the folder, to begin with");
+        assert_eq!(
+            summary_of(&h, "s-mirror").name,
+            "cadre",
+            "the folder, to begin with"
+        );
 
-        h.manager.mark_title("s-mirror", Some("Repair the relay handshake"));
-        h.manager.remember_mirror_title("s-mirror", "Repair the relay handshake", 4_096, CWD).await;
-        assert_eq!(summary_of(&h, "s-mirror").name, "Repair the relay handshake");
+        h.manager
+            .mark_title("s-mirror", Some("Repair the relay handshake"));
+        h.manager
+            .remember_mirror_title("s-mirror", "Repair the relay handshake", 4_096, CWD)
+            .await;
+        assert_eq!(
+            summary_of(&h, "s-mirror").name,
+            "Repair the relay handshake"
+        );
     }
 
     // Daemon two: a fresh manager over a freshly opened database, the same transcript rediscovered.
@@ -280,8 +341,7 @@ async fn a_rename_still_beats_a_remembered_title() {
     use cadre_daemon_support::mirror_title::MirrorTitleStore;
     use cadre_daemon_support::session_meta::SessionMetaStore;
 
-    let dir = std::env::temp_dir()
-        .join(format!("cadre-title-rename-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("cadre-title-rename-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
     let path = dir.join("cadre.db");
@@ -297,8 +357,15 @@ async fn a_rename_still_beats_a_remembered_title() {
         h.manager.hydrate_mirror_titles().await;
         discovered(&h, "s-mirror");
         h.manager.mark_title("s-mirror", Some("What the file says"));
-        h.manager.remember_mirror_title("s-mirror", "What the file says", 4_096, CWD).await;
-        h.manager.handle(rename("s-mirror", "What I call it"), &quiet_ctx("c-a", Some(ALICE))).await;
+        h.manager
+            .remember_mirror_title("s-mirror", "What the file says", 4_096, CWD)
+            .await;
+        h.manager
+            .handle(
+                rename("s-mirror", "What I call it"),
+                &quiet_ctx("c-a", Some(ALICE)),
+            )
+            .await;
         assert_eq!(summary_of(&h, "s-mirror").name, "What I call it");
     }
 
@@ -313,14 +380,16 @@ async fn a_rename_still_beats_a_remembered_title() {
     discovered(&next, "s-mirror");
 
     let summary = summary_of(&next, "s-mirror");
-    assert_eq!(summary.name, "What I call it", "the person's name outranks the file's");
+    assert_eq!(
+        summary.name, "What I call it",
+        "the person's name outranks the file's"
+    );
     assert_eq!(
         summary.title.as_deref(),
         Some("What the file says"),
         "and the title is still kept underneath it, so clearing the name falls back to it"
     );
 }
-
 
 // ── what is remembered ────────────────────────────────────────────────────────────────────────
 
@@ -377,8 +446,12 @@ async fn a_title_outside_every_registered_folder_is_kept_across_a_restart() {
             ..HarnessOptions::default()
         });
         h.manager.hydrate_mirror_titles().await;
-        h.manager.remember_mirror_title("s-in", "Repair the relay handshake", 4_096, CWD).await;
-        h.manager.remember_mirror_title("s-out", "Rig the character arm", 512, "D:/games/mod").await;
+        h.manager
+            .remember_mirror_title("s-in", "Repair the relay handshake", 4_096, CWD)
+            .await;
+        h.manager
+            .remember_mirror_title("s-out", "Rig the character arm", 512, "D:/games/mod")
+            .await;
         assert_eq!(MirrorTitleStore::load(&*store).await.unwrap().len(), 2);
     }
 

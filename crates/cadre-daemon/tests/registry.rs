@@ -47,12 +47,19 @@ fn harvesters_names_one_adapter_per_vendor() {
         adapter("codex", Vendor::Codex, Some(SessionMode::Sdk), None),
     ]);
 
-    let all: Vec<String> = r.harvesters(None).iter().map(|a| a.id().to_string()).collect();
+    let all: Vec<String> = r
+        .harvesters(None)
+        .iter()
+        .map(|a| a.id().to_string())
+        .collect();
     // Registration order decides which of claude's two is asked, exactly as `resolve` lets it.
     assert_eq!(all, vec!["claude".to_string(), "codex".to_string()]);
 
-    let claude: Vec<String> =
-        r.harvesters(Some(Vendor::Claude)).iter().map(|a| a.id().to_string()).collect();
+    let claude: Vec<String> = r
+        .harvesters(Some(Vendor::Claude))
+        .iter()
+        .map(|a| a.id().to_string())
+        .collect();
     assert_eq!(claude, vec!["claude".to_string()]);
 
     // A vendor this build has no adapter for asks nothing, rather than falling back to every vendor
@@ -88,7 +95,9 @@ fn a_failing_probe_moves_a_vendor_to_unavailable_with_its_reason() {
         "codex-app-server",
         Vendor::Codex,
         None,
-        Some(AdapterAvailability::Unavailable("codex is not on PATH".to_string())),
+        Some(AdapterAvailability::Unavailable(
+            "codex is not on PATH".to_string(),
+        )),
     )]);
     assert!(r.available_vendors().is_empty());
     let unavailable = r.unavailable_vendors();
@@ -109,7 +118,9 @@ fn one_working_adapter_makes_the_whole_vendor_available() {
             "claude-pty",
             Vendor::Claude,
             Some(SessionMode::Pty),
-            Some(AdapterAvailability::Unavailable("node-pty failed to load".to_string())),
+            Some(AdapterAvailability::Unavailable(
+                "node-pty failed to load".to_string(),
+            )),
         ),
         adapter("claude", Vendor::Claude, None, None),
     ]);
@@ -118,7 +129,10 @@ fn one_working_adapter_makes_the_whole_vendor_available() {
     // And only the mode that can actually run is advertised.
     assert_eq!(
         r.available_adapters(),
-        vec![MachineCapability { vendor: Vendor::Claude, mode: SessionMode::Sdk }]
+        vec![MachineCapability {
+            vendor: Vendor::Claude,
+            mode: SessionMode::Sdk
+        }]
     );
 }
 
@@ -129,7 +143,12 @@ fn identical_failure_reasons_are_reported_once() {
     let reason = AdapterAvailability::Unavailable("claude is not on PATH".to_string());
     let r = registry(vec![
         adapter("claude", Vendor::Claude, None, Some(reason.clone())),
-        adapter("claude-pty", Vendor::Claude, Some(SessionMode::Pty), Some(reason)),
+        adapter(
+            "claude-pty",
+            Vendor::Claude,
+            Some(SessionMode::Pty),
+            Some(reason),
+        ),
     ]);
     assert_eq!(r.unavailable_vendors()[0].reason, "claude is not on PATH");
 }
@@ -166,9 +185,18 @@ fn supported_adapters_reports_the_vendor_mode_pairs_this_build_has() {
     assert_eq!(
         r.supported_adapters(),
         vec![
-            MachineCapability { vendor: Vendor::Claude, mode: SessionMode::Pty },
-            MachineCapability { vendor: Vendor::Claude, mode: SessionMode::Sdk },
-            MachineCapability { vendor: Vendor::Codex, mode: SessionMode::Sdk },
+            MachineCapability {
+                vendor: Vendor::Claude,
+                mode: SessionMode::Pty
+            },
+            MachineCapability {
+                vendor: Vendor::Claude,
+                mode: SessionMode::Sdk
+            },
+            MachineCapability {
+                vendor: Vendor::Codex,
+                mode: SessionMode::Sdk
+            },
         ],
         "sorted, so a client diffing machine records sees no change from map iteration order"
     );
@@ -181,7 +209,10 @@ fn modes_for_explains_a_refusal() {
         adapter("claude-pty", Vendor::Claude, Some(SessionMode::Pty), None),
         adapter("codex-app-server", Vendor::Codex, None, None),
     ]);
-    assert_eq!(r.modes_for(Vendor::Claude), vec![SessionMode::Pty, SessionMode::Sdk]);
+    assert_eq!(
+        r.modes_for(Vendor::Claude),
+        vec![SessionMode::Pty, SessionMode::Sdk]
+    );
     assert_eq!(r.modes_for(Vendor::Codex), vec![SessionMode::Sdk]);
 }
 
@@ -191,7 +222,10 @@ fn resolve_falls_back_to_the_vendors_default_adapter_id() {
         adapter("claude", Vendor::Claude, None, None),
         adapter("codex-app-server", Vendor::Codex, None, None),
     ]);
-    assert_eq!(r.resolve(Vendor::Claude, None).map(|a| a.id().to_string()), Some("claude".into()));
+    assert_eq!(
+        r.resolve(Vendor::Claude, None).map(|a| a.id().to_string()),
+        Some("claude".into())
+    );
     assert_eq!(
         r.resolve(Vendor::Codex, None).map(|a| a.id().to_string()),
         Some("codex-app-server".into())
@@ -210,14 +244,18 @@ fn resolve_for_mode_finds_the_adapter_that_can_execute_the_mode() {
         adapter("claude-pty", Vendor::Claude, Some(SessionMode::Pty), None),
     ]);
     assert_eq!(
-        r.resolve_for_mode(Vendor::Claude, SessionMode::Pty, None).map(|a| a.id().to_string()),
+        r.resolve_for_mode(Vendor::Claude, SessionMode::Pty, None)
+            .map(|a| a.id().to_string()),
         Some("claude-pty".into())
     );
     assert_eq!(
-        r.resolve_for_mode(Vendor::Claude, SessionMode::Sdk, None).map(|a| a.id().to_string()),
+        r.resolve_for_mode(Vendor::Claude, SessionMode::Sdk, None)
+            .map(|a| a.id().to_string()),
         Some("claude".into())
     );
-    assert!(r.resolve_for_mode(Vendor::Codex, SessionMode::Pty, None).is_none());
+    assert!(r
+        .resolve_for_mode(Vendor::Codex, SessionMode::Pty, None)
+        .is_none());
 }
 
 /// A pinned id wins when it can do the job. When it cannot it is *ignored* rather than fatal,
@@ -251,7 +289,8 @@ fn registration_order_breaks_a_tie() {
         adapter("claude-first", Vendor::Claude, None, None),
     ]);
     assert_eq!(
-        r.resolve_for_mode(Vendor::Claude, SessionMode::Sdk, None).map(|a| a.id().to_string()),
+        r.resolve_for_mode(Vendor::Claude, SessionMode::Sdk, None)
+            .map(|a| a.id().to_string()),
         Some("claude-second".into()),
         "the earliest registration wins, not the alphabetically first"
     );
@@ -267,10 +306,15 @@ fn re_registering_an_id_replaces_in_place() {
     ]);
     r.register(adapter("a", Vendor::Claude, None, None));
     assert_eq!(
-        r.resolve_for_mode(Vendor::Claude, SessionMode::Sdk, None).map(|a| a.id().to_string()),
+        r.resolve_for_mode(Vendor::Claude, SessionMode::Sdk, None)
+            .map(|a| a.id().to_string()),
         Some("a".into())
     );
-    assert_eq!(r.supported_adapters().len(), 1, "one (vendor, mode) pair, not two");
+    assert_eq!(
+        r.supported_adapters().len(),
+        1,
+        "one (vendor, mode) pair, not two"
+    );
 }
 
 #[test]
@@ -336,7 +380,10 @@ fn the_advertisement_is_empty_before_a_session_and_carries_the_models_after_one(
     assert_eq!(r.advertisement().capabilities, vec![Vendor::Claude]);
 
     // A session ran and filed what its handshake reported.
-    *harvest.lock().unwrap() = vec![model(Vendor::Claude, "default"), model(Vendor::Claude, "opus")];
+    *harvest.lock().unwrap() = vec![
+        model(Vendor::Claude, "default"),
+        model(Vendor::Claude, "opus"),
+    ];
 
     let ids: Vec<String> = r.advertisement().models.into_iter().map(|m| m.id).collect();
     assert_eq!(ids, vec!["default".to_string(), "opus".to_string()]);
@@ -352,11 +399,17 @@ fn an_unavailable_vendor_contributes_no_models() {
     let (adapter, harvest) = adapter_with_models(
         "claude",
         Vendor::Claude,
-        Some(AdapterAvailability::Unavailable("claude is not on PATH".to_string())),
+        Some(AdapterAvailability::Unavailable(
+            "claude is not on PATH".to_string(),
+        )),
     );
     *harvest.lock().unwrap() = vec![model(Vendor::Claude, "opus")];
     let r = registry(vec![adapter]);
-    assert!(r.advertisement().models.is_empty(), "{:?}", r.advertisement().models);
+    assert!(
+        r.advertisement().models.is_empty(),
+        "{:?}",
+        r.advertisement().models
+    );
     assert_eq!(r.advertisement().unavailable.len(), 1);
 }
 
@@ -366,15 +419,22 @@ fn an_unavailable_vendor_contributes_no_models() {
 fn two_adapters_for_one_vendor_do_not_double_its_models() {
     let (sdk, sdk_harvest) = adapter_with_models("claude", Vendor::Claude, None);
     let (pty, pty_harvest) = adapter_with_models("claude-pty", Vendor::Claude, None);
-    *sdk_harvest.lock().unwrap() =
-        vec![model(Vendor::Claude, "sonnet"), model(Vendor::Claude, "opus")];
+    *sdk_harvest.lock().unwrap() = vec![
+        model(Vendor::Claude, "sonnet"),
+        model(Vendor::Claude, "opus"),
+    ];
     *pty_harvest.lock().unwrap() = vec![model(Vendor::Claude, "opus")];
 
-    let forwards = registry(vec![Arc::clone(&sdk), Arc::clone(&pty)]).advertisement().models;
+    let forwards = registry(vec![Arc::clone(&sdk), Arc::clone(&pty)])
+        .advertisement()
+        .models;
     let backwards = registry(vec![pty, sdk]).advertisement().models;
     let ids: Vec<String> = forwards.iter().map(|m| m.id.clone()).collect();
     assert_eq!(ids, vec!["opus".to_string(), "sonnet".to_string()]);
-    assert_eq!(forwards, backwards, "registration order must not change the advertisement");
+    assert_eq!(
+        forwards, backwards,
+        "registration order must not change the advertisement"
+    );
 }
 
 /// The same id under two vendors is two models. Nothing says two vendors cannot name a model the
@@ -397,7 +457,10 @@ fn adapter_with_harvest(
     id: &str,
     vendor: Vendor,
     probe: Option<AdapterAvailability>,
-) -> (Arc<FakeAdapter>, Arc<std::sync::Mutex<Option<MachineModelHarvest>>>) {
+) -> (
+    Arc<FakeAdapter>,
+    Arc<std::sync::Mutex<Option<MachineModelHarvest>>>,
+) {
     let harvest: Arc<std::sync::Mutex<Option<MachineModelHarvest>>> = Arc::default();
     let adapter = FakeAdapter::new(FakeAdapterOptions {
         id: id.to_string(),
@@ -434,7 +497,10 @@ fn a_failed_harvest_is_advertised_and_an_unattempted_one_is_not() {
     assert_eq!(advertised.len(), 1, "{advertised:?}");
     assert_eq!(advertised[0].vendor, Vendor::Claude);
     assert_eq!(advertised[0].outcome, ModelHarvestOutcome::TimedOut);
-    assert_eq!(advertised[0].detail.as_deref(), Some("no initialize inside 30s"));
+    assert_eq!(
+        advertised[0].detail.as_deref(),
+        Some("no initialize inside 30s")
+    );
 }
 
 /// An uninstalled vendor's leftover outcome is **not** advertised.
@@ -447,7 +513,9 @@ fn an_unavailable_vendor_contributes_no_harvest_outcome() {
     let (adapter, outcome) = adapter_with_harvest(
         "codex",
         Vendor::Codex,
-        Some(AdapterAvailability::Unavailable("no codex on PATH".to_string())),
+        Some(AdapterAvailability::Unavailable(
+            "no codex on PATH".to_string(),
+        )),
     );
     *outcome.lock().unwrap() = Some(MachineModelHarvest {
         vendor: Vendor::Codex,
@@ -469,14 +537,20 @@ fn harvest_outcomes_are_one_per_vendor_and_ordered() {
     let (claude_pty, pty_outcome) = adapter_with_harvest("claude-pty", Vendor::Claude, None);
     let (codex, codex_outcome) = adapter_with_harvest("codex", Vendor::Codex, None);
     let ok = |vendor| {
-        Some(MachineModelHarvest { vendor, outcome: ModelHarvestOutcome::Ok, detail: None })
+        Some(MachineModelHarvest {
+            vendor,
+            outcome: ModelHarvestOutcome::Ok,
+            detail: None,
+        })
     };
     *claude_outcome.lock().unwrap() = ok(Vendor::Claude);
     *pty_outcome.lock().unwrap() = ok(Vendor::Claude);
     *codex_outcome.lock().unwrap() = ok(Vendor::Codex);
 
     // Registered codex-first so the ordering cannot come from the input.
-    let advertised = registry(vec![codex, claude, claude_pty]).advertisement().harvest;
+    let advertised = registry(vec![codex, claude, claude_pty])
+        .advertisement()
+        .harvest;
     let vendors: Vec<Vendor> = advertised.iter().map(|h| h.vendor).collect();
     assert_eq!(vendors, vec![Vendor::Claude, Vendor::Codex]);
 }

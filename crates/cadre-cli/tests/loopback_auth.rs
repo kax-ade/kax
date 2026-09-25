@@ -31,7 +31,8 @@ impl StateDir {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("state dir");
         // See `daemon_lifecycle.rs`: discovery would otherwise walk the developer's transcripts.
-        std::fs::write(dir.join("config.json"), r#"{"mirror":{"enabled":false}}"#).expect("mirror off");
+        std::fs::write(dir.join("config.json"), r#"{"mirror":{"enabled":false}}"#)
+            .expect("mirror off");
         Self(dir)
     }
 
@@ -63,7 +64,14 @@ impl Drop for Up {
 fn up(state_dir: &Path, require_token: Option<&str>) -> Up {
     let mut command = Command::new(env!("CARGO_BIN_EXE_cadre"));
     command
-        .args(["up", "--port", "0", "--no-mirror", "--state-dir", &state_dir.to_string_lossy()])
+        .args([
+            "up",
+            "--port",
+            "0",
+            "--no-mirror",
+            "--state-dir",
+            &state_dir.to_string_lossy(),
+        ])
         .env_remove("CADRE_CONFIG_DIR")
         .env_remove("CADRE_STARTED_BY")
         .env_remove("CADRE_ALLOWED_ORIGINS")
@@ -94,26 +102,45 @@ fn up(state_dir: &Path, require_token: Option<&str>) -> Up {
             }
         }
     });
-    let url = rx.recv_timeout(Duration::from_secs(60)).expect("cadre up announced its url");
-    let port = url.rsplit(':').next().and_then(|p| p.parse().ok()).expect("a port in the url");
-    Up { child, port, stderr }
+    let url = rx
+        .recv_timeout(Duration::from_secs(60))
+        .expect("cadre up announced its url");
+    let port = url
+        .rsplit(':')
+        .next()
+        .and_then(|p| p.parse().ok())
+        .expect("a port in the url");
+    Up {
+        child,
+        port,
+        stderr,
+    }
 }
 
 fn lock_token(state_dir: &Path) -> String {
     let raw = std::fs::read_to_string(state_dir.join("daemon.lock")).expect("daemon.lock");
     let lock: serde_json::Value = serde_json::from_str(&raw).expect("lock json");
-    lock["token"].as_str().expect("a token in the lock").to_string()
+    lock["token"]
+        .as_str()
+        .expect("a token in the lock")
+        .to_string()
 }
 
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn dial(port: u16, origin: Option<&str>) -> Result<Socket, WsError> {
-    let mut request = format!("ws://127.0.0.1:{port}").into_client_request().expect("request");
+    let mut request = format!("ws://127.0.0.1:{port}")
+        .into_client_request()
+        .expect("request");
     if let Some(origin) = origin {
-        request.headers_mut().insert("origin", HeaderValue::from_str(origin).expect("header"));
+        request
+            .headers_mut()
+            .insert("origin", HeaderValue::from_str(origin).expect("header"));
     }
-    tokio_tungstenite::connect_async(request).await.map(|(socket, _)| socket)
+    tokio_tungstenite::connect_async(request)
+        .await
+        .map(|(socket, _)| socket)
 }
 
 /// Say hello (with `token`, if any), ask for `session.list`, and report whether it was answered.
@@ -122,7 +149,10 @@ async fn session_list_answered(socket: &mut Socket, token: Option<&str>) -> bool
     if let Some(token) = token {
         hello["token"] = serde_json::Value::String(token.to_string());
     }
-    socket.send(Message::Text(hello.to_string().into())).await.expect("hello");
+    socket
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .expect("hello");
     socket
         .send(Message::Text(r#"{"type":"session.list"}"#.into()))
         .await
@@ -137,7 +167,9 @@ async fn session_list_answered(socket: &mut Socket, token: Option<&str>) -> bool
         }
         false
     };
-    tokio::time::timeout(Duration::from_secs(10), read).await.unwrap_or(false)
+    tokio::time::timeout(Duration::from_secs(10), read)
+        .await
+        .unwrap_or(false)
 }
 
 #[tokio::test]
@@ -145,18 +177,26 @@ async fn a_hello_without_the_token_is_refused_by_default_and_one_with_it_is_serv
     let dir = StateDir::new("default");
     let daemon = up(dir.path(), None);
 
-    let mut anonymous = dial(daemon.port, None).await.expect("a native dial upgrades");
+    let mut anonymous = dial(daemon.port, None)
+        .await
+        .expect("a native dial upgrades");
     assert!(
         !session_list_answered(&mut anonymous, None).await,
         "a plain `cadre up` answered a command from a client with no token"
     );
 
     let mut wrong = dial(daemon.port, None).await.expect("upgrade");
-    assert!(!session_list_answered(&mut wrong, Some("not-the-token")).await, "a wrong token was accepted");
+    assert!(
+        !session_list_answered(&mut wrong, Some("not-the-token")).await,
+        "a wrong token was accepted"
+    );
 
     let token = lock_token(dir.path());
     let mut owner = dial(daemon.port, None).await.expect("upgrade");
-    assert!(session_list_answered(&mut owner, Some(&token)).await, "the lock's token was refused");
+    assert!(
+        session_list_answered(&mut owner, Some(&token)).await,
+        "the lock's token was refused"
+    );
 }
 
 #[tokio::test]
@@ -165,7 +205,10 @@ async fn the_escape_hatch_opens_the_socket_again_and_says_so() {
     let daemon = up(dir.path(), Some("0"));
 
     let mut anonymous = dial(daemon.port, None).await.expect("upgrade");
-    assert!(session_list_answered(&mut anonymous, None).await, "CADRE_REQUIRE_TOKEN=0 still required it");
+    assert!(
+        session_list_answered(&mut anonymous, None).await,
+        "CADRE_REQUIRE_TOKEN=0 still required it"
+    );
 
     let stderr = daemon.stderr.lock().unwrap().clone();
     assert!(
@@ -173,7 +216,10 @@ async fn the_escape_hatch_opens_the_socket_again_and_says_so() {
         "switching the token off was not logged: {stderr}"
     );
     let log = std::fs::read_to_string(cadred::paths::log_path(dir.path())).unwrap_or_default();
-    assert!(log.contains("CADRE_REQUIRE_TOKEN=0"), "the daemon log does not record it: {log}");
+    assert!(
+        log.contains("CADRE_REQUIRE_TOKEN=0"),
+        "the daemon log does not record it: {log}"
+    );
 }
 
 #[tokio::test]
@@ -207,8 +253,13 @@ async fn a_web_page_origin_is_refused_at_the_upgrade_even_with_the_escape_hatch(
 
     // This platform's webview origins, which is all a daemon on it admits.
     for origin in cadre_transport::tauri_origins() {
-        let mut socket = dial(daemon.port, Some(origin)).await.unwrap_or_else(|e| panic!("{origin}: {e}"));
-        assert!(session_list_answered(&mut socket, None).await, "{origin} was not served");
+        let mut socket = dial(daemon.port, Some(origin))
+            .await
+            .unwrap_or_else(|e| panic!("{origin}: {e}"));
+        assert!(
+            session_list_answered(&mut socket, None).await,
+            "{origin} was not served"
+        );
     }
 }
 
@@ -223,7 +274,13 @@ fn the_cli_verbs_still_reach_a_token_protected_daemon() {
     let run = |args: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_cadre"))
             .args(args)
-            .args(["--port", &port, "--state-dir", &dir.path().to_string_lossy(), "--json"])
+            .args([
+                "--port",
+                &port,
+                "--state-dir",
+                &dir.path().to_string_lossy(),
+                "--json",
+            ])
             .env_remove("CADRE_CONFIG_DIR")
             .env_remove("CADRE_STARTED_BY")
             .stdin(Stdio::null())
@@ -239,7 +296,10 @@ fn the_cli_verbs_still_reach_a_token_protected_daemon() {
 
     let stopped = run(&["daemon", "stop", "--timeout", "10000"]);
     assert_eq!(stopped["stopped"], true, "{stopped}");
-    assert_eq!(stopped["method"], "shutdown", "the shutdown was not accepted over the socket: {stopped}");
+    assert_eq!(
+        stopped["method"], "shutdown",
+        "the shutdown was not accepted over the socket: {stopped}"
+    );
     drop(daemon);
 }
 
@@ -257,7 +317,17 @@ fn cadre_spawn_presents_the_token_it_reads_from_the_lock() {
     let cwd = dir.path().to_string_lossy().to_string();
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_cadre"))
-        .args(["spawn", "--vendor", "claude", "--url", &url, "--adapter", "no-such-adapter-0746", "--cwd", &cwd])
+        .args([
+            "spawn",
+            "--vendor",
+            "claude",
+            "--url",
+            &url,
+            "--adapter",
+            "no-such-adapter-0746",
+            "--cwd",
+            &cwd,
+        ])
         // How a verb finds the lock for the default state directory.
         .env("CADRE_CONFIG_DIR", dir.path())
         .env_remove("CADRE_STARTED_BY")
@@ -279,7 +349,11 @@ fn cadre_spawn_presents_the_token_it_reads_from_the_lock() {
         std::thread::sleep(Duration::from_millis(50));
     };
     let mut stderr = String::new();
-    std::io::Read::read_to_string(&mut child.stderr.take().expect("stderr"), &mut stderr).expect("read");
+    std::io::Read::read_to_string(&mut child.stderr.take().expect("stderr"), &mut stderr)
+        .expect("read");
     assert_eq!(status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("no-such-adapter-0746"), "the refusal is not the daemon's answer to this spawn: {stderr}");
+    assert!(
+        stderr.contains("no-such-adapter-0746"),
+        "the refusal is not the daemon's answer to this spawn: {stderr}"
+    );
 }

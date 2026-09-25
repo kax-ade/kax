@@ -74,7 +74,11 @@ impl Timers for FakeClock {
         let dead = Arc::new(Mutex::new(false));
         let mut state = self.inner.lock().unwrap();
         let at = state.now + delay.as_millis() as u64;
-        state.timers.push(Timer { at, cb: Some(cb), dead: Arc::clone(&dead) });
+        state.timers.push(Timer {
+            at,
+            cb: Some(cb),
+            dead: Arc::clone(&dead),
+        });
         Arc::new(move || {
             *dead.lock().unwrap() = true;
         })
@@ -109,8 +113,13 @@ impl FakeChannel {
     }
 
     fn emit(&self, text: &str) {
-        let listeners: Vec<Listener> =
-            self.listeners.lock().unwrap().iter().map(|(_, l)| Arc::clone(l)).collect();
+        let listeners: Vec<Listener> = self
+            .listeners
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, l)| Arc::clone(l))
+            .collect();
         for listener in listeners {
             listener(text.as_bytes());
         }
@@ -136,7 +145,10 @@ impl PtyChannel for FakeChannel {
         listener: crate::adapter::PtyDataListener,
     ) -> crate::adapter::PtySubscription {
         let id = u64::try_from(self.next_id.fetch_add(1, Ordering::SeqCst)).unwrap_or(0);
-        self.listeners.lock().unwrap().push((id, Arc::from(listener)));
+        self.listeners
+            .lock()
+            .unwrap()
+            .push((id, Arc::from(listener)));
         // A real canceller that removes exactly this entry. An inert one would make
         // `drops_every_subscriber_on_dispose_...` pass for the wrong reason.
         let listeners = Arc::clone(&self.listeners);
@@ -311,7 +323,9 @@ impl Sink {
 fn from_b64(data: &str) -> String {
     use base64::Engine as _;
     String::from_utf8_lossy(
-        &base64::engine::general_purpose::STANDARD.decode(data).expect("valid base64"),
+        &base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .expect("valid base64"),
     )
     .into_owned()
 }
@@ -384,8 +398,17 @@ fn harness(opts: Opts) -> Harness {
         options.max_pause_ms = ms;
     }
     options.ring_bytes = opts.ring_bytes;
-    let bridge = PtyBridge::new(opts.target, Arc::clone(&channel) as Arc<dyn PtyChannel>, options);
-    Harness { bridge, channel, clock, broadcast }
+    let bridge = PtyBridge::new(
+        opts.target,
+        Arc::clone(&channel) as Arc<dyn PtyChannel>,
+        options,
+    );
+    Harness {
+        bridge,
+        channel,
+        clock,
+        broadcast,
+    }
 }
 
 // ------------------------------------ pty.output is paced, not emitted per read
@@ -442,7 +465,12 @@ fn keeps_batching_for_as_long_as_output_keeps_flowing_at_one_frame_per_window() 
     }
     assert_eq!(
         sink.outputs(),
-        vec![(0, "x".into()), (1, "ab".into()), (2, "ab".into()), (3, "ab".into())]
+        vec![
+            (0, "x".into()),
+            (1, "ab".into()),
+            (2, "ab".into()),
+            (3, "ab".into())
+        ]
     );
 }
 
@@ -501,7 +529,10 @@ fn delivers_pending_bytes_to_a_mid_burst_joiner_exactly_once_snapshot_first() {
     // ...and it does not also receive them as a delta.
     assert_eq!(joiner.outputs(), vec![]);
     // The subscriber that already existed got them once, as the flush.
-    assert_eq!(first.outputs(), vec![(0, "A".into()), (1, "PENDING".into())]);
+    assert_eq!(
+        first.outputs(),
+        vec![(0, "A".into()), (1, "PENDING".into())]
+    );
     // And the next delta continues from the snapshot's seq with no gap.
     h.clock.advance(DEFAULT_PTY_COALESCE_MS * 2);
     h.channel.emit("next");
@@ -527,7 +558,10 @@ fn does_not_swallow_the_last_output_when_the_session_ends_inside_a_window() {
 
 #[test]
 fn reports_busy_on_the_first_byte_after_quiet_and_idle_after_the_debounce() {
-    let h = harness(Opts { idle_debounce_ms: Some(100), ..Opts::default() });
+    let h = harness(Opts {
+        idle_debounce_ms: Some(100),
+        ..Opts::default()
+    });
     h.channel.emit("working");
     assert_eq!(*h.broadcast.lock().unwrap(), vec![false]);
     h.clock.advance(99);
@@ -538,7 +572,10 @@ fn reports_busy_on_the_first_byte_after_quiet_and_idle_after_the_debounce() {
 
 #[test]
 fn costs_nothing_at_typing_speed_one_edge_for_a_hundred_chunks() {
-    let h = harness(Opts { idle_debounce_ms: Some(100), ..Opts::default() });
+    let h = harness(Opts {
+        idle_debounce_ms: Some(100),
+        ..Opts::default()
+    });
     for _ in 0..100 {
         h.channel.emit("x");
     }
@@ -547,7 +584,10 @@ fn costs_nothing_at_typing_speed_one_edge_for_a_hundred_chunks() {
 
 #[test]
 fn re_arms_the_debounce_on_every_chunk_so_a_slow_spinner_never_flaps() {
-    let h = harness(Opts { idle_debounce_ms: Some(100), ..Opts::default() });
+    let h = harness(Opts {
+        idle_debounce_ms: Some(100),
+        ..Opts::default()
+    });
     for _ in 0..5 {
         h.channel.emit(".");
         h.clock.advance(80);
@@ -584,7 +624,10 @@ fn never_says_idle_while_output_is_still_being_held_for_a_window() {
 
 #[test]
 fn says_idle_when_the_terminal_is_gone_so_no_client_animates_a_dead_session() {
-    let h = harness(Opts { idle_debounce_ms: Some(10_000), ..Opts::default() });
+    let h = harness(Opts {
+        idle_debounce_ms: Some(10_000),
+        ..Opts::default()
+    });
     h.channel.emit("working");
     h.bridge.dispose();
     assert_eq!(*h.broadcast.lock().unwrap(), vec![false, true]);
@@ -592,7 +635,10 @@ fn says_idle_when_the_terminal_is_gone_so_no_client_animates_a_dead_session() {
 
 #[test]
 fn emits_no_idle_transition_on_dispose_when_it_was_already_idle() {
-    let h = harness(Opts { idle_debounce_ms: Some(10), ..Opts::default() });
+    let h = harness(Opts {
+        idle_debounce_ms: Some(10),
+        ..Opts::default()
+    });
     h.channel.emit("working");
     h.clock.advance(10);
     assert_eq!(*h.broadcast.lock().unwrap(), vec![false, true]);
@@ -602,7 +648,10 @@ fn emits_no_idle_transition_on_dispose_when_it_was_already_idle() {
 
 #[test]
 fn tells_a_mid_burst_joiner_the_current_state_instead_of_leaving_it_to_assume_idle() {
-    let h = harness(Opts { idle_debounce_ms: Some(10_000), ..Opts::default() });
+    let h = harness(Opts {
+        idle_debounce_ms: Some(10_000),
+        ..Opts::default()
+    });
     h.channel.emit("already working");
     let sink = Sink::new();
     h.bridge.attach("late", sink.subscriber(false, false));
@@ -617,7 +666,10 @@ fn tells_a_mid_burst_joiner_the_current_state_instead_of_leaving_it_to_assume_id
 
 #[test]
 fn pauses_the_pty_when_a_subscriber_falls_past_the_high_water_mark() {
-    let h = harness(Opts { high_water_bytes: Some(1000), ..Opts::default() });
+    let h = harness(Opts {
+        high_water_bytes: Some(1000),
+        ..Opts::default()
+    });
     let slow = Sink::new();
     h.bridge.attach("slow", slow.subscriber(false, true));
     h.channel.emit("fine");
@@ -634,7 +686,10 @@ fn pauses_the_pty_when_a_subscriber_falls_past_the_high_water_mark() {
 
 #[test]
 fn resumes_from_a_timer_because_a_paused_channel_delivers_nothing_to_re_check_on() {
-    let h = harness(Opts { high_water_bytes: Some(1000), ..Opts::default() });
+    let h = harness(Opts {
+        high_water_bytes: Some(1000),
+        ..Opts::default()
+    });
     let slow = Sink::new();
     h.bridge.attach("slow", slow.subscriber(false, true));
     slow.behind(5000);
@@ -649,7 +704,10 @@ fn resumes_from_a_timer_because_a_paused_channel_delivers_nothing_to_re_check_on
 
 #[test]
 fn keeps_the_pause_until_the_backlog_is_well_clear_rather_than_flipping_per_frame() {
-    let h = harness(Opts { high_water_bytes: Some(1000), ..Opts::default() });
+    let h = harness(Opts {
+        high_water_bytes: Some(1000),
+        ..Opts::default()
+    });
     let slow = Sink::new();
     h.bridge.attach("slow", slow.subscriber(false, true));
     slow.behind(5000);
@@ -666,7 +724,10 @@ fn keeps_the_pause_until_the_backlog_is_well_clear_rather_than_flipping_per_fram
 
 #[test]
 fn reads_pressure_from_the_worst_subscriber_not_from_their_sum() {
-    let h = harness(Opts { high_water_bytes: Some(1000), ..Opts::default() });
+    let h = harness(Opts {
+        high_water_bytes: Some(1000),
+        ..Opts::default()
+    });
     let a = Sink::new();
     let b = Sink::new();
     h.bridge.attach("a", a.subscriber(false, true));
@@ -680,7 +741,10 @@ fn reads_pressure_from_the_worst_subscriber_not_from_their_sum() {
 
 #[test]
 fn resumes_when_the_connection_that_was_holding_it_back_detaches() {
-    let h = harness(Opts { high_water_bytes: Some(1000), ..Opts::default() });
+    let h = harness(Opts {
+        high_water_bytes: Some(1000),
+        ..Opts::default()
+    });
     let slow = Sink::new();
     h.bridge.attach("slow", slow.subscriber(false, true));
     slow.behind(5000);
@@ -696,7 +760,11 @@ fn resumes_when_the_connection_that_was_holding_it_back_detaches() {
 fn does_not_claim_to_have_paused_a_channel_that_cannot_be_paused() {
     // A recorded pause that never happened would leave the poll loop running forever, waiting to
     // resume something that was never stopped.
-    let h = harness(Opts { high_water_bytes: Some(1000), pausable: false, ..Opts::default() });
+    let h = harness(Opts {
+        high_water_bytes: Some(1000),
+        pausable: false,
+        ..Opts::default()
+    });
     let slow = Sink::new();
     h.bridge.attach("slow", slow.subscriber(false, true));
     slow.behind(5000);
@@ -735,7 +803,10 @@ fn cuts_one_hopeless_subscriber_loose_instead_of_letting_it_pace_everyone_else()
     );
     assert_eq!(stuck.outputs(), vec![]);
     // And the other viewer keeps its stream at full rate.
-    assert_eq!(healthy.outputs(), vec![(0, "first".into()), (1, "second".into())]);
+    assert_eq!(
+        healthy.outputs(),
+        vec![(0, "first".into()), (1, "second".into())]
+    );
     h.bridge.dispose();
 }
 
@@ -764,7 +835,11 @@ fn stamps_a_cut_loose_refusal_out_of_band_rather_than_at_position_zero() {
     h.channel.emit("first");
     h.clock.advance(DEFAULT_PTY_COALESCE_MS * 2);
     h.channel.emit("second");
-    assert_eq!(h.bridge.subscriber_count(), 1, "the stuck subscriber was cut loose");
+    assert_eq!(
+        h.bridge.subscriber_count(),
+        1,
+        "the stuck subscriber was cut loose"
+    );
     assert_eq!(
         stuck.error_seqs(),
         vec![crate::state::OUT_OF_BAND_SEQ],
@@ -796,12 +871,18 @@ fn ends_the_pause_by_cutting_whoever_is_behind_even_below_the_per_subscriber_cei
     h.channel.emit("behind");
     assert!(h.bridge.paused_for_pressure());
     h.clock.advance(199);
-    assert!(h.bridge.paused_for_pressure(), "still waiting for it to drain");
+    assert!(
+        h.bridge.paused_for_pressure(),
+        "still waiting for it to drain"
+    );
     h.clock.advance(1);
     assert!(!h.bridge.paused_for_pressure());
     assert_eq!(h.channel.resumes.load(Ordering::SeqCst), 1);
     assert_eq!(h.bridge.subscriber_count(), 1);
-    assert!(stuck.errors().join("").contains("terminal subscription dropped"));
+    assert!(stuck
+        .errors()
+        .join("")
+        .contains("terminal subscription dropped"));
     // The viewer that was keeping up is not collateral damage.
     assert_eq!(healthy.errors(), Vec::<String>::new());
     h.bridge.dispose();
@@ -831,7 +912,10 @@ fn never_pauses_for_a_subscriber_that_cannot_report_its_backlog() {
     // The policy the TypeScript's `try/catch` encodes, expressed here as the meaning of an absent
     // probe: a connection that will not say how far behind it is costs itself backpressure, never
     // its subscription. This is the relay path.
-    let h = harness(Opts { high_water_bytes: Some(1), ..Opts::default() });
+    let h = harness(Opts {
+        high_water_bytes: Some(1),
+        ..Opts::default()
+    });
     let blind = Sink::new();
     blind.behind(1_000_000);
     h.bridge.attach("blind", blind.subscriber(false, false));
@@ -881,12 +965,19 @@ fn serves_a_mixed_fan_out_from_one_batch_same_bytes_same_seq_two_encodings() {
 
 #[test]
 fn carries_truncated_in_the_header_and_omits_it_when_the_screen_is_exact() {
-    let exact = harness(Opts { ring_bytes: Some(1024), ..Opts::default() });
+    let exact = harness(Opts {
+        ring_bytes: Some(1024),
+        ..Opts::default()
+    });
     exact.channel.emit("short");
     assert_eq!(exact.bridge.snapshot_frame().0.truncated, None);
 
-    let tiny = harness(Opts { ring_bytes: Some(8), ..Opts::default() });
-    tiny.channel.emit("a much longer screen than the ring can hold");
+    let tiny = harness(Opts {
+        ring_bytes: Some(8),
+        ..Opts::default()
+    });
+    tiny.channel
+        .emit("a much longer screen than the ring can hold");
     tiny.clock.advance(DEFAULT_PTY_COALESCE_MS * 2);
     tiny.channel.emit("and the newest write on top of it");
     assert_eq!(tiny.bridge.snapshot_frame().0.truncated, Some(true));
@@ -908,7 +999,10 @@ fn admits_one_cursor_report_per_query_the_child_actually_asked() {
 
     h.channel.emit(&format!("{ESC}[6n"));
 
-    assert!(h.bridge.admit_cursor_reports("v", 1), "the child asked and the answer was refused");
+    assert!(
+        h.bridge.admit_cursor_reports("v", 1),
+        "the child asked and the answer was refused"
+    );
     // **Exactly one.** The second answer has no question behind it, so it is input again — which is
     // what makes a genuine modified-F3 press still claim the turn.
     assert!(!h.bridge.admit_cursor_reports("v", 1));
@@ -929,7 +1023,10 @@ fn credits_every_viewer_the_query_was_fanned_out_to() {
     h.channel.emit(&format!("{ESC}[6n"));
 
     assert!(h.bridge.admit_cursor_reports("a", 1));
-    assert!(h.bridge.admit_cursor_reports("b", 1), "the second viewer would have taken the lease");
+    assert!(
+        h.bridge.admit_cursor_reports("b", 1),
+        "the second viewer would have taken the lease"
+    );
     assert!(!h.bridge.admit_cursor_reports("a", 1));
 }
 
@@ -939,7 +1036,8 @@ fn a_connection_that_never_subscribed_was_never_asked_anything() {
     // asked — and its cursor report is unsolicited by construction rather than by policy.
     let h = harness(Opts::default());
     let watcher = Sink::new();
-    h.bridge.attach("watching", watcher.subscriber(false, false));
+    h.bridge
+        .attach("watching", watcher.subscriber(false, false));
 
     h.channel.emit(&format!("{ESC}[6n"));
 
@@ -996,11 +1094,17 @@ fn lets_an_unanswered_query_lapse_rather_than_licensing_a_keypress_forever() {
     h.channel.emit(&format!("{ESC}[6n"));
 
     h.clock.advance(CURSOR_REQUEST_TTL_MS - 1);
-    assert!(h.bridge.admit_cursor_reports("v", 1), "the licence lapsed a millisecond early");
+    assert!(
+        h.bridge.admit_cursor_reports("v", 1),
+        "the licence lapsed a millisecond early"
+    );
 
     h.channel.emit(&format!("{ESC}[6n"));
     h.clock.advance(CURSOR_REQUEST_TTL_MS);
-    assert!(!h.bridge.admit_cursor_reports("v", 1), "an expired query still licensed an answer");
+    assert!(
+        !h.bridge.admit_cursor_reports("v", 1),
+        "an expired query still licensed an answer"
+    );
 }
 
 #[test]
@@ -1030,8 +1134,12 @@ fn caps_what_a_chatty_child_can_mint() {
     let asks = MAX_OUTSTANDING_CURSOR_REQUESTS as usize + 10;
     h.channel.emit(&format!("{ESC}[6n").repeat(asks));
 
-    assert!(!h.bridge.admit_cursor_reports("v", MAX_OUTSTANDING_CURSOR_REQUESTS + 1));
-    assert!(h.bridge.admit_cursor_reports("v", MAX_OUTSTANDING_CURSOR_REQUESTS));
+    assert!(!h
+        .bridge
+        .admit_cursor_reports("v", MAX_OUTSTANDING_CURSOR_REQUESTS + 1));
+    assert!(h
+        .bridge
+        .admit_cursor_reports("v", MAX_OUTSTANDING_CURSOR_REQUESTS));
 }
 
 #[test]
@@ -1052,8 +1160,14 @@ fn a_snapshot_re_asks_the_question_it_still_carries_so_each_joiner_may_answer() 
     let screen = a.snapshots().pop().expect("a screen");
     assert!(from_b64(&screen.data_b64).contains(&format!("{ESC}[6n")));
     assert!(h.bridge.admit_cursor_reports("a", 1));
-    assert!(h.bridge.admit_cursor_reports("b", 1), "the second joiner would have taken the lease");
-    assert!(!h.bridge.admit_cursor_reports("a", 1), "a second answer had no question behind it");
+    assert!(
+        h.bridge.admit_cursor_reports("b", 1),
+        "the second joiner would have taken the lease"
+    );
+    assert!(
+        !h.bridge.admit_cursor_reports("a", 1),
+        "a second answer had no question behind it"
+    );
 }
 
 #[test]
@@ -1081,7 +1195,10 @@ fn a_resize_broadcast_re_asks_it_too() {
     assert!(h.bridge.resize(120, 40));
     h.bridge.broadcast_snapshot();
 
-    assert!(h.bridge.admit_cursor_reports("a", 1), "the re-broadcast screen re-asked and was refused");
+    assert!(
+        h.bridge.admit_cursor_reports("a", 1),
+        "the re-broadcast screen re-asked and was refused"
+    );
 }
 
 #[test]
@@ -1121,19 +1238,30 @@ fn drops_every_subscriber_and_the_channel_subscription_on_dispose() {
     assert_eq!(h.channel.listener_count(), 1);
     h.bridge.dispose();
     assert_eq!(h.bridge.subscriber_count(), 0);
-    assert_eq!(h.channel.listener_count(), 0, "the channel subscription outlived the bridge");
+    assert_eq!(
+        h.channel.listener_count(),
+        0,
+        "the channel subscription outlived the bridge"
+    );
     let before = sink.types().len();
     h.channel.emit("after");
     let late = Sink::new();
     h.bridge.attach("late", late.subscriber(false, false));
-    assert_eq!(sink.types().len(), before, "a disposed bridge still fanned bytes out");
+    assert_eq!(
+        sink.types().len(),
+        before,
+        "a disposed bridge still fanned bytes out"
+    );
     assert_eq!(late.types(), Vec::<String>::new());
     assert_eq!(h.bridge.subscriber_count(), 0);
 }
 
 #[test]
 fn resumes_a_paused_channel_on_the_way_out_so_nothing_is_left_blocked() {
-    let h = harness(Opts { high_water_bytes: Some(1000), ..Opts::default() });
+    let h = harness(Opts {
+        high_water_bytes: Some(1000),
+        ..Opts::default()
+    });
     let slow = Sink::new();
     h.bridge.attach("slow", slow.subscriber(false, true));
     slow.behind(5000);
@@ -1166,7 +1294,10 @@ fn resize_reports_whether_the_channel_had_a_size_to_change() {
     let movable = harness(Opts::default());
     assert!(movable.bridge.resize(120, 40));
     assert_eq!((movable.bridge.cols(), movable.bridge.rows()), (120, 40));
-    let fixed = harness(Opts { resizable: false, ..Opts::default() });
+    let fixed = harness(Opts {
+        resizable: false,
+        ..Opts::default()
+    });
     assert!(!fixed.bridge.resize(120, 40));
     assert_eq!((fixed.bridge.cols(), fixed.bridge.rows()), (80, 24));
 }
@@ -1192,7 +1323,10 @@ fn writes_reach_the_master_and_stop_at_dispose() {
     h.bridge.write(b"ls\r");
     h.bridge.dispose();
     h.bridge.write(b"after");
-    assert_eq!(String::from_utf8_lossy(&h.channel.written.lock().unwrap()), "ls\r");
+    assert_eq!(
+        String::from_utf8_lossy(&h.channel.written.lock().unwrap()),
+        "ls\r"
+    );
 }
 
 // ------------------------------------------- the shell half of `bridge.test.ts`
@@ -1206,7 +1340,10 @@ fn a_shell_target_spells_every_text_message_shell_and_addresses_it_to_the_termin
     // A client branches on `type` before it reads anything else, so a `pty.output` on a shell's
     // stream is a terminal that renders nothing at all — and a `shell.output` carrying somebody's
     // session id is a message addressed to the wrong namespace.
-    let h = harness(Opts { target: PtyTarget::shell("t-1"), ..Opts::default() });
+    let h = harness(Opts {
+        target: PtyTarget::shell("t-1"),
+        ..Opts::default()
+    });
     let sink = Sink::new();
     h.bridge.attach("v", sink.subscriber(false, false));
     h.channel.emit("hello");
@@ -1240,12 +1377,19 @@ fn a_shell_binary_frame_takes_the_shell_stream_id_and_carries_no_session_id() {
     // any `shell.`-typed frame, so a frame that kept one is dropped by the decoder at the far end —
     // a terminal that renders nothing, with nothing logged anywhere. (`cadred::shell` fences the
     // rewritten header against the transport's own schema check; this crate links no transport.)
-    let h = harness(Opts { target: PtyTarget::shell("t-2"), ..Opts::default() });
+    let h = harness(Opts {
+        target: PtyTarget::shell("t-2"),
+        ..Opts::default()
+    });
     let sink = Sink::new();
     h.bridge.attach("v", sink.subscriber(true, false));
     h.channel.emit("bytes");
     let binary = sink.binary.lock().unwrap();
-    assert_eq!(binary.len(), 2, "the snapshot and then the output, on one stream");
+    assert_eq!(
+        binary.len(),
+        2,
+        "the snapshot and then the output, on one stream"
+    );
     assert_eq!(binary[0].0.r#type, SHELL_SNAPSHOT_BINARY_TYPE);
     assert_eq!(binary[0].0.request_id, "shell:t-2");
     assert_eq!(binary[0].0.session_id, None);
@@ -1281,14 +1425,22 @@ fn a_shell_subscriber_cut_loose_is_told_on_its_own_channel_not_through_a_session
     h.bridge.attach("stuck", stuck.subscriber(false, true));
     stuck.behind(101);
     h.channel.emit("more output");
-    assert_eq!(h.bridge.subscriber_count(), 0, "the subscription must actually end");
+    assert_eq!(
+        h.bridge.subscriber_count(),
+        0,
+        "the subscription must actually end"
+    );
     let last = stuck.addressing().pop().expect("a reason");
     assert_eq!(last, ("shell.error".to_string(), "t-3".to_string()));
     let DaemonEvent::ShellError(error) = stuck.frames.lock().unwrap().pop().expect("a reason")
     else {
         panic!("a shell's cut-loose is a shell.error")
     };
-    assert!(error.message.contains("101 bytes behind"), "{}", error.message);
+    assert!(
+        error.message.contains("101 bytes behind"),
+        "{}",
+        error.message
+    );
 }
 
 #[test]
@@ -1313,7 +1465,10 @@ fn a_snapshot_flushes_the_coalescing_window_so_a_resize_cannot_show_a_stale_scre
     assert!(from_b64(&snapshot_of(&h.bridge).data_b64).contains("held by the window"));
     // The flush *delivered* as well as retained: the subscribers that exist now have already seen
     // the batch, which is why the snapshot may contain it without double-delivering.
-    assert_eq!(sink.outputs(), vec![(0, "first".into()), (1, "held by the window".into())]);
+    assert_eq!(
+        sink.outputs(),
+        vec![(0, "first".into()), (1, "held by the window".into())]
+    );
 }
 
 fn snapshot_of(bridge: &PtyBridge) -> PtySnapshot {

@@ -9,16 +9,18 @@
 mod common;
 
 use cadre_daemon::{AgentAdapter, MirrorParent, SpawnOptions};
+use cadre_protocol::generated::SessionStatus;
 use cadre_protocol::generated::{
     ClientCommand, DaemonEvent, SessionInput, SessionLifecycleChange, SessionSummary,
     SessionTakeover, Vendor,
 };
 use common::{ctx, Harness, HarnessOptions};
-use cadre_protocol::generated::SessionStatus;
 
 const ALICE: (&str, &str) = ("u-a", "Alice");
 
-fn mirror_factory(adapter: std::sync::Arc<cadre_daemon::testing::FakeAdapter>) -> cadre_daemon::MirrorFactory {
+fn mirror_factory(
+    adapter: std::sync::Arc<cadre_daemon::testing::FakeAdapter>,
+) -> cadre_daemon::MirrorFactory {
     std::sync::Arc::new(move |_offset| {
         let adapter = adapter.clone();
         Box::pin(async move { adapter.start(SpawnOptions::default()).await })
@@ -109,14 +111,22 @@ async fn a_claude_child_carries_its_parent_and_the_call_that_started_it() {
         &h,
         "agent-ac56136c1a1f86095",
         Vendor::Claude,
-        Some(MirrorParent { native_id: "751251ea-f9d5".into(), tool_call_id: Some("toolu_01HhCM".into()) }),
+        Some(MirrorParent {
+            native_id: "751251ea-f9d5".into(),
+            tool_call_id: Some("toolu_01HhCM".into()),
+        }),
     );
 
     let child = created(&h, "agent-ac56136c1a1f86095");
     // A Claude child names its parent's Claude session id, which is the mirror parent's session id.
     assert_eq!(child.parent_session_id.as_deref(), Some("751251ea-f9d5"));
     assert_eq!(child.parent_tool_call_id.as_deref(), Some("toolu_01HhCM"));
-    assert_eq!(listed(&h, "agent-ac56136c1a1f86095").parent_session_id.as_deref(), Some("751251ea-f9d5"));
+    assert_eq!(
+        listed(&h, "agent-ac56136c1a1f86095")
+            .parent_session_id
+            .as_deref(),
+        Some("751251ea-f9d5")
+    );
     // The parent is not itself a child.
     assert_eq!(created(&h, "751251ea-f9d5").parent_session_id, None);
 }
@@ -147,9 +157,17 @@ async fn a_codex_child_of_a_cadre_spawned_parent_resolves_to_the_parents_session
     let out = Sink::new();
     let sink = out.clone();
     std::mem::forget(manager.on_event(move |event| sink.push(event)));
-    manager.handle(codex_spawn(), &ctx("conn", Some(ALICE), &out)).await;
-    let parent = manager.list_session_summaries().into_iter().find(|s| s.session_id == "s-cadre");
-    assert!(parent.is_some(), "the parent is listed under CADRE's id, not the thread's");
+    manager
+        .handle(codex_spawn(), &ctx("conn", Some(ALICE), &out))
+        .await;
+    let parent = manager
+        .list_session_summaries()
+        .into_iter()
+        .find(|s| s.session_id == "s-cadre");
+    assert!(
+        parent.is_some(),
+        "the parent is listed under CADRE's id, not the thread's"
+    );
 
     manager.register_deferred_mirror(
         "019ed048-1212-75e2-b6b0-7417d7c26b7f",
@@ -161,7 +179,10 @@ async fn a_codex_child_of_a_cadre_spawned_parent_resolves_to_the_parents_session
         None,
         None,
         None,
-        Some(MirrorParent { native_id: "019ed046-2634-79a1-b736-265fc47c7168".into(), tool_call_id: None }),
+        Some(MirrorParent {
+            native_id: "019ed046-2634-79a1-b736-265fc47c7168".into(),
+            tool_call_id: None,
+        }),
         SessionStatus::Running,
     );
 
@@ -179,8 +200,19 @@ async fn a_codex_child_of_a_cadre_spawned_parent_resolves_to_the_parents_session
 #[tokio::test]
 async fn an_unknown_parent_id_is_kept_as_given() {
     let h = Harness::build(HarnessOptions::default());
-    register(&h, "child-1", Vendor::Codex, Some(MirrorParent { native_id: "t-parent".into(), tool_call_id: None }));
-    assert_eq!(listed(&h, "child-1").parent_session_id.as_deref(), Some("t-parent"));
+    register(
+        &h,
+        "child-1",
+        Vendor::Codex,
+        Some(MirrorParent {
+            native_id: "t-parent".into(),
+            tool_call_id: None,
+        }),
+    );
+    assert_eq!(
+        listed(&h, "child-1").parent_session_id.as_deref(),
+        Some("t-parent")
+    );
 }
 
 /// …and the resolution follows the roster rather than the moment of registration: a child adopted
@@ -211,17 +243,41 @@ async fn a_child_adopted_before_its_parent_is_re_filed_when_the_parent_registers
 
     // The child first, naming a thread nothing lists yet.
     manager.register_deferred_mirror(
-        "t-child", "local", Vendor::Codex, "/repo", mirror_factory(adapter.clone()),
-        Some("t-child".to_string()), None, None, None,
-        Some(MirrorParent { native_id: "t-parent".into(), tool_call_id: None }),
+        "t-child",
+        "local",
+        Vendor::Codex,
+        "/repo",
+        mirror_factory(adapter.clone()),
+        Some("t-child".to_string()),
+        None,
+        None,
+        None,
+        Some(MirrorParent {
+            native_id: "t-parent".into(),
+            tool_call_id: None,
+        }),
         SessionStatus::Running,
     );
-    let child = |m: &SessionManager| m.list_session_summaries().into_iter().find(|s| s.session_id == "t-child").unwrap();
-    assert_eq!(child(&manager).parent_session_id.as_deref(), Some("t-parent"));
+    let child = |m: &SessionManager| {
+        m.list_session_summaries()
+            .into_iter()
+            .find(|s| s.session_id == "t-child")
+            .unwrap()
+    };
+    assert_eq!(
+        child(&manager).parent_session_id.as_deref(),
+        Some("t-parent")
+    );
 
     // Then the parent, whose live agent reports that thread id.
-    manager.handle(codex_spawn(), &ctx("conn", Some(ALICE), &out)).await;
-    assert_eq!(child(&manager).parent_session_id.as_deref(), Some("s-cadre"), "re-filed on the next emit");
+    manager
+        .handle(codex_spawn(), &ctx("conn", Some(ALICE), &out))
+        .await;
+    assert_eq!(
+        child(&manager).parent_session_id.as_deref(),
+        Some("s-cadre"),
+        "re-filed on the next emit"
+    );
     manager.stop_all().await;
 }
 
@@ -231,7 +287,15 @@ async fn a_child_adopted_before_its_parent_is_re_filed_when_the_parent_registers
 async fn a_child_cannot_be_taken_over_or_written_to() {
     let h = Harness::build(HarnessOptions::default());
     register(&h, "p-1", Vendor::Claude, None);
-    register(&h, "agent-x", Vendor::Claude, Some(MirrorParent { native_id: "p-1".into(), tool_call_id: None }));
+    register(
+        &h,
+        "agent-x",
+        Vendor::Claude,
+        Some(MirrorParent {
+            native_id: "p-1".into(),
+            tool_call_id: None,
+        }),
+    );
     let owner = ctx("conn", Some(ALICE), &h.out);
     h.out.clear();
 
@@ -239,16 +303,27 @@ async fn a_child_cannot_be_taken_over_or_written_to() {
     let refusals = h.out.errors();
     assert_eq!(refusals.len(), 1, "{refusals:?}");
     assert!(refusals[0].contains("subagent"), "{refusals:?}");
-    assert!(refusals[0].contains("parent chat"), "the refusal says where to steer: {refusals:?}");
+    assert!(
+        refusals[0].contains("parent chat"),
+        "the refusal says where to steer: {refusals:?}"
+    );
     assert_eq!(h.adapter.starts().len(), 0, "nothing was started");
 
     h.out.clear();
     h.manager.handle(input("agent-x"), &owner).await;
-    assert!(h.out.errors().iter().any(|e| e.contains("subagent")), "{:?}", h.out.errors());
+    assert!(
+        h.out.errors().iter().any(|e| e.contains("subagent")),
+        "{:?}",
+        h.out.errors()
+    );
     assert_eq!(h.adapter.starts().len(), 0);
 
     // The parent, a mirror like any other, is still adoptable - the gate is on the child alone.
     h.out.clear();
     h.manager.handle(takeover("p-1"), &owner).await;
-    assert!(!h.out.errors().iter().any(|e| e.contains("subagent")), "{:?}", h.out.errors());
+    assert!(
+        !h.out.errors().iter().any(|e| e.contains("subagent")),
+        "{:?}",
+        h.out.errors()
+    );
 }

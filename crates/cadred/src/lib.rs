@@ -190,15 +190,13 @@ pub mod daemon;
 pub mod discovery;
 pub mod executables;
 pub mod fs;
-pub mod godot_play;
-pub mod gear_zero_sync;
-pub mod harden;
 mod gear_zero_api;
 pub mod gear_zero_assets;
-pub mod ui_studio;
+pub mod gear_zero_sync;
+pub mod godot_play;
+pub mod harden;
 pub mod history;
 pub mod host;
-pub mod task_output;
 pub mod http;
 pub mod lock;
 pub mod machine_name;
@@ -208,15 +206,19 @@ mod mirror_measure;
 pub mod models;
 pub mod node_runtime;
 pub mod paths;
-pub mod provider_probe;
 pub mod plugins;
 pub mod projects;
+pub mod provider_probe;
 pub mod providers;
 pub mod search;
 pub mod shell;
+pub mod task_output;
 pub mod transcripts;
+pub mod ui_studio;
 
-pub use daemon::{origin_policy_from_env, start_daemon, DaemonHandle, DaemonLogHook, DaemonOptions};
+pub use daemon::{
+    origin_policy_from_env, start_daemon, DaemonHandle, DaemonLogHook, DaemonOptions,
+};
 
 /// The product version, for `daemon.info` and `cadre --version`.
 ///
@@ -315,10 +317,22 @@ mod build_stamp_tests {
              is a legitimate case the protocol allows, but not one this workspace's own test run \
              should ever be in.",
         );
-        assert!(stamp.commit.len() >= 7, "an abbreviated sha, got {:?}", stamp.commit);
-        assert!(stamp.commit.chars().all(|c| c.is_ascii_hexdigit()), "{:?}", stamp.commit);
-        chrono::DateTime::parse_from_rfc3339(&stamp.committed_at)
-            .unwrap_or_else(|e| panic!("committedAt must be orderable: {:?} ({e})", stamp.committed_at));
+        assert!(
+            stamp.commit.len() >= 7,
+            "an abbreviated sha, got {:?}",
+            stamp.commit
+        );
+        assert!(
+            stamp.commit.chars().all(|c| c.is_ascii_hexdigit()),
+            "{:?}",
+            stamp.commit
+        );
+        chrono::DateTime::parse_from_rfc3339(&stamp.committed_at).unwrap_or_else(|e| {
+            panic!(
+                "committedAt must be orderable: {:?} ({e})",
+                stamp.committed_at
+            )
+        });
     }
 
     /// A stamp that is never refreshed is worse than no stamp: it under-reports the revision, so a

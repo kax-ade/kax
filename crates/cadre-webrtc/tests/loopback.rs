@@ -62,8 +62,14 @@ fn signaling_pair() -> (Arc<Wire>, Arc<Wire>) {
     let a: Arc<Mutex<Vec<mpsc::UnboundedSender<SignalMessage>>>> = Arc::default();
     let b: Arc<Mutex<Vec<mpsc::UnboundedSender<SignalMessage>>>> = Arc::default();
     (
-        Arc::new(Wire { outbound: Arc::clone(&b), inbound: Arc::clone(&a) }),
-        Arc::new(Wire { outbound: a, inbound: b }),
+        Arc::new(Wire {
+            outbound: Arc::clone(&b),
+            inbound: Arc::clone(&a),
+        }),
+        Arc::new(Wire {
+            outbound: a,
+            inbound: b,
+        }),
     )
 }
 
@@ -148,26 +154,31 @@ const WEBRTC_RS_CEILING: usize = 65_536;
 /// this backend (measured below). `chunking`'s own budget leaves ~28 KiB of headroom under
 /// whatever limit it is given, so this is belt and braces rather than the operative bound.
 fn options() -> ChunkOptions {
-    ChunkOptions { message_limit: Some(WEBRTC_RS_CEILING - 1), ..ChunkOptions::default() }
+    ChunkOptions {
+        message_limit: Some(WEBRTC_RS_CEILING - 1),
+        ..ChunkOptions::default()
+    }
 }
 
 fn ramp(length: usize, offset: usize) -> Vec<u8> {
-    (0..length).map(|i| u8::try_from((i + offset) % 251).unwrap()).collect()
+    (0..length)
+        .map(|i| u8::try_from((i + offset) % 251).unwrap())
+        .collect()
 }
 
 /// Collect frames off a path until `want` complete messages have reassembled, or time out.
-async fn collect(
-    path: &Arc<WebRtcDataPath>,
-    want: usize,
-    timeout: Duration,
-) -> Vec<BinaryFrame> {
+async fn collect(path: &Arc<WebRtcDataPath>, want: usize, timeout: Duration) -> Vec<BinaryFrame> {
     let mut frames = path.subscribe_frames();
     let mut reassembler = BinaryChunkReassembler::new(&ChunkReassemblerLimits::default());
     let mut done = Vec::new();
     let deadline = tokio::time::Instant::now() + timeout;
     while done.len() < want {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        assert!(!remaining.is_zero(), "timed out with {} of {want} messages", done.len());
+        assert!(
+            !remaining.is_zero(),
+            "timed out with {} of {want} messages",
+            done.len()
+        );
         let Ok(Ok(text)) = tokio::time::timeout(remaining, frames.recv()).await else {
             continue;
         };
@@ -224,13 +235,19 @@ async fn a_1_mib_frame_crosses_the_channel_as_chunks() {
     // 1 MiB: `FsManager`'s default read frame, four times the whole SCTP message ceiling.
     let payload = ramp(1024 * 1024, 0);
     let envelopes = chunk_binary_frame(&header("r-big"), &payload, &options()).expect("splits");
-    assert!(envelopes.len() > 4, "a 1 MiB frame is more than four chunks");
+    assert!(
+        envelopes.len() > 4,
+        "a 1 MiB frame is more than four chunks"
+    );
     for envelope in envelopes {
         let wire = serde_json::to_string(&envelope).unwrap();
         // Each piece is under the ceiling the chunker was sized against, before it is sent - and
         // that ceiling is this backend's, not the TypeScript's.
         assert!(!exceeds_message_limit(&wire, WEBRTC_RS_CEILING - 1));
-        pair.offerer.send(&wire).await.expect("each chunk is under the ceiling");
+        pair.offerer
+            .send(&wire)
+            .await
+            .expect("each chunk is under the ceiling");
     }
 
     let got = collector.await.expect("the collector task");
@@ -270,7 +287,9 @@ async fn two_interleaved_transfers_stay_apart() {
 
     let got = collector.await.expect("the collector task");
     let find = |id: &str| {
-        got.iter().find(|f| f.header.request_id == id).unwrap_or_else(|| panic!("{id} arrived"))
+        got.iter()
+            .find(|f| f.header.request_id == id)
+            .unwrap_or_else(|| panic!("{id} arrived"))
     };
     assert_eq!(find("r-a").payload.as_ref(), a.as_slice());
     assert_eq!(find("r-b").payload.as_ref(), b.as_slice());
@@ -319,7 +338,10 @@ async fn the_sctp_message_ceiling_is_measured_not_assumed() {
 
     // One below the ceiling crosses intact.
     let just_under = "x".repeat(WEBRTC_RS_CEILING - 1);
-    pair.offerer.send(&just_under).await.expect("65535 bytes is under the ceiling");
+    pair.offerer
+        .send(&just_under)
+        .await
+        .expect("65535 bytes is under the ceiling");
     let got = tokio::time::timeout(Duration::from_secs(20), frames.recv())
         .await
         .expect("65535 bytes must cross")
@@ -336,12 +358,18 @@ async fn the_sctp_message_ceiling_is_measured_not_assumed() {
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     let after = "z".repeat(1024);
-    pair.offerer.send(&after).await.expect("the channel survived the refusal");
+    pair.offerer
+        .send(&after)
+        .await
+        .expect("the channel survived the refusal");
     let survived = tokio::time::timeout(Duration::from_secs(20), frames.recv())
         .await
         .expect("the channel must survive a refused send")
         .expect("the channel is live");
-    assert_eq!(survived, after, "the message after the refused one did not arrive intact");
+    assert_eq!(
+        survived, after,
+        "the message after the refused one did not arrive intact"
+    );
     pair.close().await;
 }
 
@@ -360,7 +388,9 @@ async fn probe_the_message_size_boundary() {
         let accepted = pair.offerer.send(&"x".repeat(n)).await;
         let delivered = tokio::time::timeout(Duration::from_secs(4), frames.recv()).await;
         let _ = pair.offerer.send("ping").await;
-        let alive = tokio::time::timeout(Duration::from_secs(4), frames.recv()).await.is_ok();
+        let alive = tokio::time::timeout(Duration::from_secs(4), frames.recv())
+            .await
+            .is_ok();
         println!(
             "{n:>7} | send: {:<58} | delivered: {:<12} | channel alive after: {alive}",
             match &accepted {

@@ -41,7 +41,7 @@
 mod common;
 
 use cadre_crypto::{b64_encode, generate_signing_key_pair};
-use cadre_forwarder::grants::{seal_key_to, GranteeDevice, GrantScope};
+use cadre_forwarder::grants::{seal_key_to, GrantScope, GranteeDevice};
 use cadre_protocol::generated::{
     DaemonEvent, FrameScope, KeyGrant, SessionLifecycle, SessionLifecycleChange, ShareRole,
 };
@@ -53,7 +53,12 @@ fn grants_by_device(grants: &[KeyGrant], user: &str, scope: FrameScope) -> Vec<(
     grants
         .iter()
         .filter(|grant| grant.grantee_user_id == user && grant.scope == scope)
-        .map(|grant| (grant.grantee_device_id.clone().unwrap_or_default(), grant.clone()))
+        .map(|grant| {
+            (
+                grant.grantee_device_id.clone().unwrap_or_default(),
+                grant.clone(),
+            )
+        })
         .collect()
 }
 
@@ -65,7 +70,10 @@ fn grants_by_device(grants: &[KeyGrant], user: &str, scope: FrameScope) -> Vec<(
 #[tokio::test]
 async fn the_owner_receives_a_machine_and_a_session_grant_it_can_open() {
     let h = harness("m-relay", vec![summary("s-1")], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
 
     let grants = recorded.grants();
     let mut scopes: Vec<FrameScope> = grants.iter().map(|grant| grant.scope).collect();
@@ -122,7 +130,10 @@ async fn both_of_an_owners_devices_can_open_the_grant_sealed_for_it() {
         |_| {},
     )
     .await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let grants = recorded.grants();
 
     for scope in [FrameScope::Machine, FrameScope::Session] {
@@ -148,7 +159,10 @@ async fn both_of_an_owners_devices_can_open_the_grant_sealed_for_it() {
                  dropped"
             )
         });
-        assert_eq!(by_laptop, by_desktop, "both devices must recover the same scope key");
+        assert_eq!(
+            by_laptop, by_desktop,
+            "both devices must recover the same scope key"
+        );
 
         // The negative half: the two boxes really are distinct, so the two assertions above are
         // not passing on one grant that happens to be readable by both.
@@ -173,7 +187,9 @@ async fn both_of_a_sharees_devices_receive_a_key_they_can_open() {
     let laptop = generate_signing_key_pair();
     let desktop = generate_signing_key_pair();
     let h = harness("m-share-devices", vec![summary("s-1")], |_| {}).await;
-    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
 
     h.relay.push(
         "share",
@@ -199,7 +215,11 @@ async fn both_of_a_sharees_devices_receive_a_key_they_can_open() {
     for scope in [FrameScope::Machine, FrameScope::Session] {
         let addressed = grants_by_device(&grants, "u-two", scope);
         let devices: Vec<&str> = addressed.iter().map(|(id, _)| id.as_str()).collect();
-        assert_eq!(devices, vec!["d-laptop", "d-desktop"], "one {scope:?} box per live device");
+        assert_eq!(
+            devices,
+            vec!["d-laptop", "d-desktop"],
+            "one {scope:?} box per live device"
+        );
         assert!(
             open_grant(&addressed[0].1, &laptop.secret_key).is_some(),
             "the laptop opens the grant stamped d-laptop"
@@ -225,16 +245,22 @@ async fn both_of_a_sharees_devices_receive_a_key_they_can_open() {
 async fn a_device_the_owner_enrols_while_running_is_sealed_to_at_the_next_republish() {
     let desktop = generate_signing_key_pair();
     let h = harness("m-late-device", vec![summary("s-1")], |_| {}).await;
-    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
 
     // The human signs in on a second machine. The relay's directory answer changes; nothing is
     // pushed, because there is no event for it.
-    *h.rest.owner_second_device.lock().expect("owner device mutex") =
-        Some(("d-desktop".to_owned(), desktop.public_key.clone()));
+    *h.rest
+        .owner_second_device
+        .lock()
+        .expect("owner device mutex") = Some(("d-desktop".to_owned(), desktop.public_key.clone()));
 
     let rotated = cadre_crypto::generate_symmetric_key();
     h.keys.rotate("s-1", &rotated, Some(1));
-    h.forwarder.republish_session_key("s-1", Some(&rotated)).await;
+    h.forwarder
+        .republish_session_key("s-1", Some(&rotated))
+        .await;
 
     let recorded = h
         .relay
@@ -277,12 +303,16 @@ async fn a_device_the_owner_enrols_while_the_daemon_is_idle_is_sealed_to_by_the_
         options.grantee_refresh_interval = Some(std::time::Duration::from_millis(25));
     })
     .await;
-    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
 
     // The human signs in on a second machine. Nothing is pushed and nothing else is called: no
     // rotation, no reconnect, no `republish_session_key`. Only the poll can find this.
-    *h.rest.owner_second_device.lock().expect("owner device mutex") =
-        Some(("d-desktop".to_owned(), desktop.public_key.clone()));
+    *h.rest
+        .owner_second_device
+        .lock()
+        .expect("owner device mutex") = Some(("d-desktop".to_owned(), desktop.public_key.clone()));
 
     let recorded = h
         .relay
@@ -321,7 +351,10 @@ async fn an_unchanged_directory_republishes_nothing_across_repeated_polls() {
         options.grantee_refresh_interval = Some(std::time::Duration::from_millis(10));
     })
     .await;
-    let settled = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let settled = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let baseline = settled.grants().len();
     let owner_reads = || {
         h.rest
@@ -364,7 +397,10 @@ async fn an_unchanged_directory_republishes_nothing_across_repeated_polls() {
 #[tokio::test]
 async fn a_relay_that_serves_no_device_set_still_gets_one_unstamped_grant() {
     let h = harness("m-legacy-directory", vec![summary("s-1")], |_| {}).await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let grants = recorded.grants();
 
     for scope in [FrameScope::Machine, FrameScope::Session] {
@@ -392,17 +428,25 @@ async fn a_relay_that_serves_no_device_set_still_gets_one_unstamped_grant() {
 #[tokio::test]
 async fn a_session_grant_carries_the_key_stores_epoch() {
     let h = harness("m-epoch", vec![], |_| {}).await;
-    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
 
     h.keys.ensure("s-rotated");
     h.keys.set_key_id("s-rotated", 7);
-    h.host.sessions.lock().expect("sessions").push(summary("s-rotated"));
+    h.host
+        .sessions
+        .lock()
+        .expect("sessions")
+        .push(summary("s-rotated"));
     h.forwarder.republish_session_key("s-rotated", None).await;
 
     let recorded = h
         .relay
         .wait_for("a grant for the rotated session", |r| {
-            r.grants().iter().any(|grant| grant.session_id.as_deref() == Some("s-rotated"))
+            r.grants()
+                .iter()
+                .any(|grant| grant.session_id.as_deref() == Some("s-rotated"))
         })
         .await;
     let grant = recorded
@@ -410,7 +454,11 @@ async fn a_session_grant_carries_the_key_stores_epoch() {
         .into_iter()
         .find(|grant| grant.session_id.as_deref() == Some("s-rotated"))
         .expect("a grant");
-    assert_eq!(grant.key_id, Some(7), "the grant must name the epoch the key belongs to");
+    assert_eq!(
+        grant.key_id,
+        Some(7),
+        "the grant must name the epoch the key belongs to"
+    );
 
     // ...and a machine grant is epoch 0 and stays there: there is no machine archive to rotate.
     let machine_grant = recorded
@@ -432,15 +480,24 @@ async fn deferred_session_grants_are_held_until_the_epoch_is_known() {
         options.defer_session_grants = true;
     })
     .await;
-    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
 
     assert!(
-        recorded.grants().iter().all(|grant| grant.scope == FrameScope::Machine),
+        recorded
+            .grants()
+            .iter()
+            .all(|grant| grant.scope == FrameScope::Machine),
         "no session grant may be published before the archiver has claimed an epoch: {:?}",
         recorded.grants()
     );
     // The machine key is unaffected — it is not archived, so there is nothing to defer.
-    assert!(recorded.grants().iter().any(|grant| grant.scope == FrameScope::Machine));
+    assert!(recorded
+        .grants()
+        .iter()
+        .any(|grant| grant.scope == FrameScope::Machine));
 
     // The archiver claims one, and the hold is released.
     h.keys.set_key_id("s-deferred", 3);
@@ -448,7 +505,9 @@ async fn deferred_session_grants_are_held_until_the_epoch_is_known() {
     let recorded = h
         .relay
         .wait_for("the released session grant", |r| {
-            r.grants().iter().any(|grant| grant.scope == FrameScope::Session)
+            r.grants()
+                .iter()
+                .any(|grant| grant.scope == FrameScope::Session)
         })
         .await;
     let grant = recorded
@@ -469,7 +528,9 @@ async fn a_rotated_key_reaches_current_sharees_and_not_a_withdrawn_one() {
     let withdrawn = generate_signing_key_pair();
     let active = generate_signing_key_pair();
     let h = harness("m-shares", vec![summary("s-1")], |_| {}).await;
-    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
 
     // A sharee admitted by a live push, as the relay does when a share is created.
     h.relay.push(
@@ -492,15 +553,18 @@ async fn a_rotated_key_reaches_current_sharees_and_not_a_withdrawn_one() {
     // that failure says which one was missing. (Label raised by an independent review.)
     let recorded = h
         .relay
-        .wait_for("both the machine and session grants for the pushed sharee", |r| {
-            let scopes: Vec<cadre_protocol::generated::FrameScope> = r
-                .grants()
-                .iter()
-                .filter(|grant| grant.grantee_user_id == "u-withdrawn")
-                .map(|grant| grant.scope)
-                .collect();
-            scopes.contains(&FrameScope::Machine) && scopes.contains(&FrameScope::Session)
-        })
+        .wait_for(
+            "both the machine and session grants for the pushed sharee",
+            |r| {
+                let scopes: Vec<cadre_protocol::generated::FrameScope> = r
+                    .grants()
+                    .iter()
+                    .filter(|grant| grant.grantee_user_id == "u-withdrawn")
+                    .map(|grant| grant.scope)
+                    .collect();
+                scopes.contains(&FrameScope::Machine) && scopes.contains(&FrameScope::Session)
+            },
+        )
         .await;
     let pushed: Vec<cadre_protocol::generated::FrameScope> = recorded
         .grants()
@@ -524,12 +588,19 @@ async fn a_rotated_key_reaches_current_sharees_and_not_a_withdrawn_one() {
 
     // The relay's share list now names someone else: the first share was revoked.
     h.rest.shares.lock().expect("shares").clear();
-    h.rest.share("u-active", &active.public_key, "m-shares", ShareRole::Observer);
+    h.rest.share(
+        "u-active",
+        &active.public_key,
+        "m-shares",
+        ShareRole::Observer,
+    );
 
     let rotated = cadre_crypto::generate_symmetric_key();
     h.keys.rotate("s-1", &rotated, Some(1));
     let before = h.relay.recorded().grants().len();
-    h.forwarder.republish_session_key("s-1", Some(&rotated)).await;
+    h.forwarder
+        .republish_session_key("s-1", Some(&rotated))
+        .await;
 
     let recorded = h
         .relay
@@ -549,7 +620,10 @@ async fn a_rotated_key_reaches_current_sharees_and_not_a_withdrawn_one() {
         .map(|grant| grant.grantee_user_id.clone())
         .collect();
     republished.sort();
-    assert_eq!(republished, vec!["u-active".to_owned(), "u-owner".to_owned()]);
+    assert_eq!(
+        republished,
+        vec!["u-active".to_owned(), "u-owner".to_owned()]
+    );
 }
 
 /// A share revoked at the relay stops receiving keys from the next reconnect.
@@ -568,7 +642,12 @@ async fn a_rotated_key_reaches_current_sharees_and_not_a_withdrawn_one() {
 async fn a_revoked_share_stops_receiving_keys_from_the_next_reconnect() {
     let sharee = generate_signing_key_pair();
     let h = harness("m-revoked", vec![summary("s-1")], |_| {}).await;
-    h.rest.share("u-revoked", &sharee.public_key, "m-revoked", ShareRole::Collaborator);
+    h.rest.share(
+        "u-revoked",
+        &sharee.public_key,
+        "m-revoked",
+        ShareRole::Collaborator,
+    );
     // The first connect predates the share, so admit them the way a live push does.
     h.relay.push(
         "share",
@@ -582,12 +661,13 @@ async fn a_revoked_share_stops_receiving_keys_from_the_next_reconnect() {
     h.relay
         .wait_for("both of the sharee's grants", |r| {
             let grants = r.grants();
-            grants.iter().any(|grant| grant.grantee_user_id == "u-revoked" && grant.scope == FrameScope::Machine)
-                && grants.iter().any(|grant| {
-                    grant.grantee_user_id == "u-revoked"
-                        && grant.scope == FrameScope::Session
-                        && grant.session_id.as_deref() == Some("s-1")
-                })
+            grants.iter().any(|grant| {
+                grant.grantee_user_id == "u-revoked" && grant.scope == FrameScope::Machine
+            }) && grants.iter().any(|grant| {
+                grant.grantee_user_id == "u-revoked"
+                    && grant.scope == FrameScope::Session
+                    && grant.session_id.as_deref() == Some("s-1")
+            })
         })
         .await;
 
@@ -601,18 +681,30 @@ async fn a_revoked_share_stops_receiving_keys_from_the_next_reconnect() {
     // negative below a real count rather than a race: the republish has demonstrably happened.
     let recorded = h
         .relay
-        .wait_for("the reconnect's hello", |r| r.uplinks("uplink.hello").len() >= 2)
+        .wait_for("the reconnect's hello", |r| {
+            r.uplinks("uplink.hello").len() >= 2
+        })
         .await;
     let all = recorded.grants();
     let republished = &all[before..];
-    assert!(!republished.is_empty(), "a reconnect republishes the machine and session keys");
     assert!(
-        republished.iter().all(|grant| grant.grantee_user_id != "u-revoked"),
-        "a revoked share must receive nothing: {:?}",
-        republished.iter().map(|g| g.grantee_user_id.clone()).collect::<Vec<_>>()
+        !republished.is_empty(),
+        "a reconnect republishes the machine and session keys"
     );
     assert!(
-        republished.iter().any(|grant| grant.grantee_user_id == "u-owner"),
+        republished
+            .iter()
+            .all(|grant| grant.grantee_user_id != "u-revoked"),
+        "a revoked share must receive nothing: {:?}",
+        republished
+            .iter()
+            .map(|g| g.grantee_user_id.clone())
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        republished
+            .iter()
+            .any(|grant| grant.grantee_user_id == "u-owner"),
         "...and the owner still does, or the assertion above passes for the wrong reason"
     );
     // **And their role goes with their keys.** Reconciliation that dropped a grantee and left their
@@ -620,7 +712,12 @@ async fn a_revoked_share_stops_receiving_keys_from_the_next_reconnect() {
     // covers a revocation while connected, and this list is the only thing that covers one that fired
     // while the uplink was down.
     assert!(
-        h.host.log.lock().expect("log").revoked_roles.contains(&"u-revoked".to_owned()),
+        h.host
+            .log
+            .lock()
+            .expect("log")
+            .revoked_roles
+            .contains(&"u-revoked".to_owned()),
         "the reconnect pruned the key map and left the role: {:?}",
         h.host.log.lock().expect("log").revoked_roles
     );
@@ -643,7 +740,9 @@ async fn a_revoked_share_stops_receiving_keys_from_the_next_reconnect() {
 async fn a_pushed_revocation_stops_the_keys_and_the_role_without_a_reconnect() {
     let sharee = generate_signing_key_pair();
     let h = harness("m-revoke-live", vec![summary("s-1")], |_| {}).await;
-    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     h.relay.push(
         "share",
         serde_json::json!({
@@ -653,7 +752,9 @@ async fn a_pushed_revocation_stops_the_keys_and_the_role_without_a_reconnect() {
     );
     h.relay
         .wait_for("the sharee's grants", |r| {
-            r.grants().iter().any(|grant| grant.grantee_user_id == "u-sharee")
+            r.grants()
+                .iter()
+                .any(|grant| grant.grantee_user_id == "u-sharee")
         })
         .await;
 
@@ -677,25 +778,37 @@ async fn a_pushed_revocation_stops_the_keys_and_the_role_without_a_reconnect() {
     );
     h.relay
         .wait_for("the canary's grants", |r| {
-            r.grants().iter().any(|grant| grant.grantee_user_id == "u-canary")
+            r.grants()
+                .iter()
+                .any(|grant| grant.grantee_user_id == "u-canary")
         })
         .await;
     assert!(
-        h.host.log.lock().expect("log").revoked_roles.contains(&"u-sharee".to_owned()),
+        h.host
+            .log
+            .lock()
+            .expect("log")
+            .revoked_roles
+            .contains(&"u-sharee".to_owned()),
         "the revocation reached the daemon's role table"
     );
 
     // **The session S1 names: one created *after* the revocation.** Its key is minted here and
     // published to the machine's current grantees, with no share list re-read anywhere in the path.
-    h.host.sessions.lock().expect("sessions").push(summary("s-2"));
+    h.host
+        .sessions
+        .lock()
+        .expect("sessions")
+        .push(summary("s-2"));
     let before = h.relay.recorded().grants().len();
-    h.host.broadcast(&DaemonEvent::SessionLifecycle(SessionLifecycle {
-        change: SessionLifecycleChange::Created,
-        request_id: None,
-        session_id: "s-2".to_owned(),
-        summary: summary("s-2"),
-        r#type: SessionLifecycle::TYPE.to_owned(),
-    }));
+    h.host
+        .broadcast(&DaemonEvent::SessionLifecycle(SessionLifecycle {
+            change: SessionLifecycleChange::Created,
+            request_id: None,
+            session_id: "s-2".to_owned(),
+            summary: summary("s-2"),
+            r#type: SessionLifecycle::TYPE.to_owned(),
+        }));
     let recorded = h
         .relay
         .wait_for("the new session's grants", |r| {
@@ -733,7 +846,9 @@ async fn a_pushed_revocation_stops_the_keys_and_the_role_without_a_reconnect() {
 #[tokio::test]
 async fn a_revocation_naming_the_owner_is_ignored() {
     let h = harness("m-revoke-owner", vec![summary("s-1")], |_| {}).await;
-    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
 
     h.relay.push(
         "share.revoked",
@@ -742,7 +857,9 @@ async fn a_revocation_naming_the_owner_is_ignored() {
     let rotated = cadre_crypto::generate_symmetric_key();
     let before = h.relay.recorded().grants().len();
     h.keys.rotate("s-1", &rotated, Some(1));
-    h.forwarder.republish_session_key("s-1", Some(&rotated)).await;
+    h.forwarder
+        .republish_session_key("s-1", Some(&rotated))
+        .await;
     let recorded = h
         .relay
         .wait_for("the rotated session grants", |r| {
@@ -753,11 +870,18 @@ async fn a_revocation_naming_the_owner_is_ignored() {
         })
         .await;
     assert!(
-        recorded.grants()[before..].iter().any(|grant| grant.grantee_user_id == "u-owner"),
+        recorded.grants()[before..]
+            .iter()
+            .any(|grant| grant.grantee_user_id == "u-owner"),
         "the machine owner was revoked by a frame naming them"
     );
     assert!(
-        !h.host.log.lock().expect("log").revoked_roles.contains(&"u-owner".to_owned()),
+        !h.host
+            .log
+            .lock()
+            .expect("log")
+            .revoked_roles
+            .contains(&"u-owner".to_owned()),
         "the owner's role was retracted"
     );
 }
@@ -771,7 +895,9 @@ async fn a_revocation_naming_the_owner_is_ignored() {
 #[tokio::test]
 async fn a_low_order_grantee_key_gets_no_grant_and_the_others_still_do() {
     let h = harness("m-loworder", vec![], |_| {}).await;
-    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
     let before = h.relay.recorded().grants().len();
 
     // The order-1 point (the identity element) in ed25519 compressed form: `y = 1`.
@@ -797,20 +923,31 @@ async fn a_low_order_grantee_key_gets_no_grant_and_the_others_still_do() {
     let recorded = h
         .relay
         .wait_for("the good sharee's grant", |r| {
-            r.grants().iter().any(|grant| grant.grantee_user_id == "u-good")
+            r.grants()
+                .iter()
+                .any(|grant| grant.grantee_user_id == "u-good")
         })
         .await;
     assert!(
-        recorded.grants()[before..].iter().all(|grant| grant.grantee_user_id != "u-hostile"),
+        recorded.grants()[before..]
+            .iter()
+            .all(|grant| grant.grantee_user_id != "u-hostile"),
         "a low-order key must never be sealed to: {:?}",
         recorded.grants()
     );
     assert!(
-        h.logs.lock().expect("logs").iter().any(|line| line.contains("u-hostile")),
+        h.logs
+            .lock()
+            .expect("logs")
+            .iter()
+            .any(|line| line.contains("u-hostile")),
         "the refusal is logged; a silent one is indistinguishable from a relay that lost the grant"
     );
     // ...and one refusal does not cost the machine its other grantees.
-    assert!(recorded.grants().iter().any(|grant| grant.grantee_user_id == "u-good"));
+    assert!(recorded
+        .grants()
+        .iter()
+        .any(|grant| grant.grantee_user_id == "u-good"));
 }
 
 /// The guard itself, with no relay, no runtime and no forwarder in the way.
@@ -846,7 +983,11 @@ fn a_low_order_grantee_key_is_refused_rather_than_sealed_to() {
     order_2[0] = 0xec;
     order_2[31] = 0x7f;
 
-    for (name, point) in [("order 1 (y=1)", order_1), ("order 2 (y=p-1)", order_2), ("order 4 (y=0)", order_4)] {
+    for (name, point) in [
+        ("order 1 (y=1)", order_1),
+        ("order 2 (y=p-1)", order_2),
+        ("order 4 (y=0)", order_4),
+    ] {
         for (variant, mut encoded) in [("", point), (" with the sign bit set", point)] {
             if !variant.is_empty() {
                 encoded[31] |= 0x80;

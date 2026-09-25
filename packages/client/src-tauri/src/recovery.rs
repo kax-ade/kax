@@ -64,7 +64,10 @@ pub fn checked_file_name(raw: &str) -> Result<String, String> {
         return Err("a file name must not be empty".into());
     }
     if raw.len() > MAX_NAME_LEN {
-        return Err(format!("that file name is too long ({} characters)", raw.len()));
+        return Err(format!(
+            "that file name is too long ({} characters)",
+            raw.len()
+        ));
     }
     // Control characters are illegal in a Windows file name and invisible everywhere else, which is
     // exactly what makes them worth refusing rather than passing to the dialog.
@@ -83,7 +86,10 @@ pub fn checked_contents(raw: &str) -> Result<&str, String> {
         return Err("there is nothing to save".into());
     }
     if raw.len() > MAX_KIT_LEN {
-        return Err(format!("that file is too large to save ({} bytes)", raw.len()));
+        return Err(format!(
+            "that file is too large to save ({} bytes)",
+            raw.len()
+        ));
     }
     Ok(raw)
 }
@@ -124,7 +130,10 @@ pub fn save_recovery_kit(
 /// default directory. Same main-thread rule as [`save_recovery_kit`].
 ///
 /// `suggested_name` must already have passed [`checked_file_name`].
-pub fn pick_text_file(app: &tauri::AppHandle, suggested_name: &str) -> Result<Option<std::path::PathBuf>, String> {
+pub fn pick_text_file(
+    app: &tauri::AppHandle,
+    suggested_name: &str,
+) -> Result<Option<std::path::PathBuf>, String> {
     let picked = app
         .dialog()
         .file()
@@ -196,7 +205,8 @@ mod tests {
     #[test]
     fn refuses_more_than_a_kit_could_ever_be_but_accepts_a_real_one() {
         assert!(checked_contents(&"a".repeat(MAX_KIT_LEN + 1)).is_err());
-        let kit = "CADRE recovery code\n===================\n\nRecovery code:  ABCD-EFGH-JKLM-NPQR\n";
+        let kit =
+            "CADRE recovery code\n===================\n\nRecovery code:  ABCD-EFGH-JKLM-NPQR\n";
         assert_eq!(checked_contents(kit).unwrap(), kit);
     }
 }

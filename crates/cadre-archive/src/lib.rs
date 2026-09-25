@@ -92,8 +92,8 @@ pub mod paths;
 
 pub use archiver::{
     ArchiveClientLike, ArchiverDeps, ArchiverInit, ArchiverState, ArchiverStatus, ContentsQuery,
-    FsTranscriptSource, KeyRotationSink, NowFn, SessionArchiver, TranscriptSource,
-    FLUSH_PERIOD_MS, FLUSH_SIZE_THRESHOLD, MAX_CONSECUTIVE_FAILURES,
+    FsTranscriptSource, KeyRotationSink, NowFn, SessionArchiver, TranscriptSource, FLUSH_PERIOD_MS,
+    FLUSH_SIZE_THRESHOLD, MAX_CONSECUTIVE_FAILURES,
 };
 pub use client::{ArchiveClient, ArchiveClientOptions};
 pub use error::{ArchiveError, Result};

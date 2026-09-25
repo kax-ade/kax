@@ -74,7 +74,11 @@ pub struct BuiltinModel {
 }
 
 const fn model(id: &'static str, label: &'static str) -> BuiltinModel {
-    BuiltinModel { id, label, description: None }
+    BuiltinModel {
+        id,
+        label,
+        description: None,
+    }
 }
 
 /// The row every vendor's floor leads with, and **CADRE's sentinel rather than a model id**.

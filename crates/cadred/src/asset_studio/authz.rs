@@ -57,7 +57,10 @@ impl StudioAuthorizer {
         access: FsAccess,
     ) -> StudioResult<Workspace> {
         if self.fs.role_of(requester).is_none() {
-            return Err(StudioError::denied("no-role", "You have no role on this machine."));
+            return Err(StudioError::denied(
+                "no-role",
+                "You have no role on this machine.",
+            ));
         }
         let Some(cwd) = self.sessions.cwd_of(session_id) else {
             return Err(StudioError {
@@ -81,30 +84,58 @@ impl StudioAuthorizer {
     }
 
     pub async fn resolve_context(
-        &self, context: &cadre_protocol::generated::PluginContextRef,
-        requester: &FsRequester, access: FsAccess,
+        &self,
+        context: &cadre_protocol::generated::PluginContextRef,
+        requester: &FsRequester,
+        access: FsAccess,
     ) -> StudioResult<Workspace> {
         use cadre_protocol::generated::PluginScopeLevel;
         // Check identity before looking up a directory, including session-backed requests.
         if self.fs.role_of(requester).is_none() {
-            return Err(StudioError::denied("no-role", "You have no role on this machine."));
+            return Err(StudioError::denied(
+                "no-role",
+                "You have no role on this machine.",
+            ));
         }
         match cadre_protocol::plugin_anchors::plugin_level_of(context) {
             // The session's own directory is authoritative; a `workspace_path` sent beside it is
             // not compared, so a path-normalisation difference cannot become a refusal.
-            PluginScopeLevel::Session => self.resolve(context.session_id.as_deref().unwrap_or_default(), requester, access).await,
-            PluginScopeLevel::Project => self.resolve_path(context.workspace_path.as_deref().unwrap_or_default(), requester, access).await,
+            PluginScopeLevel::Session => {
+                self.resolve(
+                    context.session_id.as_deref().unwrap_or_default(),
+                    requester,
+                    access,
+                )
+                .await
+            }
+            PluginScopeLevel::Project => {
+                self.resolve_path(
+                    context.workspace_path.as_deref().unwrap_or_default(),
+                    requester,
+                    access,
+                )
+                .await
+            }
             // Refused upstream by `plugins::scope_refusal` for every bundled service; this is the
             // defensive answer for a router reached some other way.
-            PluginScopeLevel::Machine | PluginScopeLevel::App => {
-                Err(StudioError::recoverable("WORKSPACE_REQUIRED", "This call needs a project directory or a chat."))
-            }
+            PluginScopeLevel::Machine | PluginScopeLevel::App => Err(StudioError::recoverable(
+                "WORKSPACE_REQUIRED",
+                "This call needs a project directory or a chat.",
+            )),
         }
     }
 
-    async fn resolve_path(&self, cwd: &str, requester: &FsRequester, access: FsAccess) -> StudioResult<Workspace> {
+    async fn resolve_path(
+        &self,
+        cwd: &str,
+        requester: &FsRequester,
+        access: FsAccess,
+    ) -> StudioResult<Workspace> {
         let Some(role) = self.fs.role_of(requester) else {
-            return Err(StudioError::denied("no-role", "You have no role on this machine."));
+            return Err(StudioError::denied(
+                "no-role",
+                "You have no role on this machine.",
+            ));
         };
         match self.fs.authorize(requester, cwd, access).await {
             FsDecision::Allowed { path, .. } => Ok(Workspace { root: path, role }),
@@ -112,15 +143,17 @@ impl StudioAuthorizer {
                 use cadre_fs::FsDenialReason;
                 let (denial, message) = match reason {
                     FsDenialReason::NoRole => ("no-role", "You have no role on this machine."),
-                    FsDenialReason::ReadOnlyRole => (
-                        "read-only-role",
-                        "Your role on this machine is read-only.",
-                    ),
+                    FsDenialReason::ReadOnlyRole => {
+                        ("read-only-role", "Your role on this machine is read-only.")
+                    }
                     FsDenialReason::OutsideRoots | FsDenialReason::SymlinkEscape => (
                         "no-workspace",
                         "That directory is not a workspace granted to you.",
                     ),
-                    _ => ("no-policy", "This daemon has no plugin policy for that directory."),
+                    _ => (
+                        "no-policy",
+                        "This daemon has no plugin policy for that directory.",
+                    ),
                 };
                 Err(StudioError::denied(denial, message))
             }
@@ -136,37 +169,77 @@ mod project_tests {
 
     struct NoSessions;
     impl SessionWorkspaces for NoSessions {
-        fn cwd_of(&self, _: &str) -> Option<String> { None }
+        fn cwd_of(&self, _: &str) -> Option<String> {
+            None
+        }
     }
 
     #[tokio::test]
     async fn projects_without_sessions_use_the_existing_grants_and_write_roles() {
-        let root = std::env::temp_dir().join(format!("cadre-project-plugin-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("cadre-project-plugin-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let path = root.to_string_lossy().to_string();
-        let context = PluginContextRef { machine_id: "m1".into(), session_id: None, workspace_path: Some(path.clone()) };
+        let context = PluginContextRef {
+            machine_id: "m1".into(),
+            session_id: None,
+            workspace_path: Some(path.clone()),
+        };
         for role in [Some(Role::Owner), Some(Role::Observer), None] {
             let grant = path.clone();
-            let roots = FsRootSources::new().projects(move || vec![RootSource::new("p1", grant.clone())]).build();
-            let auth = StudioAuthorizer::new(Arc::new(NoSessions), Arc::new(FsAuthorizer::new(roots, Arc::new(move |_| role))));
+            let roots = FsRootSources::new()
+                .projects(move || vec![RootSource::new("p1", grant.clone())])
+                .build();
+            let auth = StudioAuthorizer::new(
+                Arc::new(NoSessions),
+                Arc::new(FsAuthorizer::new(roots, Arc::new(move |_| role))),
+            );
             let caller = FsRequester::local("connection");
-            assert_eq!(auth.resolve_context(&context, &caller, FsAccess::Read).await.is_ok(), role.is_some());
-            assert_eq!(auth.resolve_context(&context, &caller, FsAccess::Write).await.is_ok(), role == Some(Role::Owner));
+            assert_eq!(
+                auth.resolve_context(&context, &caller, FsAccess::Read)
+                    .await
+                    .is_ok(),
+                role.is_some()
+            );
+            assert_eq!(
+                auth.resolve_context(&context, &caller, FsAccess::Write)
+                    .await
+                    .is_ok(),
+                role == Some(Role::Owner)
+            );
             let mut forged = context.clone();
-            forged.workspace_path = Some(root.join("../outside-plugin-root").to_string_lossy().into_owned());
-            assert!(auth.resolve_context(&forged, &caller, FsAccess::Read).await.is_err());
+            forged.workspace_path = Some(
+                root.join("../outside-plugin-root")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            assert!(auth
+                .resolve_context(&forged, &caller, FsAccess::Read)
+                .await
+                .is_err());
             // A session beside the directory makes this a *session* call: the session decides the
             // directory, and this daemon knows no such session -- so the granted path is never read.
             forged = context.clone();
             forged.session_id = Some("also-a-session".into());
             let refused = auth.resolve_context(&forged, &caller, FsAccess::Read).await;
-            assert_eq!(refused.as_ref().err().and_then(|e| e.denial.as_deref()), if role.is_some() { Some("session-unknown") } else { Some("no-role") });
-            #[cfg(unix)] {
+            assert_eq!(
+                refused.as_ref().err().and_then(|e| e.denial.as_deref()),
+                if role.is_some() {
+                    Some("session-unknown")
+                } else {
+                    Some("no-role")
+                }
+            );
+            #[cfg(unix)]
+            {
                 let link = root.join("escape");
                 let _ = std::os::unix::fs::symlink(std::env::temp_dir(), &link);
                 forged.session_id = None;
                 forged.workspace_path = Some(link.to_string_lossy().into_owned());
-                assert!(auth.resolve_context(&forged, &caller, FsAccess::Read).await.is_err());
+                assert!(auth
+                    .resolve_context(&forged, &caller, FsAccess::Read)
+                    .await
+                    .is_err());
             }
         }
         std::fs::remove_dir_all(root).unwrap();

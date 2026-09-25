@@ -159,7 +159,12 @@ pub fn parse_run(args: &RunArgs) -> Result<ParsedRun, String> {
     let mut record = ArgsRecord::new();
     record.insert(
         "cliArgs".to_string(),
-        Value::Array(args.cli_args.iter().map(|arg| Value::String(arg.clone())).collect()),
+        Value::Array(
+            args.cli_args
+                .iter()
+                .map(|arg| Value::String(arg.clone()))
+                .collect(),
+        ),
     );
     if let Some(smuggled) = reserved_cli_flag(vendor, &record) {
         return Err(reserved_flag_refusal(smuggled));
@@ -167,7 +172,10 @@ pub fn parse_run(args: &RunArgs) -> Result<ParsedRun, String> {
     Ok(ParsedRun {
         vendor,
         cwd: resolve_cwd(args.cwd.as_deref()),
-        url: args.url.clone().unwrap_or_else(|| DEFAULT_DAEMON_URL.to_string()),
+        url: args
+            .url
+            .clone()
+            .unwrap_or_else(|| DEFAULT_DAEMON_URL.to_string()),
         cli_args: args.cli_args.clone(),
         model: args.model.clone(),
         endpoint: args.endpoint.clone(),
@@ -257,7 +265,10 @@ mod tests {
         assert_eq!(parsed.url, "ws://127.0.0.1:7878");
         assert_eq!(
             parsed.cwd,
-            std::env::current_dir().expect("a cwd").to_string_lossy().into_owned()
+            std::env::current_dir()
+                .expect("a cwd")
+                .to_string_lossy()
+                .into_owned()
         );
         assert_eq!(parsed.cli_args, Vec::<String>::new());
         assert_eq!(parsed.model, None);
@@ -326,7 +337,10 @@ mod tests {
         assert!(refusal.contains("cannot pin a session id"), "{refusal}");
         assert_eq!(refusal, CODEX_REFUSAL);
         assert_eq!(parse_run(&args(None, &[])).expect_err("no vendor"), USAGE);
-        assert_eq!(parse_run(&args(Some("gemini"), &[])).expect_err("gemini"), USAGE);
+        assert_eq!(
+            parse_run(&args(Some("gemini"), &[])).expect_err("gemini"),
+            USAGE
+        );
     }
 
     /// The same test's last case: a stray positional names where the flags go. And it is checked
@@ -337,12 +351,17 @@ mod tests {
         with_extra.extra = vec!["extra".to_string()];
         let refusal = parse_run(&with_extra).expect_err("extra");
         assert!(refusal.contains("go after `--`"), "{refusal}");
-        assert_eq!(refusal, "unexpected argument extra — flags for the wrapped CLI go after `--`");
+        assert_eq!(
+            refusal,
+            "unexpected argument extra — flags for the wrapped CLI go after `--`"
+        );
 
         let mut codex_with_extra = args(Some("codex"), &[]);
         codex_with_extra.extra = vec!["extra".to_string()];
         assert!(
-            parse_run(&codex_with_extra).expect_err("order").contains("go after `--`"),
+            parse_run(&codex_with_extra)
+                .expect_err("order")
+                .contains("go after `--`"),
             "the positional check runs before the vendor check"
         );
     }

@@ -355,7 +355,8 @@ pub const CONTRACT: &[FrameSpec] = &[
         name: "system/*",
         direction: Direction::FromCli,
         provenance: Provenance::Recorded,
-        note: "Open-ended. `thinking_tokens`, `task_started`, `task_notification`, `hook_started`, \
+        note:
+            "Open-ended. `thinking_tokens`, `task_started`, `task_notification`, `hook_started`, \
                `hook_response` all observed; the vendor's own type union lists ~30 more. Treated \
                as pass-through, never as an enum we could exhaust.",
     },
@@ -415,10 +416,7 @@ pub enum Outbound {
     /// A user turn. See [`UserInput`].
     User(UserInput),
     /// A request *we* originate (`initialize`, `interrupt`, `set_model`, …).
-    ControlRequest {
-        request_id: String,
-        request: Value,
-    },
+    ControlRequest { request_id: String, request: Value },
     /// Our answer to a request the *CLI* originated (`can_use_tool`).
     ControlResponse { response: OutboundControlResponse },
 }
@@ -470,7 +468,10 @@ pub enum OutboundControlResponse {
         #[serde(skip_serializing_if = "Option::is_none")]
         response: Option<Value>,
     },
-    Error { request_id: String, error: String },
+    Error {
+        request_id: String,
+        error: String,
+    },
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -598,7 +599,10 @@ pub enum ControlOutcome {
         #[serde(default)]
         response: Option<Value>,
     },
-    Error { request_id: String, error: String },
+    Error {
+        request_id: String,
+        error: String,
+    },
 }
 
 impl ControlOutcome {
@@ -726,11 +730,26 @@ impl MessageContent {
 /// it on the event, where it is not.
 #[derive(Debug, Clone)]
 pub enum ContentBlock {
-    Text { text: String },
-    Thinking { thinking: String },
-    ToolUse { id: String, name: String, input: Value },
-    ToolResult { tool_use_id: String, content: Value, is_error: bool },
-    Unknown { block_type: String, raw: Value },
+    Text {
+        text: String,
+    },
+    Thinking {
+        thinking: String,
+    },
+    ToolUse {
+        id: String,
+        name: String,
+        input: Value,
+    },
+    ToolResult {
+        tool_use_id: String,
+        content: Value,
+        is_error: bool,
+    },
+    Unknown {
+        block_type: String,
+        raw: Value,
+    },
 }
 
 impl<'de> Deserialize<'de> for ContentBlock {
@@ -748,7 +767,11 @@ impl<'de> Deserialize<'de> for ContentBlock {
         // drift-tracking crate cannot ship; `Unknown` at least reaches the caller as something it
         // did not understand.
         let raw = Value::deserialize(d)?;
-        let block_type = raw.get("type").and_then(Value::as_str).unwrap_or("").to_string();
+        let block_type = raw
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let block = match block_type.as_str() {
             "text" => string_field(&raw, "text").map(|text| ContentBlock::Text { text }),
             "thinking" => {
@@ -759,9 +782,11 @@ impl<'de> Deserialize<'de> for ContentBlock {
                 string_field(&raw, "name"),
                 raw.get("input"),
             ) {
-                (Some(id), Some(name), Some(input)) => {
-                    Some(ContentBlock::ToolUse { id, name, input: input.clone() })
-                }
+                (Some(id), Some(name), Some(input)) => Some(ContentBlock::ToolUse {
+                    id,
+                    name,
+                    input: input.clone(),
+                }),
                 _ => None,
             },
             "tool_result" => string_field(&raw, "tool_use_id").map(|tool_use_id| {
@@ -770,7 +795,10 @@ impl<'de> Deserialize<'de> for ContentBlock {
                     content: raw.get("content").cloned().unwrap_or(Value::Null),
                     // Optional on the wire and absent on many results; `false` is the vendor's own
                     // default, not a papered-over parse failure.
-                    is_error: raw.get("is_error").and_then(Value::as_bool).unwrap_or(false),
+                    is_error: raw
+                        .get("is_error")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
                 }
             }),
             _ => None,
@@ -811,7 +839,9 @@ impl Inbound {
                 }
             }
             "control_cancel_request" => match raw.get("request_id").and_then(Value::as_str) {
-                Some(id) => Inbound::ControlCancel { request_id: id.to_string() },
+                Some(id) => Inbound::ControlCancel {
+                    request_id: id.to_string(),
+                },
                 None => unmodelled(raw, "control_cancel_request without request_id".into()),
             },
             "keep_alive" => Inbound::KeepAlive,
@@ -856,10 +886,16 @@ fn unmodelled(raw: Value, reason: String) -> Inbound {
 /// `--verbose` is likewise not optional: it is in the SDK's base argv, and without it the CLI is
 /// free to collapse the per-block `assistant` frames the normalizer reads.
 pub fn base_args() -> Vec<String> {
-    ["--output-format", "stream-json", "--verbose", "--input-format", "stream-json"]
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect()
+    [
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--input-format",
+        "stream-json",
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect()
 }
 
 /// The environment the vendor SDK forces on the child, as (key, value-or-unset) pairs.

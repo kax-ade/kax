@@ -90,12 +90,18 @@ impl PermissionResult {
     /// Plain allow: run the tool with the input the model proposed, which
     /// [`crate::Session::respond_permission`] echoes back as `updatedInput`.
     pub fn allow() -> Self {
-        PermissionResult::Allow { updated_input: None, updated_permissions: None }
+        PermissionResult::Allow {
+            updated_input: None,
+            updated_permissions: None,
+        }
     }
 
     /// Plain deny with a reason.
     pub fn deny(message: impl Into<String>) -> Self {
-        PermissionResult::Deny { message: message.into(), interrupt: None }
+        PermissionResult::Deny {
+            message: message.into(),
+            interrupt: None,
+        }
     }
 }
 

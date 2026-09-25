@@ -62,7 +62,10 @@ pub enum ThreadItem {
     /// A transcript line that survives, with its parsed form when it was JSON.
     Record { line: String, record: Option<Value> },
     /// An aside about the *shape* of the thread, which the adapter maps to `status`.
-    Marker { phase: MarkerPhase, detail: Option<String> },
+    Marker {
+        phase: MarkerPhase,
+        detail: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,7 +169,9 @@ impl ClaudeThread {
     pub fn push(&mut self, line: String) {
         // A line this class cannot read is still a line it must pass on: the normalizer downstream
         // owns what an unparseable line becomes.
-        let record = serde_json::from_str::<Value>(&line).ok().filter(Value::is_object);
+        let record = serde_json::from_str::<Value>(&line)
+            .ok()
+            .filter(Value::is_object);
         let uuid = record
             .as_ref()
             .and_then(|r| r.get("uuid"))
@@ -195,13 +200,18 @@ impl ClaudeThread {
         let mut out = Vec::new();
         for item in batch {
             let node_state = item.uuid.as_ref().and_then(|u| {
-                self.nodes.get(u).map(|n| (n.pruned, n.lane.clone(), n.uuid.clone()))
+                self.nodes
+                    .get(u)
+                    .map(|n| (n.pruned, n.lane.clone(), n.uuid.clone()))
             });
             // A record with no uuid is session bookkeeping (`mode`, `file-history-*`, an
             // unparseable line). It is not in the graph, so it passes through in place and the
             // normalizer decides what it is worth.
             let Some((pruned, lane, uuid)) = node_state else {
-                out.push(ThreadItem::Record { line: item.line, record: item.record });
+                out.push(ThreadItem::Record {
+                    line: item.line,
+                    record: item.record,
+                });
                 continue;
             };
             if pruned {
@@ -222,7 +232,10 @@ impl ClaudeThread {
             if let Some(node) = self.nodes.get_mut(&uuid) {
                 node.emitted = true;
             }
-            out.push(ThreadItem::Record { line: item.line, record: item.record });
+            out.push(ThreadItem::Record {
+                line: item.line,
+                record: item.record,
+            });
         }
         // Markers whose record was itself pruned before it could be emitted are moot.
         self.markers.clear();
@@ -260,7 +273,10 @@ impl ClaudeThread {
         if self.nodes.contains_key(&uuid) {
             return;
         }
-        let parent_uuid = record.get("parentUuid").and_then(Value::as_str).map(str::to_string);
+        let parent_uuid = record
+            .get("parentUuid")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         // The first record decides what this transcript is (see `home`). A sidechain *root* - flagged,
         // with no parent - opening the file is a subagent's own transcript; a flagged record with a
         // parent, or any unflagged record, is a conversation.
@@ -276,7 +292,15 @@ impl ClaudeThread {
         let parent_state = parent_uuid
             .as_ref()
             .and_then(|p| self.nodes.get(p))
-            .map(|p| (p.uuid.clone(), p.pruned, p.lane.clone(), p.is_assistant, p.message_id.clone()));
+            .map(|p| {
+                (
+                    p.uuid.clone(),
+                    p.pruned,
+                    p.lane.clone(),
+                    p.is_assistant,
+                    p.message_id.clone(),
+                )
+            });
 
         let node = Node {
             uuid: uuid.clone(),
@@ -343,7 +367,9 @@ impl ClaudeThread {
         let mut shown = 0;
         let mut stack = vec![root.to_string()];
         while let Some(uuid) = stack.pop() {
-            let Some(node) = self.nodes.get_mut(&uuid) else { continue };
+            let Some(node) = self.nodes.get_mut(&uuid) else {
+                continue;
+            };
             if node.pruned {
                 continue;
             }
@@ -382,7 +408,11 @@ fn message_id_of(record: &Value) -> Option<String> {
     if record.get("type") != Some(&Value::String("assistant".into())) {
         return None;
     }
-    record.get("message")?.get("id")?.as_str().map(str::to_string)
+    record
+        .get("message")?
+        .get("id")?
+        .as_str()
+        .map(str::to_string)
 }
 
 /// Does this record continue the conversation from its parent — such that a second one doing the
@@ -445,7 +475,9 @@ fn is_tool_result(record: &Value) -> bool {
         .and_then(|m| m.get("content"))
         .and_then(Value::as_array)
         .is_some_and(|blocks| {
-            blocks.iter().any(|b| b.get("type") == Some(&Value::String("tool_result".into())))
+            blocks
+                .iter()
+                .any(|b| b.get("type") == Some(&Value::String("tool_result".into())))
         })
 }
 
@@ -478,9 +510,13 @@ mod tests {
     #[test]
     fn a_linear_conversation_survives_intact() {
         let mut thread = ClaudeThread::default();
-        thread.push(rec(json!({ "uuid": "a", "type": "user", "parentUuid": null })));
+        thread.push(rec(
+            json!({ "uuid": "a", "type": "user", "parentUuid": null }),
+        ));
         thread.push(rec(json!({ "uuid": "b", "type": "assistant", "parentUuid": "a", "message": { "id": "m1" } })));
-        thread.push(rec(json!({ "uuid": "c", "type": "user", "parentUuid": "b" })));
+        thread.push(rec(
+            json!({ "uuid": "c", "type": "user", "parentUuid": "b" }),
+        ));
         assert_eq!(lines(&thread.flush()), vec!["a", "b", "c"]);
     }
 
@@ -489,15 +525,21 @@ mod tests {
         // 54 of 60 sampled files contain one of these, and a leaf-to-root walk through it drops
         // whole tool calls.
         let mut thread = ClaudeThread::default();
-        thread.push(rec(json!({ "uuid": "u", "type": "user", "parentUuid": null })));
+        thread.push(rec(
+            json!({ "uuid": "u", "type": "user", "parentUuid": null }),
+        ));
         // One API message written as two chained assistant records sharing `message.id`.
         thread.push(rec(json!({ "uuid": "a1", "type": "assistant", "parentUuid": "u", "message": { "id": "m1" } })));
         thread.push(rec(json!({ "uuid": "a2", "type": "assistant", "parentUuid": "a1", "message": { "id": "m1" } })));
         // Two tool results, siblings of the chain.
-        thread.push(rec(json!({ "uuid": "r1", "type": "user", "parentUuid": "a1",
-            "message": { "content": [{ "type": "tool_result", "tool_use_id": "t1" }] } })));
-        thread.push(rec(json!({ "uuid": "r2", "type": "user", "parentUuid": "a1",
-            "message": { "content": [{ "type": "tool_result", "tool_use_id": "t2" }] } })));
+        thread.push(rec(
+            json!({ "uuid": "r1", "type": "user", "parentUuid": "a1",
+            "message": { "content": [{ "type": "tool_result", "tool_use_id": "t1" }] } }),
+        ));
+        thread.push(rec(
+            json!({ "uuid": "r2", "type": "user", "parentUuid": "a1",
+            "message": { "content": [{ "type": "tool_result", "tool_use_id": "t2" }] } }),
+        ));
         assert_eq!(lines(&thread.flush()), vec!["u", "a1", "a2", "r1", "r2"]);
     }
 
@@ -505,10 +547,16 @@ mod tests {
     fn a_late_system_record_against_an_old_parent_does_not_delete_the_turns_between() {
         // Claude Code flushes chains of `system` records minutes after the turn they annotate.
         let mut thread = ClaudeThread::default();
-        thread.push(rec(json!({ "uuid": "u1", "type": "user", "parentUuid": null })));
+        thread.push(rec(
+            json!({ "uuid": "u1", "type": "user", "parentUuid": null }),
+        ));
         thread.push(rec(json!({ "uuid": "a1", "type": "assistant", "parentUuid": "u1", "message": { "id": "m1" } })));
-        thread.push(rec(json!({ "uuid": "u2", "type": "user", "parentUuid": "a1" })));
-        thread.push(rec(json!({ "uuid": "s1", "type": "system", "parentUuid": "u1" })));
+        thread.push(rec(
+            json!({ "uuid": "u2", "type": "user", "parentUuid": "a1" }),
+        ));
+        thread.push(rec(
+            json!({ "uuid": "s1", "type": "system", "parentUuid": "u1" }),
+        ));
         assert_eq!(lines(&thread.flush()), vec!["u1", "a1", "u2", "s1"]);
     }
 
@@ -517,33 +565,57 @@ mod tests {
         // The backfill case: a reader attaching to a rewound conversation gets the surviving thread
         // and is not told about a branch they never saw.
         let mut thread = ClaudeThread::default();
-        thread.push(rec(json!({ "uuid": "root", "type": "attachment", "parentUuid": null })));
-        thread.push(rec(json!({ "uuid": "old", "type": "user", "parentUuid": "root" })));
+        thread.push(rec(
+            json!({ "uuid": "root", "type": "attachment", "parentUuid": null }),
+        ));
+        thread.push(rec(
+            json!({ "uuid": "old", "type": "user", "parentUuid": "root" }),
+        ));
         thread.push(rec(json!({ "uuid": "old-reply", "type": "assistant", "parentUuid": "old", "message": { "id": "m1" } })));
-        thread.push(rec(json!({ "uuid": "new", "type": "user", "parentUuid": "root" })));
+        thread.push(rec(
+            json!({ "uuid": "new", "type": "user", "parentUuid": "root" }),
+        ));
         let items = thread.flush();
         assert_eq!(lines(&items), vec!["root", "new"]);
-        assert!(!items.iter().any(|i| matches!(i, ThreadItem::Marker { phase: MarkerPhase::Rewound, .. })));
+        assert!(!items.iter().any(|i| matches!(
+            i,
+            ThreadItem::Marker {
+                phase: MarkerPhase::Rewound,
+                ..
+            }
+        )));
     }
 
     #[test]
     fn a_rewind_that_supersedes_something_already_shown_is_announced() {
         // It cannot be unsent, so silently interleaving is the one thing that must not happen.
         let mut thread = ClaudeThread::default();
-        thread.push(rec(json!({ "uuid": "root", "type": "attachment", "parentUuid": null })));
-        thread.push(rec(json!({ "uuid": "old", "type": "user", "parentUuid": "root" })));
+        thread.push(rec(
+            json!({ "uuid": "root", "type": "attachment", "parentUuid": null }),
+        ));
+        thread.push(rec(
+            json!({ "uuid": "old", "type": "user", "parentUuid": "root" }),
+        ));
         assert_eq!(lines(&thread.flush()), vec!["root", "old"]);
 
-        thread.push(rec(json!({ "uuid": "new", "type": "user", "parentUuid": "root" })));
+        thread.push(rec(
+            json!({ "uuid": "new", "type": "user", "parentUuid": "root" }),
+        ));
         let items = thread.flush();
         let marker = items
             .iter()
             .find_map(|i| match i {
-                ThreadItem::Marker { phase: MarkerPhase::Rewound, detail } => detail.clone(),
+                ThreadItem::Marker {
+                    phase: MarkerPhase::Rewound,
+                    detail,
+                } => detail.clone(),
                 _ => None,
             })
             .expect("a rewound marker");
-        assert!(marker.contains("1 record already shown is no longer part of it"), "{marker}");
+        assert!(
+            marker.contains("1 record already shown is no longer part of it"),
+            "{marker}"
+        );
         assert_eq!(lines(&items), vec!["new"]);
     }
 
@@ -552,18 +624,29 @@ mod tests {
         // Three siblings: the second is pruned before it could carry the first's marker, and the
         // reader would otherwise be moved twice and told nothing.
         let mut thread = ClaudeThread::default();
-        thread.push(rec(json!({ "uuid": "root", "type": "attachment", "parentUuid": null })));
-        thread.push(rec(json!({ "uuid": "one", "type": "user", "parentUuid": "root" })));
+        thread.push(rec(
+            json!({ "uuid": "root", "type": "attachment", "parentUuid": null }),
+        ));
+        thread.push(rec(
+            json!({ "uuid": "one", "type": "user", "parentUuid": "root" }),
+        ));
         assert_eq!(lines(&thread.flush()), vec!["root", "one"]);
 
-        thread.push(rec(json!({ "uuid": "two", "type": "user", "parentUuid": "root" })));
-        thread.push(rec(json!({ "uuid": "three", "type": "user", "parentUuid": "root" })));
+        thread.push(rec(
+            json!({ "uuid": "two", "type": "user", "parentUuid": "root" }),
+        ));
+        thread.push(rec(
+            json!({ "uuid": "three", "type": "user", "parentUuid": "root" }),
+        ));
         let items = thread.flush();
         assert_eq!(lines(&items), vec!["three"]);
         let marker = items
             .iter()
             .find_map(|i| match i {
-                ThreadItem::Marker { phase: MarkerPhase::Rewound, detail } => detail.clone(),
+                ThreadItem::Marker {
+                    phase: MarkerPhase::Rewound,
+                    detail,
+                } => detail.clone(),
                 _ => None,
             })
             .expect("the inherited marker");
@@ -574,23 +657,32 @@ mod tests {
     fn a_sidechain_never_competes_with_the_main_thread() {
         // Both are roots. Letting them compete would let one delete the other.
         let mut thread = ClaudeThread::default();
-        thread.push(rec(json!({ "uuid": "main", "type": "user", "parentUuid": null })));
+        thread.push(rec(
+            json!({ "uuid": "main", "type": "user", "parentUuid": null }),
+        ));
         thread.push(rec(json!({ "uuid": "side", "type": "user", "parentUuid": null, "isSidechain": true, "agentId": "agent-1" })));
         let items = thread.flush();
         assert_eq!(lines(&items), vec!["main", "side"]);
         assert!(items.iter().any(|i| matches!(
             i,
-            ThreadItem::Marker { phase: MarkerPhase::SubagentStart, .. }
+            ThreadItem::Marker {
+                phase: MarkerPhase::SubagentStart,
+                ..
+            }
         )));
     }
 
     #[test]
     fn a_subagent_run_is_bracketed_once_on_the_way_in_and_once_on_the_way_out() {
         let mut thread = ClaudeThread::default();
-        thread.push(rec(json!({ "uuid": "m1", "type": "user", "parentUuid": null })));
+        thread.push(rec(
+            json!({ "uuid": "m1", "type": "user", "parentUuid": null }),
+        ));
         thread.push(rec(json!({ "uuid": "s1", "type": "user", "parentUuid": null, "isSidechain": true, "agentId": "a" })));
         thread.push(rec(json!({ "uuid": "s2", "type": "assistant", "parentUuid": "s1", "isSidechain": true, "agentId": "a", "message": { "id": "x" } })));
-        thread.push(rec(json!({ "uuid": "m2", "type": "user", "parentUuid": "m1" })));
+        thread.push(rec(
+            json!({ "uuid": "m2", "type": "user", "parentUuid": "m1" }),
+        ));
         let items = thread.flush();
         let markers: Vec<_> = items
             .iter()
@@ -599,7 +691,10 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(markers, vec![MarkerPhase::SubagentStart, MarkerPhase::SubagentEnd]);
+        assert_eq!(
+            markers,
+            vec![MarkerPhase::SubagentStart, MarkerPhase::SubagentEnd]
+        );
     }
 
     /// A file that *is* a subagent's transcript (`<session>/subagents/agent-*.jsonl`) opens with a
@@ -614,7 +709,10 @@ mod tests {
         thread.push(rec(json!({ "uuid": "s2", "type": "assistant", "parentUuid": "s1", "isSidechain": true, "agentId": "a", "message": { "id": "x" } })));
         thread.push(rec(json!({ "uuid": "s3", "type": "user", "parentUuid": "s2", "isSidechain": true, "agentId": "a" })));
         let items = thread.flush();
-        assert!(items.iter().all(|i| matches!(i, ThreadItem::Record { .. })), "{items:?}");
+        assert!(
+            items.iter().all(|i| matches!(i, ThreadItem::Record { .. })),
+            "{items:?}"
+        );
         assert_eq!(lines(&items), vec!["s1", "s2", "s3"]);
     }
 
@@ -635,7 +733,10 @@ mod tests {
             .collect();
         assert_eq!(
             markers,
-            vec![(MarkerPhase::SubagentStart, Some("b".into())), (MarkerPhase::SubagentEnd, Some("b".into()))]
+            vec![
+                (MarkerPhase::SubagentStart, Some("b".into())),
+                (MarkerPhase::SubagentEnd, Some("b".into()))
+            ]
         );
     }
 
@@ -653,7 +754,9 @@ mod tests {
     #[test]
     fn a_record_claiming_itself_as_its_parent_becomes_an_orphan_not_a_cycle() {
         let mut thread = ClaudeThread::default();
-        thread.push(rec(json!({ "uuid": "a", "type": "user", "parentUuid": "a" })));
+        thread.push(rec(
+            json!({ "uuid": "a", "type": "user", "parentUuid": "a" }),
+        ));
         assert_eq!(lines(&thread.flush()), vec!["a"]);
     }
 
@@ -662,9 +765,15 @@ mod tests {
         // A second copy read as a fork of itself would prune the node both copies share and lose
         // the record entirely.
         let mut thread = ClaudeThread::default();
-        thread.push(rec(json!({ "uuid": "root", "type": "attachment", "parentUuid": null })));
-        thread.push(rec(json!({ "uuid": "a", "type": "user", "parentUuid": "root" })));
-        thread.push(rec(json!({ "uuid": "a", "type": "user", "parentUuid": "root" })));
+        thread.push(rec(
+            json!({ "uuid": "root", "type": "attachment", "parentUuid": null }),
+        ));
+        thread.push(rec(
+            json!({ "uuid": "a", "type": "user", "parentUuid": "root" }),
+        ));
+        thread.push(rec(
+            json!({ "uuid": "a", "type": "user", "parentUuid": "root" }),
+        ));
         assert_eq!(lines(&thread.flush()), vec!["root", "a", "a"]);
     }
 
@@ -675,7 +784,11 @@ mod tests {
             thread.push(rec(json!({ "uuid": format!("u{i}"), "type": "user", "parentUuid": format!("u{}", i.saturating_sub(1)) })));
         }
         let items = thread.flush();
-        assert_eq!(items.len(), 10, "an orphan is always emitted, never dropped");
+        assert_eq!(
+            items.len(),
+            10,
+            "an orphan is always emitted, never dropped"
+        );
         assert!(thread.size() <= 2);
     }
 }

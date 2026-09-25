@@ -30,7 +30,9 @@ struct EchoHost;
 
 impl SessionHost for EchoHost {
     fn handle(&self, command: ClientCommand, ctx: &Arc<ReplyContext>) {
-        let ClientCommand::SessionInput(input) = command else { return };
+        let ClientCommand::SessionInput(input) = command else {
+            return;
+        };
         ctx.reply(&DaemonEvent::SessionEvent(SessionEvent {
             r#type: SessionEvent::TYPE.to_owned(),
             session_id: input.session_id,
@@ -66,8 +68,8 @@ async fn the_typescript_client_talks_to_the_rust_server() {
     let Ok(repo) = std::env::var("CADRE_TS_REPO") else {
         panic!("set CADRE_TS_REPO to a checkout with node_modules and packages/transport/dist");
     };
-    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/vectors/ts-client-e2e.mjs");
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/ts-client-e2e.mjs");
 
     let server = TransportServer::new(Arc::new(EchoHost), TransportServerOptions::default());
     server.start().await.expect("binds a loopback port");
@@ -91,5 +93,8 @@ async fn the_typescript_client_talks_to_the_rust_server() {
     .expect("node is on PATH");
 
     server.stop().await;
-    assert!(status.success(), "the TypeScript client reported a disagreement (see output above)");
+    assert!(
+        status.success(),
+        "the TypeScript client reported a disagreement (see output above)"
+    );
 }

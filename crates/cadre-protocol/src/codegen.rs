@@ -247,12 +247,18 @@ fn open_enum(def: &str) -> Option<&'static OpenEnum> {
 /// one name — and every one of those is worse than stopping, on the same principle as
 /// [`check_literals`].
 fn preserving_members(schema: &Value, path: &str) -> Result<Option<Vec<String>>> {
-    let Some(marker) = schema.get(OPEN_ENUM_KEYWORD) else { return Ok(None) };
-    let Some(values) = marker.as_array() else {
-        return Err(format!("{path}: `{OPEN_ENUM_KEYWORD}` is not an array ({marker})"));
+    let Some(marker) = schema.get(OPEN_ENUM_KEYWORD) else {
+        return Ok(None);
     };
-    let members: Option<Vec<String>> =
-        values.iter().map(|v| v.as_str().map(ToOwned::to_owned)).collect();
+    let Some(values) = marker.as_array() else {
+        return Err(format!(
+            "{path}: `{OPEN_ENUM_KEYWORD}` is not an array ({marker})"
+        ));
+    };
+    let members: Option<Vec<String>> = values
+        .iter()
+        .map(|v| v.as_str().map(ToOwned::to_owned))
+        .collect();
     let Some(members) = members else {
         return Err(format!(
             "{path}: `{OPEN_ENUM_KEYWORD}` is not a list of strings ({marker}). The members become \
@@ -274,7 +280,9 @@ fn preserving_members(schema: &Value, path: &str) -> Result<Option<Vec<String>>>
     }
     let distinct: BTreeSet<&String> = members.iter().collect();
     if distinct.len() != members.len() {
-        return Err(format!("{path}: `{OPEN_ENUM_KEYWORD}` has a duplicate member ({marker})"));
+        return Err(format!(
+            "{path}: `{OPEN_ENUM_KEYWORD}` has a duplicate member ({marker})"
+        ));
     }
     Ok(Some(members))
 }
@@ -332,7 +340,9 @@ fn check_preserving_enums(defs: &Map<String, Value>) -> Result<()> {
                      the artifact rejects exactly the values the marker says a peer may send."
                 ));
             }
-            let object = schema.as_object().expect("checked: it has a `type` of `string`");
+            let object = schema
+                .as_object()
+                .expect("checked: it has a `type` of `string`");
             let extra: Vec<&str> = object
                 .keys()
                 .map(String::as_str)
@@ -535,7 +545,10 @@ fn check_open_enums(defs: &Map<String, Value>) -> Result<()> {
                 open.def
             ));
         };
-        let arms = schema.get("anyOf").and_then(Value::as_array).map(|a| live_arms(a));
+        let arms = schema
+            .get("anyOf")
+            .and_then(Value::as_array)
+            .map(|a| live_arms(a));
         let inner = match arms.as_deref() {
             // `X.optional()` at the top of a `$def`: `[{"not": {}}, X]`, one live arm.
             Some([(_, only)]) => *only,
@@ -636,12 +649,26 @@ fn find_open_refs(
                         continue;
                     }
                 }
-                find_open_refs(child, target, &format!("{path}/{key}"), false, properties, stray);
+                find_open_refs(
+                    child,
+                    target,
+                    &format!("{path}/{key}"),
+                    false,
+                    properties,
+                    stray,
+                );
             }
         }
         Value::Array(items) => {
             for (index, item) in items.iter().enumerate() {
-                find_open_refs(item, target, &format!("{path}[{index}]"), false, properties, stray);
+                find_open_refs(
+                    item,
+                    target,
+                    &format!("{path}[{index}]"),
+                    false,
+                    properties,
+                    stray,
+                );
             }
         }
         _ => {}
@@ -873,7 +900,9 @@ impl Generator<'_> {
                     format!("{path}: only intra-artifact `#/$defs/...` refs are supported, got {reference}")
                 })?;
             if !self.codegen.contains_key(target) {
-                return Err(format!("{path}: $ref to a $def that does not exist: {target}"));
+                return Err(format!(
+                    "{path}: $ref to a $def that does not exist: {target}"
+                ));
             }
             return type_ident(target);
         }
@@ -904,13 +933,17 @@ impl Generator<'_> {
             if codegen.as_object().is_some_and(Map::is_empty) {
                 return Ok("serde_json::Value".to_owned());
             }
-            return Err(format!("{path}: schema has neither `type`, `$ref` nor `anyOf`"));
+            return Err(format!(
+                "{path}: schema has neither `type`, `$ref` nor `anyOf`"
+            ));
         };
 
-        let ty = ty
-            .as_str()
-            .ok_or_else(|| format!("{path}: `type` is not a string ({ty}); nullable unions are \
-                                    stripped before this point, so an array here is new"))?;
+        let ty = ty.as_str().ok_or_else(|| {
+            format!(
+                "{path}: `type` is not a string ({ty}); nullable unions are \
+                                    stripped before this point, so an array here is new"
+            )
+        })?;
         match ty {
             "string" => Ok("String".to_owned()),
             "integer" => Ok("i64".to_owned()),
@@ -922,8 +955,12 @@ impl Generator<'_> {
                     .get("items")
                     .ok_or_else(|| format!("{path}: array without `items`"))?;
                 let permissive_items = permissive.get("items").unwrap_or(&Value::Null);
-                let inner =
-                    self.type_of(items, permissive_items, &format!("{hint}Item"), &format!("{path}[]"))?;
+                let inner = self.type_of(
+                    items,
+                    permissive_items,
+                    &format!("{hint}Item"),
+                    &format!("{path}[]"),
+                )?;
                 Ok(format!("Vec<{inner}>"))
             }
             "object" => self.object_type(codegen, permissive, hint, path),
@@ -939,7 +976,8 @@ impl Generator<'_> {
         path: &str,
     ) -> Result<String> {
         if codegen.get("properties").is_some() {
-            let decl = self.render_struct(codegen, permissive, hint, &format!("/// `{path}`\n"), path)?;
+            let decl =
+                self.render_struct(codegen, permissive, hint, &format!("/// `{path}`\n"), path)?;
             self.insert(hint, decl)?;
             return Ok(hint.to_owned());
         }
@@ -947,7 +985,9 @@ impl Generator<'_> {
         match codegen.get("additionalProperties") {
             Some(Value::Object(_)) => {
                 let value_schema = &codegen["additionalProperties"];
-                let permissive_value = permissive.get("additionalProperties").unwrap_or(&Value::Null);
+                let permissive_value = permissive
+                    .get("additionalProperties")
+                    .unwrap_or(&Value::Null);
                 let inner = self.type_of(
                     value_schema,
                     permissive_value,
@@ -975,12 +1015,16 @@ impl Generator<'_> {
         match live.as_slice() {
             [] => Err(format!("{path}: anyOf with no inhabited arm")),
             [(index, only)] => {
-                let permissive_arm = permissive_arms.and_then(|a| a.get(*index)).unwrap_or(&Value::Null);
+                let permissive_arm = permissive_arms
+                    .and_then(|a| a.get(*index))
+                    .unwrap_or(&Value::Null);
                 self.type_of(only, permissive_arm, hint, path)
             }
             _ => {
                 if let Some((index, inner)) = nullable_arm(&live) {
-                    let permissive_arm = permissive_arms.and_then(|a| a.get(index)).unwrap_or(&Value::Null);
+                    let permissive_arm = permissive_arms
+                        .and_then(|a| a.get(index))
+                        .unwrap_or(&Value::Null);
                     let ty = self.type_of(inner, permissive_arm, hint, path)?;
                     return Ok(format!("Option<{ty}>"));
                 }
@@ -1046,9 +1090,9 @@ impl Generator<'_> {
         // duplicate field and this one check fences both.
         let mut seen_fields: BTreeMap<String, &String> = BTreeMap::new();
         for (property, schema) in properties {
-            let permissive_schema = permissive_properties
-                .get(property)
-                .ok_or_else(|| format!("{path}.{property}: missing from the permissive artifact"))?;
+            let permissive_schema = permissive_properties.get(property).ok_or_else(|| {
+                format!("{path}.{property}: missing from the permissive artifact")
+            })?;
             if let Some(previous) = seen_fields.insert(field_ident(property)?, property) {
                 return Err(format!(
                     "{path}: properties `{previous}` and `{property}` both map to the Rust field \
@@ -1150,13 +1194,18 @@ impl Generator<'_> {
             // step, after the legacy preprocess, because `state: "dead"` applied first makes
             // `state` present and the migration then declines to run.
             if required {
-                return Err(format!("{path}: has both a `default` and a place in `required`"));
+                return Err(format!(
+                    "{path}: has both a `default` and a place in `required`"
+                ));
             }
             if nullable {
                 return Err(format!("{path}: nullable with a `default` is not modelled"));
             }
             check_default(
-                Artifacts { codegen: self.codegen, permissive: self.permissive },
+                Artifacts {
+                    codegen: self.codegen,
+                    permissive: self.permissive,
+                },
                 &stripped,
                 &permissive_stripped,
                 default,
@@ -1204,7 +1253,10 @@ impl Generator<'_> {
             // Present, and allowed to be `null`. Plain `Option<T>` will not do: serde treats a
             // missing `Option` field as `None`, so the required-ness would evaporate. Measured,
             // not assumed — `Option<T>` with no attribute accepts `{}`.
-            attrs.push(format!("deserialize_with = {:?}", crate::serde_support::REQUIRED_NULLABLE));
+            attrs.push(format!(
+                "deserialize_with = {:?}",
+                crate::serde_support::REQUIRED_NULLABLE
+            ));
             declared = format!("Option<{ty}>");
         } else if required {
             declared = ty;
@@ -1215,7 +1267,10 @@ impl Generator<'_> {
             // [`crate::serde_support::nullable_optional`] — outer is presence, inner is nullness.
             attrs.push("default".to_owned());
             attrs.push("skip_serializing_if = \"Option::is_none\"".to_owned());
-            attrs.push(format!("deserialize_with = {:?}", crate::serde_support::NULLABLE_OPTIONAL));
+            attrs.push(format!(
+                "deserialize_with = {:?}",
+                crate::serde_support::NULLABLE_OPTIONAL
+            ));
             declared = format!("Option<Option<{ty}>>");
         } else {
             // Optional and not nullable — the fourth cell, and the one that looks like it needs
@@ -1253,7 +1308,10 @@ impl Generator<'_> {
             // Named at the site because `format` is annotation-only in draft 2020-12 and no
             // runner in this repository asserts it: this field is a `String` that nothing has
             // checked is a `date-time`/`uri`/`email`. See README gap 3.
-            let _ = writeln!(out, "    /// `format: {format}` in the artifact — asserted by nobody.");
+            let _ = writeln!(
+                out,
+                "    /// `format: {format}` in the artifact — asserted by nobody."
+            );
         }
         if !attrs.is_empty() {
             let _ = writeln!(out, "    #[serde({})]", attrs.join(", "));
@@ -1280,16 +1338,17 @@ impl Generator<'_> {
         // `$ref` arm and an inline arm are treated identically from here on.
         let mut resolved = Vec::new();
         for (index, arm) in &live {
-            let permissive_arm = permissive_arms.and_then(|a| a.get(*index)).unwrap_or(&Value::Null);
+            let permissive_arm = permissive_arms
+                .and_then(|a| a.get(*index))
+                .unwrap_or(&Value::Null);
             let (schema, permissive_schema) = match arm.get("$ref").and_then(Value::as_str) {
                 Some(reference) => {
                     let target = reference.strip_prefix("#/$defs/").ok_or_else(|| {
                         format!("{path}: union arm has a non-local $ref: {reference}")
                     })?;
-                    let codegen = self
-                        .codegen
-                        .get(target)
-                        .ok_or_else(|| format!("{path}: union arm refs a missing $def: {target}"))?;
+                    let codegen = self.codegen.get(target).ok_or_else(|| {
+                        format!("{path}: union arm refs a missing $def: {target}")
+                    })?;
                     (codegen, &self.permissive[target])
                 }
                 None => (*arm, permissive_arm),
@@ -1333,7 +1392,10 @@ impl Generator<'_> {
                 let suffix = if literals.is_empty() {
                     format!("Variant{}", index + 1)
                 } else {
-                    literals.iter().map(|literal| pascal(literal)).collect::<String>()
+                    literals
+                        .iter()
+                        .map(|literal| pascal(literal))
+                        .collect::<String>()
                 };
                 let ident = format!("{hint}{suffix}");
                 let decl = self.render_struct(
@@ -1370,9 +1432,17 @@ impl Generator<'_> {
                 }
                 fallback = Some(variant.clone());
             }
-            variants.push(UnionArm { variant, ty, literals });
+            variants.push(UnionArm {
+                variant,
+                ty,
+                literals,
+            });
         }
-        Ok(Some(Union { discriminant, variants, fallback }))
+        Ok(Some(Union {
+            discriminant,
+            variants,
+            fallback,
+        }))
     }
 }
 
@@ -1381,7 +1451,11 @@ impl Generator<'_> {
 /// A free function rather than a method: it needs nothing from the artifact, only the resolved
 /// [`Union`], which is what makes the dispatch table auditable against the schema in one place.
 fn render_union(ident: &str, doc: &str, union: &Union, path: &str) -> Result<String> {
-    let Union { discriminant, variants, fallback } = union;
+    let Union {
+        discriminant,
+        variants,
+        fallback,
+    } = union;
     let mut out = String::new();
     out.push_str(doc);
     let _ = write!(
@@ -1394,7 +1468,11 @@ fn render_union(ident: &str, doc: &str, union: &Union, path: &str) -> Result<Str
     out.push_str("#[derive(Clone, Debug, PartialEq, serde::Serialize)]\n#[serde(untagged)]\n");
     let _ = writeln!(out, "pub enum {ident} {{");
     for arm in variants {
-        let _ = writeln!(out, "    /// `{discriminant}`: {}", backticked(&arm.literals));
+        let _ = writeln!(
+            out,
+            "    /// `{discriminant}`: {}",
+            backticked(&arm.literals)
+        );
         let _ = writeln!(out, "    {}({}),", arm.variant, arm.ty);
     }
     out.push_str("}\n\n");
@@ -1425,15 +1503,21 @@ fn render_union(ident: &str, doc: &str, union: &Union, path: &str) -> Result<Str
         if !arm.literals.is_empty() {
             // One nested or-pattern — `Some("sse" | "http")` — rather than two `Some(..)` arms,
             // which is both what rustc prefers and shorter to read on the 48-arm unions.
-            let alternatives: Vec<String> =
-                arm.literals.iter().map(|literal| format!("{literal:?}")).collect();
+            let alternatives: Vec<String> = arm
+                .literals
+                .iter()
+                .map(|literal| format!("{literal:?}"))
+                .collect();
             patterns.push(format!("Some({})", alternatives.join(" | ")));
         }
         if fallback.as_deref() == Some(arm.variant.as_str()) {
             patterns.push("None".to_owned());
         }
         if patterns.is_empty() {
-            return Err(format!("{path}: arm {} has no discriminant literal", arm.variant));
+            return Err(format!(
+                "{path}: arm {} has no discriminant literal",
+                arm.variant
+            ));
         }
         let _ = writeln!(
             out,
@@ -1526,7 +1610,11 @@ fn lockstep(codegen: &Value, permissive: &Value, path: &str) -> Result<()> {
         }
         (Value::Array(c), Value::Array(p)) => {
             if c.len() != p.len() {
-                return Err(format!("{path}: array length differs, {} vs {}", c.len(), p.len()));
+                return Err(format!(
+                    "{path}: array length differs, {} vs {}",
+                    c.len(),
+                    p.len()
+                ));
             }
             for (index, (c_item, p_item)) in c.iter().zip(p).enumerate() {
                 lockstep(c_item, p_item, &format!("{path}/{index}"))?;
@@ -1534,7 +1622,9 @@ fn lockstep(codegen: &Value, permissive: &Value, path: &str) -> Result<()> {
             Ok(())
         }
         _ if codegen == permissive => Ok(()),
-        _ => Err(format!("{path}: the two artifacts differ: {codegen} vs {permissive}")),
+        _ => Err(format!(
+            "{path}: the two artifacts differ: {codegen} vs {permissive}"
+        )),
     }
 }
 
@@ -1549,7 +1639,9 @@ fn lockstep(codegen: &Value, permissive: &Value, path: &str) -> Result<()> {
 /// The walk has to be schema-aware rather than a blind recursion: the keys under `properties` are
 /// *property names*, and a protocol field called `title` or `not` is not a keyword.
 fn check_keywords_deep(schema: &Value, path: &str) -> Result<()> {
-    let Some(object) = schema.as_object() else { return Ok(()) };
+    let Some(object) = schema.as_object() else {
+        return Ok(());
+    };
     check_keywords(schema, path)?;
     for (key, value) in object {
         match key.as_str() {
@@ -1579,9 +1671,12 @@ fn check_keywords_deep(schema: &Value, path: &str) -> Result<()> {
 }
 
 fn check_keywords(schema: &Value, path: &str) -> Result<()> {
-    let Some(object) = schema.as_object() else { return Ok(()) };
+    let Some(object) = schema.as_object() else {
+        return Ok(());
+    };
     for key in object.keys() {
-        if !STRUCTURAL_KEYWORDS.contains(&key.as_str()) && !ANNOTATION_KEYWORDS.contains(&key.as_str())
+        if !STRUCTURAL_KEYWORDS.contains(&key.as_str())
+            && !ANNOTATION_KEYWORDS.contains(&key.as_str())
         {
             return Err(format!(
                 "{path}: keyword `{key}` is not on the generator's allowlist. Adding it to \
@@ -1705,7 +1800,15 @@ fn check_default(
     value: &Value,
     path: &str,
 ) -> Result<()> {
-    fits(artifacts, schema, permissive, value, &mut BTreeSet::new(), 0).map_err(|reason| {
+    fits(
+        artifacts,
+        schema,
+        permissive,
+        value,
+        &mut BTreeSet::new(),
+        0,
+    )
+    .map_err(|reason| {
         let literal = serde_json::to_string(value).unwrap_or_else(|_| value.to_string());
         format!(
             "{path}: the `default` {literal} is not a value this field's own type can hold — \
@@ -1884,7 +1987,14 @@ fn fits(
                  default fits it cannot be decided here"
             ));
         }
-        return fits(artifacts, resolved, resolved_permissive, value, refs, depth + 1);
+        return fits(
+            artifacts,
+            resolved,
+            resolved_permissive,
+            value,
+            refs,
+            depth + 1,
+        );
     }
 
     if let Some(arms) = schema.get("anyOf").and_then(Value::as_array) {
@@ -1894,19 +2004,33 @@ fn fits(
         // the arms themselves pin, which is the divergence the doc comment above measures.
         let mut reasons = Vec::new();
         for (index, arm) in &live {
-            let permissive_arm =
-                permissive_arms.and_then(|arms| arms.get(*index)).unwrap_or(&Value::Null);
-            match fits(artifacts, arm, permissive_arm, value, &mut refs.clone(), depth + 1) {
+            let permissive_arm = permissive_arms
+                .and_then(|arms| arms.get(*index))
+                .unwrap_or(&Value::Null);
+            match fits(
+                artifacts,
+                arm,
+                permissive_arm,
+                value,
+                &mut refs.clone(),
+                depth + 1,
+            ) {
                 Ok(()) => return Ok(()),
                 Err(reason) => reasons.push(format!("arm {}: {reason}", index + 1)),
             }
         }
-        return Err(format!("no arm of the union accepts it ({})", reasons.join("; ")));
+        return Err(format!(
+            "no arm of the union accepts it ({})",
+            reasons.join("; ")
+        ));
     }
 
     if let Some(values) = string_enum(&schema) {
         let Some(text) = value.as_str() else {
-            return Err(format!("the field is a string enum and this is {}", json_kind(value)));
+            return Err(format!(
+                "the field is a string enum and this is {}",
+                json_kind(value)
+            ));
         };
         return if values.iter().any(|v| v == text) {
             Ok(())
@@ -1937,13 +2061,25 @@ fn fits(
         )),
         "array" => {
             let Some(items) = value.as_array() else {
-                return Err(format!("the field is an array and this is {}", json_kind(value)));
+                return Err(format!(
+                    "the field is an array and this is {}",
+                    json_kind(value)
+                ));
             };
-            let Some(item_schema) = schema.get("items") else { return Ok(()) };
+            let Some(item_schema) = schema.get("items") else {
+                return Ok(());
+            };
             let permissive_items = permissive.get("items").unwrap_or(&Value::Null);
             for (index, item) in items.iter().enumerate() {
-                fits(artifacts, item_schema, permissive_items, item, &mut BTreeSet::new(), depth + 1)
-                    .map_err(|reason| format!("at index {index}: {reason}"))?;
+                fits(
+                    artifacts,
+                    item_schema,
+                    permissive_items,
+                    item,
+                    &mut BTreeSet::new(),
+                    depth + 1,
+                )
+                .map_err(|reason| format!("at index {index}: {reason}"))?;
             }
             Ok(())
         }
@@ -1955,7 +2091,9 @@ fn fits(
             if ty == "integer" { "an " } else { "a " },
             json_kind(value)
         )),
-        other => Err(format!("this generator has no rendering for `type: {other}`")),
+        other => Err(format!(
+            "this generator has no rendering for `type: {other}`"
+        )),
     }
 }
 
@@ -1968,7 +2106,10 @@ fn fits_object(
     depth: usize,
 ) -> Result<()> {
     let Some(object) = value.as_object() else {
-        return Err(format!("the field is an object and this is {}", json_kind(value)));
+        return Err(format!(
+            "the field is an object and this is {}",
+            json_kind(value)
+        ));
     };
     if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
         let permissive_properties = permissive.get("properties").and_then(Value::as_object);
@@ -2013,10 +2154,18 @@ fn fits_object(
         }
         for (name, sub) in properties {
             if let Some(child) = object.get(name) {
-                let permissive_sub =
-                    permissive_properties.and_then(|p| p.get(name)).unwrap_or(&Value::Null);
-                fits(artifacts, sub, permissive_sub, child, &mut BTreeSet::new(), depth + 1)
-                    .map_err(|reason| format!("at `{name}`: {reason}"))?;
+                let permissive_sub = permissive_properties
+                    .and_then(|p| p.get(name))
+                    .unwrap_or(&Value::Null);
+                fits(
+                    artifacts,
+                    sub,
+                    permissive_sub,
+                    child,
+                    &mut BTreeSet::new(),
+                    depth + 1,
+                )
+                .map_err(|reason| format!("at `{name}`: {reason}"))?;
             }
         }
         return Ok(());
@@ -2024,10 +2173,19 @@ fn fits_object(
     // `z.record(V)`: every value is a `V`. Anything else is a
     // `serde_json::Map<String, serde_json::Value>`, which holds any object at all.
     if let Some(value_schema @ Value::Object(_)) = schema.get("additionalProperties") {
-        let permissive_value = permissive.get("additionalProperties").unwrap_or(&Value::Null);
+        let permissive_value = permissive
+            .get("additionalProperties")
+            .unwrap_or(&Value::Null);
         for (name, child) in object {
-            fits(artifacts, value_schema, permissive_value, child, &mut BTreeSet::new(), depth + 1)
-                .map_err(|reason| format!("at `{name}`: {reason}"))?;
+            fits(
+                artifacts,
+                value_schema,
+                permissive_value,
+                child,
+                &mut BTreeSet::new(),
+                depth + 1,
+            )
+            .map_err(|reason| format!("at `{name}`: {reason}"))?;
         }
     }
     Ok(())
@@ -2097,9 +2255,7 @@ fn policy_doc(policy: UnknownPolicy) -> String {
 fn live_arms(arms: &[Value]) -> Vec<(usize, &Value)> {
     arms.iter()
         .enumerate()
-        .filter(|(_, arm)| {
-            !matches!(arm.get("not"), Some(Value::Object(o)) if o.is_empty())
-        })
+        .filter(|(_, arm)| !matches!(arm.get("not"), Some(Value::Object(o)) if o.is_empty()))
         .collect()
 }
 
@@ -2200,7 +2356,10 @@ fn discriminant_literals(schema: &Value, discriminant: &str) -> Option<Vec<Strin
 /// go green on a list Rust never built. `generated.rs` is byte-compared against a fresh run
 /// (`tests/generated_fresh.rs`), so what that test reads is what the generator actually emitted.
 fn render_open_enum_defs() -> String {
-    let names: Vec<String> = OPEN_ENUMS.iter().map(|open| format!("{:?}", open.def)).collect();
+    let names: Vec<String> = OPEN_ENUMS
+        .iter()
+        .map(|open| format!("{:?}", open.def))
+        .collect();
     format!(
         "/// The `$defs` a peer may extend: every field referencing one of these degrades an\n\
          /// unrecognised value to `None` instead of rejecting the message, matching zod's\n\
@@ -2300,7 +2459,11 @@ fn render_preserving_enum(ident: &str, doc: &str, members: &[String]) -> Result<
     let _ = writeln!(out, "impl {ident} {{");
     out.push_str("    /// The members this build knows, in artifact order.\n");
     let known: Vec<String> = members.iter().map(|m| format!("{m:?}")).collect();
-    let _ = writeln!(out, "    pub const KNOWN: &'static [&'static str] = &[{}];\n", known.join(", "));
+    let _ = writeln!(
+        out,
+        "    pub const KNOWN: &'static [&'static str] = &[{}];\n",
+        known.join(", ")
+    );
     out.push_str("    /// The wire spelling, for a known member and an unknown one alike.\n");
     out.push_str("    #[must_use]\n    pub fn as_str(&self) -> &str {\n        match self {\n");
     for (variant, member) in &variants {
@@ -2380,7 +2543,9 @@ fn render_enum(ident: &str, doc: &str, values: &[String]) -> Result<String> {
 fn type_ident(name: &str) -> Result<String> {
     let ident = pascal(name);
     if ident.is_empty() || ident.starts_with(|c: char| c.is_ascii_digit()) {
-        return Err(format!("$def name `{name}` does not yield a Rust identifier"));
+        return Err(format!(
+            "$def name `{name}` does not yield a Rust identifier"
+        ));
     }
     Ok(ident)
 }
@@ -2446,7 +2611,11 @@ fn snake(value: &str) -> String {
         let boundary = ch.is_ascii_uppercase()
             && match (previous, next) {
                 (None, _) => false,
-                (Some(previous), _) if previous.is_ascii_lowercase() || previous.is_ascii_digit() => true,
+                (Some(previous), _)
+                    if previous.is_ascii_lowercase() || previous.is_ascii_digit() =>
+                {
+                    true
+                }
                 (Some(_), Some(next)) if next.is_ascii_lowercase() => true,
                 _ => false,
             };
@@ -2581,15 +2750,32 @@ mod tests {
     /// against handmade pairs as well as against the real artifacts in `tests/`.
     #[test]
     fn unknown_policy_needs_both_artifacts() {
-        let strict = unknown_policy(&json!({"additionalProperties": false}), &json!({"additionalProperties": false}), "t");
+        let strict = unknown_policy(
+            &json!({"additionalProperties": false}),
+            &json!({"additionalProperties": false}),
+            "t",
+        );
         assert_eq!(strict.unwrap(), UnknownPolicy::Strict);
-        let strip = unknown_policy(&json!({"additionalProperties": false}), &json!({"additionalProperties": true}), "t");
+        let strip = unknown_policy(
+            &json!({"additionalProperties": false}),
+            &json!({"additionalProperties": true}),
+            "t",
+        );
         assert_eq!(strip.unwrap(), UnknownPolicy::Strip);
-        let passthrough = unknown_policy(&json!({"additionalProperties": true}), &json!({"additionalProperties": true}), "t");
+        let passthrough = unknown_policy(
+            &json!({"additionalProperties": true}),
+            &json!({"additionalProperties": true}),
+            "t",
+        );
         assert_eq!(passthrough.unwrap(), UnknownPolicy::Passthrough);
         // The impossible pair: open for codegen, closed for traffic. Nothing the emitter can
         // produce, and a silent `Strip` here would be a guess.
-        assert!(unknown_policy(&json!({"additionalProperties": true}), &json!({"additionalProperties": false}), "t").is_err());
+        assert!(unknown_policy(
+            &json!({"additionalProperties": true}),
+            &json!({"additionalProperties": false}),
+            "t"
+        )
+        .is_err());
     }
 
     #[test]
@@ -2613,8 +2799,7 @@ mod tests {
         assert!(error.contains("unevaluatedProperties"), "{error}");
 
         // A property *named* `not` is a protocol field, not a keyword, and must not trip it.
-        let property_named_like_a_keyword =
-            json!({"type": "object", "properties": {"not": {"type": "string"}, "title": {"type": "string"}}});
+        let property_named_like_a_keyword = json!({"type": "object", "properties": {"not": {"type": "string"}, "title": {"type": "string"}}});
         assert!(check_keywords_deep(&property_named_like_a_keyword, "X").is_ok());
     }
 
@@ -2655,7 +2840,10 @@ mod tests {
         let mut properties = serde_json::Map::new();
         for (index, open) in OPEN_ENUMS.iter().enumerate() {
             let enum_name = format!("OpenEnumFixtureValues{index}");
-            defs.insert(enum_name.clone(), json!({"type": "string", "enum": ["a", "b"]}));
+            defs.insert(
+                enum_name.clone(),
+                json!({"type": "string", "enum": ["a", "b"]}),
+            );
             defs.insert(
                 open.def.to_owned(),
                 json!({"anyOf": [{"not": {}}, {"$ref": format!("#/$defs/{enum_name}")}]}),
@@ -2736,7 +2924,10 @@ mod tests {
         );
         // And nothing in the file loosens an enum's own declaration: the tolerance is on the
         // field, so `PathStyle` is still two variants and serde still refuses a third.
-        assert!(!out.contains("serde(other)"), "no enum should have been opened wholesale");
+        assert!(
+            !out.contains("serde(other)"),
+            "no enum should have been opened wholesale"
+        );
     }
 
     /// The list is refused when it names something the artifact does not have, does not shape
@@ -2752,7 +2943,10 @@ mod tests {
         // Missing entirely.
         let bare = json!({"$defs": {"Probe": {"type": "string"}}});
         let error = generate(&bare, &permissive_twin(&bare)).expect_err("the $def is not there");
-        assert!(error.contains(open), "the message must name the entry: {error}");
+        assert!(
+            error.contains(open),
+            "the message must name the entry: {error}"
+        );
         assert!(error.contains("not a $def"), "{error}");
 
         // Present, but not an enum: degrading to `None` is not a meaning a string has.
@@ -2808,11 +3002,8 @@ mod tests {
         let error = probe(Value::Object(defaulted), json!([])).expect_err("defaulted");
         assert!(error.contains("defaulted"), "{error}");
 
-        let error = probe(
-            json!({"anyOf": [reference, {"type": "null"}]}),
-            json!([]),
-        )
-        .expect_err("nullable");
+        let error = probe(json!({"anyOf": [reference, {"type": "null"}]}), json!([]))
+            .expect_err("nullable");
         assert!(error.contains("nullable"), "{error}");
     }
 
@@ -2830,7 +3021,10 @@ mod tests {
         let error = generate_defs(&json!({"Probe": {"type": "integer", "enum": [1, 2]}}))
             .expect_err("a numeric enum has no string-enum rendering");
         assert!(error.contains("enum"), "{error}");
-        assert!(error.contains("[1,2]"), "the message must show the values: {error}");
+        assert!(
+            error.contains("[1,2]"),
+            "the message must show the values: {error}"
+        );
 
         // A mixed enum is the same case and must not be half-rendered either.
         let error = generate_defs(&json!({"Probe": {"enum": ["a", 2]}}))
@@ -2851,7 +3045,11 @@ mod tests {
     /// legitimate message would fail to deserialise.
     #[test]
     fn a_non_string_const_stops_the_generator() {
-        for probe in [json!({"const": 1}), json!({"const": null}), json!({"const": true})] {
+        for probe in [
+            json!({"const": 1}),
+            json!({"const": null}),
+            json!({"const": true}),
+        ] {
             let error = generate_defs(&json!({"Probe": probe.clone()}))
                 .expect_err("only a string const has a rendering here");
             assert!(error.contains("const"), "{probe}: {error}");
@@ -2919,7 +3117,9 @@ mod tests {
 
         // Not every pair that looks alike collides: a separator is a *word boundary*, so `a_b`
         // is `AB` while `ab` is `Ab`, and the check must not refuse those.
-        assert!(generate_defs(&json!({"Probe": {"type": "string", "enum": ["ab", "a_b"]}})).is_ok());
+        assert!(
+            generate_defs(&json!({"Probe": {"type": "string", "enum": ["ab", "a_b"]}})).is_ok()
+        );
         let ok = generate_defs(&json!({"Probe": {"type": "string", "enum": ["a-b", "a.c"]}}))
             .expect("distinct variant names are fine");
         assert!(ok.contains("AB,"), "{ok}");
@@ -2940,19 +3140,27 @@ mod tests {
         let error = generate_defs(&json!({"Probe": {"type": "integer", "enum": ["a"]}}))
             .expect_err("no value is both an integer and \"a\"");
         assert!(error.contains("enum"), "{error}");
-        assert!(error.contains("integer"), "the message must name the conflict: {error}");
+        assert!(
+            error.contains("integer"),
+            "the message must name the conflict: {error}"
+        );
 
         let error = generate_defs(&json!({"Probe": {"type": "integer", "const": "x"}}))
             .expect_err("no value is both an integer and \"x\"");
         assert!(error.contains("const"), "{error}");
-        assert!(error.contains("integer"), "the message must name the conflict: {error}");
+        assert!(
+            error.contains("integer"),
+            "the message must name the conflict: {error}"
+        );
 
         // The two spellings the artifact does use are unaffected: `type: "string"` alongside the
         // literal (158 sites), and no `type` at all (3 `const` sites).
         assert!(generate_defs(&json!({"Probe": {"type": "string", "enum": ["a"]}})).is_ok());
         assert!(generate_defs(&json!({"Probe": {"const": "x"}})).is_ok());
         // And `.nullable()`'s array spelling, which is a string type too.
-        assert!(generate_defs(&json!({"Probe": {"type": ["string", "null"], "const": "x"}})).is_ok());
+        assert!(
+            generate_defs(&json!({"Probe": {"type": ["string", "null"], "const": "x"}})).is_ok()
+        );
     }
 
     /// Two properties of one object may not map to the same Rust field.
@@ -2965,15 +3173,16 @@ mod tests {
     /// freshness gate compared the broken output against the same broken fresh output.
     #[test]
     fn two_properties_may_not_map_to_one_field() {
-        let object = |properties: Value| {
-            json!({"type": "object", "additionalProperties": false, "properties": properties})
-        };
+        let object = |properties: Value| json!({"type": "object", "additionalProperties": false, "properties": properties});
         let error = generate_defs(&json!({
             "Probe": object(json!({"sessionId": {"type": "string"}, "session_id": {"type": "string"}})),
         }))
         .expect_err("`sessionId` and `session_id` are one Rust field");
         assert!(error.contains("session_id"), "{error}");
-        assert!(error.contains("sessionId"), "the message must name both properties: {error}");
+        assert!(
+            error.contains("sessionId"),
+            "the message must name both properties: {error}"
+        );
 
         // Distinct fields still generate, or the check has been set too wide.
         let ok = generate_defs(&json!({
@@ -3017,7 +3226,10 @@ mod tests {
         }))
         .expect_err("`f64` and `i64` cannot share one function");
         assert!(error.contains("default_foo_bar_baz"), "{error}");
-        assert!(error.contains("f64"), "the message must name the disagreement: {error}");
+        assert!(
+            error.contains("f64"),
+            "the message must name the disagreement: {error}"
+        );
 
         // Two defaults that do not collide still generate one function each.
         let ok = generate_defs(&json!({
@@ -3090,7 +3302,10 @@ mod tests {
         }))
         .expect_err("the generator does not flatten a nested anyOf");
         assert!(error.contains("anyOf"), "{error}");
-        assert!(error.contains("flatten"), "the message must name the cause: {error}");
+        assert!(
+            error.contains("flatten"),
+            "the message must name the cause: {error}"
+        );
     }
 
     /// A `default` the field's own type cannot hold stops the generator.
@@ -3114,10 +3329,18 @@ mod tests {
         };
 
         // The wrong JSON type entirely: `serde_json::from_str::<i64>("\"unknown\"")` fails.
-        let error = generate_defs(&probe(json!({"count": {"type": "integer", "default": "unknown"}})))
-            .expect_err("a string is not an integer");
-        assert!(error.contains("Probe.count"), "the message must name the field: {error}");
-        assert!(error.contains("\"unknown\""), "the message must show the default: {error}");
+        let error = generate_defs(&probe(
+            json!({"count": {"type": "integer", "default": "unknown"}}),
+        ))
+        .expect_err("a string is not an integer");
+        assert!(
+            error.contains("Probe.count"),
+            "the message must name the field: {error}"
+        );
+        assert!(
+            error.contains("\"unknown\""),
+            "the message must show the default: {error}"
+        );
 
         // In range for JSON, out of range for the `i64` the generator picked for `integer`.
         let error = generate_defs(&probe(
@@ -3129,21 +3352,30 @@ mod tests {
         // `null` on a field that is not `.nullable()`. The declared type is `i64`, not
         // `Option<i64>`, so the default is unparseable — and `null` is exactly the value
         // `optional_non_null` exists to refuse from the wire.
-        let error = generate_defs(&probe(json!({"count": {"type": "integer", "default": null}})))
-            .expect_err("a non-nullable field has no null default");
+        let error = generate_defs(&probe(
+            json!({"count": {"type": "integer", "default": null}}),
+        ))
+        .expect_err("a non-nullable field has no null default");
         assert!(error.contains("Probe.count"), "{error}");
 
         // A `1.5` for an `integer`, which JSON allows and `i64` does not.
-        let error = generate_defs(&probe(json!({"count": {"type": "integer", "default": 1.5}})))
-            .expect_err("1.5 is not an i64");
+        let error = generate_defs(&probe(
+            json!({"count": {"type": "integer", "default": 1.5}}),
+        ))
+        .expect_err("1.5 is not an i64");
         assert!(error.contains("Probe.count"), "{error}");
 
         // An enum default that is not one of the enum's values. The generated `Role` refuses
         // `"nope"` on the wire and refuses it here too, but only at run time.
-        let error = generate_defs(&probe(json!({"role": {"$ref": "#/$defs/Role", "default": "nope"}})))
-            .expect_err("`nope` is not an `admin` or a `member`");
+        let error = generate_defs(&probe(
+            json!({"role": {"$ref": "#/$defs/Role", "default": "nope"}}),
+        ))
+        .expect_err("`nope` is not an `admin` or a `member`");
         assert!(error.contains("Probe.role"), "{error}");
-        assert!(error.contains("admin"), "the message must show the permitted values: {error}");
+        assert!(
+            error.contains("admin"),
+            "the message must show the permitted values: {error}"
+        );
 
         // A nested object default missing a required property of the type it defaults.
         let error = generate_defs(&json!({
@@ -3187,7 +3419,10 @@ mod tests {
         }))
         .expect("these are the artifact's own default shapes");
         assert!(ok.contains("fn default_probe_name() -> String"), "{ok}");
-        assert!(ok.contains("fn default_probe_current_key_id() -> f64"), "{ok}");
+        assert!(
+            ok.contains("fn default_probe_current_key_id() -> f64"),
+            "{ok}"
+        );
         assert!(ok.contains("fn default_probe_role() -> Role"), "{ok}");
         assert!(ok.contains("fn default_probe_args() -> Args"), "{ok}");
     }
@@ -3213,8 +3448,14 @@ mod tests {
         let brackets = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
         let error = serde_json::from_str::<Value>(&brackets(200))
             .expect_err("serde_json bounds document nesting, which is why only `fits` needs this");
-        assert!(error.to_string().contains("recursion limit exceeded"), "{error}");
-        assert!(serde_json::from_str::<Value>(&brackets(127)).is_ok(), "127 is the last it takes");
+        assert!(
+            error.to_string().contains("recursion limit exceeded"),
+            "{error}"
+        );
+        assert!(
+            serde_json::from_str::<Value>(&brackets(127)).is_ok(),
+            "127 is the last it takes"
+        );
 
         // `$defs` for `Probe.deep -> A0 -> A1 -> ... -> A{links} -> string`, which is `links + 1`
         // hops from the field, i.e. terminal depth `links + 1`.
@@ -3223,7 +3464,10 @@ mod tests {
         let chain = |links: usize| {
             let mut defs = Map::new();
             for i in 0..links {
-                defs.insert(format!("A{i}"), json!({"$ref": format!("#/$defs/A{}", i + 1)}));
+                defs.insert(
+                    format!("A{i}"),
+                    json!({"$ref": format!("#/$defs/A{}", i + 1)}),
+                );
             }
             defs.insert(format!("A{links}"), json!({"type": "string"}));
             defs.insert("Probe".to_owned(), probe.clone());
@@ -3234,7 +3478,10 @@ mod tests {
         // this test is a plain `Ok(_)` where an error was expected, not an aborted test binary.
         let error = generate_defs(&chain(MAX_FITS_DEPTH + 40))
             .expect_err("a chain this long is a stack overflow waiting to happen, not an answer");
-        assert!(error.contains("Probe.deep"), "the message must name the field: {error}");
+        assert!(
+            error.contains("Probe.deep"),
+            "the message must name the field: {error}"
+        );
         assert!(
             error.contains(&MAX_FITS_DEPTH.to_string()),
             "the message must name the limit that fired: {error}"
@@ -3244,8 +3491,7 @@ mod tests {
         // fits generates, which pins where the boundary is rather than only that there is one.
         generate_defs(&chain(MAX_FITS_DEPTH - 1))
             .expect("a chain that lands exactly on the limit is checked, not refused");
-        generate_defs(&chain(MAX_FITS_DEPTH))
-            .expect_err("one link further is one frame past it");
+        generate_defs(&chain(MAX_FITS_DEPTH)).expect_err("one link further is one frame past it");
     }
 
     /// An object `default` may not carry a key the type it defaults would reject.
@@ -3276,8 +3522,14 @@ mod tests {
 
         let error = pair(json!({"unexpected": 1}), json!(false))
             .expect_err("`Inner` is `deny_unknown_fields`, so this default panics it");
-        assert!(error.contains("Probe.inner"), "the message must name the field: {error}");
-        assert!(error.contains("unexpected"), "the message must name the key: {error}");
+        assert!(
+            error.contains("Probe.inner"),
+            "the message must name the field: {error}"
+        );
+        assert!(
+            error.contains("unexpected"),
+            "the message must name the key: {error}"
+        );
 
         // The same default against a `Strip` `Inner` still generates. 226 of the 229 object
         // nodes drop an unknown key exactly as zod does, and refusing there would be the fence
@@ -3299,7 +3551,8 @@ mod tests {
                 "inner": {"$ref": "#/$defs/Inner", "default": {"unexpected": 1}}}},
         }));
         let permissive = permissive_twin(&codegen);
-        let ok = generate(&codegen, &permissive).expect("`z.passthrough()` carries the key through");
+        let ok =
+            generate(&codegen, &permissive).expect("`z.passthrough()` carries the key through");
         assert!(ok.contains("pub extra:"), "{ok}");
     }
 
@@ -3314,7 +3567,10 @@ mod tests {
     #[test]
     fn an_object_default_needs_a_policy_only_when_it_carries_an_unknown_key() {
         let empty = Map::new();
-        let artifacts = Artifacts { codegen: &empty, permissive: &empty };
+        let artifacts = Artifacts {
+            codegen: &empty,
+            permissive: &empty,
+        };
 
         // No `additionalProperties` in either artifact: the policy is unreadable.
         let unreadable = json!({"type": "object", "properties": {"a": {"type": "string"}}});

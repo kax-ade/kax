@@ -147,8 +147,10 @@ pub trait TokenSource: Send + Sync + 'static {
     /// Any failure to sign, including "this source holds no machine key".
     async fn prove_possession(&self, nonce: &str) -> Result<Proof, String> {
         let _ = nonce;
-        Err("this token source holds no machine key, so it cannot answer a possession challenge"
-            .to_owned())
+        Err(
+            "this token source holds no machine key, so it cannot answer a possession challenge"
+                .to_owned(),
+        )
     }
 }
 
@@ -461,7 +463,10 @@ struct Inner {
 
 #[derive(Debug)]
 enum Command {
-    Room { request: RoomRequest, reply: oneshot::Sender<Result<bool, RelayError>> },
+    Room {
+        request: RoomRequest,
+        reply: oneshot::Sender<Result<bool, RelayError>>,
+    },
     Fire(Envelope),
     RawText(String),
     RawBinary(Vec<u8>),
@@ -648,7 +653,10 @@ impl RelayClient {
     ///
     /// [`RelayError::Closed`].
     pub fn fire(&self, envelope: Envelope) -> Result<(), RelayError> {
-        self.inner.commands.send(Command::Fire(envelope)).map_err(|_| RelayError::Closed)
+        self.inner
+            .commands
+            .send(Command::Fire(envelope))
+            .map_err(|_| RelayError::Closed)
     }
 
     /// Put an exact text message on the wire, bypassing every check above.
@@ -661,7 +669,10 @@ impl RelayClient {
     ///
     /// [`RelayError::Closed`].
     pub fn send_raw_text(&self, text: impl Into<String>) -> Result<(), RelayError> {
-        self.inner.commands.send(Command::RawText(text.into())).map_err(|_| RelayError::Closed)
+        self.inner
+            .commands
+            .send(Command::RawText(text.into()))
+            .map_err(|_| RelayError::Closed)
     }
 
     /// Put a **binary** message on the wire, which §7 says never happens.
@@ -673,7 +684,10 @@ impl RelayClient {
     ///
     /// [`RelayError::Closed`].
     pub fn send_raw_binary(&self, bytes: Vec<u8>) -> Result<(), RelayError> {
-        self.inner.commands.send(Command::RawBinary(bytes)).map_err(|_| RelayError::Closed)
+        self.inner
+            .commands
+            .send(Command::RawBinary(bytes))
+            .map_err(|_| RelayError::Closed)
     }
 
     /// Close the connection and stop the driver. Idempotent; returns once the driver has stopped.
@@ -830,7 +844,9 @@ impl<T: TokenSource> Driver<T> {
     /// be held by a redial schedule.
     async fn sleep_backoff(&mut self, attempt: u32) -> bool {
         let policy = self.options.reconnect;
-        let doubled = policy.base.saturating_mul(1u32 << attempt.saturating_sub(1).min(16));
+        let doubled = policy
+            .base
+            .saturating_mul(1u32 << attempt.saturating_sub(1).min(16));
         // Floored, because a zero `base` is almost always a `Duration::default()` nobody meant,
         // and `sleep(0)` against a relay that refuses instantly is a redial loop at whatever rate
         // the machine can dial — an accidental denial of service against one's own relay. 1ms is
@@ -866,39 +882,40 @@ impl<T: TokenSource> Driver<T> {
                 )))
             }
         };
-        let socket = match tokio::time::timeout(
-            budget,
-            tokio_tungstenite::connect_async_tls_with_config(
-                &self.endpoint,
-                None,
-                false,
-                self.connector.clone(),
-            ),
-        )
-        .await
-        {
-            Ok(Ok((socket, _response))) => socket,
-            // A refused certificate is classified as itself, and therefore as **terminal**. Left
-            // as `Transport` it would be retried on the reconnect schedule forever: the same
-            // certificate, the same verdict, once every 30 seconds, reported to the caller as a
-            // flapping network rather than as a relay this client will not talk to.
-            Ok(Err(err)) => {
-                return Err(cadre_transport::certificate_refusal(&err).map_or_else(
-                    || CloseCause::Transport(err.to_string()),
-                    |refusal| {
-                        CloseCause::TlsRefused(self.tls_note.as_ref().map_or_else(
-                            || refusal.clone(),
-                            |note| format!("{refusal} - {note}"),
-                        ))
-                    },
-                ))
-            }
-            Err(_elapsed) => {
-                return Err(CloseCause::Transport(format!(
-                    "the relay did not complete the upgrade within {budget:?}"
-                )))
-            }
-        };
+        let socket =
+            match tokio::time::timeout(
+                budget,
+                tokio_tungstenite::connect_async_tls_with_config(
+                    &self.endpoint,
+                    None,
+                    false,
+                    self.connector.clone(),
+                ),
+            )
+            .await
+            {
+                Ok(Ok((socket, _response))) => socket,
+                // A refused certificate is classified as itself, and therefore as **terminal**. Left
+                // as `Transport` it would be retried on the reconnect schedule forever: the same
+                // certificate, the same verdict, once every 30 seconds, reported to the caller as a
+                // flapping network rather than as a relay this client will not talk to.
+                Ok(Err(err)) => {
+                    return Err(cadre_transport::certificate_refusal(&err).map_or_else(
+                        || CloseCause::Transport(err.to_string()),
+                        |refusal| {
+                            CloseCause::TlsRefused(self.tls_note.as_ref().map_or_else(
+                                || refusal.clone(),
+                                |note| format!("{refusal} - {note}"),
+                            ))
+                        },
+                    ))
+                }
+                Err(_elapsed) => {
+                    return Err(CloseCause::Transport(format!(
+                        "the relay did not complete the upgrade within {budget:?}"
+                    )))
+                }
+            };
         let (mut write, mut read) = socket.split();
 
         let id = self.correlate();
@@ -907,7 +924,10 @@ impl<T: TokenSource> Driver<T> {
             &id,
             serde_json::to_value(Hello { token: &token }).expect("a hello always serializes"),
         );
-        if let Err(err) = write.send(Message::Text(encode_envelope(&hello).into())).await {
+        if let Err(err) = write
+            .send(Message::Text(encode_envelope(&hello).into()))
+            .await
+        {
             return Err(CloseCause::Transport(err.to_string()));
         }
 
@@ -1032,7 +1052,11 @@ impl<T: TokenSource> Driver<T> {
             .machines
             .iter()
             .map(|id| crate::messages::machine_join(id.clone()))
-            .chain(self.sessions.iter().map(|id| crate::messages::session_join(id.clone())))
+            .chain(
+                self.sessions
+                    .iter()
+                    .map(|id| crate::messages::session_join(id.clone())),
+            )
             .collect();
         let mut rejoined = Vec::new();
         let mut denied = Vec::new();
@@ -1045,7 +1069,11 @@ impl<T: TokenSource> Driver<T> {
             }
         }
         if attempt > 0 {
-            self.emit(RelayEvent::Reconnected { attempt, rejoined, denied });
+            self.emit(RelayEvent::Reconnected {
+                attempt,
+                rejoined,
+                denied,
+            });
         }
 
         let end = loop {
@@ -1130,14 +1158,20 @@ impl<T: TokenSource> Driver<T> {
     ///
     /// Only a `Transport` cause is refined. Everything else is already the relay's own verdict.
     async fn refine(&self, connection: &mut Connection, end: SessionEnd) -> SessionEnd {
-        let SessionEnd::Lost { code, cause: CloseCause::Transport(detail) } = end else {
+        let SessionEnd::Lost {
+            code,
+            cause: CloseCause::Transport(detail),
+        } = end
+        else {
             return end;
         };
         let drained = tokio::time::timeout(Duration::from_millis(200), async {
             while let Some(Ok(message)) = connection.read.next().await {
                 match message {
                     Message::Text(text) => {
-                        let Ok(envelope) = decode_envelope(&text) else { continue };
+                        let Ok(envelope) = decode_envelope(&text) else {
+                            continue;
+                        };
                         let name = envelope.name.clone();
                         if matches!(name.as_str(), event::FENCED | event::REVOKED) {
                             self.dispatch(envelope);
@@ -1165,7 +1199,10 @@ impl<T: TokenSource> Driver<T> {
             Ok(Some(refined)) => refined,
             // Nothing further to read, or nothing within the window: the write failure is the
             // whole story after all.
-            _ => SessionEnd::Lost { code, cause: CloseCause::Transport(detail) },
+            _ => SessionEnd::Lost {
+                code,
+                cause: CloseCause::Transport(detail),
+            },
         }
     }
 
@@ -1212,7 +1249,9 @@ impl<T: TokenSource> Driver<T> {
                 // that acks nothing would grow this map for the life of the socket.
                 pending.retain(|_, room| !room.reply.is_closed());
                 pending.insert(id.clone(), PendingRoom { request, reply });
-                Message::Text(encode_envelope(&Envelope::correlated(event::ROOM, id, payload)).into())
+                Message::Text(
+                    encode_envelope(&Envelope::correlated(event::ROOM, id, payload)).into(),
+                )
             }
             Command::Fire(envelope) => Message::Text(encode_envelope(&envelope).into()),
             Command::RawText(text) => Message::Text(text.into()),
@@ -1238,7 +1277,10 @@ impl<T: TokenSource> Driver<T> {
         let id = self.correlate();
         let payload = serde_json::to_value(request).expect("a RoomRequest serializes");
         let envelope = Envelope::correlated(event::ROOM, &id, payload);
-        if let Err(err) = connection.write.send(Message::Text(encode_envelope(&envelope).into())).await
+        if let Err(err) = connection
+            .write
+            .send(Message::Text(encode_envelope(&envelope).into()))
+            .await
         {
             return Err(SessionEnd::Lost {
                 code: None,
@@ -1313,8 +1355,12 @@ impl<T: TokenSource> Driver<T> {
     /// An `ack` for an id nobody is waiting on is dropped: §5 says ids need not be unique and the
     /// relay keeps no state for them, so an unmatched one is not evidence of anything.
     fn settle_ack(&mut self, pending: &mut HashMap<String, PendingRoom>, envelope: &Envelope) {
-        let Some(id) = envelope.id.as_ref() else { return };
-        let Some(PendingRoom { request, reply }) = pending.remove(id) else { return };
+        let Some(id) = envelope.id.as_ref() else {
+            return;
+        };
+        let Some(PendingRoom { request, reply }) = pending.remove(id) else {
+            return;
+        };
         // A payload that is not `{"ok":…}` is `false`. Reading it as success would make an
         // unparsable ack look like a granted room, which is the one direction this must not fail.
         let ok = envelope
@@ -1398,7 +1444,11 @@ fn close_parts(
 /// arrived, because §4.3's close code (1000) cannot carry that fact.
 fn classify(code: Option<u16>, reason: &str, saw_terminal: Option<&str>) -> CloseCause {
     if let Some(name) = saw_terminal {
-        return if name == event::FENCED { CloseCause::Fenced } else { CloseCause::Revoked };
+        return if name == event::FENCED {
+            CloseCause::Fenced
+        } else {
+            CloseCause::Revoked
+        };
     }
     match code {
         Some(close_code::PROTOCOL) => CloseCause::Protocol(reason.to_owned()),
@@ -1422,32 +1472,65 @@ mod tests {
     /// A bare origin gets the versioned path; an operator's own path is left alone.
     #[test]
     fn the_endpoint_appends_the_versioned_path_once() {
-        assert_eq!(endpoint("ws://127.0.0.1:8790"), "ws://127.0.0.1:8790/relay/v1");
-        assert_eq!(endpoint("ws://127.0.0.1:8790/"), "ws://127.0.0.1:8790/relay/v1");
-        assert_eq!(endpoint("ws://127.0.0.1:8790/relay/v1"), "ws://127.0.0.1:8790/relay/v1");
+        assert_eq!(
+            endpoint("ws://127.0.0.1:8790"),
+            "ws://127.0.0.1:8790/relay/v1"
+        );
+        assert_eq!(
+            endpoint("ws://127.0.0.1:8790/"),
+            "ws://127.0.0.1:8790/relay/v1"
+        );
+        assert_eq!(
+            endpoint("ws://127.0.0.1:8790/relay/v1"),
+            "ws://127.0.0.1:8790/relay/v1"
+        );
         assert_eq!(endpoint("ws://host/relay/v1/"), "ws://host/relay/v1");
         // A proxy prefix is the operator's, not this client's, to rewrite.
-        assert_eq!(endpoint("ws://host/edge/relay/v1"), "ws://host/edge/relay/v1");
+        assert_eq!(
+            endpoint("ws://host/edge/relay/v1"),
+            "ws://host/edge/relay/v1"
+        );
         assert_eq!(endpoint("ws://host/somewhere"), "ws://host/somewhere");
     }
 
     /// The close-code table of §3, plus the two codes the document does not settle.
     #[test]
     fn close_codes_map_to_causes() {
-        assert_eq!(classify(Some(4400), "expected hello", None), CloseCause::Protocol("expected hello".into()));
-        assert_eq!(classify(Some(4401), "unauthorized", None), CloseCause::Unauthorized);
+        assert_eq!(
+            classify(Some(4400), "expected hello", None),
+            CloseCause::Protocol("expected hello".into())
+        );
+        assert_eq!(
+            classify(Some(4401), "unauthorized", None),
+            CloseCause::Unauthorized
+        );
         // #153: its own code, so a client can tell "mint a new token" from "you do not hold the
         // key". Read from the close alone -- unlike the terminal events, which 1000 cannot carry.
-        assert_eq!(classify(Some(4403), "proof of possession failed", None), CloseCause::ProofFailed);
+        assert_eq!(
+            classify(Some(4403), "proof of possession failed", None),
+            CloseCause::ProofFailed
+        );
         // 1011 is a *relay* fault posing the challenge, and stays retryable: a server failure
         // reported as a client's permanent misconfiguration would take the fleet offline.
-        assert!(matches!(classify(Some(1011), "cannot pose a challenge", None), CloseCause::Transport(_)));
-        assert_eq!(classify(Some(4408), "handshake timeout", None), CloseCause::HandshakeTimeout);
+        assert!(matches!(
+            classify(Some(1011), "cannot pose a challenge", None),
+            CloseCause::Transport(_)
+        ));
+        assert_eq!(
+            classify(Some(4408), "handshake timeout", None),
+            CloseCause::HandshakeTimeout
+        );
         assert_eq!(classify(Some(1009), "", None), CloseCause::TooLarge);
         assert_eq!(classify(Some(4426), "", None), CloseCause::ProtocolMismatch);
         // 1000 is *not* read as a revocation: it is what an ordinary hang-up looks like too.
-        assert!(matches!(classify(Some(1000), "", None), CloseCause::Transport(_)));
-        assert_eq!(classify(Some(1000), "", Some(event::REVOKED)), CloseCause::Revoked);
+        assert!(matches!(
+            classify(Some(1000), "", None),
+            CloseCause::Transport(_)
+        ));
+        assert_eq!(
+            classify(Some(1000), "", Some(event::REVOKED)),
+            CloseCause::Revoked
+        );
         assert_eq!(classify(None, "", Some(event::FENCED)), CloseCause::Fenced);
     }
 
@@ -1468,7 +1551,10 @@ mod tests {
         assert!(CloseCause::ProofUnavailable("no machine key".into()).is_terminal(&default));
         // And not even with the escape hatch that makes a 4401 worth redialling: a freshly minted
         // token is bound to the same key that just failed.
-        let retrying = ReconnectPolicy { retry_unauthorized: true, ..default };
+        let retrying = ReconnectPolicy {
+            retry_unauthorized: true,
+            ..default
+        };
         assert!(CloseCause::ProofFailed.is_terminal(&retrying));
         assert!(!CloseCause::Unauthorized.is_terminal(&retrying));
         assert!(CloseCause::Revoked.is_terminal(&default));
@@ -1482,7 +1568,10 @@ mod tests {
         assert!(CloseCause::TlsRefused("UnknownIssuer".into()).is_terminal(&default));
         assert!(!CloseCause::Transport("UnknownIssuer".into()).is_terminal(&default));
 
-        let minting = ReconnectPolicy { retry_unauthorized: true, ..default };
+        let minting = ReconnectPolicy {
+            retry_unauthorized: true,
+            ..default
+        };
         assert!(!CloseCause::Unauthorized.is_terminal(&minting));
         // ...and nothing else changes.
         assert!(CloseCause::Protocol("x".into()).is_terminal(&minting));
@@ -1492,9 +1581,18 @@ mod tests {
     /// line and a relay log line about the same room read the same.
     #[test]
     fn room_names_match_the_relays_spelling() {
-        assert_eq!(room_name(&crate::messages::machine_join("m-1")), "machine:m-1");
-        assert_eq!(room_name(&crate::messages::session_join("s-1")), "session:s-1");
-        assert_eq!(room_name(&crate::messages::session_leave("s-1")), "session:s-1");
+        assert_eq!(
+            room_name(&crate::messages::machine_join("m-1")),
+            "machine:m-1"
+        );
+        assert_eq!(
+            room_name(&crate::messages::session_join("s-1")),
+            "session:s-1"
+        );
+        assert_eq!(
+            room_name(&crate::messages::session_leave("s-1")),
+            "session:s-1"
+        );
     }
 
     /// A frame at the budget is sent and one byte over is refused. The refusal is the ported
@@ -1505,7 +1603,11 @@ mod tests {
         let (commands, mut queued) = mpsc::unbounded_channel();
         let (shutdown, _rx) = mpsc::channel(1);
         let client = RelayClient {
-            inner: Arc::new(Inner { commands, shutdown, ack_timeout: Duration::from_secs(1) }),
+            inner: Arc::new(Inner {
+                commands,
+                shutdown,
+                ack_timeout: Duration::from_secs(1),
+            }),
         };
 
         let frame = |ciphertext: String| RelayFrame {
@@ -1526,15 +1628,22 @@ mod tests {
             .len();
 
         let at_budget = frame("x".repeat(MAX_FRAME_BYTES - overhead));
-        client.send_frame(&at_budget).expect("a frame at the budget is sent");
+        client
+            .send_frame(&at_budget)
+            .expect("a frame at the budget is sent");
         assert!(matches!(queued.try_recv(), Ok(Command::Fire(_))));
 
         let over = frame("x".repeat(MAX_FRAME_BYTES - overhead + 1));
         assert_eq!(
             client.send_frame(&over),
-            Err(RelayError::Oversized { bytes: MAX_FRAME_BYTES + 1 })
+            Err(RelayError::Oversized {
+                bytes: MAX_FRAME_BYTES + 1
+            })
         );
-        assert!(queued.try_recv().is_err(), "nothing was queued for the refused frame");
+        assert!(
+            queued.try_recv().is_err(),
+            "nothing was queued for the refused frame"
+        );
         const { assert!(MAX_FRAME_BYTES < MAX_SOCKET_MESSAGE_BYTES) };
     }
 }

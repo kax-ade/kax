@@ -159,7 +159,12 @@ pub fn signing_key_matches_public_key(secret_key_b64: &str, expected_public_key_
     let Ok(expected) = b64_decode_exact(expected_public_key_b64, "public key", 32) else {
         return false;
     };
-    bool::from(signing.verifying_key().as_bytes().ct_eq(expected.as_slice()))
+    bool::from(
+        signing
+            .verifying_key()
+            .as_bytes()
+            .ct_eq(expected.as_slice()),
+    )
 }
 
 #[cfg(test)]
@@ -172,11 +177,23 @@ mod tests {
         let a = signing_key_pair_from_seed(&[1u8; 32]);
         let b = signing_key_pair_from_seed(&[2u8; 32]);
         assert!(signing_key_matches_public_key(&a.secret_key, &a.public_key));
-        assert!(!signing_key_matches_public_key(&a.secret_key, &b.public_key));
+        assert!(!signing_key_matches_public_key(
+            &a.secret_key,
+            &b.public_key
+        ));
         // A bare seed, a garbage key and a garbage public key are all "no", never a panic.
-        assert!(!signing_key_matches_public_key(&b64_encode(&[1u8; 32]), &a.public_key));
-        assert!(!signing_key_matches_public_key("not base64!", &a.public_key));
-        assert!(!signing_key_matches_public_key(&a.secret_key, "not base64!"));
+        assert!(!signing_key_matches_public_key(
+            &b64_encode(&[1u8; 32]),
+            &a.public_key
+        ));
+        assert!(!signing_key_matches_public_key(
+            "not base64!",
+            &a.public_key
+        ));
+        assert!(!signing_key_matches_public_key(
+            &a.secret_key,
+            "not base64!"
+        ));
         // Seed from `a`, trailing half from `b`: the halves disagree, so it matches neither.
         let mut spliced = b64_decode(&a.secret_key).unwrap();
         spliced[32..].copy_from_slice(&b64_decode(&b.public_key).unwrap());

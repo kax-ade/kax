@@ -93,8 +93,9 @@ fn jwks(key: &SigningKey) -> (String, String) {
     let x = b64(key.verifying_key().as_bytes());
     let canonical = format!(r#"{{"crv":"Ed25519","kty":"OKP","x":"{x}"}}"#);
     let kid = b64(&Sha256::digest(canonical.as_bytes()));
-    let document =
-        format!(r#"{{"keys":[{{"crv":"Ed25519","kty":"OKP","x":"{x}","alg":"EdDSA","kid":"{kid}","use":"sig"}}]}}"#);
+    let document = format!(
+        r#"{{"keys":[{{"crv":"Ed25519","kty":"OKP","x":"{x}","alg":"EdDSA","kid":"{kid}","use":"sig"}}]}}"#
+    );
     (kid, document)
 }
 
@@ -120,7 +121,9 @@ fn b64_std(raw: &[u8]) -> String {
 /// `cnf.jkt`: the RFC 7638 thumbprint of the machine's enrolment key.
 fn machine_jkt() -> String {
     let x = b64(machine_key().verifying_key().as_bytes());
-    b64(&Sha256::digest(format!(r#"{{"crv":"Ed25519","kty":"OKP","x":"{x}"}}"#).as_bytes()))
+    b64(&Sha256::digest(
+        format!(r#"{{"crv":"Ed25519","kty":"OKP","x":"{x}"}}"#).as_bytes(),
+    ))
 }
 
 /// A [`TokenSource`] for a machine: a fixed token, plus the possession proof the relay demands
@@ -158,7 +161,11 @@ impl TokenSource for MachineCredential {
 /// minted by its own signer. These are minted by a Rust one, so a disagreement about base64url
 /// padding, the signing input, or the claim set shows up as a 4401 here.
 fn token(key: &SigningKey, kid: &str, kind: &str, subject: &str) -> String {
-    let audience = if kind == "machine" { MACHINE_AUDIENCE } else { USER_AUDIENCE };
+    let audience = if kind == "machine" {
+        MACHINE_AUDIENCE
+    } else {
+        USER_AUDIENCE
+    };
     // A machine token carries the binding; a user token must not (#153).
     let confirmation = if kind == "machine" {
         format!(r#","cnf":{{"jkt":"{}"}}"#, machine_jkt())
@@ -210,8 +217,11 @@ macro_rules! relay_or_skip {
         match relay_binary() {
             Some(path) => path,
             None if std::env::var("CADRE_LIVE_RELAY").as_deref() == Ok("skip") => {
-                eprintln!("SKIPPED {} by CADRE_LIVE_RELAY=skip. Nothing was checked against \
-                           the Go relay.", $name);
+                eprintln!(
+                    "SKIPPED {} by CADRE_LIVE_RELAY=skip. Nothing was checked against \
+                           the Go relay.",
+                    $name
+                );
                 return;
             }
             None => panic!(
@@ -305,7 +315,10 @@ impl Harness {
     /// One relay process on [`Self::port`], with its stderr ready to read.
     fn launch(
         &self,
-    ) -> (tokio::process::Child, tokio::io::Lines<BufReader<tokio::process::ChildStderr>>) {
+    ) -> (
+        tokio::process::Child,
+        tokio::io::Lines<BufReader<tokio::process::ChildStderr>>,
+    ) {
         let mut child = tokio::process::Command::new(&self.binary)
             .env("CADRE_RELAY_ADDR", format!("127.0.0.1:{}", self.port))
             .env("CADRE_API_ISSUER", ISSUER)
@@ -492,7 +505,11 @@ fn machine_frame(session: Option<&str>, ciphertext: &str) -> RelayFrame {
         ciphertext: ciphertext.to_owned(),
         machine_id: MACHINE.to_owned(),
         nonce: "bm9uY2U".to_owned(),
-        scope: if session.is_some() { FrameScope::Session } else { FrameScope::Machine },
+        scope: if session.is_some() {
+            FrameScope::Session
+        } else {
+            FrameScope::Machine
+        },
         sender_user_id: None,
         session_id: session.map(ToOwned::to_owned),
         target_user_id: None,
@@ -531,7 +548,10 @@ async fn a_refused_token_is_reported_as_unauthorized() {
     let impostor = SigningKey::from_bytes(&[7u8; 32]);
     let refused = token(&impostor, &harness.kid, "user", OWNER);
     let outcome = harness.connect(refused).await;
-    assert_eq!(outcome.err(), Some(ConnectError::Refused(CloseCause::Unauthorized)));
+    assert_eq!(
+        outcome.err(),
+        Some(ConnectError::Refused(CloseCause::Unauthorized))
+    );
 }
 
 /// #153, end to end and against the real relay binary: a machine token is not enough on its own.
@@ -562,13 +582,22 @@ async fn a_machine_token_without_the_key_is_refused_for_the_proof() {
             let thief = SigningKey::from_bytes(&[11u8; 32]);
             Ok(Proof {
                 public_key: b64_std(thief.verifying_key().as_bytes()),
-                signature: b64_std(&thief.sign(&possession_transcript(MACHINE, nonce)).to_bytes()),
+                signature: b64_std(
+                    &thief
+                        .sign(&possession_transcript(MACHINE, nonce))
+                        .to_bytes(),
+                ),
             })
         }
     }
 
-    let outcome = harness.connect_with(Stolen(harness.machine_token(MACHINE))).await;
-    assert_eq!(outcome.err(), Some(ConnectError::Refused(CloseCause::ProofFailed)));
+    let outcome = harness
+        .connect_with(Stolen(harness.machine_token(MACHINE)))
+        .await;
+    assert_eq!(
+        outcome.err(),
+        Some(ConnectError::Refused(CloseCause::ProofFailed))
+    );
 
     // And a source that cannot answer at all -- every relay client built before #153 -- is
     // reported as the misconfiguration it is rather than as a silent hang. `ProofUnavailable`, not
@@ -576,7 +605,10 @@ async fn a_machine_token_without_the_key_is_refused_for_the_proof() {
     // opposite retry behaviour.
     let outcome = harness.connect(harness.machine_token(MACHINE)).await;
     assert!(
-        matches!(outcome.err(), Some(ConnectError::Refused(CloseCause::ProofUnavailable(_)))),
+        matches!(
+            outcome.err(),
+            Some(ConnectError::Refused(CloseCause::ProofUnavailable(_)))
+        ),
         "a token source with no machine key must say so"
     );
 }
@@ -589,18 +621,22 @@ async fn a_correlated_hello_is_echoed_on_ready() {
     let binary = relay_or_skip!("a_correlated_hello_is_echoed_on_ready");
     let harness = Harness::start(binary, "correlated").await;
 
-    let (mut socket, _) =
-        tokio_tungstenite::connect_async(format!("{}/relay/v1", harness.url()))
-            .await
-            .expect("upgrade");
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!("{}/relay/v1", harness.url()))
+        .await
+        .expect("upgrade");
     let hello = Envelope::correlated(
         event::HELLO,
         "h1",
         serde_json::json!({ "token": harness.user_token(OWNER) }),
     );
-    socket.send(Message::Text(encode_envelope(&hello).into())).await.expect("send hello");
+    socket
+        .send(Message::Text(encode_envelope(&hello).into()))
+        .await
+        .expect("send hello");
 
-    let Some(Ok(Message::Text(text))) = socket.next().await else { panic!("no reply") };
+    let Some(Ok(Message::Text(text))) = socket.next().await else {
+        panic!("no reply")
+    };
     let envelope = decode_envelope(&text).expect("ready decodes");
     assert_eq!(envelope.name, event::READY);
     assert_eq!(envelope.id.as_deref(), Some("h1"));
@@ -614,12 +650,13 @@ async fn a_first_message_that_is_not_hello_closes_with_4400() {
     let binary = relay_or_skip!("a_first_message_that_is_not_hello_closes_with_4400");
     let harness = Harness::start(binary, "nohello").await;
 
-    let (mut socket, _) =
-        tokio_tungstenite::connect_async(format!("{}/relay/v1", harness.url()))
-            .await
-            .expect("upgrade");
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!("{}/relay/v1", harness.url()))
+        .await
+        .expect("upgrade");
     socket
-        .send(Message::Text(encode_envelope(&Envelope::new("room", serde_json::json!({}))).into()))
+        .send(Message::Text(
+            encode_envelope(&Envelope::new("room", serde_json::json!({}))).into(),
+        ))
         .await
         .expect("send");
 
@@ -637,9 +674,13 @@ async fn a_binary_message_is_refused_with_4400() {
     let binary = relay_or_skip!("a_binary_message_is_refused_with_4400");
     let harness = Harness::start(binary, "binary").await;
 
-    let (client, mut events) =
-        harness.connect(harness.user_token(OWNER)).await.expect("connect");
-    client.send_raw_binary(b"CDR1 would go here".to_vec()).expect("queued");
+    let (client, mut events) = harness
+        .connect(harness.user_token(OWNER))
+        .await
+        .expect("connect");
+    client
+        .send_raw_binary(b"CDR1 would go here".to_vec())
+        .expect("queued");
 
     let cause = wait_for(&mut events, "the close", |event| match event {
         RelayEvent::Closed(cause) => Some(cause.clone()),
@@ -686,11 +727,16 @@ async fn a_message_over_the_ceiling_is_answered_with_1009() {
     let binary = relay_or_skip!("a_message_over_the_ceiling_is_answered_with_1009");
     let harness = Harness::start(binary, "ceiling").await;
 
-    let (client, mut events) = harness.connect(harness.user_token(OWNER)).await.expect("connect");
+    let (client, mut events) = harness
+        .connect(harness.user_token(OWNER))
+        .await
+        .expect("connect");
     // One byte over, so this is the ceiling and not merely "something very large".
     let padding = "x".repeat(cadre_relay_client::MAX_SOCKET_MESSAGE_BYTES);
     client
-        .send_raw_text(format!(r#"{{"type":"from-the-future","data":"{padding}"}}"#))
+        .send_raw_text(format!(
+            r#"{{"type":"from-the-future","data":"{padding}"}}"#
+        ))
         .expect("queued");
 
     // ...and the connection comes *back*: a 1009 is the peer's verdict on one message, not on
@@ -698,9 +744,11 @@ async fn a_message_over_the_ceiling_is_answered_with_1009() {
     // unit table, because the two look identical from the outside — both are "the relay hung up"
     // — and only the code tells them apart.
     let (code, cause, retrying) = wait_for(&mut events, "the disconnect", |event| match event {
-        RelayEvent::Disconnected { code, cause, retrying } => {
-            Some((*code, cause.clone(), *retrying))
-        }
+        RelayEvent::Disconnected {
+            code,
+            cause,
+            retrying,
+        } => Some((*code, cause.clone(), *retrying)),
         _ => None,
     })
     .await;
@@ -727,13 +775,23 @@ async fn unknown_and_malformed_messages_do_not_close_the_connection() {
     let binary = relay_or_skip!("unknown_and_malformed_messages_do_not_close_the_connection");
     let harness = Harness::start(binary, "ignored").await;
 
-    let (client, _events) = harness.connect(harness.user_token(OWNER)).await.expect("connect");
-    client.send_raw_text(r#"{"type":"from-the-future","data":{"anything":true}}"#).expect("q");
+    let (client, _events) = harness
+        .connect(harness.user_token(OWNER))
+        .await
+        .expect("connect");
+    client
+        .send_raw_text(r#"{"type":"from-the-future","data":{"anything":true}}"#)
+        .expect("q");
     client.send_raw_text("not json at all").expect("q");
     client.send_raw_text(r#"["type","hello"]"#).expect("q");
-    client.send_raw_text(r#"{"type":"room","id":null}"#).expect("q");
+    client
+        .send_raw_text(r#"{"type":"room","id":null}"#)
+        .expect("q");
 
-    assert!(client.join_machine(MACHINE).await.expect("the connection still works"));
+    assert!(client
+        .join_machine(MACHINE)
+        .await
+        .expect("the connection still works"));
     client.close().await;
 }
 
@@ -744,19 +802,33 @@ async fn room_verdicts_are_the_lattices_and_denials_are_uniform() {
     let binary = relay_or_skip!("room_verdicts_are_the_lattices_and_denials_are_uniform");
     let harness = Harness::start(binary, "rooms").await;
 
-    let (owner, _owner_events) = harness.connect(harness.user_token(OWNER)).await.expect("owner");
+    let (owner, _owner_events) = harness
+        .connect(harness.user_token(OWNER))
+        .await
+        .expect("owner");
     assert!(owner.join_machine(MACHINE).await.expect("ack"));
     assert!(owner.join_session(SESSION).await.expect("ack"));
-    assert!(owner.leave_session(SESSION).await.expect("ack"), "leaving always succeeds");
+    assert!(
+        owner.leave_session(SESSION).await.expect("ack"),
+        "leaving always succeeds"
+    );
     assert!(
         owner.leave_session("s-never-existed").await.expect("ack"),
         "leaving a room you are not in is a no-op, not a denial"
     );
 
-    let (stranger, _stranger_events) =
-        harness.connect(harness.user_token(STRANGER)).await.expect("stranger");
-    assert!(!stranger.join_machine(MACHINE).await.expect("ack"), "not on the lattice");
-    assert!(!stranger.join_machine("m-never-existed").await.expect("ack"), "uniform deny");
+    let (stranger, _stranger_events) = harness
+        .connect(harness.user_token(STRANGER))
+        .await
+        .expect("stranger");
+    assert!(
+        !stranger.join_machine(MACHINE).await.expect("ack"),
+        "not on the lattice"
+    );
+    assert!(
+        !stranger.join_machine("m-never-existed").await.expect("ack"),
+        "uniform deny"
+    );
     assert!(!stranger.join_session(SESSION).await.expect("ack"));
 
     owner.close().await;
@@ -773,9 +845,11 @@ async fn a_machine_principal_is_answered_false_for_a_room_request() {
     let binary = relay_or_skip!("a_machine_principal_is_answered_false_for_a_room_request");
     let harness = Harness::start(binary, "machineroom").await;
 
-    let (machine, _events) =
-        harness.connect_machine(MACHINE).await.expect("uplink");
-    assert!(!machine.join_machine(MACHINE).await.expect("the relay answered"));
+    let (machine, _events) = harness.connect_machine(MACHINE).await.expect("uplink");
+    assert!(!machine
+        .join_machine(MACHINE)
+        .await
+        .expect("the relay answered"));
     machine.close().await;
 }
 
@@ -791,9 +865,11 @@ async fn a_client_frame_reaches_the_uplink_with_a_relay_stamped_sender() {
     let binary = relay_or_skip!("a_client_frame_reaches_the_uplink_with_a_relay_stamped_sender");
     let harness = Harness::start(binary, "forward").await;
 
-    let (uplink, mut uplink_events) =
-        harness.connect_machine(MACHINE).await.expect("uplink");
-    let (owner, _owner_events) = harness.connect(harness.user_token(OWNER)).await.expect("owner");
+    let (uplink, mut uplink_events) = harness.connect_machine(MACHINE).await.expect("uplink");
+    let (owner, _owner_events) = harness
+        .connect(harness.user_token(OWNER))
+        .await
+        .expect("owner");
     assert!(owner.join_machine(MACHINE).await.expect("ack"));
 
     let mut frame = machine_frame(None, "Y2lwaGVy");
@@ -801,14 +877,25 @@ async fn a_client_frame_reaches_the_uplink_with_a_relay_stamped_sender() {
     frame.target_user_id = Some("u-somebody-else".to_owned());
     owner.send_frame(&frame).expect("queued");
 
-    let forwarded = wait_for(&mut uplink_events, "the forwarded frame", |event| match event {
-        RelayEvent::Frame(frame) => Some(frame.clone()),
-        _ => None,
-    })
+    let forwarded = wait_for(
+        &mut uplink_events,
+        "the forwarded frame",
+        |event| match event {
+            RelayEvent::Frame(frame) => Some(frame.clone()),
+            _ => None,
+        },
+    )
     .await;
-    assert_eq!(forwarded.sender_user_id.as_deref(), Some(OWNER), "the relay overwrites it");
+    assert_eq!(
+        forwarded.sender_user_id.as_deref(),
+        Some(OWNER),
+        "the relay overwrites it"
+    );
     assert_eq!(forwarded.target_user_id, None, "the relay strips it");
-    assert_eq!(forwarded.ciphertext, "Y2lwaGVy", "the payload is carried, not read");
+    assert_eq!(
+        forwarded.ciphertext, "Y2lwaGVy",
+        "the payload is carried, not read"
+    );
 
     owner.close().await;
     uplink.close().await;
@@ -822,21 +909,34 @@ async fn a_frame_for_an_unheld_room_is_dropped() {
     let binary = relay_or_skip!("a_frame_for_an_unheld_room_is_dropped");
     let harness = Harness::start(binary, "unheld").await;
 
-    let (uplink, mut uplink_events) =
-        harness.connect_machine(MACHINE).await.expect("uplink");
-    let (owner, _owner_events) = harness.connect(harness.user_token(OWNER)).await.expect("owner");
+    let (uplink, mut uplink_events) = harness.connect_machine(MACHINE).await.expect("uplink");
+    let (owner, _owner_events) = harness
+        .connect(harness.user_token(OWNER))
+        .await
+        .expect("owner");
 
     // No `machine.join` yet: this frame must go nowhere.
-    owner.send_frame(&machine_frame(None, "ZHJvcHBlZA")).expect("queued");
+    owner
+        .send_frame(&machine_frame(None, "ZHJvcHBlZA"))
+        .expect("queued");
     assert!(owner.join_machine(MACHINE).await.expect("ack"));
-    owner.send_frame(&machine_frame(None, "YWxsb3dlZA")).expect("queued");
+    owner
+        .send_frame(&machine_frame(None, "YWxsb3dlZA"))
+        .expect("queued");
 
-    let first = wait_for(&mut uplink_events, "a forwarded frame", |event| match event {
-        RelayEvent::Frame(frame) => Some(frame.ciphertext.clone()),
-        _ => None,
-    })
+    let first = wait_for(
+        &mut uplink_events,
+        "a forwarded frame",
+        |event| match event {
+            RelayEvent::Frame(frame) => Some(frame.ciphertext.clone()),
+            _ => None,
+        },
+    )
     .await;
-    assert_eq!(first, "YWxsb3dlZA", "the unauthorized frame must not have been forwarded");
+    assert_eq!(
+        first, "YWxsb3dlZA",
+        "the unauthorized frame must not have been forwarded"
+    );
 
     owner.close().await;
     uplink.close().await;
@@ -864,43 +964,65 @@ async fn room_membership_survives_a_relay_restart() {
     let binary = relay_or_skip!("room_membership_survives_a_relay_restart");
     let mut harness = Harness::start(binary, "restart").await;
 
-    let (owner, mut owner_events) = harness.connect(harness.user_token(OWNER)).await.expect("owner");
-    assert!(owner.join_session(SESSION).await.expect("ack"), "joined on relay A");
+    let (owner, mut owner_events) = harness
+        .connect(harness.user_token(OWNER))
+        .await
+        .expect("owner");
+    assert!(
+        owner.join_session(SESSION).await.expect("ack"),
+        "joined on relay A"
+    );
 
-    let (uplink, mut uplink_events) =
-        harness.connect_machine(MACHINE).await.expect("uplink");
+    let (uplink, mut uplink_events) = harness.connect_machine(MACHINE).await.expect("uplink");
 
     harness.restart().await;
 
     // Both connections come back on their own. The owner's `Reconnected` is the client saying it
     // replayed its membership; the assertion below is the *relay* agreeing.
-    let (attempt, rejoined, denied) =
-        wait_for(&mut owner_events, "the owner's reconnect", |event| match event {
-            RelayEvent::Reconnected { attempt, rejoined, denied } => {
-                Some((*attempt, rejoined.clone(), denied.clone()))
-            }
+    let (attempt, rejoined, denied) = wait_for(
+        &mut owner_events,
+        "the owner's reconnect",
+        |event| match event {
+            RelayEvent::Reconnected {
+                attempt,
+                rejoined,
+                denied,
+            } => Some((*attempt, rejoined.clone(), denied.clone())),
             _ => None,
-        })
-        .await;
+        },
+    )
+    .await;
     assert!(attempt >= 1);
     assert_eq!(rejoined, vec![format!("session:{SESSION}")]);
     assert!(denied.is_empty(), "{denied:?}");
 
-    wait_for(&mut uplink_events, "the uplink's reconnect", |event| match event {
-        RelayEvent::Ready(principal) => Some(principal.id.clone()),
-        _ => None,
-    })
+    wait_for(
+        &mut uplink_events,
+        "the uplink's reconnect",
+        |event| match event {
+            RelayEvent::Ready(principal) => Some(principal.id.clone()),
+            _ => None,
+        },
+    )
     .await;
 
     // Order matters: the control goes out first, so if membership had *not* been re-established
     // the test would fail by receiving the wrong frame rather than by timing out on the right one.
-    uplink.send_frame(&machine_frame(Some(OTHER_SESSION), "Y29udHJvbA")).expect("queued");
-    uplink.send_frame(&machine_frame(Some(SESSION), "YWZ0ZXItcmVzdGFydA")).expect("queued");
+    uplink
+        .send_frame(&machine_frame(Some(OTHER_SESSION), "Y29udHJvbA"))
+        .expect("queued");
+    uplink
+        .send_frame(&machine_frame(Some(SESSION), "YWZ0ZXItcmVzdGFydA"))
+        .expect("queued");
 
-    let delivered = wait_for(&mut owner_events, "a frame after the restart", |event| match event {
-        RelayEvent::Frame(frame) => Some(frame.clone()),
-        _ => None,
-    })
+    let delivered = wait_for(
+        &mut owner_events,
+        "a frame after the restart",
+        |event| match event {
+            RelayEvent::Frame(frame) => Some(frame.clone()),
+            _ => None,
+        },
+    )
     .await;
     assert_eq!(
         delivered.ciphertext, "YWZ0ZXItcmVzdGFydA",
@@ -924,7 +1046,10 @@ async fn a_denied_rejoin_is_reported_and_the_room_is_kept() {
     let binary = relay_or_skip!("a_denied_rejoin_is_reported_and_the_room_is_kept");
     let mut harness = Harness::start(binary, "denied").await;
 
-    let (owner, mut owner_events) = harness.connect(harness.user_token(OWNER)).await.expect("owner");
+    let (owner, mut owner_events) = harness
+        .connect(harness.user_token(OWNER))
+        .await
+        .expect("owner");
     assert!(owner.join_session(SESSION).await.expect("ack"));
 
     // The machine changes hands while the client is disconnected — the same shape as a share
@@ -935,24 +1060,32 @@ async fn a_denied_rejoin_is_reported_and_the_room_is_kept() {
     );
     harness.restart().await;
 
-    let denied = wait_for(&mut owner_events, "the denied reconnect", |event| match event {
-        RelayEvent::Reconnected { rejoined, denied, .. } => {
-            Some((rejoined.clone(), denied.clone()))
-        }
-        _ => None,
-    })
+    let denied = wait_for(
+        &mut owner_events,
+        "the denied reconnect",
+        |event| match event {
+            RelayEvent::Reconnected {
+                rejoined, denied, ..
+            } => Some((rejoined.clone(), denied.clone())),
+            _ => None,
+        },
+    )
     .await;
     assert_eq!(denied, (vec![], vec![format!("session:{SESSION}")]));
 
     harness.rewrite_fixture(FIXTURE);
     harness.restart().await;
 
-    let recovered = wait_for(&mut owner_events, "the recovered reconnect", |event| match event {
-        RelayEvent::Reconnected { rejoined, denied, .. } => {
-            Some((rejoined.clone(), denied.clone()))
-        }
-        _ => None,
-    })
+    let recovered = wait_for(
+        &mut owner_events,
+        "the recovered reconnect",
+        |event| match event {
+            RelayEvent::Reconnected {
+                rejoined, denied, ..
+            } => Some((rejoined.clone(), denied.clone())),
+            _ => None,
+        },
+    )
     .await;
     assert_eq!(
         recovered,
@@ -976,13 +1109,18 @@ async fn a_leave_that_races_its_join_is_not_rejoined() {
     let binary = relay_or_skip!("a_leave_that_races_its_join_is_not_rejoined");
     let mut harness = Harness::start(binary, "race").await;
 
-    let (owner, mut owner_events) = harness.connect(harness.user_token(OWNER)).await.expect("owner");
-    assert!(owner.join_session(OTHER_SESSION).await.expect("ack"), "a room to survive");
+    let (owner, mut owner_events) = harness
+        .connect(harness.user_token(OWNER))
+        .await
+        .expect("owner");
+    assert!(
+        owner.join_session(OTHER_SESSION).await.expect("ack"),
+        "a room to survive"
+    );
 
     // Queued in call order — `join!` polls its first future first, and both commands are sent
     // before either ack can be read.
-    let (joined, left) =
-        tokio::join!(owner.join_session(SESSION), owner.leave_session(SESSION));
+    let (joined, left) = tokio::join!(owner.join_session(SESSION), owner.leave_session(SESSION));
     assert!(joined.expect("ack"), "the relay really did grant the join");
     assert!(left.expect("ack"));
 
@@ -1012,7 +1150,10 @@ async fn a_left_room_is_not_rejoined_after_a_restart() {
     let binary = relay_or_skip!("a_left_room_is_not_rejoined_after_a_restart");
     let mut harness = Harness::start(binary, "left").await;
 
-    let (owner, mut owner_events) = harness.connect(harness.user_token(OWNER)).await.expect("owner");
+    let (owner, mut owner_events) = harness
+        .connect(harness.user_token(OWNER))
+        .await
+        .expect("owner");
     assert!(owner.join_session(SESSION).await.expect("ack"));
     assert!(owner.join_session(OTHER_SESSION).await.expect("ack"));
     assert!(owner.leave_session(SESSION).await.expect("ack"));
@@ -1024,7 +1165,11 @@ async fn a_left_room_is_not_rejoined_after_a_restart() {
         _ => None,
     })
     .await;
-    assert_eq!(rejoined, vec![format!("session:{OTHER_SESSION}")], "s-1 was left, not rejoined");
+    assert_eq!(
+        rejoined,
+        vec![format!("session:{OTHER_SESSION}")],
+        "s-1 was left, not rejoined"
+    );
 
     owner.close().await;
 }
@@ -1081,15 +1226,19 @@ async fn record_the_wire_transcript() {
         ),
     ] {
         let text = encode_envelope(&envelope);
-        socket.send(Message::Text(text.clone().into())).await.expect("send");
+        socket
+            .send(Message::Text(text.clone().into()))
+            .await
+            .expect("send");
         sent.push(text);
     }
 
     // A machine uplink on a second connection, so the recording contains a relay-forwarded
     // `frame` and the `registry` events an uplink coming online produces.
-    let (uplink, _uplink_events) =
-        harness.connect_machine(MACHINE).await.expect("uplink");
-    uplink.send_frame(&machine_frame(Some(SESSION), "cmVjb3JkZWQ")).expect("queued");
+    let (uplink, _uplink_events) = harness.connect_machine(MACHINE).await.expect("uplink");
+    uplink
+        .send_frame(&machine_frame(Some(SESSION), "cmVjb3JkZWQ"))
+        .expect("queued");
 
     let _ = tokio::time::timeout(Duration::from_secs(3), async {
         while let Some(Ok(message)) = socket.next().await {
@@ -1111,7 +1260,12 @@ async fn record_the_wire_transcript() {
             Some(start) => {
                 let from = start + "\"token\":\"".len();
                 let end = from + line[from..].find('"').expect("a closing quote");
-                format!("{}{}{}", &line[..from], "redacted-by-the-recorder", &line[end..])
+                format!(
+                    "{}{}{}",
+                    &line[..from],
+                    "redacted-by-the-recorder",
+                    &line[end..]
+                )
             }
             None => line.clone(),
         })
@@ -1128,7 +1282,14 @@ async fn record_the_wire_transcript() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/transcripts/go-relay-transcript.json");
     std::fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
-    std::fs::write(&path, serde_json::to_string_pretty(&document).expect("json"))
-        .expect("write the transcript");
-    eprintln!("recorded {} sent and {} received lines", sent.len(), received.len());
+    std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&document).expect("json"),
+    )
+    .expect("write the transcript");
+    eprintln!(
+        "recorded {} sent and {} received lines",
+        sent.len(),
+        received.len()
+    );
 }

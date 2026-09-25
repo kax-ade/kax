@@ -95,9 +95,7 @@ impl DaemonErrorKind {
                 "Connect to the running daemon, or stop it with `cadre daemon stop`."
             }
             Self::StateDirLocked => "Stop it first (`cadre daemon stop`), or connect to it.",
-            Self::EngineMissing => {
-                "Reinstall CADRE."
-            }
+            Self::EngineMissing => "Reinstall CADRE.",
             Self::ConfigUnreadable => {
                 "Fix or remove the offending file, then start the daemon again."
             }
@@ -229,13 +227,22 @@ impl Failure {
     pub fn to_json(&self) -> serde_json::Value {
         let mut error = serde_json::Map::new();
         error.insert("kind".into(), serde_json::Value::String(self.kind.clone()));
-        error.insert("message".into(), serde_json::Value::String(self.message.clone()));
+        error.insert(
+            "message".into(),
+            serde_json::Value::String(self.message.clone()),
+        );
         error.insert("hint".into(), serde_json::Value::String(self.hint.clone()));
         if let Some(conflict) = &self.conflict {
-            error.insert("conflict".into(), serde_json::to_value(conflict).unwrap_or_default());
+            error.insert(
+                "conflict".into(),
+                serde_json::to_value(conflict).unwrap_or_default(),
+            );
         }
         if let Some(tail) = &self.log_tail {
-            error.insert("logTail".into(), serde_json::to_value(tail).unwrap_or_default());
+            error.insert(
+                "logTail".into(),
+                serde_json::to_value(tail).unwrap_or_default(),
+            );
         }
         serde_json::json!({ "error": serde_json::Value::Object(error) })
     }
@@ -291,7 +298,10 @@ mod tests {
     fn the_wire_spellings_are_the_typescripts_kebab_case() {
         let json = serde_json::to_string(&DaemonErrorKind::StateDirLocked).expect("serialize");
         assert_eq!(json, "\"state-dir-locked\"");
-        assert_eq!(DaemonErrorKind::StateDirLocked.to_string(), "state-dir-locked");
+        assert_eq!(
+            DaemonErrorKind::StateDirLocked.to_string(),
+            "state-dir-locked"
+        );
     }
 
     #[test]

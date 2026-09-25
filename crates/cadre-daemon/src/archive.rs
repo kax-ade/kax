@@ -105,8 +105,7 @@ pub trait ArchiveEnvironment: Send + Sync {
         -> Option<String>;
 
     /// Which workspace they belong to. Same `None` contract.
-    async fn workspace_id_for(&self, machine_id: &str, binding_id: Option<&str>)
-        -> Option<String>;
+    async fn workspace_id_for(&self, machine_id: &str, binding_id: Option<&str>) -> Option<String>;
 }
 
 /// Where a vendor keeps the transcript for a session, if it is on disk now.
@@ -293,8 +292,12 @@ impl SessionManager {
             return;
         }
         store.set_key_id(session_id, 0);
-        let Some(key) = store.get(session_id) else { return };
-        let Some(sink) = self.inner.deps.on_session_key_rotated.clone() else { return };
+        let Some(key) = store.get(session_id) else {
+            return;
+        };
+        let Some(sink) = self.inner.deps.on_session_key_rotated.clone() else {
+            return;
+        };
         sink.session_key_rotated(session_id, &key).await;
     }
 
@@ -374,8 +377,10 @@ impl SessionManager {
         let mut transcript_path: Option<PathBuf> = None;
         for attempt in 0..self.inner.deps.archive_locate_attempts {
             if attempt > 0 {
-                tokio::time::sleep(Duration::from_millis(self.inner.deps.archive_locate_delay_ms))
-                    .await;
+                tokio::time::sleep(Duration::from_millis(
+                    self.inner.deps.archive_locate_delay_ms,
+                ))
+                .await;
             }
             let native_id = agent.vendor_session_id();
             transcript_path = locate
@@ -401,9 +406,14 @@ impl SessionManager {
 
         let owner_user_id = match owner_user_id {
             Some(owner) => Some(owner),
-            None => env.owner_user_id_for(&summary.machine_id, binding_id.as_deref()).await,
+            None => {
+                env.owner_user_id_for(&summary.machine_id, binding_id.as_deref())
+                    .await
+            }
         };
-        let workspace_id = env.workspace_id_for(&summary.machine_id, binding_id.as_deref()).await;
+        let workspace_id = env
+            .workspace_id_for(&summary.machine_id, binding_id.as_deref())
+            .await;
         let (Some(owner_user_id), Some(workspace_id)) = (owner_user_id, workspace_id) else {
             self.allow_session_grants_at_epoch_zero(&session_id).await;
             return;
@@ -437,7 +447,9 @@ impl SessionManager {
             },
         );
         self.inner.with_state(|state| {
-            state.archivers.insert(session_id.clone(), Arc::clone(&archiver));
+            state
+                .archivers
+                .insert(session_id.clone(), Arc::clone(&archiver));
         });
         if let Err(err) = archiver.start().await {
             // De-registered and reported, never left half-registered: a `stop` arriving later must
@@ -453,7 +465,8 @@ impl SessionManager {
         // what stops a flush timer ticking against a conversation nobody is running.
         let stale = self.inner.with_state(|state| {
             state.stopping_all
-                || state.summaries.get(&session_id).map(|s| s.status) != Some(SessionStatus::Running)
+                || state.summaries.get(&session_id).map(|s| s.status)
+                    != Some(SessionStatus::Running)
                 || !state.archivers.contains_key(&session_id)
         });
         if stale {
@@ -484,7 +497,9 @@ impl SessionManager {
         // A start still in flight owns the `archivers` entry this is about to take, so waiting for
         // it is what stops a stop-during-start leaving an archiver flushing forever.
         self.inner.await_archiver_start(session_id).await;
-        let archiver = self.inner.with_state(|state| state.archivers.remove(session_id));
+        let archiver = self
+            .inner
+            .with_state(|state| state.archivers.remove(session_id));
         if let Some(archiver) = archiver {
             archiver.finalize().await;
         }
@@ -555,10 +570,17 @@ impl SessionManager {
         }
         // Released on the way out of every branch below, including the refusals: a fork that was
         // refused must be retryable once whatever refused it is fixed.
-        let _release = ForkReservation { inner: Arc::clone(&self.inner), session_id: new_session_id.clone() };
+        let _release = ForkReservation {
+            inner: Arc::clone(&self.inner),
+            session_id: new_session_id.clone(),
+        };
         let Some(env) = self.inner.deps.archive.clone() else {
             self.inner.with_state(|state| {
-                state.emit_error(&new_session_id, "archive fork requires archive client", None);
+                state.emit_error(
+                    &new_session_id,
+                    "archive fork requires archive client",
+                    None,
+                );
             });
             return;
         };
@@ -577,7 +599,11 @@ impl SessionManager {
         };
         let Some(restorer) = self.inner.deps.restore_fork_transcript.clone() else {
             self.inner.with_state(|state| {
-                state.emit_error(&new_session_id, "archive fork requires a fork restorer", None);
+                state.emit_error(
+                    &new_session_id,
+                    "archive fork requires a fork restorer",
+                    None,
+                );
             });
             return;
         };
@@ -600,12 +626,17 @@ impl SessionManager {
         if vendor == Vendor::Claude {
             args.extra
                 .insert("resume".to_string(), Value::String(new_session_id.clone()));
-            args.extra.insert("forkSession".to_string(), Value::Bool(true));
             args.extra
-                .insert("sessionId".to_string(), Value::String(new_session_id.clone()));
+                .insert("forkSession".to_string(), Value::Bool(true));
+            args.extra.insert(
+                "sessionId".to_string(),
+                Value::String(new_session_id.clone()),
+            );
         } else {
-            args.extra
-                .insert("resumeThreadId".to_string(), Value::String(new_session_id.clone()));
+            args.extra.insert(
+                "resumeThreadId".to_string(),
+                Value::String(new_session_id.clone()),
+            );
         }
         self.start_managed(
             &new_session_id,

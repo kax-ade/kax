@@ -164,7 +164,11 @@ async fn refuses_an_epoch_that_no_recovery_key_could_open() {
         archiver.state().expect("state").status,
         ArchiverStatus::Failed
     );
-    assert_eq!(client.count("postKeyWrap"), 0, "there was nothing to seal to");
+    assert_eq!(
+        client.count("postKeyWrap"),
+        0,
+        "there was nothing to seal to"
+    );
 
     // The real damage was never the missing wrap, it was the chunks that followed it.
     archiver.tick().await;
@@ -258,7 +262,10 @@ async fn archives_when_only_the_org_recovery_key_is_usable() {
         deps(client.clone(), ZeroTranscript::new(0)),
     );
 
-    archiver.start().await.expect("an org key is a durable recipient on its own");
+    archiver
+        .start()
+        .await
+        .expect("an org key is a durable recipient on its own");
 
     assert_eq!(client.count("postKeyWrap"), 1);
     let Call::PostKeyWrap(_, wrap) = &client.calls_named("postKeyWrap")[0] else {
@@ -274,12 +281,14 @@ async fn includes_parent_session_id_for_a_forked_archive() {
     let owner = generate_signing_key_pair();
     client.script(|s| {
         s.find_archive.always_ok(None);
-        s.create_archive.always_ok(archive_info(Some(owner.public_key)));
+        s.create_archive
+            .always_ok(archive_info(Some(owner.public_key)));
         s.post_key_wrap.always_ok(());
     });
     let mut archiver_init = init("S-child", "M", generate_symmetric_key());
     archiver_init.parent_session_id = Some("S-parent".to_owned());
-    let archiver = SessionArchiver::new(archiver_init, deps(client.clone(), ZeroTranscript::new(0)));
+    let archiver =
+        SessionArchiver::new(archiver_init, deps(client.clone(), ZeroTranscript::new(0)));
 
     archiver.start().await.expect("start");
 
@@ -304,7 +313,10 @@ async fn disables_itself_when_create_returns_412() {
         deps(client.clone(), ZeroTranscript::new(0)),
     );
 
-    archiver.start().await.expect("a refused archive is not an error");
+    archiver
+        .start()
+        .await
+        .expect("a refused archive is not an error");
     archiver.finalize().await;
 
     assert_eq!(client.count("registerChunk"), 0);
@@ -321,7 +333,8 @@ async fn flushes_a_delta_in_register_put_confirm_order() {
     let transcript = FakeTranscript::new();
     client.script(|s| {
         s.find_archive.always_ok(None);
-        s.create_archive.always_ok(archive_info(Some(owner.public_key)));
+        s.create_archive
+            .always_ok(archive_info(Some(owner.public_key)));
         s.post_key_wrap.always_ok(());
         s.register_chunk.always_ok(register_response(0, 0));
         s.put_object.always_ok(());
@@ -494,7 +507,8 @@ async fn waits_for_an_in_flight_flush_before_patching_complete() {
         s.register_chunk.always_ok(register_response(0, 0));
         s.confirm_chunk.always_ok(());
         s.put_object.always_ok(());
-        s.patch_status.always_ok(archive_info(Some(owner.public_key)));
+        s.patch_status
+            .always_ok(archive_info(Some(owner.public_key)));
     });
     client.gate(|g| g.put_object = Some(put_gate.clone()));
 
@@ -795,7 +809,8 @@ async fn re_seals_instead_of_uploading_when_the_epoch_moved() {
     let owner = generate_signing_key_pair();
     client.script(|s| {
         s.find_archive.always_ok(None);
-        s.create_archive.always_ok(archive_info(Some(owner.public_key)));
+        s.create_archive
+            .always_ok(archive_info(Some(owner.public_key)));
         s.post_key_wrap.always_ok(());
         s.register_chunk
             .once_err(Fail::conflict("key_epoch_changed"))
@@ -849,7 +864,8 @@ async fn does_not_seal_a_queued_flush_after_a_failed_rotation() {
     let wrap_gate = Gate::new();
     client.script(|s| {
         s.find_archive.always_ok(None);
-        s.create_archive.always_ok(archive_info(Some(owner.public_key)));
+        s.create_archive
+            .always_ok(archive_info(Some(owner.public_key)));
         s.post_key_wrap.always_ok(());
         s.register_chunk.always_ok(register_response(0, 0));
     });
@@ -970,7 +986,8 @@ async fn does_not_archive_at_all_when_claiming_a_new_epoch_fails() {
     info.total_bytes = 100.0;
     client.script(|s| {
         s.find_archive.always_ok(Some(info));
-        s.rotate_key_epoch.always_err(Fail::Http(500, "boom".into()));
+        s.rotate_key_epoch
+            .always_err(Fail::Http(500, "boom".into()));
     });
     let archiver = SessionArchiver::new(
         init("S", "M", generate_symmetric_key()),
@@ -1032,7 +1049,8 @@ async fn transitions_to_failed_after_max_consecutive_failures() {
             .always_ok(archive_info(Some(owner.public_key.clone())));
         s.post_key_wrap.always_ok(());
         s.register_chunk.always_err(Fail::Http(500, "boom".into()));
-        s.patch_status.always_ok(archive_info(Some(owner.public_key)));
+        s.patch_status
+            .always_ok(archive_info(Some(owner.public_key)));
     });
     let transcript = FakeTranscript::new();
     transcript.set(vec![1u8; usize::try_from(FLUSH_SIZE_THRESHOLD).unwrap()]);
@@ -1071,7 +1089,8 @@ async fn archives_arbitrary_byte_splits_without_parsing_json_lines() {
         s.put_object.always_ok(());
         s.confirm_chunk.always_ok(());
         // `finalize` completes the archive once the tail is in.
-        s.patch_status.always_ok(archive_info(Some(owner.public_key)));
+        s.patch_status
+            .always_ok(archive_info(Some(owner.public_key)));
     });
 
     let session_key = generate_symmetric_key();
@@ -1139,7 +1158,11 @@ async fn the_filesystem_transcript_source_returns_short_reads_verbatim() {
         b"ghij".to_vec()
     );
     // An empty range never opens the file at all.
-    assert!(source.read_bytes(&path, 4, 4).await.expect("read").is_empty());
+    assert!(source
+        .read_bytes(&path, 4, 4)
+        .await
+        .expect("read")
+        .is_empty());
     std::fs::remove_file(&path).ok();
 }
 
@@ -1206,7 +1229,8 @@ async fn presents_nothing_when_no_lease_was_claimed() {
     let owner = generate_signing_key_pair();
     client.script(|s| {
         s.find_archive.always_ok(None);
-        s.create_archive.always_ok(archive_info(Some(owner.public_key)));
+        s.create_archive
+            .always_ok(archive_info(Some(owner.public_key)));
         s.post_key_wrap.always_ok(());
         s.register_chunk.always_ok(register_response(0, 0));
         s.put_object.always_ok(());
@@ -1234,9 +1258,11 @@ async fn stops_archiving_for_good_when_the_relay_fences_the_identity() {
     let owner = generate_signing_key_pair();
     client.script(|s| {
         s.find_archive.always_ok(None);
-        s.create_archive.always_ok(archive_info(Some(owner.public_key)));
+        s.create_archive
+            .always_ok(archive_info(Some(owner.public_key)));
         s.post_key_wrap.always_ok(());
-        s.register_chunk.always_err(Fail::conflict("identity_fenced"));
+        s.register_chunk
+            .always_err(Fail::conflict("identity_fenced"));
     });
     let mut d = deps(client.clone(), ZeroTranscript::new(4));
     d.writer_lease = Some(Arc::new(|| Some(lease())));
@@ -1267,7 +1293,8 @@ async fn retries_instead_of_stopping_while_its_lease_is_not_established() {
     let owner = generate_signing_key_pair();
     client.script(|s| {
         s.find_archive.always_ok(None);
-        s.create_archive.always_ok(archive_info(Some(owner.public_key)));
+        s.create_archive
+            .always_ok(archive_info(Some(owner.public_key)));
         s.post_key_wrap.always_ok(());
         let register = &mut s.register_chunk;
         for _ in 0..(MAX_CONSECUTIVE_FAILURES + 1) {
@@ -1306,7 +1333,8 @@ async fn a_fenced_confirmation_is_terminal_too() {
     let owner = generate_signing_key_pair();
     client.script(|s| {
         s.find_archive.always_ok(None);
-        s.create_archive.always_ok(archive_info(Some(owner.public_key)));
+        s.create_archive
+            .always_ok(archive_info(Some(owner.public_key)));
         s.post_key_wrap.always_ok(());
         s.register_chunk.always_ok(register_response(0, 0));
         s.put_object.always_ok(());

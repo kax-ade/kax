@@ -157,7 +157,9 @@ fn claude_projects_root() -> PathBuf {
 }
 
 fn non_empty_env(key: &str) -> Option<String> {
-    std::env::var(key).ok().filter(|value| !value.trim().is_empty())
+    std::env::var(key)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
 }
 
 /// The CLI's own transcript for `session`, **searched for** rather than computed.
@@ -240,7 +242,10 @@ fn tool_results(transcript: &std::path::Path) -> Vec<String> {
         // The same content as the model saw it, for a CLI version that stops writing the summary
         // field. Both are read so neither one alone is load-bearing.
         if let Some(blocks) = entry.pointer("/message/content").and_then(|c| c.as_array()) {
-            for block in blocks.iter().filter(|b| b["type"] == serde_json::json!("tool_result")) {
+            for block in blocks
+                .iter()
+                .filter(|b| b["type"] == serde_json::json!("tool_result"))
+            {
                 out.push(block["content"].to_string());
             }
         }
@@ -275,17 +280,23 @@ async fn live_pty_approval_gate_fires() {
 
     let mut opts = SpawnOptions::new(cwd.path().to_string_lossy().into_owned());
     let vendor_session = session_id();
-    opts.args.insert("sessionId".into(), serde_json::json!(vendor_session));
+    opts.args
+        .insert("sessionId".into(), serde_json::json!(vendor_session));
     // Cheap: this test asserts that a hook fires, not model quality.
     opts.model = Some("claude-haiku-4-5-20251001".to_string());
 
-    let (session, mut events) = adapter.start(opts).await.expect("the CLI to start under a PTY");
+    let (session, mut events) = adapter
+        .start(opts)
+        .await
+        .expect("the CLI to start under a PTY");
 
     // Everything the terminal produced, so a failure can show what the TUI was actually doing —
     // a trust dialog, an auth prompt, a version banner. Without this a timeout says nothing.
     let transcript = Arc::new(Mutex::new(Vec::<u8>::new()));
     let sink = Arc::clone(&transcript);
-    let channel = session.pty().expect("a pty binding must expose its channel");
+    let channel = session
+        .pty()
+        .expect("a pty binding must expose its channel");
     let _bytes = channel.on_data(Box::new(move |chunk| {
         sink.lock().unwrap().extend_from_slice(chunk);
     }));
@@ -329,8 +340,10 @@ async fn live_pty_approval_gate_fires() {
 
     // The three fields the whole round trip is keyed on. `tool_use_id` in particular is the reason
     // `PreToolUse` was chosen over `PermissionRequest`, which carries none.
-    let request_id =
-        raised.data["requestId"].as_str().expect("a tool_use_id").to_string();
+    let request_id = raised.data["requestId"]
+        .as_str()
+        .expect("a tool_use_id")
+        .to_string();
     assert!(!request_id.is_empty());
     let tool = raised.data["tool"].as_str().expect("a tool name");
     assert_eq!(tool, "Bash", "the default matcher gates Bash; got {tool}");
@@ -342,7 +355,10 @@ async fn live_pty_approval_gate_fires() {
             &request_id,
             false,
             ApprovalScope::Once,
-            Some(&ApprovalDecider { user_id: "u-live".into(), name: "Live Test".into() }),
+            Some(&ApprovalDecider {
+                user_id: "u-live".into(),
+                name: "Live Test".into(),
+            }),
         )
         .await
         .expect("the decision to reach the blocked hook");
@@ -384,9 +400,13 @@ async fn live_pty_an_unreachable_gate_blocks_the_tool_call() {
 
     let mut opts = SpawnOptions::new(cwd.path().to_string_lossy().into_owned());
     let vendor_session = session_id();
-    opts.args.insert("sessionId".into(), serde_json::json!(vendor_session));
+    opts.args
+        .insert("sessionId".into(), serde_json::json!(vendor_session));
     opts.model = Some("claude-haiku-4-5-20251001".to_string());
-    let (session, mut events) = adapter.start(opts).await.expect("the CLI to start under a PTY");
+    let (session, mut events) = adapter
+        .start(opts)
+        .await
+        .expect("the CLI to start under a PTY");
 
     let transcript = Arc::new(Mutex::new(Vec::<u8>::new()));
     let sink = Arc::clone(&transcript);
@@ -422,7 +442,10 @@ async fn live_pty_an_unreachable_gate_blocks_the_tool_call() {
         .await
         .ok()
         .flatten();
-        assert!(raised.is_none(), "a gate that had been stopped answered a question anyway");
+        assert!(
+            raised.is_none(),
+            "a gate that had been stopped answered a question anyway"
+        );
         settle(&transcript, Duration::from_secs(3), Duration::from_secs(20)).await;
     }
 
@@ -480,7 +503,9 @@ async fn live_pty_an_unreachable_gate_blocks_the_tool_call() {
     // Requiring the id would buy precision this test does not need and add a way for it to fail on
     // a session that behaved correctly, which is how a live test stops being run.
     assert!(
-        results.iter().any(|r| r.contains("CADRE refused this tool call")),
+        results
+            .iter()
+            .any(|r| r.contains("CADRE refused this tool call")),
         "no tool result carries the shim's refusal, so nothing proves the hook ran at all. \
          {} tool result(s) in {}:\n{:#?}\nterminal tail:\n{}",
         results.len(),
@@ -490,7 +515,9 @@ async fn live_pty_an_unreachable_gate_blocks_the_tool_call() {
     );
     // And the fail-open bug itself: the command's own output, in a tool result, with no refusal.
     assert!(
-        !results.iter().any(|r| r.contains("cadre-live-should-not-run")),
+        !results
+            .iter()
+            .any(|r| r.contains("cadre-live-should-not-run")),
         "the command ran despite an unreachable gate; tool results in {}:\n{:#?}",
         transcript_path.display(),
         results

@@ -112,7 +112,13 @@ impl Harness {
     }
 
     /// Push one sealed relay → client frame, the way the relay routes one.
-    fn deliver(&self, scope: FrameScope, session_id: Option<&str>, key: &str, body: &serde_json::Value) {
+    fn deliver(
+        &self,
+        scope: FrameScope,
+        session_id: Option<&str>,
+        key: &str,
+        body: &serde_json::Value,
+    ) {
         let sealed = secretbox_seal(&body.to_string(), key).expect("seal");
         let mut frame = serde_json::json!({
             "type": "relay.frame",
@@ -134,7 +140,9 @@ impl Harness {
 
     async fn wait_for_frames(&self, count: usize) -> Vec<RelayFrame> {
         self.relay
-            .wait_for(&format!("{count} frames"), |recorded| recorded.frames().len() >= count)
+            .wait_for(&format!("{count} frames"), |recorded| {
+                recorded.frames().len() >= count
+            })
             .await;
         self.frames()
     }
@@ -215,8 +223,11 @@ async fn built(tweak: impl FnOnce(&mut RelayTransportClientOptions)) -> Harness 
     };
     // The two grants `beforeEach` publishes: the machine key, and `s-1`'s session key.
     let machine_grant = harness.grant(FrameScope::Machine, &harness.machine_key.clone(), None);
-    let session_grant =
-        harness.grant(FrameScope::Session, &harness.session_key.clone(), Some("s-1"));
+    let session_grant = harness.grant(
+        FrameScope::Session,
+        &harness.session_key.clone(),
+        Some("s-1"),
+    );
     harness.rest.grant(&machine_grant);
     harness.rest.grant(&session_grant);
     harness
@@ -225,7 +236,10 @@ async fn built(tweak: impl FnOnce(&mut RelayTransportClientOptions)) -> Harness 
 /// Open a frame the client sent.
 fn open(frame: &RelayFrame, key: &str) -> Option<serde_json::Value> {
     let plain = secretbox_open(
-        &cadre_crypto::Sealed { nonce: frame.nonce.clone(), ciphertext: frame.ciphertext.clone() },
+        &cadre_crypto::Sealed {
+            nonce: frame.nonce.clone(),
+            ciphertext: frame.ciphertext.clone(),
+        },
         key,
     )?;
     serde_json::from_str(&plain).ok()
@@ -248,7 +262,9 @@ async fn settle() {
 }
 
 fn session_list() -> ClientCommand {
-    ClientCommand::SessionList(SessionList { r#type: SessionList::TYPE.to_owned() })
+    ClientCommand::SessionList(SessionList {
+        r#type: SessionList::TYPE.to_owned(),
+    })
 }
 
 fn session_input(session_id: &str, text: &str) -> ClientCommand {
@@ -289,7 +305,9 @@ async fn it_authenticates_joins_the_machine_room_and_seals_a_machine_scope_comma
     let frames = harness.wait_for_frames(1).await;
     assert_eq!(frames[0].scope, FrameScope::Machine);
     // The relay sees no command: `session.list` appears nowhere in what crossed it.
-    assert!(!serde_json::to_string(&frames[0]).expect("serialize").contains("session.list"));
+    assert!(!serde_json::to_string(&frames[0])
+        .expect("serialize")
+        .contains("session.list"));
     assert_eq!(
         open(&frames[0], &harness.machine_key),
         Some(serde_json::json!({ "type": "session.list" }))
@@ -302,7 +320,11 @@ async fn a_denied_machine_join_fails_the_connect() {
     let harness = built(|_| {}).await;
     harness.relay.deny_room(&format!("machine:{MACHINE_ID}"));
 
-    let err = harness.client.connect().await.expect_err("the join is denied");
+    let err = harness
+        .client
+        .connect()
+        .await
+        .expect_err("the join is denied");
     assert!(format!("{err}").contains("machine.join denied"), "{err}");
 }
 
@@ -313,11 +335,13 @@ async fn a_denied_machine_join_fails_the_connect() {
 #[tokio::test]
 async fn a_relay_drop_replays_the_rooms_and_re_fetches_the_grants() {
     let harness = connected(|_| {}).await;
-    harness.client.send(&ClientCommand::SessionAttach(SessionAttach {
-        from_seq: 0,
-        session_id: "s-1".to_owned(),
-        r#type: SessionAttach::TYPE.to_owned(),
-    }));
+    harness
+        .client
+        .send(&ClientCommand::SessionAttach(SessionAttach {
+            from_seq: 0,
+            session_id: "s-1".to_owned(),
+            r#type: SessionAttach::TYPE.to_owned(),
+        }));
     until("the session room to be joined", || {
         harness.relay.rooms().contains(&"session:s-1".to_owned())
     })
@@ -328,11 +352,18 @@ async fn a_relay_drop_replays_the_rooms_and_re_fetches_the_grants() {
 
     until("both rooms to be replayed on the new connection", || {
         let rooms = harness.relay.rooms();
-        rooms.iter().filter(|room| *room == &format!("machine:{MACHINE_ID}")).count() >= 2
+        rooms
+            .iter()
+            .filter(|room| *room == &format!("machine:{MACHINE_ID}"))
+            .count()
+            >= 2
             && rooms.iter().filter(|room| *room == "session:s-1").count() >= 2
     })
     .await;
-    until("the grants to be re-fetched", || harness.rest.key_fetches() > fetches_before).await;
+    until("the grants to be re-fetched", || {
+        harness.rest.key_fetches() > fetches_before
+    })
+    .await;
 }
 
 /// "session.attach joins the room before the frame goes out".
@@ -340,19 +371,23 @@ async fn a_relay_drop_replays_the_rooms_and_re_fetches_the_grants() {
 async fn an_attach_joins_the_room_before_its_frame() {
     let harness = connected(|_| {}).await;
 
-    harness.client.send(&ClientCommand::SessionAttach(SessionAttach {
-        from_seq: 0,
-        session_id: "s-1".to_owned(),
-        r#type: SessionAttach::TYPE.to_owned(),
-    }));
+    harness
+        .client
+        .send(&ClientCommand::SessionAttach(SessionAttach {
+            from_seq: 0,
+            session_id: "s-1".to_owned(),
+            r#type: SessionAttach::TYPE.to_owned(),
+        }));
 
     let frames = harness.wait_for_frames(1).await;
     assert!(harness.relay.rooms().contains(&"session:s-1".to_owned()));
     assert_eq!(frames[0].scope, FrameScope::Session);
     assert_eq!(frames[0].session_id.as_deref(), Some("s-1"));
     assert_eq!(
-        open(&frames[0], &harness.session_key)
-            .and_then(|value| value.get("type").and_then(|t| t.as_str()).map(str::to_owned)),
+        open(&frames[0], &harness.session_key).and_then(|value| value
+            .get("type")
+            .and_then(|t| t.as_str())
+            .map(str::to_owned)),
         Some("session.attach".to_owned())
     );
     // The ordering, read off the recording rather than assumed: the join envelope was recorded
@@ -361,7 +396,9 @@ async fn an_attach_joins_the_room_before_its_frame() {
     let join = recorded
         .envelopes
         .iter()
-        .position(|envelope| envelope.name == "room" && format!("{:?}", envelope.data).contains("s-1"))
+        .position(|envelope| {
+            envelope.name == "room" && format!("{:?}", envelope.data).contains("s-1")
+        })
         .expect("the join was recorded");
     let frame = recorded
         .envelopes
@@ -386,16 +423,22 @@ async fn an_attach_joins_the_room_before_its_frame() {
 #[tokio::test]
 async fn a_session_command_sent_during_the_attach_join_waits_for_it() {
     let harness = connected(|_| {}).await;
-    harness.relay.stall_session_joins(Duration::from_millis(300));
+    harness
+        .relay
+        .stall_session_joins(Duration::from_millis(300));
 
-    harness.client.send(&ClientCommand::SessionAttach(SessionAttach {
-        from_seq: 0,
-        session_id: "s-1".to_owned(),
-        r#type: SessionAttach::TYPE.to_owned(),
-    }));
+    harness
+        .client
+        .send(&ClientCommand::SessionAttach(SessionAttach {
+            from_seq: 0,
+            session_id: "s-1".to_owned(),
+            r#type: SessionAttach::TYPE.to_owned(),
+        }));
     // What the user typed while the CLI was connecting, delivered the instant the input loop is
     // reached — with nothing awaited in between, exactly as `session_client.rs::drive` does it.
-    harness.client.send(&session_input("s-1", "the first thing the user types"));
+    harness
+        .client
+        .send(&session_input("s-1", "the first thing the user types"));
 
     // Nothing may leave while the join is outstanding, the input least of all.
     settle().await;
@@ -410,21 +453,34 @@ async fn a_session_command_sent_during_the_attach_join_waits_for_it() {
     let kinds: Vec<String> = frames
         .iter()
         .filter_map(|frame| open(frame, &harness.session_key))
-        .filter_map(|value| value.get("type").and_then(|t| t.as_str()).map(str::to_owned))
+        .filter_map(|value| {
+            value
+                .get("type")
+                .and_then(|t| t.as_str())
+                .map(str::to_owned)
+        })
         .collect();
-    assert_eq!(kinds, vec!["session.attach".to_owned(), "session.input".to_owned()]);
+    assert_eq!(
+        kinds,
+        vec!["session.attach".to_owned(), "session.input".to_owned()]
+    );
     let recorded = harness.relay.recorded();
     let join = recorded
         .envelopes
         .iter()
-        .position(|envelope| envelope.name == "room" && format!("{:?}", envelope.data).contains("s-1"))
+        .position(|envelope| {
+            envelope.name == "room" && format!("{:?}", envelope.data).contains("s-1")
+        })
         .expect("the join was recorded");
     let first_frame = recorded
         .envelopes
         .iter()
         .position(|envelope| envelope.name == "frame")
         .expect("a frame was recorded");
-    assert!(join < first_frame, "the room join must precede every session-scoped frame");
+    assert!(
+        join < first_frame,
+        "the room join must precede every session-scoped frame"
+    );
 }
 
 /// The gate is **only** for a session being attached: a client that never attached — the spawning
@@ -433,14 +489,20 @@ async fn a_session_command_sent_during_the_attach_join_waits_for_it() {
 #[tokio::test]
 async fn a_session_command_without_an_attach_is_not_held() {
     let harness = connected(|_| {}).await;
-    harness.relay.stall_session_joins(Duration::from_millis(300));
+    harness
+        .relay
+        .stall_session_joins(Duration::from_millis(300));
 
-    harness.client.send(&session_input("s-1", "no attach preceded this"));
+    harness
+        .client
+        .send(&session_input("s-1", "no attach preceded this"));
 
     let frames = harness.wait_for_frames(1).await;
     assert_eq!(
-        open(&frames[0], &harness.session_key)
-            .and_then(|value| value.get("type").and_then(|t| t.as_str()).map(str::to_owned)),
+        open(&frames[0], &harness.session_key).and_then(|value| value
+            .get("type")
+            .and_then(|t| t.as_str())
+            .map(str::to_owned)),
         Some("session.input".to_owned())
     );
 }
@@ -458,24 +520,42 @@ async fn a_denied_session_join_releases_what_was_held_and_reports_it() {
     let harness = connected(|_| {}).await;
     harness.relay.deny_room("session:s-1");
 
-    harness.client.send(&ClientCommand::SessionAttach(SessionAttach {
-        from_seq: 0,
-        session_id: "s-1".to_owned(),
-        r#type: SessionAttach::TYPE.to_owned(),
-    }));
-    harness.client.send(&session_input("s-1", "typed into a room the relay refused"));
+    harness
+        .client
+        .send(&ClientCommand::SessionAttach(SessionAttach {
+            from_seq: 0,
+            session_id: "s-1".to_owned(),
+            r#type: SessionAttach::TYPE.to_owned(),
+        }));
+    harness
+        .client
+        .send(&session_input("s-1", "typed into a room the relay refused"));
 
     let frames = harness.wait_for_frames(2).await;
     let kinds: Vec<String> = frames
         .iter()
         .filter_map(|frame| open(frame, &harness.session_key))
-        .filter_map(|value| value.get("type").and_then(|t| t.as_str()).map(str::to_owned))
+        .filter_map(|value| {
+            value
+                .get("type")
+                .and_then(|t| t.as_str())
+                .map(str::to_owned)
+        })
         .collect();
-    assert_eq!(kinds, vec!["session.attach".to_owned(), "session.input".to_owned()]);
+    assert_eq!(
+        kinds,
+        vec!["session.attach".to_owned(), "session.input".to_owned()]
+    );
 
-    until("the refused join to be reported", || harness.logged().contains("did not admit")).await;
+    until("the refused join to be reported", || {
+        harness.logged().contains("did not admit")
+    })
+    .await;
     let logged = harness.logged();
-    assert!(logged.contains("s-1"), "the line must name the session: {logged}");
+    assert!(
+        logged.contains("s-1"),
+        "the line must name the session: {logged}"
+    );
 }
 
 /// A `session.detach` that arrives while the attach's join is still in flight leaves the room
@@ -488,19 +568,28 @@ async fn a_denied_session_join_releases_what_was_held_and_reports_it() {
 #[tokio::test]
 async fn a_detach_during_the_attach_join_leaves_the_room_after_its_frame() {
     let harness = connected(|_| {}).await;
-    harness.relay.stall_session_joins(Duration::from_millis(300));
+    harness
+        .relay
+        .stall_session_joins(Duration::from_millis(300));
 
-    harness.client.send(&ClientCommand::SessionAttach(SessionAttach {
-        from_seq: 0,
-        session_id: "s-1".to_owned(),
-        r#type: SessionAttach::TYPE.to_owned(),
-    }));
-    harness.client.send(&ClientCommand::SessionDetach(SessionDetach {
-        session_id: "s-1".to_owned(),
-        r#type: SessionDetach::TYPE.to_owned(),
-    }));
+    harness
+        .client
+        .send(&ClientCommand::SessionAttach(SessionAttach {
+            from_seq: 0,
+            session_id: "s-1".to_owned(),
+            r#type: SessionAttach::TYPE.to_owned(),
+        }));
+    harness
+        .client
+        .send(&ClientCommand::SessionDetach(SessionDetach {
+            session_id: "s-1".to_owned(),
+            r#type: SessionDetach::TYPE.to_owned(),
+        }));
 
-    until("the leave", || harness.relay.rooms().contains(&"leave:s-1".to_owned())).await;
+    until("the leave", || {
+        harness.relay.rooms().contains(&"leave:s-1".to_owned())
+    })
+    .await;
     let recorded = harness.relay.recorded();
     let position = |what: &str| -> usize {
         recorded
@@ -519,7 +608,10 @@ async fn a_detach_during_the_attach_join_leaves_the_room_after_its_frame() {
             })
             .unwrap_or_else(|| panic!("no {what} was recorded: {:?}", recorded.envelopes))
     };
-    assert!(position("join") < position("frame"), "the join precedes the frames");
+    assert!(
+        position("join") < position("frame"),
+        "the join precedes the frames"
+    );
     assert!(
         position("frame") < position("leave"),
         "the leave must follow the detach frame, not race the join: {:?}",
@@ -532,12 +624,17 @@ async fn a_detach_during_the_attach_join_leaves_the_room_after_its_frame() {
 async fn a_detach_leaves_the_room() {
     let harness = connected(|_| {}).await;
 
-    harness.client.send(&ClientCommand::SessionDetach(SessionDetach {
-        session_id: "s-1".to_owned(),
-        r#type: SessionDetach::TYPE.to_owned(),
-    }));
+    harness
+        .client
+        .send(&ClientCommand::SessionDetach(SessionDetach {
+            session_id: "s-1".to_owned(),
+            r#type: SessionDetach::TYPE.to_owned(),
+        }));
 
-    until("the leave", || harness.relay.rooms().contains(&"leave:s-1".to_owned())).await;
+    until("the leave", || {
+        harness.relay.rooms().contains(&"leave:s-1".to_owned())
+    })
+    .await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -550,7 +647,12 @@ async fn an_inbound_frame_is_opened_and_everything_unreadable_is_dropped() {
     let harness = connected(|_| {}).await;
     let event = a_session_event("s-1", "assistant_text");
 
-    harness.deliver(FrameScope::Session, Some("s-1"), &harness.session_key, &event);
+    harness.deliver(
+        FrameScope::Session,
+        Some("s-1"),
+        &harness.session_key,
+        &event,
+    );
     // Ciphertext that is not: dropped by the seal.
     harness.relay.push(
         "frame",
@@ -560,7 +662,9 @@ async fn an_inbound_frame_is_opened_and_everything_unreadable_is_dropped() {
         }),
     );
     // Not a frame at all: dropped by the schema.
-    harness.relay.push("frame", serde_json::json!({ "garbage": true }));
+    harness
+        .relay
+        .push("frame", serde_json::json!({ "garbage": true }));
     // Another machine's frame: dropped by the machine-id check, which is what keeps a pooled
     // client from opening a sibling's traffic.
     let sealed = secretbox_seal(&event.to_string(), &harness.session_key).expect("seal");
@@ -572,7 +676,10 @@ async fn an_inbound_frame_is_opened_and_everything_unreadable_is_dropped() {
         }),
     );
 
-    until("one event", || harness.events.lock().expect("events mutex").len() == 1).await;
+    until("one event", || {
+        harness.events.lock().expect("events mutex").len() == 1
+    })
+    .await;
     settle().await;
     let events = harness.events.lock().expect("events mutex");
     assert_eq!(events.len(), 1);
@@ -596,7 +703,10 @@ async fn a_frame_for_an_unknown_session_provokes_exactly_one_re_fetch() {
 
     // ...and the key that arrived with the re-fetch makes the *next* frame readable.
     harness.deliver(FrameScope::Session, Some("s-2"), &late_key, &event);
-    until("the second frame", || harness.events.lock().expect("events mutex").len() == 1).await;
+    until("the second frame", || {
+        harness.events.lock().expect("events mutex").len() == 1
+    })
+    .await;
 }
 
 /// **new.** A key this client *holds* that does not open the frame is a rotation it did not receive,
@@ -627,13 +737,22 @@ async fn a_frame_under_a_rotated_key_is_reported_and_provokes_a_re_fetch() {
         "the frame itself is lost — grants can be re-fetched, a frame cannot be re-requested"
     );
     let logged = harness.logged();
-    assert!(logged.contains("could not open a session frame"), "{logged}");
-    assert!(logged.contains("session=s-1"), "it must name the scope it went deaf on: {logged}");
+    assert!(
+        logged.contains("could not open a session frame"),
+        "{logged}"
+    );
+    assert!(
+        logged.contains("session=s-1"),
+        "it must name the scope it went deaf on: {logged}"
+    );
 
     // The key that arrived with the re-fetch makes the next frame readable, which is the whole point
     // of re-fetching at all.
     harness.deliver(FrameScope::Session, Some("s-1"), &rotated, &event);
-    until("the second frame", || harness.events.lock().expect("events mutex").len() == 1).await;
+    until("the second frame", || {
+        harness.events.lock().expect("events mutex").len() == 1
+    })
+    .await;
 }
 
 /// Once per scope, not once per frame: a machine sending a stream under a key this client cannot open
@@ -665,9 +784,16 @@ async fn an_unopenable_scope_is_reported_once_however_many_frames_arrive() {
         harness.deliver(FrameScope::Session, Some("s-1"), &rotated, &event);
     }
     settle().await;
-    assert_eq!(harness.rest.key_fetches(), 2, "one attempt per scope, not one per frame");
     assert_eq!(
-        harness.logged().matches("could not open a session frame").count(),
+        harness.rest.key_fetches(),
+        2,
+        "one attempt per scope, not one per frame"
+    );
+    assert_eq!(
+        harness
+            .logged()
+            .matches("could not open a session frame")
+            .count(),
         1,
         "and still one line"
     );
@@ -685,7 +811,12 @@ async fn a_pushed_key_grant_makes_its_session_readable() {
         serde_json::json!({ "type": "key.grant", "grant": grant }),
     );
     until("the grant to land", || {
-        harness.deliver(FrameScope::Session, Some("s-3"), &late_key, &a_session_event("s-3", "status"));
+        harness.deliver(
+            FrameScope::Session,
+            Some("s-3"),
+            &late_key,
+            &a_session_event("s-3", "status"),
+        );
         !harness.events.lock().expect("events mutex").is_empty()
     })
     .await;
@@ -702,13 +833,21 @@ async fn presence_arrives_in_clear_and_a_malformed_one_is_dropped() {
     });
 
     harness.relay.push("presence", presence.clone());
-    harness.relay.push("presence", serde_json::json!({ "bad": true }));
+    harness
+        .relay
+        .push("presence", serde_json::json!({ "bad": true }));
 
-    until("the presence event", || harness.events.lock().expect("events mutex").len() == 1).await;
+    until("the presence event", || {
+        harness.events.lock().expect("events mutex").len() == 1
+    })
+    .await;
     settle().await;
     let events = harness.events.lock().expect("events mutex");
     assert_eq!(events.len(), 1);
-    assert_eq!(serde_json::to_value(&events[0]).expect("serialize"), presence);
+    assert_eq!(
+        serde_json::to_value(&events[0]).expect("serialize"),
+        presence
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -725,8 +864,11 @@ async fn a_grant_from_the_pinned_key_is_used() {
     // Re-issue both grants under the pinned identity, replacing the defaults.
     harness.rest.grants.lock().expect("grants mutex").clear();
     let machine_grant = harness.grant(FrameScope::Machine, &harness.machine_key.clone(), None);
-    let session_grant =
-        harness.grant(FrameScope::Session, &harness.session_key.clone(), Some("s-1"));
+    let session_grant = harness.grant(
+        FrameScope::Session,
+        &harness.session_key.clone(),
+        Some("s-1"),
+    );
     harness.rest.grant(&machine_grant);
     harness.rest.grant(&session_grant);
     harness.client.connect().await.expect("connect");
@@ -737,7 +879,10 @@ async fn a_grant_from_the_pinned_key_is_used() {
         &harness.session_key,
         &a_session_event("s-1", "status"),
     );
-    until("the event", || harness.events.lock().expect("events mutex").len() == 1).await;
+    until("the event", || {
+        harness.events.lock().expect("events mutex").len() == 1
+    })
+    .await;
 }
 
 /// "refuses a grant sealed by any other key, and cannot then read that scope".
@@ -770,8 +915,15 @@ async fn a_grant_from_an_unpinned_key_buys_the_impostor_nothing() {
     // And nothing this client sends is sealed to the planted key either — it has no key at all.
     harness.client.send(&session_input("s-1", "secret"));
     settle().await;
-    assert!(harness.frames().is_empty(), "a client with no key sends nothing");
-    assert!(harness.logged().contains("not pinned"), "{}", harness.logged());
+    assert!(
+        harness.frames().is_empty(),
+        "a client with no key sends nothing"
+    );
+    assert!(
+        harness.logged().contains("not pinned"),
+        "{}",
+        harness.logged()
+    );
     assert!(!harness.client.has_machine_key());
 }
 
@@ -816,20 +968,36 @@ async fn a_grant_this_identity_cannot_unbox_is_named_and_its_drops_are_reported_
     });
     harness.client.connect().await.expect("connect");
 
-    assert!(!harness.client.has_machine_key(), "the grant must not have been accepted");
+    assert!(
+        !harness.client.has_machine_key(),
+        "the grant must not have been accepted"
+    );
     let logged = harness.logged();
-    assert!(logged.contains("could not open a machine key grant"), "{logged}");
-    assert!(logged.contains("with no machine key"), "the connect itself must say so: {logged}");
+    assert!(
+        logged.contains("could not open a machine key grant"),
+        "{logged}"
+    );
+    assert!(
+        logged.contains("with no machine key"),
+        "the connect itself must say so: {logged}"
+    );
 
     // Two machine-scope commands, one line.
-    harness.client.send(&ClientCommand::SessionList(SessionList {
-        r#type: SessionList::TYPE.to_owned(),
-    }));
-    harness.client.send(&ClientCommand::SessionList(SessionList {
-        r#type: SessionList::TYPE.to_owned(),
-    }));
+    harness
+        .client
+        .send(&ClientCommand::SessionList(SessionList {
+            r#type: SessionList::TYPE.to_owned(),
+        }));
+    harness
+        .client
+        .send(&ClientCommand::SessionList(SessionList {
+            r#type: SessionList::TYPE.to_owned(),
+        }));
     settle().await;
-    assert!(harness.frames().is_empty(), "a client with no key sends nothing");
+    assert!(
+        harness.frames().is_empty(),
+        "a client with no key sends nothing"
+    );
     // Counted into a local **before** the assertion, and that is not style. `assert_eq!` keeps the
     // temporaries of its argument expression alive across the panic path, so a lock guard taken
     // inline would still be held when the failure message calls `logged()` and locks the same
@@ -843,7 +1011,8 @@ async fn a_grant_this_identity_cannot_unbox_is_named_and_its_drops_are_reported_
         .filter(|line| line.contains("dropped a session.list command"))
         .count();
     assert_eq!(
-        drops, 1,
+        drops,
+        1,
         "the drop is reported once per scope, not once per command: {}",
         harness.logged()
     );
@@ -927,7 +1096,10 @@ async fn a_scope_whose_every_grant_is_unopenable_is_still_named() {
     });
     harness.client.connect().await.expect("connect");
 
-    assert!(!harness.client.has_machine_key(), "the grant must not have been accepted");
+    assert!(
+        !harness.client.has_machine_key(),
+        "the grant must not have been accepted"
+    );
     let logged = harness.logged();
     assert!(
         logged.contains("could not open a machine key grant"),
@@ -1006,7 +1178,10 @@ async fn legacy_grants_for_dead_sessions_do_not_alarm_a_second_device() {
 
     harness.client.connect().await.expect("connect");
 
-    assert!(harness.client.has_machine_key(), "this device's own box must still open");
+    assert!(
+        harness.client.has_machine_key(),
+        "this device's own box must still open"
+    );
     assert_eq!(
         unopenable_lines(&harness),
         0,
@@ -1044,8 +1219,14 @@ async fn a_batch_that_opens_nothing_reports_one_verdict_not_one_line_per_session
         harness.logged()
     );
     let logged = harness.logged();
-    assert!(logged.contains("105"), "the verdict must carry how many: {logged}");
-    assert!(logged.contains("s-0"), "...and name at least one of them: {logged}");
+    assert!(
+        logged.contains("105"),
+        "the verdict must carry how many: {logged}"
+    );
+    assert!(
+        logged.contains("s-0"),
+        "...and name at least one of them: {logged}"
+    );
 }
 
 /// The suppression above stops at the **machine** scope: a legacy machine grant that will not open
@@ -1061,11 +1242,20 @@ async fn a_legacy_machine_grant_that_will_not_open_is_still_named() {
     let harness = built(|_| {}).await;
     harness.rest.grants.lock().expect("grants mutex").clear();
     // A stamped session grant that opens -- so the batch opened something, and the publisher stamps.
-    let mut mine = harness.grant(FrameScope::Session, &harness.session_key.clone(), Some("s-1"));
+    let mut mine = harness.grant(
+        FrameScope::Session,
+        &harness.session_key.clone(),
+        Some("s-1"),
+    );
     mine.grantee_device_id = Some("d-this-one".to_owned());
     harness.rest.grant(&mine);
     // ...and the only machine-scope box is a legacy row this device cannot open.
-    harness.rest.grant(&sealed_to_a_stranger(&harness, FrameScope::Machine, None, None));
+    harness.rest.grant(&sealed_to_a_stranger(
+        &harness,
+        FrameScope::Machine,
+        None,
+        None,
+    ));
 
     harness.client.connect().await.expect("connect");
 
@@ -1097,8 +1287,14 @@ async fn the_session_verdict_does_not_let_a_grant_row_write_the_log() {
     harness.client.connect().await.expect("connect");
 
     let logged = harness.logged();
-    assert!(logged.contains("could not open a session key grant"), "{logged}");
-    assert!(!logged.contains('\n'), "no id may put a newline in the log: {logged:?}");
+    assert!(
+        logged.contains("could not open a session key grant"),
+        "{logged}"
+    );
+    assert!(
+        !logged.contains('\n'),
+        "no id may put a newline in the log: {logged:?}"
+    );
     assert!(
         !logged.contains(&"s".repeat(100)),
         "the id must be capped rather than pasted whole: {logged}"
@@ -1120,10 +1316,18 @@ async fn a_pushed_grant_from_an_unpinned_key_is_refused() {
     let impostor = generate_signing_key_pair();
     let planted = generate_symmetric_key();
     let grant = harness.grant_from(&impostor, FrameScope::Session, &planted, Some("s-9"));
-    harness.relay.push("key.grant", serde_json::json!({ "type": "key.grant", "grant": grant }));
+    harness.relay.push(
+        "key.grant",
+        serde_json::json!({ "type": "key.grant", "grant": grant }),
+    );
     settle().await;
 
-    harness.deliver(FrameScope::Session, Some("s-9"), &planted, &a_session_event("s-9", "status"));
+    harness.deliver(
+        FrameScope::Session,
+        Some("s-9"),
+        &planted,
+        &a_session_event("s-9", "status"),
+    );
     settle().await;
     assert!(harness.events.lock().expect("events mutex").is_empty());
 }
@@ -1133,7 +1337,9 @@ async fn a_pushed_grant_from_an_unpinned_key_is_refused() {
 // ---------------------------------------------------------------------------------------------
 
 fn payload(len: usize, step: usize) -> Vec<u8> {
-    (0..len).map(|i| u8::try_from((i * step) % 256).expect("modulo 256")).collect()
+    (0..len)
+        .map(|i| u8::try_from((i * step) % 256).expect("modulo 256"))
+        .collect()
 }
 
 fn chunk_header(request_id: &str) -> BinaryFrameHeader {
@@ -1163,13 +1369,15 @@ async fn a_binary_frame_rides_the_sealed_envelope_machine_scoped_by_default() {
     let frames = harness.wait_for_frames(1).await;
     assert_eq!(frames[0].scope, FrameScope::Machine);
     // Still end-to-end encrypted: the relay sees no header and no bytes.
-    assert!(!serde_json::to_string(&frames[0]).expect("serialize").contains("fs.readFile.chunk"));
+    assert!(!serde_json::to_string(&frames[0])
+        .expect("serialize")
+        .contains("fs.readFile.chunk"));
     let envelope = open(&frames[0], &harness.machine_key).expect("the machine key opens it");
     assert_eq!(envelope["type"], "binary.frame");
     assert_eq!(envelope["header"]["type"], "fs.readFile.chunk");
     assert_eq!(envelope["header"]["requestId"], "r-1");
-    let restored =
-        from_binary_envelope(serde_json::from_value(envelope).expect("an envelope")).expect("decode");
+    let restored = from_binary_envelope(serde_json::from_value(envelope).expect("an envelope"))
+        .expect("decode");
     assert_eq!(restored.payload.as_ref(), bytes.as_slice());
 }
 
@@ -1204,7 +1412,10 @@ async fn an_inbound_binary_frame_goes_to_on_binary_and_not_to_on_event() {
         &serde_json::to_value(&envelope).expect("serialize"),
     );
 
-    until("the binary frame", || harness.binaries.lock().expect("binaries mutex").len() == 1).await;
+    until("the binary frame", || {
+        harness.binaries.lock().expect("binaries mutex").len() == 1
+    })
+    .await;
     let binaries = harness.binaries.lock().expect("binaries mutex");
     assert_eq!(binaries[0].header.r#type, "fs.readFile.chunk");
     assert_eq!(binaries[0].payload.as_ref(), bytes.as_slice());
@@ -1215,7 +1426,9 @@ async fn an_inbound_binary_frame_goes_to_on_binary_and_not_to_on_event() {
 #[tokio::test]
 async fn send_binary_refuses_before_connect() {
     let harness = built(|_| {}).await;
-    assert!(!harness.client.send_binary(&chunk_header("r-7"), &payload(512, 17)));
+    assert!(!harness
+        .client
+        .send_binary(&chunk_header("r-7"), &payload(512, 17)));
 }
 
 /// "splits it with no data path at all, so the relay never sees an oversized packet", and
@@ -1229,7 +1442,10 @@ async fn a_megabyte_binary_frame_is_split_on_the_floor_and_rebuilt_on_arrival() 
     let expected = chunk_binary_frame(&header, &big, &ChunkOptions::default())
         .expect("a megabyte frame splits")
         .len();
-    assert!(expected > 1, "the case is only meaningful if it really splits");
+    assert!(
+        expected > 1,
+        "the case is only meaningful if it really splits"
+    );
 
     assert!(harness.client.send_binary(&header, &big));
     let frames = harness.wait_for_frames(expected).await;
@@ -1269,7 +1485,10 @@ async fn a_megabyte_binary_frame_is_split_on_the_floor_and_rebuilt_on_arrival() 
             &serde_json::to_value(&chunk).expect("serialize"),
         );
     }
-    until("the rebuilt frame", || harness.binaries.lock().expect("binaries mutex").len() == 1).await;
+    until("the rebuilt frame", || {
+        harness.binaries.lock().expect("binaries mutex").len() == 1
+    })
+    .await;
     let binaries = harness.binaries.lock().expect("binaries mutex");
     assert_eq!(binaries[0].header, header);
     assert_eq!(binaries[0].payload.as_ref(), big.as_slice());
@@ -1287,8 +1506,9 @@ async fn every_chunk_of_a_session_frame_keeps_the_scope_that_seals_it() {
     let big = payload(1024 * 1024, 31);
     let mut header = chunk_header("r-big");
     header.session_id = Some("s-1".to_owned());
-    let expected =
-        chunk_binary_frame(&header, &big, &ChunkOptions::default()).expect("split").len();
+    let expected = chunk_binary_frame(&header, &big, &ChunkOptions::default())
+        .expect("split")
+        .len();
 
     harness.client.send_binary(&header, &big);
     let frames = harness.wait_for_frames(expected).await;
@@ -1308,7 +1528,9 @@ async fn a_split_transfer_leaves_the_socket_carrying_everything_else() {
     let harness = connected(|_| {}).await;
     let big = payload(1024 * 1024, 17);
     let header = chunk_header("r-floor");
-    let chunks = chunk_binary_frame(&header, &big, &ChunkOptions::default()).expect("split").len();
+    let chunks = chunk_binary_frame(&header, &big, &ChunkOptions::default())
+        .expect("split")
+        .len();
 
     harness.client.send_binary(&header, &big);
     harness.wait_for_frames(chunks).await;
@@ -1340,7 +1562,10 @@ async fn an_unsplittable_frame_over_the_relay_budget_is_dropped_and_said_so() {
     settle().await;
     assert!(harness.frames().is_empty(), "nothing crossed the relay");
     assert!(
-        harness.logged().contains(&format!("{}-byte relay frame budget", cadre_relay_client::MAX_FRAME_BYTES)),
+        harness.logged().contains(&format!(
+            "{}-byte relay frame budget",
+            cadre_relay_client::MAX_FRAME_BYTES
+        )),
         "{}",
         harness.logged()
     );
@@ -1355,7 +1580,9 @@ async fn an_unsplittable_frame_over_the_relay_budget_is_dropped_and_said_so() {
 async fn a_frame_that_fits_is_sent_whole_even_when_it_cannot_be_split() {
     let harness = connected(|_| {}).await;
 
-    harness.client.send_binary(&chunk_header("r-small"), &payload(4096, 1));
+    harness
+        .client
+        .send_binary(&chunk_header("r-small"), &payload(4096, 1));
     let frames = harness.wait_for_frames(1).await;
     let envelope = open(&frames[0], &harness.machine_key).expect("open");
     assert_eq!(envelope["header"]["type"], "fs.readFile.chunk");
@@ -1387,7 +1614,11 @@ fn rebuild(frames: &[RelayFrame], machine_key: &str, session_key: &str) -> Vec<s
                 <= cadre_relay_client::MAX_FRAME_BYTES,
             "every frame fits the relay's budget"
         );
-        let key = if frame.session_id.is_none() { machine_key } else { session_key };
+        let key = if frame.session_id.is_none() {
+            machine_key
+        } else {
+            session_key
+        };
         let message = open(frame, key).expect("the scope key opens the frame");
         if message.get("type").and_then(|t| t.as_str()) != Some("binary.frame") {
             out.push(message);
@@ -1434,12 +1665,20 @@ async fn a_command_over_the_relay_budget_is_split_and_the_socket_carries_on() {
     )
     .expect("a 2 MiB command splits")
     .len();
-    assert!(carriers > 1, "the case is only meaningful if it really splits");
+    assert!(
+        carriers > 1,
+        "the case is only meaningful if it really splits"
+    );
 
     harness.client.send(&big);
     // Sent mid-split, which is the "leaves the socket carrying everything else" half: the carriers
     // are all queued by the time `send` returns, so this command is behind 2 MiB of them.
-    harness.relay.wait_for("more than one frame", |recorded| recorded.frames().len() > 1).await;
+    harness
+        .relay
+        .wait_for("more than one frame", |recorded| {
+            recorded.frames().len() > 1
+        })
+        .await;
     harness.client.send(&session_list());
 
     let frames = harness.wait_for_frames(carriers + 1).await;
@@ -1502,7 +1741,10 @@ async fn an_event_that_arrives_in_chunks_is_delivered_whole() {
         );
     }
 
-    until("the rebuilt event", || harness.events.lock().expect("events mutex").len() == 1).await;
+    until("the rebuilt event", || {
+        harness.events.lock().expect("events mutex").len() == 1
+    })
+    .await;
     assert_eq!(
         serde_json::to_value(&harness.events.lock().expect("events mutex")[0]).expect("serialize"),
         event
@@ -1556,15 +1798,24 @@ async fn a_binary_frame_inside_a_text_carrier_is_refused() {
 async fn a_relay_initiated_close_is_announced_once() {
     let harness = connected(|_| {}).await;
 
-    harness.relay.push("revoked", serde_json::json!({ "type": "revoked", "reason": "gone" }));
+    harness.relay.push(
+        "revoked",
+        serde_json::json!({ "type": "revoked", "reason": "gone" }),
+    );
 
-    until("the close", || !harness.closes.lock().expect("closes mutex").is_empty()).await;
+    until("the close", || {
+        !harness.closes.lock().expect("closes mutex").is_empty()
+    })
+    .await;
     settle().await;
     let closes = harness.closes.lock().expect("closes mutex");
     // "announces once, however many disconnects follow": the relay closes the socket right after
     // the event, so the transport sees both and reports one.
     assert_eq!(closes.len(), 1);
-    assert_eq!(closes[0].reason.as_deref(), Some("the relay closed this connection"));
+    assert_eq!(
+        closes[0].reason.as_deref(),
+        Some("the relay closed this connection")
+    );
 }
 
 /// "stays quiet for a transport blip socket.io will heal by itself".
@@ -1577,7 +1828,13 @@ async fn a_transport_blip_is_not_announced() {
     // The relay client redials into the same listener and replays the room. Nothing is announced,
     // because announcing would tear this client down and discard a queue that is about to drain.
     until("the reconnect", || {
-        harness.relay.rooms().iter().filter(|room| room.starts_with("machine:")).count() >= 2
+        harness
+            .relay
+            .rooms()
+            .iter()
+            .filter(|room| room.starts_with("machine:"))
+            .count()
+            >= 2
     })
     .await;
     assert!(harness.closes.lock().expect("closes mutex").is_empty());
@@ -1629,7 +1886,12 @@ async fn one_unreadable_grant_row_does_not_cost_the_others() {
     // The machine grant, which came after two unreadable rows, was still used.
     assert!(harness.client.has_machine_key());
     // ...and so was the one with the unknown member.
-    harness.deliver(FrameScope::Session, Some("s-7"), &extra_key, &a_session_event("s-7", "status"));
+    harness.deliver(
+        FrameScope::Session,
+        Some("s-7"),
+        &extra_key,
+        &a_session_event("s-7", "status"),
+    );
     until("the event from the forward-compatible grant", || {
         harness.events.lock().expect("events mutex").len() == 1
     })
@@ -1649,12 +1911,18 @@ async fn a_key_grant_push_with_no_envelope_type_is_still_accepted() {
     let grant = harness.grant(FrameScope::Session, &late_key, Some("s-8"));
 
     // No `"type"`, and an unknown sibling member for good measure.
-    harness
-        .relay
-        .push("key.grant", serde_json::json!({ "grant": grant, "pushedAt": "whenever" }));
+    harness.relay.push(
+        "key.grant",
+        serde_json::json!({ "grant": grant, "pushedAt": "whenever" }),
+    );
 
     until("the grant to land", || {
-        harness.deliver(FrameScope::Session, Some("s-8"), &late_key, &a_session_event("s-8", "status"));
+        harness.deliver(
+            FrameScope::Session,
+            Some("s-8"),
+            &late_key,
+            &a_session_event("s-8", "status"),
+        );
         !harness.events.lock().expect("events mutex").is_empty()
     })
     .await;
@@ -1679,16 +1947,32 @@ async fn an_undecodable_event_is_dropped_without_disturbing_the_connection() {
         serde_json::json!({ "type": "session.event", "sessionId": "s-1", "seq": "not a number" }),
         serde_json::json!("a bare string"),
     ] {
-        harness.deliver(FrameScope::Session, Some("s-1"), &harness.session_key, &body);
+        harness.deliver(
+            FrameScope::Session,
+            Some("s-1"),
+            &harness.session_key,
+            &body,
+        );
     }
     settle().await;
     assert!(harness.events.lock().expect("events mutex").is_empty());
-    assert!(harness.closes.lock().expect("closes mutex").is_empty(), "nothing was torn down");
+    assert!(
+        harness.closes.lock().expect("closes mutex").is_empty(),
+        "nothing was torn down"
+    );
 
     // The connection still carries a good frame, which is what "dropped" has to mean.
     let event = a_session_event("s-1", "status");
-    harness.deliver(FrameScope::Session, Some("s-1"), &harness.session_key, &event);
-    until("the good event", || harness.events.lock().expect("events mutex").len() == 1).await;
+    harness.deliver(
+        FrameScope::Session,
+        Some("s-1"),
+        &harness.session_key,
+        &event,
+    );
+    until("the good event", || {
+        harness.events.lock().expect("events mutex").len() == 1
+    })
+    .await;
 }
 
 /// A `relay.frame` carrying members this client does not know is accepted, not refused.
@@ -1712,7 +1996,10 @@ async fn a_relay_frame_with_unknown_members_is_still_opened() {
         }),
     );
 
-    until("the event", || harness.events.lock().expect("events mutex").len() == 1).await;
+    until("the event", || {
+        harness.events.lock().expect("events mutex").len() == 1
+    })
+    .await;
 }
 
 /// A named relay event this transport does not interpret reaches [`RelayTransportClient::on_relay_event`].
@@ -1727,7 +2014,9 @@ async fn an_uninterpreted_relay_event_reaches_the_raw_hook() {
     let seen: Arc<Mutex<Seen>> = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&seen);
     let _subscription = harness.client.on_relay_event(Arc::new(move |name, data| {
-        sink.lock().expect("seen mutex").push((name.to_owned(), data.cloned()));
+        sink.lock()
+            .expect("seen mutex")
+            .push((name.to_owned(), data.cloned()));
     }));
 
     harness.relay.push(
@@ -1735,10 +2024,16 @@ async fn an_uninterpreted_relay_event_reaches_the_raw_hook() {
         serde_json::json!({ "type": "org", "change": "workspace.member.added" }),
     );
 
-    until("the raw event", || !seen.lock().expect("seen mutex").is_empty()).await;
+    until("the raw event", || {
+        !seen.lock().expect("seen mutex").is_empty()
+    })
+    .await;
     let seen = seen.lock().expect("seen mutex");
     assert_eq!(seen[0].0, "org");
-    assert_eq!(seen[0].1.as_ref().and_then(|data| data.get("change")), Some(&serde_json::json!("workspace.member.added")));
+    assert_eq!(
+        seen[0].1.as_ref().and_then(|data| data.get("change")),
+        Some(&serde_json::json!("workspace.member.added"))
+    );
     // ...and it was **not** forced into the typed event stream, which has no variant for it.
     assert!(harness.events.lock().expect("events mutex").is_empty());
 }
@@ -1755,13 +2050,21 @@ async fn a_burst_of_frames_for_an_unknown_session_does_not_become_a_burst_of_res
     let before = harness.rest.key_fetches();
 
     for _ in 0..40 {
-        harness.deliver(FrameScope::Session, Some("s-99"), &unknown, &a_session_event("s-99", "status"));
+        harness.deliver(
+            FrameScope::Session,
+            Some("s-99"),
+            &unknown,
+            &a_session_event("s-99", "status"),
+        );
     }
     settle().await;
 
     let fetches = harness.rest.key_fetches() - before;
     assert!(fetches >= 1, "at least one re-fetch happened");
-    assert!(fetches < 40, "40 frames must not be 40 REST calls, got {fetches}");
+    assert!(
+        fetches < 40,
+        "40 frames must not be 40 REST calls, got {fetches}"
+    );
 }
 
 /// A command sent before its key exists is reported as **sent**, and provokes a re-fetch.
@@ -1782,7 +2085,10 @@ async fn a_command_with_no_key_yet_is_a_race_rather_than_a_refusal() {
     );
     settle().await;
     assert!(harness.frames().is_empty(), "but nothing crossed the relay");
-    assert!(harness.rest.key_fetches() > before, "and a re-fetch was provoked");
+    assert!(
+        harness.rest.key_fetches() > before,
+        "and a re-fetch was provoked"
+    );
 }
 
 /// [`SessionTransport::transport_info`] is `relay`, always, and carries `relay_only` through.

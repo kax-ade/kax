@@ -19,9 +19,7 @@ use cadre_fs::authorizer::{CallerIdentity, FsRootKind};
 use cadre_fs::manager::{DriveProbe, FsCommand};
 use cadre_fs::paths::Flavor;
 use cadre_fs::reply::BinaryFrame;
-use cadre_fs::{
-    FsAuthorizer, FsManager, FsRootGrant, ReplyContext, FS_READ_CHUNK, FS_WRITE_CHUNK,
-};
+use cadre_fs::{FsAuthorizer, FsManager, FsRootGrant, ReplyContext, FS_READ_CHUNK, FS_WRITE_CHUNK};
 use cadre_protocol::generated::{
     BinaryFrameHeader, DaemonEvent, FsDeleteCmd, FsListDirCmd, FsMkdirCmd, FsReadFileCmd,
     FsRenameCmd, FsRootsCmd, FsStatCmd, FsWriteFileCmd, RequestCancel, Role,
@@ -56,7 +54,10 @@ impl Recorder {
     fn remote(connection_id: &str, user_id: &str) -> Arc<Self> {
         Arc::new(Self {
             connection_id: connection_id.into(),
-            identity: Some(CallerIdentity { user_id: user_id.into(), name: "R".into() }),
+            identity: Some(CallerIdentity {
+                user_id: user_id.into(),
+                name: "R".into(),
+            }),
             binary: true,
             events: Mutex::new(Vec::new()),
             frames: Mutex::new(Vec::new()),
@@ -320,7 +321,9 @@ async fn lists_entries_dirs_first_alphabetical_with_absolute_paths() {
         std::fs::write(format!("{root}/{f}"), "x").unwrap();
     }
     let ctx = Recorder::new("c1");
-    unpoliced().handle(list_dir(&root, "r1"), as_ctx(&ctx)).await;
+    unpoliced()
+        .handle(list_dir(&root, "r1"), as_ctx(&ctx))
+        .await;
     let r = ctx.last("fs.listDir.result");
     assert_eq!(r["machineId"], M);
     assert_eq!(r["path"], root);
@@ -382,7 +385,9 @@ async fn a_symlink_to_a_directory_lists_as_a_directory() {
     std::fs::create_dir(&target).unwrap();
     assert!(link_dir(&target, &tree.at("project/link")));
     let ctx = Recorder::new("c1");
-    unpoliced().handle(list_dir(&tree.root(), "r1"), as_ctx(&ctx)).await;
+    unpoliced()
+        .handle(list_dir(&tree.root(), "r1"), as_ctx(&ctx))
+        .await;
     let r = ctx.last("fs.listDir.result");
     let link = r["entries"]
         .as_array()
@@ -480,7 +485,9 @@ async fn stat_returns_size_isdir_and_timestamps_inside_a_root() {
 async fn stat_reports_a_directory_as_isdir() {
     let tree = Tree::new();
     let ctx = Recorder::new("c1");
-    manager(&tree).handle(stat_cmd(&tree.root(), "r1"), as_ctx(&ctx)).await;
+    manager(&tree)
+        .handle(stat_cmd(&tree.root(), "r1"), as_ctx(&ctx))
+        .await;
     assert_eq!(ctx.last("fs.stat.result")["stat"]["isDir"], true);
 }
 
@@ -552,7 +559,8 @@ async fn read_chunks_a_payload_larger_than_chunk_bytes() {
         )))
         .build();
     let ctx = Recorder::new("c1");
-    fs.handle(read_cmd(&tree.at("project/big.bin"), "r1"), as_ctx(&ctx)).await;
+    fs.handle(read_cmd(&tree.at("project/big.bin"), "r1"), as_ctx(&ctx))
+        .await;
     let frames = ctx.frames_snapshot();
     assert_eq!(
         frames.iter().map(|(h, _)| h.seq).collect::<Vec<_>>(),
@@ -572,9 +580,14 @@ async fn read_chunks_a_payload_larger_than_chunk_bytes() {
 async fn read_refuses_a_directory_with_eisdir_and_no_frames() {
     let tree = Tree::new();
     let ctx = Recorder::new("c1");
-    manager(&tree).handle(read_cmd(&tree.root(), "r1"), as_ctx(&ctx)).await;
+    manager(&tree)
+        .handle(read_cmd(&tree.root(), "r1"), as_ctx(&ctx))
+        .await;
     assert_eq!(ctx.frame_count(), 0);
-    assert_eq!(ctx.last("fs.readFile.result")["errorDetail"]["code"], "EISDIR");
+    assert_eq!(
+        ctx.last("fs.readFile.result")["errorDetail"]["code"],
+        "EISDIR"
+    );
 }
 
 #[tokio::test]
@@ -602,7 +615,8 @@ async fn read_refuses_a_file_over_max_read_bytes_without_reading_it() {
         )))
         .build();
     let ctx = Recorder::new("c1");
-    fs.handle(read_cmd(&tree.at("project/huge.bin"), "r1"), as_ctx(&ctx)).await;
+    fs.handle(read_cmd(&tree.at("project/huge.bin"), "r1"), as_ctx(&ctx))
+        .await;
     assert_eq!(ctx.frame_count(), 0);
     assert_eq!(
         ctx.last("fs.readFile.result")["errorDetail"]["denied"],
@@ -624,9 +638,17 @@ async fn writes_content_that_arrives_after_the_command() {
         as_ctx(&ctx),
     )
     .await;
-    assert_eq!(ctx.event_count(), 0, "nothing decided until the bytes are in");
-    fs.handle_binary(&simple_chunk("r1", "written!"), as_ctx(&ctx)).await;
-    assert_eq!(tree.read("project/written.txt").as_deref(), Some("written!"));
+    assert_eq!(
+        ctx.event_count(),
+        0,
+        "nothing decided until the bytes are in"
+    );
+    fs.handle_binary(&simple_chunk("r1", "written!"), as_ctx(&ctx))
+        .await;
+    assert_eq!(
+        tree.read("project/written.txt").as_deref(),
+        Some("written!")
+    );
     assert_eq!(ctx.last("fs.writeFile.result")["bytes"], 8.0);
 }
 
@@ -635,7 +657,8 @@ async fn writes_content_that_arrives_before_the_command() {
     let tree = Tree::new();
     let fs = manager(&tree);
     let ctx = Recorder::new("c1");
-    fs.handle_binary(&simple_chunk("r2", "early"), as_ctx(&ctx)).await;
+    fs.handle_binary(&simple_chunk("r2", "early"), as_ctx(&ctx))
+        .await;
     fs.handle(
         FsCommand::WriteFile(write_cmd(&tree.at("project/early.txt"), "r2")),
         as_ctx(&ctx),
@@ -649,14 +672,19 @@ async fn reassembles_chunks_in_seq_order_regardless_of_arrival_order() {
     let tree = Tree::new();
     let fs = manager(&tree);
     let ctx = Recorder::new("c1");
-    fs.handle_binary(&chunk("r3", b"world", Some(1), Some(true)), as_ctx(&ctx)).await;
-    fs.handle_binary(&chunk("r3", b"hello ", Some(0), Some(false)), as_ctx(&ctx)).await;
+    fs.handle_binary(&chunk("r3", b"world", Some(1), Some(true)), as_ctx(&ctx))
+        .await;
+    fs.handle_binary(&chunk("r3", b"hello ", Some(0), Some(false)), as_ctx(&ctx))
+        .await;
     fs.handle(
         FsCommand::WriteFile(write_cmd(&tree.at("project/multi.txt"), "r3")),
         as_ctx(&ctx),
     )
     .await;
-    assert_eq!(tree.read("project/multi.txt").as_deref(), Some("hello world"));
+    assert_eq!(
+        tree.read("project/multi.txt").as_deref(),
+        Some("hello world")
+    );
 }
 
 #[tokio::test]
@@ -664,7 +692,8 @@ async fn waits_for_a_gap_rather_than_writing_a_hole() {
     let tree = Tree::new();
     let fs = manager(&tree);
     let ctx = Recorder::new("c1");
-    fs.handle_binary(&chunk("r4", b"tail", Some(2), Some(true)), as_ctx(&ctx)).await;
+    fs.handle_binary(&chunk("r4", b"tail", Some(2), Some(true)), as_ctx(&ctx))
+        .await;
     fs.handle(
         FsCommand::WriteFile(write_cmd(&tree.at("project/gap.txt"), "r4")),
         as_ctx(&ctx),
@@ -679,11 +708,15 @@ async fn refuses_when_the_byte_count_disagrees_with_the_command() {
     let tree = Tree::new();
     let fs = manager(&tree);
     let ctx = Recorder::new("c1");
-    fs.handle_binary(&simple_chunk("r5", "abc"), as_ctx(&ctx)).await;
+    fs.handle_binary(&simple_chunk("r5", "abc"), as_ctx(&ctx))
+        .await;
     let mut command = write_cmd(&tree.at("project/short.txt"), "r5");
     command.bytes = Some(99.0);
     fs.handle(FsCommand::WriteFile(command), as_ctx(&ctx)).await;
-    assert_eq!(ctx.last("fs.writeFile.result")["errorDetail"]["code"], "EINVAL");
+    assert_eq!(
+        ctx.last("fs.writeFile.result")["errorDetail"]["code"],
+        "EINVAL"
+    );
     assert!(!tree.exists("project/short.txt"));
 }
 
@@ -692,11 +725,15 @@ async fn refuses_overwrite_false_on_an_existing_file() {
     let tree = Tree::new();
     let fs = manager(&tree);
     let ctx = Recorder::new("c1");
-    fs.handle_binary(&simple_chunk("r6", "nope"), as_ctx(&ctx)).await;
+    fs.handle_binary(&simple_chunk("r6", "nope"), as_ctx(&ctx))
+        .await;
     let mut command = write_cmd(&tree.at("project/a.txt"), "r6");
     command.overwrite = Some(false);
     fs.handle(FsCommand::WriteFile(command), as_ctx(&ctx)).await;
-    assert_eq!(ctx.last("fs.writeFile.result")["errorDetail"]["code"], "EEXIST");
+    assert_eq!(
+        ctx.last("fs.writeFile.result")["errorDetail"]["code"],
+        "EEXIST"
+    );
     assert_eq!(tree.read("project/a.txt").as_deref(), Some("hello"));
 }
 
@@ -705,11 +742,15 @@ async fn refuses_create_false_on_a_missing_file() {
     let tree = Tree::new();
     let fs = manager(&tree);
     let ctx = Recorder::new("c1");
-    fs.handle_binary(&simple_chunk("r7", "nope"), as_ctx(&ctx)).await;
+    fs.handle_binary(&simple_chunk("r7", "nope"), as_ctx(&ctx))
+        .await;
     let mut command = write_cmd(&tree.at("project/missing.txt"), "r7");
     command.create = Some(false);
     fs.handle(FsCommand::WriteFile(command), as_ctx(&ctx)).await;
-    assert_eq!(ctx.last("fs.writeFile.result")["errorDetail"]["code"], "ENOENT");
+    assert_eq!(
+        ctx.last("fs.writeFile.result")["errorDetail"]["code"],
+        "ENOENT"
+    );
 }
 
 #[tokio::test]
@@ -717,7 +758,8 @@ async fn drops_a_half_uploaded_write_when_its_connection_goes_away() {
     let tree = Tree::new();
     let fs = manager(&tree);
     let ctx = Recorder::new("c1");
-    fs.handle_binary(&chunk("r8", b"orphan", Some(0), Some(false)), as_ctx(&ctx)).await;
+    fs.handle_binary(&chunk("r8", b"orphan", Some(0), Some(false)), as_ctx(&ctx))
+        .await;
     fs.on_disconnect(ctx.connection_id());
     fs.handle(
         FsCommand::WriteFile(write_cmd(&tree.at("project/orphan.txt"), "r8")),
@@ -739,7 +781,8 @@ async fn refuses_a_payload_over_max_write_bytes_and_frees_the_bytes() {
         )))
         .build();
     let ctx = Recorder::new("c1");
-    fs.handle_binary(&simple_chunk("r9", "0123456789abcdef"), as_ctx(&ctx)).await;
+    fs.handle_binary(&simple_chunk("r9", "0123456789abcdef"), as_ctx(&ctx))
+        .await;
     fs.handle(
         FsCommand::WriteFile(write_cmd(&tree.at("project/big.txt"), "r9")),
         as_ctx(&ctx),
@@ -791,14 +834,22 @@ async fn ignores_a_chunk_index_above_the_ceiling_instead_of_walking_to_it() {
     // Without the ceiling this single frame would make the completeness check iterate two billion
     // times before any authorization ran.
     let started = std::time::Instant::now();
-    fs.handle_binary(&chunk("dos", b"x", Some(2_000_000_000), Some(true)), as_ctx(&ctx)).await;
+    fs.handle_binary(
+        &chunk("dos", b"x", Some(2_000_000_000), Some(true)),
+        as_ctx(&ctx),
+    )
+    .await;
     fs.handle(
         FsCommand::WriteFile(write_cmd(&tree.at("project/dos.txt"), "dos")),
         as_ctx(&ctx),
     )
     .await;
     assert!(started.elapsed() < Duration::from_secs(1));
-    assert_eq!(ctx.event_count(), 0, "nothing was accepted, so nothing completes");
+    assert_eq!(
+        ctx.event_count(),
+        0,
+        "nothing was accepted, so nothing completes"
+    );
 }
 
 #[tokio::test]
@@ -811,7 +862,8 @@ async fn ignores_a_negative_chunk_index() {
     let tree = Tree::new();
     let fs = manager(&tree);
     let ctx = Recorder::new("c1");
-    fs.handle_binary(&chunk("neg", b"x", Some(-1), Some(true)), as_ctx(&ctx)).await;
+    fs.handle_binary(&chunk("neg", b"x", Some(-1), Some(true)), as_ctx(&ctx))
+        .await;
     assert_eq!(fs.pending_write_count(), 0);
 }
 
@@ -828,7 +880,8 @@ async fn caps_how_many_transfers_one_connection_may_assemble_at_once() {
         .build();
     let ctx = Recorder::new("c1");
     for id in ["a", "b", "c", "d"] {
-        fs.handle_binary(&chunk(id, b"x", Some(0), Some(false)), as_ctx(&ctx)).await;
+        fs.handle_binary(&chunk(id, b"x", Some(0), Some(false)), as_ctx(&ctx))
+            .await;
     }
     assert_eq!(fs.pending_write_count(), 2);
     fs.handle(
@@ -847,15 +900,21 @@ async fn refuses_a_second_contradictory_final_chunk_rather_than_writing_a_prefix
     let tree = Tree::new();
     let fs = manager(&tree);
     let ctx = Recorder::new("c1");
-    fs.handle_binary(&chunk("cf", b"hello ", Some(0), Some(false)), as_ctx(&ctx)).await;
-    fs.handle_binary(&chunk("cf", b"world", Some(1), Some(true)), as_ctx(&ctx)).await;
-    fs.handle_binary(&chunk("cf", b"!", Some(0), Some(true)), as_ctx(&ctx)).await;
+    fs.handle_binary(&chunk("cf", b"hello ", Some(0), Some(false)), as_ctx(&ctx))
+        .await;
+    fs.handle_binary(&chunk("cf", b"world", Some(1), Some(true)), as_ctx(&ctx))
+        .await;
+    fs.handle_binary(&chunk("cf", b"!", Some(0), Some(true)), as_ctx(&ctx))
+        .await;
     fs.handle(
         FsCommand::WriteFile(write_cmd(&tree.at("project/cf.txt"), "cf")),
         as_ctx(&ctx),
     )
     .await;
-    assert_eq!(ctx.last("fs.writeFile.result")["errorDetail"]["code"], "EINVAL");
+    assert_eq!(
+        ctx.last("fs.writeFile.result")["errorDetail"]["code"],
+        "EINVAL"
+    );
     assert!(!tree.exists("project/cf.txt"));
 }
 
@@ -872,7 +931,8 @@ async fn charges_a_resent_chunk_once_not_twice_against_the_ceiling() {
         .build();
     let ctx = Recorder::new("c1");
     for _ in 0..4 {
-        fs.handle_binary(&simple_chunk("dup", "12345678"), as_ctx(&ctx)).await;
+        fs.handle_binary(&simple_chunk("dup", "12345678"), as_ctx(&ctx))
+            .await;
     }
     fs.handle(
         FsCommand::WriteFile(write_cmd(&tree.at("project/dup.txt"), "dup")),
@@ -895,7 +955,8 @@ async fn answers_a_transfer_whose_content_never_arrives_instead_of_going_quiet()
         )))
         .build();
     let ctx = Recorder::new("c1");
-    fs.handle_binary(&chunk("ttl", b"half", Some(0), Some(false)), as_ctx(&ctx)).await;
+    fs.handle_binary(&chunk("ttl", b"half", Some(0), Some(false)), as_ctx(&ctx))
+        .await;
     fs.handle(
         FsCommand::WriteFile(write_cmd(&tree.at("project/ttl.txt"), "ttl")),
         as_ctx(&ctx),
@@ -943,7 +1004,10 @@ async fn mkdir_with_recursive_false_fails_on_a_missing_parent() {
     let tree = Tree::new();
     let ctx = Recorder::new("c1");
     manager(&tree)
-        .handle(mkdir_cmd(&tree.at("project/p/q"), "r1", Some(false)), as_ctx(&ctx))
+        .handle(
+            mkdir_cmd(&tree.at("project/p/q"), "r1", Some(false)),
+            as_ctx(&ctx),
+        )
         .await;
     assert_eq!(ctx.last("fs.mkdir.result")["errorDetail"]["code"], "ENOENT");
 }
@@ -953,7 +1017,10 @@ async fn delete_removes_a_file() {
     let tree = Tree::new();
     let ctx = Recorder::new("c1");
     manager(&tree)
-        .handle(delete_cmd(&tree.at("project/a.txt"), "r1", None), as_ctx(&ctx))
+        .handle(
+            delete_cmd(&tree.at("project/a.txt"), "r1", None),
+            as_ctx(&ctx),
+        )
         .await;
     assert!(ctx.last("fs.delete.result")["error"].is_null());
     assert!(!tree.exists("project/a.txt"));
@@ -966,10 +1033,14 @@ async fn delete_refuses_a_non_empty_directory_without_recursive() {
     std::fs::write(tree.at("project/full/f"), "x").unwrap();
     let ctx = Recorder::new("c1");
     manager(&tree)
-        .handle(delete_cmd(&tree.at("project/full"), "r1", None), as_ctx(&ctx))
+        .handle(
+            delete_cmd(&tree.at("project/full"), "r1", None),
+            as_ctx(&ctx),
+        )
         .await;
     assert_eq!(
-        ctx.last("fs.delete.result")["errorDetail"]["code"], "ENOTEMPTY",
+        ctx.last("fs.delete.result")["errorDetail"]["code"],
+        "ENOTEMPTY",
         "{}",
         ctx.last("fs.delete.result")["errorDetail"]
     );
@@ -983,7 +1054,10 @@ async fn delete_removes_a_non_empty_directory_with_recursive() {
     std::fs::write(tree.at("project/full2/f"), "x").unwrap();
     let ctx = Recorder::new("c1");
     manager(&tree)
-        .handle(delete_cmd(&tree.at("project/full2"), "r1", Some(true)), as_ctx(&ctx))
+        .handle(
+            delete_cmd(&tree.at("project/full2"), "r1", Some(true)),
+            as_ctx(&ctx),
+        )
         .await;
     assert!(ctx.last("fs.delete.result")["error"].is_null());
     assert!(!tree.exists("project/full2"));
@@ -995,7 +1069,12 @@ async fn rename_within_a_root() {
     let ctx = Recorder::new("c1");
     manager(&tree)
         .handle(
-            rename_cmd(&tree.at("project/a.txt"), &tree.at("project/b.txt"), "r1", None),
+            rename_cmd(
+                &tree.at("project/a.txt"),
+                &tree.at("project/b.txt"),
+                "r1",
+                None,
+            ),
             as_ctx(&ctx),
         )
         .await;
@@ -1010,8 +1089,13 @@ async fn rename_onto_an_existing_target_needs_overwrite() {
     let ctx = Recorder::new("c1");
     let from = tree.at("project/a.txt");
     let to = tree.at("project/c.txt");
-    manager(&tree).handle(rename_cmd(&from, &to, "r1", None), as_ctx(&ctx)).await;
-    assert_eq!(ctx.last("fs.rename.result")["errorDetail"]["code"], "EEXIST");
+    manager(&tree)
+        .handle(rename_cmd(&from, &to, "r1", None), as_ctx(&ctx))
+        .await;
+    assert_eq!(
+        ctx.last("fs.rename.result")["errorDetail"]["code"],
+        "EEXIST"
+    );
     manager(&tree)
         .handle(rename_cmd(&from, &to, "r2", Some(true)), as_ctx(&ctx))
         .await;
@@ -1025,7 +1109,12 @@ async fn a_case_only_rename_is_a_move_and_not_a_clash() {
     let ctx = Recorder::new("c1");
     manager(&tree)
         .handle(
-            rename_cmd(&tree.at("project/a.txt"), &tree.at("project/A.TXT"), "r1", None),
+            rename_cmd(
+                &tree.at("project/a.txt"),
+                &tree.at("project/A.TXT"),
+                "r1",
+                None,
+            ),
             as_ctx(&ctx),
         )
         .await;
@@ -1071,7 +1160,9 @@ async fn a_dotdot_escape_out_of_a_root_is_refused() {
         std::path::MAIN_SEPARATOR,
         std::path::MAIN_SEPARATOR
     );
-    manager(&tree).handle(read_cmd(&escape, "r1"), as_ctx(&ctx)).await;
+    manager(&tree)
+        .handle(read_cmd(&escape, "r1"), as_ctx(&ctx))
+        .await;
     assert_eq!(
         ctx.last("fs.readFile.result")["errorDetail"]["denied"],
         "outside-roots"
@@ -1085,10 +1176,16 @@ async fn a_path_that_exists_outside_a_grant_is_indistinguishable_from_one_that_d
     let present = Recorder::new("c1");
     let absent = Recorder::new("c1");
     manager(&tree)
-        .handle(stat_cmd(&tree.at("elsewhere/secret.txt"), "r1"), as_ctx(&present))
+        .handle(
+            stat_cmd(&tree.at("elsewhere/secret.txt"), "r1"),
+            as_ctx(&present),
+        )
         .await;
     manager(&tree)
-        .handle(stat_cmd(&tree.at("elsewhere/no-such.txt"), "r1"), as_ctx(&absent))
+        .handle(
+            stat_cmd(&tree.at("elsewhere/no-such.txt"), "r1"),
+            as_ctx(&absent),
+        )
         .await;
     let strip = |ctx: &Recorder| {
         let mut d = ctx.last("fs.stat.result")["errorDetail"].clone();
@@ -1097,7 +1194,10 @@ async fn a_path_that_exists_outside_a_grant_is_indistinguishable_from_one_that_d
     };
     assert_eq!(strip(&present), strip(&absent));
     // ...and a refusal never looks like a miss.
-    assert_ne!(present.last("fs.stat.result")["errorDetail"]["code"], "ENOENT");
+    assert_ne!(
+        present.last("fs.stat.result")["errorDetail"]["code"],
+        "ENOENT"
+    );
 }
 
 #[tokio::test]
@@ -1135,7 +1235,10 @@ async fn a_caller_with_no_role_on_this_machine_is_refused() {
     manager_with(&tree, None)
         .handle(stat_cmd(&tree.at("project/a.txt"), "r1"), as_ctx(&ctx))
         .await;
-    assert_eq!(ctx.last("fs.stat.result")["errorDetail"]["denied"], "no-role");
+    assert_eq!(
+        ctx.last("fs.stat.result")["errorDetail"]["denied"],
+        "no-role"
+    );
 }
 
 #[tokio::test]
@@ -1143,10 +1246,12 @@ async fn a_viewer_may_read_stat_and_list_inside_a_root() {
     let tree = Tree::new();
     let ctx = Recorder::remote("relay:m1:u-v", "u-v");
     let fs = manager_with(&tree, Some(Role::Observer));
-    fs.handle(read_cmd(&tree.at("project/a.txt"), "r1"), as_ctx(&ctx)).await;
+    fs.handle(read_cmd(&tree.at("project/a.txt"), "r1"), as_ctx(&ctx))
+        .await;
     assert!(ctx.last("fs.readFile.result")["error"].is_null());
     assert_eq!(ctx.payload(), b"hello");
-    fs.handle(stat_cmd(&tree.at("project/a.txt"), "r2"), as_ctx(&ctx)).await;
+    fs.handle(stat_cmd(&tree.at("project/a.txt"), "r2"), as_ctx(&ctx))
+        .await;
     assert!(ctx.last("fs.stat.result")["error"].is_null());
     fs.handle(list_dir(&tree.root(), "r3"), as_ctx(&ctx)).await;
     assert!(ctx.last("fs.listDir.result")["error"].is_null());
@@ -1157,16 +1262,27 @@ async fn a_viewer_may_not_write_create_delete_or_rename() {
     let tree = Tree::new();
     let fs = manager_with(&tree, Some(Role::Observer));
     let ctx = Recorder::remote("relay:m1:u-v", "u-v");
-    fs.handle_binary(&simple_chunk("w1", "nope"), as_ctx(&ctx)).await;
+    fs.handle_binary(&simple_chunk("w1", "nope"), as_ctx(&ctx))
+        .await;
     fs.handle(
         FsCommand::WriteFile(write_cmd(&tree.at("project/a.txt"), "w1")),
         as_ctx(&ctx),
     )
     .await;
-    fs.handle(mkdir_cmd(&tree.at("project/new"), "w2", None), as_ctx(&ctx)).await;
-    fs.handle(delete_cmd(&tree.at("project/a.txt"), "w3", None), as_ctx(&ctx)).await;
+    fs.handle(mkdir_cmd(&tree.at("project/new"), "w2", None), as_ctx(&ctx))
+        .await;
     fs.handle(
-        rename_cmd(&tree.at("project/a.txt"), &tree.at("project/z.txt"), "w4", None),
+        delete_cmd(&tree.at("project/a.txt"), "w3", None),
+        as_ctx(&ctx),
+    )
+    .await;
+    fs.handle(
+        rename_cmd(
+            &tree.at("project/a.txt"),
+            &tree.at("project/z.txt"),
+            "w4",
+            None,
+        ),
         as_ctx(&ctx),
     )
     .await;
@@ -1176,7 +1292,11 @@ async fn a_viewer_may_not_write_create_delete_or_rename() {
         "fs.delete.result",
         "fs.rename.result",
     ] {
-        assert_eq!(ctx.last(ty)["errorDetail"]["denied"], "read-only-role", "{ty}");
+        assert_eq!(
+            ctx.last(ty)["errorDetail"]["denied"],
+            "read-only-role",
+            "{ty}"
+        );
     }
     assert_eq!(tree.read("project/a.txt").as_deref(), Some("hello"));
     assert!(!tree.exists("project/new"));
@@ -1187,12 +1307,19 @@ async fn a_viewer_browses_only_inside_its_grants_and_fs_roots_reports_them() {
     let tree = Tree::new();
     let fs = manager_with(&tree, Some(Role::Observer));
     let ctx = Recorder::remote("relay:m1:u-v", "u-v");
-    fs.handle(list_dir(&tree.outside(), "r1"), as_ctx(&ctx)).await;
+    fs.handle(list_dir(&tree.outside(), "r1"), as_ctx(&ctx))
+        .await;
     assert_eq!(
         ctx.last("fs.listDir.result")["errorDetail"]["denied"],
         "outside-roots"
     );
-    assert_eq!(ctx.last("fs.listDir.result")["entries"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        ctx.last("fs.listDir.result")["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
     fs.handle(roots_cmd("r2"), as_ctx(&ctx)).await;
     let r = ctx.last("fs.roots.result");
     assert_eq!(r["scoped"], true);
@@ -1212,7 +1339,8 @@ async fn the_machine_owner_keeps_browsing_outside_the_roots() {
     let tree = Tree::new();
     let ctx = Recorder::new("c1");
     let fs = manager(&tree);
-    fs.handle(list_dir(&tree.outside(), "r1"), as_ctx(&ctx)).await;
+    fs.handle(list_dir(&tree.outside(), "r1"), as_ctx(&ctx))
+        .await;
     let r = ctx.last("fs.listDir.result");
     assert!(r["error"].is_null());
     let names: Vec<&str> = r["entries"]
@@ -1260,7 +1388,8 @@ async fn the_root_list_is_re_read_per_request_so_a_new_grant_works_immediately()
         )))
         .build();
     let ctx = Recorder::new("c1");
-    fs.handle(stat_cmd(&tree.at("project/a.txt"), "r1"), as_ctx(&ctx)).await;
+    fs.handle(stat_cmd(&tree.at("project/a.txt"), "r1"), as_ctx(&ctx))
+        .await;
     assert_eq!(
         ctx.last("fs.stat.result")["errorDetail"]["denied"],
         "outside-roots"
@@ -1269,7 +1398,8 @@ async fn the_root_list_is_re_read_per_request_so_a_new_grant_works_immediately()
         .lock()
         .unwrap()
         .push(FsRootGrant::new("p1", FsRootKind::Project, tree.root()));
-    fs.handle(stat_cmd(&tree.at("project/a.txt"), "r2"), as_ctx(&ctx)).await;
+    fs.handle(stat_cmd(&tree.at("project/a.txt"), "r2"), as_ctx(&ctx))
+        .await;
     assert!(ctx.last("fs.stat.result")["error"].is_null());
 }
 
@@ -1281,7 +1411,9 @@ async fn the_root_list_is_re_read_per_request_so_a_new_grant_works_immediately()
 async fn listing_returns_size_and_mtime_per_entry_by_default() {
     let tree = Tree::new();
     let ctx = Recorder::new("c1");
-    manager(&tree).handle(list_dir(&tree.root(), "r1"), as_ctx(&ctx)).await;
+    manager(&tree)
+        .handle(list_dir(&tree.root(), "r1"), as_ctx(&ctx))
+        .await;
     let entry = ctx.last("fs.listDir.result")["entries"]
         .as_array()
         .unwrap()
@@ -1316,9 +1448,14 @@ async fn a_listing_survives_one_entry_that_cannot_be_statted() {
     let tree = Tree::new();
     // A dangling junction: `read_dir` lists it, `metadata` on it fails, so its `size` must be
     // absent while every other entry keeps theirs.
-    assert!(link_dir(&tree.at("project/gone"), &tree.at("project/dangling")));
+    assert!(link_dir(
+        &tree.at("project/gone"),
+        &tree.at("project/dangling")
+    ));
     let ctx = Recorder::new("c1");
-    manager(&tree).handle(list_dir(&tree.root(), "r1"), as_ctx(&ctx)).await;
+    manager(&tree)
+        .handle(list_dir(&tree.root(), "r1"), as_ctx(&ctx))
+        .await;
     let r = ctx.last("fs.listDir.result");
     assert!(r["error"].is_null());
     let entries = r["entries"].as_array().unwrap();
@@ -1373,7 +1510,8 @@ async fn a_cancel_suppresses_the_reply_of_a_write_that_never_completed() {
     let tree = Tree::new();
     let fs = manager(&tree);
     let ctx = Recorder::new("c1");
-    fs.handle_binary(&chunk("r2", b"half", Some(0), Some(false)), as_ctx(&ctx)).await;
+    fs.handle_binary(&chunk("r2", b"half", Some(0), Some(false)), as_ctx(&ctx))
+        .await;
     fs.cancel(
         &RequestCancel {
             request_id: "r2".into(),
@@ -1407,7 +1545,8 @@ async fn no_write_happens_when_the_caller_disconnects_between_the_command_and_th
     )
     .await;
     fs.on_disconnect(ctx.connection_id());
-    fs.handle_binary(&simple_chunk("r3", "late"), as_ctx(&ctx)).await;
+    fs.handle_binary(&simple_chunk("r3", "late"), as_ctx(&ctx))
+        .await;
     assert!(!tree.exists("project/gone.txt"));
 }
 
@@ -1434,7 +1573,8 @@ async fn a_cancelled_read_sends_neither_its_frames_nor_its_reply() {
     // a cancel that arrives first is answered `cancelled`, and the read that follows is a new
     // request. Assert on the acknowledgement, which is what the client waits for.
     assert_eq!(ctx.last("request.cancelled")["outcome"], "cancelled");
-    fs.handle(read_cmd(&tree.at("project/a.txt"), "r9"), as_ctx(&ctx)).await;
+    fs.handle(read_cmd(&tree.at("project/a.txt"), "r9"), as_ctx(&ctx))
+        .await;
     assert!(ctx.last("fs.readFile.result")["error"].is_null());
 }
 
@@ -1450,11 +1590,16 @@ async fn a_multi_mib_payload_round_trips_byte_for_byte_through_the_frames() {
     // socket adds only the transport's own encoding, which is the transport's test to write.
     let tree = Tree::new();
     let size = 4 * 1024 * 1024;
-    let payload: Vec<u8> = (0..size).map(|i| ((i * 31 + (i >> 8)) & 0xff) as u8).collect();
+    let payload: Vec<u8> = (0..size)
+        .map(|i| ((i * 31 + (i >> 8)) & 0xff) as u8)
+        .collect();
     std::fs::write(tree.at("project/payload.bin"), &payload).unwrap();
     let ctx = Recorder::new("c1");
     manager(&tree)
-        .handle(read_cmd(&tree.at("project/payload.bin"), "r1"), as_ctx(&ctx))
+        .handle(
+            read_cmd(&tree.at("project/payload.bin"), "r1"),
+            as_ctx(&ctx),
+        )
         .await;
     let r = ctx.last("fs.readFile.result");
     assert_eq!(r["bytes"], size as f64);
@@ -1477,7 +1622,8 @@ async fn a_multi_mib_payload_is_written_back_through_the_same_framing() {
     let mut command = write_cmd(&target, "w1");
     command.bytes = Some(size as f64);
     fs.handle(FsCommand::WriteFile(command), as_ctx(&ctx)).await;
-    fs.handle_binary(&chunk("w1", &payload, Some(0), Some(true)), as_ctx(&ctx)).await;
+    fs.handle_binary(&chunk("w1", &payload, Some(0), Some(true)), as_ctx(&ctx))
+        .await;
     assert_eq!(ctx.last("fs.writeFile.result")["bytes"], size as f64);
     assert_eq!(std::fs::read(&target).unwrap(), payload);
 }

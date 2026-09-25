@@ -90,7 +90,10 @@ impl SessionKeyStore {
 
     /// The session's key, minting one on first call.
     pub fn ensure(&self, session_id: &str) -> String {
-        let mut keys = self.keys.lock().expect("SessionKeyStore keys mutex poisoned");
+        let mut keys = self
+            .keys
+            .lock()
+            .expect("SessionKeyStore keys mutex poisoned");
         keys.entry(session_id.to_owned())
             .or_insert_with(generate_symmetric_key)
             .clone()
@@ -106,7 +109,10 @@ impl SessionKeyStore {
     /// # Errors
     /// If the session already has a *different* key.
     pub fn set(&self, session_id: &str, key: &str) -> Result<()> {
-        let mut keys = self.keys.lock().expect("SessionKeyStore keys mutex poisoned");
+        let mut keys = self
+            .keys
+            .lock()
+            .expect("SessionKeyStore keys mutex poisoned");
         if let Some(existing) = keys.get(session_id) {
             if existing != key {
                 return Err(ArchiveError::message(format!(

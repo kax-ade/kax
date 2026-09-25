@@ -113,8 +113,12 @@ fn unwrap_message(message: &str) -> String {
         if !current.starts_with('{') && !current.starts_with('"') {
             break;
         }
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&current) else { break };
-        let Some(inner) = human_message(&value) else { break };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&current) else {
+            break;
+        };
+        let Some(inner) = human_message(&value) else {
+            break;
+        };
         let inner = inner.trim().to_string();
         if inner.is_empty() || inner == current {
             break;
@@ -141,8 +145,10 @@ fn human_message(value: &serde_json::Value) -> Option<String> {
         // A JSON-encoded string: one layer of quoting and nothing else.
         serde_json::Value::String(text) => Some(text.clone()),
         serde_json::Value::Object(map) => {
-            if let Some(nested) =
-                map.get("error").filter(|error| error.is_object()).and_then(human_message)
+            if let Some(nested) = map
+                .get("error")
+                .filter(|error| error.is_object())
+                .and_then(human_message)
             {
                 return Some(nested);
             }
@@ -178,7 +184,10 @@ fn detail(error: &Error) -> Option<String> {
         serde_json::Value::String(text) => Some(text.trim().to_string()),
         serde_json::Value::Object(map) => {
             let entries = map.get("_errors")?.as_array()?;
-            let joined: Vec<&str> = entries.iter().filter_map(serde_json::Value::as_str).collect();
+            let joined: Vec<&str> = entries
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect();
             (!joined.is_empty()).then(|| joined.join("; "))
         }
         _ => None,
@@ -231,10 +240,20 @@ pub fn needs_authentication(error: &Error) -> bool {
     // An API key mentioned *and* something wrong with it. Split from the list below because
     // "api key" alone appears in ordinary prose ("set the api key in settings") and the fault
     // words alone appear everywhere.
-    let about_a_key = ["api key", "api_key", "apikey"].iter().any(|key| text.contains(key))
-        && ["not valid", "invalid", "expired", "missing", "no api key", "required", "not set"]
-            .iter()
-            .any(|fault| text.contains(fault));
+    let about_a_key = ["api key", "api_key", "apikey"]
+        .iter()
+        .any(|key| text.contains(key))
+        && [
+            "not valid",
+            "invalid",
+            "expired",
+            "missing",
+            "no api key",
+            "required",
+            "not set",
+        ]
+        .iter()
+        .any(|fault| text.contains(fault));
     about_a_key
         || [
             "authentication required",
@@ -291,7 +310,11 @@ pub fn authentication_help(label: &str, command: &str, methods: &[AuthMethod]) -
             let name = method.name();
             // The id is what `authenticate` would name and what the agent's own docs use; the
             // name is what a person recognises. Both, because neither alone is enough to search.
-            if name.is_empty() { id.to_owned() } else { format!("{name} ({id})") }
+            if name.is_empty() {
+                id.to_owned()
+            } else {
+                format!("{name} ({id})")
+            }
         })
         .collect();
     help.push_str(&listed.join(", "));
@@ -417,7 +440,10 @@ mod tests {
     #[test]
     fn an_empty_message_falls_back_to_the_protocols_name_for_the_code() {
         assert_eq!(readable(&Error::new(-32000, "")), "authentication required");
-        assert_eq!(readable(&Error::new(-32099, "")), "the agent failed with error -32099");
+        assert_eq!(
+            readable(&Error::new(-32099, "")),
+            "the agent failed with error -32099"
+        );
     }
 
     /// **The case this whole module exists for.** v1 defines `-32000`; the agent measured here
@@ -439,7 +465,10 @@ mod tests {
     fn nothing_of_the_envelope_survives_into_the_rendered_sentence() {
         let rendered = readable(&live_unauthenticated_prompt_failure());
         for fragment in ['{', '}', '\\'] {
-            assert!(!rendered.contains(fragment), "{fragment} left in: {rendered}");
+            assert!(
+                !rendered.contains(fragment),
+                "{fragment} left in: {rendered}"
+            );
         }
         assert!(!rendered.contains("INVALID_ARGUMENT"), "{rendered}");
     }
@@ -458,14 +487,26 @@ mod tests {
             nested = json!({ "error": { "message": nested } }).to_string();
         }
         let rendered = readable(&Error::new(500, nested));
-        assert!(rendered.starts_with('{'), "the bound was hit, so a layer is still showing");
-        assert_ne!(rendered, "the floor", "the bound must stop short of the floor");
+        assert!(
+            rendered.starts_with('{'),
+            "the bound was hit, so a layer is still showing"
+        );
+        assert_ne!(
+            rendered, "the floor",
+            "the bound must stop short of the floor"
+        );
     }
 
     #[test]
     fn an_ordinary_failure_is_not_blamed_on_credentials() {
-        assert!(!needs_authentication(&Error::new(-32603, "the model is overloaded")));
-        assert!(!needs_authentication(&Error::new(-32800, "Request cancelled")));
+        assert!(!needs_authentication(&Error::new(
+            -32603,
+            "the model is overloaded"
+        )));
+        assert!(!needs_authentication(&Error::new(
+            -32800,
+            "Request cancelled"
+        )));
     }
 
     /// **OAuth's shape, where `error` is a machine code and the sentence is beside it.** Following
@@ -480,13 +521,19 @@ mod tests {
                 .to_string(),
         );
         assert_eq!(readable(&error), "Your credentials have expired");
-        assert!(needs_authentication(&error), "the diagnosis rides on the text that was lost");
+        assert!(
+            needs_authentication(&error),
+            "the diagnosis rides on the text that was lost"
+        );
     }
 
     /// A string `error` with nothing beside it is still the only thing said, so it is still shown.
     #[test]
     fn a_machine_code_alone_is_shown_rather_than_left_as_json() {
-        assert_eq!(readable(&Error::new(401, r#"{"error":"invalid_grant"}"#)), "invalid_grant");
+        assert_eq!(
+            readable(&Error::new(401, r#"{"error":"invalid_grant"}"#)),
+            "invalid_grant"
+        );
     }
 
     /// The wordings a vendor could ship tomorrow for the same first-run failure. Each one is the
@@ -503,7 +550,10 @@ mod tests {
             "401 Unauthorized",
             "You are not authenticated. Please sign in to continue.",
         ] {
-            assert!(needs_authentication(&Error::new(400, wording)), "missed: {wording}");
+            assert!(
+                needs_authentication(&Error::new(400, wording)),
+                "missed: {wording}"
+            );
         }
     }
 
@@ -518,11 +568,15 @@ mod tests {
     /// this module errs the way its header says it does.
     #[test]
     fn a_field_that_merely_says_credentials_is_not_a_login_problem() {
-        for wording in
-            ["credentials must be an object", "failed to load AWS credentials for MCP server"]
-        {
+        for wording in [
+            "credentials must be an object",
+            "failed to load AWS credentials for MCP server",
+        ] {
             let error = Error::new(-32602, "Invalid params").data(json!({ "_errors": [wording] }));
-            assert!(!needs_authentication(&error), "false positive on: {wording}");
+            assert!(
+                !needs_authentication(&error),
+                "false positive on: {wording}"
+            );
         }
     }
 
@@ -538,12 +592,21 @@ mod tests {
         let help = authentication_help(
             "Gemini CLI",
             "gemini",
-            &[method("oauth-personal", "Log in with Google"), method("vertex-ai", "Vertex AI")],
+            &[
+                method("oauth-personal", "Log in with Google"),
+                method("vertex-ai", "Vertex AI"),
+            ],
         );
         assert!(help.contains("Gemini CLI"), "{help}");
         assert!(help.contains("`gemini`"), "{help}");
-        assert!(help.contains("the machine running the CADRE daemon"), "{help}");
-        assert!(help.contains("Log in with Google (oauth-personal)"), "{help}");
+        assert!(
+            help.contains("the machine running the CADRE daemon"),
+            "{help}"
+        );
+        assert!(
+            help.contains("Log in with Google (oauth-personal)"),
+            "{help}"
+        );
         assert!(help.contains("Vertex AI (vertex-ai)"), "{help}");
     }
 
@@ -567,10 +630,16 @@ mod tests {
             &[method("oauth-personal", "Log in with Google")],
         );
         let mut lines = explained.lines();
-        assert_eq!(lines.next(), Some("API key not valid. Please pass a valid API key."));
+        assert_eq!(
+            lines.next(),
+            Some("API key not valid. Please pass a valid API key.")
+        );
         assert_eq!(lines.next(), Some(""), "the fix is its own paragraph");
         assert!(explained.contains("run `gemini`"), "{explained}");
-        assert!(explained.contains("Log in with Google (oauth-personal)"), "{explained}");
+        assert!(
+            explained.contains("Log in with Google (oauth-personal)"),
+            "{explained}"
+        );
     }
 
     /// A failure credentials would not have prevented is **not** decorated with a login
@@ -590,7 +659,10 @@ mod tests {
     #[test]
     fn a_cancelled_turn_is_told_apart_from_a_failed_one() {
         assert!(is_cancellation(&Error::new(-32800, "Request cancelled")));
-        assert!(!is_cancellation(&Error::new(-32603, "the model is overloaded")));
+        assert!(!is_cancellation(&Error::new(
+            -32603,
+            "the model is overloaded"
+        )));
         assert!(!is_cancellation(&live_unauthenticated_prompt_failure()));
     }
 }

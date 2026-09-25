@@ -93,7 +93,10 @@ pub fn can_stop_daemon(origin: &DaemonOrigin, gate: &StopGate) -> bool {
     }
     match &gate.observed_nonces {
         Some(observed) => observed.contains(&origin.nonce),
-        None => started_here().lock().expect("started-here").contains(&origin.nonce),
+        None => started_here()
+            .lock()
+            .expect("started-here")
+            .contains(&origin.nonce),
     }
 }
 
@@ -133,13 +136,24 @@ pub struct ResolvedTarget {
 ///
 /// An explicit `url` that cannot be parsed.
 pub fn resolve_target(target: &DaemonTarget) -> Result<ResolvedTarget, String> {
-    let state_dir = target.state_dir.clone().unwrap_or_else(cadred::paths::default_config_dir);
+    let state_dir = target
+        .state_dir
+        .clone()
+        .unwrap_or_else(cadred::paths::default_config_dir);
     if let Some(url) = &target.url {
         let (_, port) = parse_daemon_url(url)?;
-        return Ok(ResolvedTarget { state_dir, url: url.clone(), port });
+        return Ok(ResolvedTarget {
+            state_dir,
+            url: url.clone(),
+            port,
+        });
     }
     let port = target.port.unwrap_or(DEFAULT_DAEMON_PORT);
-    Ok(ResolvedTarget { state_dir, url: format!("ws://127.0.0.1:{port}"), port })
+    Ok(ResolvedTarget {
+        state_dir,
+        url: format!("ws://127.0.0.1:{port}"),
+        port,
+    })
 }
 
 /// The §7.9 `--json` payload. `state` is the discriminant, exactly as the TypeScript union is.
@@ -199,7 +213,14 @@ impl DaemonStatus {
     #[must_use]
     pub fn as_failure(&self) -> Option<Failure> {
         match self {
-            Self::Failed { kind, reason, hint, conflict, log_tail, .. } => {
+            Self::Failed {
+                kind,
+                reason,
+                hint,
+                conflict,
+                log_tail,
+                ..
+            } => {
                 let mut failure = Failure::start(*kind, reason.clone());
                 failure.hint = hint.clone();
                 failure.conflict = conflict.clone();
@@ -242,13 +263,35 @@ pub async fn daemon_status(options: &StatusOptions) -> Result<DaemonStatus, Fail
     .map_err(Failure::unknown)?;
 
     Ok(match probe {
-        ProbeResult::Stopped { url } => DaemonStatus::Stopped { url, can_start: true },
-        ProbeResult::Failed { url, kind, reason, hint, conflict } => {
-            DaemonStatus::Failed { url, kind, reason, hint, conflict, log_tail: None }
-        }
-        ProbeResult::Running { url, info, nonce_matches_lock, skew } => DaemonStatus::Running {
+        ProbeResult::Stopped { url } => DaemonStatus::Stopped {
+            url,
+            can_start: true,
+        },
+        ProbeResult::Failed {
+            url,
+            kind,
+            reason,
+            hint,
+            conflict,
+        } => DaemonStatus::Failed {
+            url,
+            kind,
+            reason,
+            hint,
+            conflict,
+            log_tail: None,
+        },
+        ProbeResult::Running {
+            url,
+            info,
+            nonce_matches_lock,
+            skew,
+        } => DaemonStatus::Running {
             can_stop: can_stop_daemon(
-                &DaemonOrigin { started_by: info.started_by, nonce: info.nonce.clone() },
+                &DaemonOrigin {
+                    started_by: info.started_by,
+                    nonce: info.nonce.clone(),
+                },
                 &options.gate,
             ),
             // Only meaningful when the lock describes *this* daemon; otherwise it is another
@@ -299,7 +342,10 @@ pub async fn start_daemon_detached(options: &StartOptions) -> Result<StartResult
     cadred::paths::ensure_state_dir(&target.state_dir).map_err(|err| {
         Failure::start(
             DaemonErrorKind::ConfigUnreadable,
-            format!("the state directory {} could not be created: {err}", target.state_dir.display()),
+            format!(
+                "the state directory {} could not be created: {err}",
+                target.state_dir.display()
+            ),
         )
     })?;
 
@@ -336,7 +382,8 @@ pub async fn start_daemon_detached(options: &StartOptions) -> Result<StartResult
     // that started and died at once — which is diagnosed from `daemon.error.json`, not from here.
     tokio::time::sleep(Duration::from_millis(SPAWN_SETTLE_MS)).await;
 
-    let deadline = Instant::now() + Duration::from_millis(options.wait_ms.unwrap_or(DEFAULT_START_WAIT_MS));
+    let deadline =
+        Instant::now() + Duration::from_millis(options.wait_ms.unwrap_or(DEFAULT_START_WAIT_MS));
     let interval = Duration::from_millis(options.poll_interval_ms.unwrap_or(POLL_INTERVAL_MS));
     loop {
         let status = poll(options, false).await?;
@@ -361,7 +408,10 @@ pub async fn start_daemon_detached(options: &StartOptions) -> Result<StartResult
                 return Err(failure);
             }
             return Ok(StartResult {
-                status: DaemonStatus::Starting { url: target.url, pid },
+                status: DaemonStatus::Starting {
+                    url: target.url,
+                    pid,
+                },
                 pid,
             });
         }
@@ -374,7 +424,10 @@ async fn poll(options: &StartOptions, resolve_conflict: bool) -> Result<DaemonSt
         target: options.target.clone(),
         // The default gate deliberately, so a daemon that is not ours is not silently made
         // stoppable.
-        gate: StopGate { observed_nonces: Some(Vec::new()), unrestricted: false },
+        gate: StopGate {
+            observed_nonces: Some(Vec::new()),
+            unrestricted: false,
+        },
         resolve_conflict: Some(resolve_conflict),
         info_timeout_ms: options.info_timeout_ms,
         tcp_timeout_ms: None,
@@ -387,13 +440,26 @@ async fn poll(options: &StartOptions, resolve_conflict: bool) -> Result<DaemonSt
 /// recorded as started here, because that record is what later makes Stop legal (§7.5). Anything
 /// else is an adopted daemon and keeps the gate's answer.
 fn settle(status: DaemonStatus, child_pid: Option<u32>) -> StartResult {
-    let DaemonStatus::Running { url, info, can_stop, nonce_matches_lock, token, skew } = status
+    let DaemonStatus::Running {
+        url,
+        info,
+        can_stop,
+        nonce_matches_lock,
+        token,
+        skew,
+    } = status
     else {
-        return StartResult { status, pid: child_pid };
+        return StartResult {
+            status,
+            pid: child_pid,
+        };
     };
     let ours = child_pid.is_some_and(|pid| i64::from(pid) == info.pid);
     if ours {
-        started_here().lock().expect("started-here").insert(info.nonce.clone());
+        started_here()
+            .lock()
+            .expect("started-here")
+            .insert(info.nonce.clone());
     }
     StartResult {
         status: DaemonStatus::Running {
@@ -624,7 +690,9 @@ fn without_inheritable_stdio<T>(spawn: impl FnOnce() -> std::io::Result<T>) -> s
     // else in this binary spawns while a daemon start is in flight -- so it is a bound on this
     // path rather than a guarantee about every child.
     static STDIO_FLAGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _serialised = STDIO_FLAGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _serialised = STDIO_FLAGS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     #[allow(unsafe_code)]
     // SAFETY: `GetStdHandle` has no preconditions and returns a borrowed handle.
@@ -687,8 +755,11 @@ fn diagnose_dead_child(state_dir: &Path, how: String) -> Failure {
         };
     }
     let (_, lines) = read_daemon_logs(state_dir, Some(20));
-    Failure::start(DaemonErrorKind::CrashOnStart, format!("the daemon started and then {how}"))
-        .with_log_tail(lines)
+    Failure::start(
+        DaemonErrorKind::CrashOnStart,
+        format!("the daemon started and then {how}"),
+    )
+    .with_log_tail(lines)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -750,7 +821,10 @@ pub async fn stop_daemon(options: &StopOptions) -> Result<StopResult, Failure> {
     }
 
     if let DaemonStatus::Running { info, token, .. } = &status {
-        let origin = DaemonOrigin { started_by: info.started_by, nonce: info.nonce.clone() };
+        let origin = DaemonOrigin {
+            started_by: info.started_by,
+            nonce: info.nonce.clone(),
+        };
         if !can_stop_daemon(&origin, &options.gate) {
             return Err(not_stoppable(&origin, info.pid));
         }
@@ -780,7 +854,10 @@ pub async fn stop_daemon(options: &StopOptions) -> Result<StopResult, Failure> {
     if let Some(record) = lock {
         let pid = i64::from(record.pid);
         if pid_alive(pid) {
-            let origin = DaemonOrigin { started_by: record.started_by, nonce: record.nonce.clone() };
+            let origin = DaemonOrigin {
+                started_by: record.started_by,
+                nonce: record.nonce.clone(),
+            };
             if !can_stop_daemon(&origin, &options.gate) {
                 return Err(not_stoppable(&origin, pid));
             }
@@ -806,7 +883,9 @@ pub async fn stop_daemon(options: &StopOptions) -> Result<StopResult, Failure> {
 async fn request_shutdown(url: &str, token: Option<&str>) {
     let client = TransportClient::new(
         url.to_string(),
-        TransportClientOptions { connect_timeout_ms: SHUTDOWN_ACK_TIMEOUT_MS },
+        TransportClientOptions {
+            connect_timeout_ms: SHUTDOWN_ACK_TIMEOUT_MS,
+        },
     );
     let (tx, rx) = tokio::sync::oneshot::channel();
     let tx = std::sync::Arc::new(Mutex::new(Some(tx)));
@@ -866,10 +945,17 @@ async fn force_kill(pid: i64) {
         return;
     }
     if cfg!(windows) {
-        let _ = run_quiet("taskkill", &["/PID".into(), pid.to_string(), "/T".into(), "/F".into()]).await;
+        let _ = run_quiet(
+            "taskkill",
+            &["/PID".into(), pid.to_string(), "/T".into(), "/F".into()],
+        )
+        .await;
         return;
     }
-    if run_quiet("kill", &["-TERM".into(), pid.to_string()]).await.is_none() {
+    if run_quiet("kill", &["-TERM".into(), pid.to_string()])
+        .await
+        .is_none()
+    {
         return;
     }
     let deadline = Instant::now() + Duration::from_millis(SIGKILL_GRACE_MS);
@@ -890,8 +976,10 @@ async fn run_quiet(program: &str, args: &[String]) -> Option<()> {
     // CREATE_NO_WINDOW, so a force-kill never flashes a console at the user.
     #[cfg(windows)]
     command.creation_flags(0x0800_0000);
-    let status =
-        tokio::time::timeout(Duration::from_secs(10), command.kill_on_drop(true).status()).await.ok()?.ok()?;
+    let status = tokio::time::timeout(Duration::from_secs(10), command.kill_on_drop(true).status())
+        .await
+        .ok()?
+        .ok()?;
     status.success().then_some(())
 }
 
@@ -924,7 +1012,12 @@ pub async fn restart_daemon(options: &RestartOptions) -> Result<StartResult, Fai
         info_timeout_ms: options.start.info_timeout_ms,
     })
     .await?;
-    wait_for_port_free(&host, port, options.timeout_ms.unwrap_or(DEFAULT_STOP_TIMEOUT_MS)).await;
+    wait_for_port_free(
+        &host,
+        port,
+        options.timeout_ms.unwrap_or(DEFAULT_STOP_TIMEOUT_MS),
+    )
+    .await;
     start_daemon_detached(&options.start).await
 }
 
@@ -937,13 +1030,20 @@ pub fn read_daemon_logs(state_dir: &Path, lines: Option<i64>) -> (PathBuf, Vec<S
     let Ok(text) = std::fs::read_to_string(&file) else {
         return (file, Vec::new());
     };
-    let all: Vec<String> =
-        text.lines().filter(|line| !line.is_empty()).map(str::to_string).collect();
-    let Some(limit) = lines else { return (file, all) };
+    let all: Vec<String> = text
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    let Some(limit) = lines else {
+        return (file, all);
+    };
     if limit <= 0 {
         return (file, Vec::new());
     }
-    let skip = all.len().saturating_sub(usize::try_from(limit).unwrap_or(usize::MAX));
+    let skip = all
+        .len()
+        .saturating_sub(usize::try_from(limit).unwrap_or(usize::MAX));
     (file, all[skip..].to_vec())
 }
 
@@ -972,7 +1072,9 @@ pub async fn follow_daemon_logs(state_dir: &Path, mut on_line: impl FnMut(&str))
         if size == offset {
             continue;
         }
-        let Ok(mut handle) = std::fs::File::open(&file) else { continue };
+        let Ok(mut handle) = std::fs::File::open(&file) else {
+            continue;
+        };
         if handle.seek(SeekFrom::Start(offset)).is_err() {
             continue;
         }
@@ -1003,44 +1105,76 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("cadre-cli-control-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("cadre-cli-control-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
     }
 
     fn origin(started_by: DaemonInfoResultStartedBy, nonce: &str) -> DaemonOrigin {
-        DaemonOrigin { started_by, nonce: nonce.to_string() }
+        DaemonOrigin {
+            started_by,
+            nonce: nonce.to_string(),
+        }
     }
 
     #[test]
     fn a_foreground_daemon_is_never_stoppable_by_the_gate_however_it_was_observed() {
         // §7.5: `cadre up` is a terminal a user is standing in. Refused even by a caller that
         // watched it start and therefore holds its nonce.
-        let gate = StopGate { observed_nonces: Some(vec!["n".into()]), unrestricted: false };
-        assert!(!can_stop_daemon(&origin(DaemonInfoResultStartedBy::Foreground, "n"), &gate));
+        let gate = StopGate {
+            observed_nonces: Some(vec!["n".into()]),
+            unrestricted: false,
+        };
+        assert!(!can_stop_daemon(
+            &origin(DaemonInfoResultStartedBy::Foreground, "n"),
+            &gate
+        ));
     }
 
     #[test]
     fn a_login_daemon_is_refused_for_its_own_reason_rather_than_for_a_missing_nonce() {
         // The refusal has to survive holding the nonce, because the reason is supervision: an OS
         // supervisor puts the daemon straight back, so offering Stop promises what will not hold.
-        let gate = StopGate { observed_nonces: Some(vec!["n".into()]), unrestricted: false };
-        assert!(!can_stop_daemon(&origin(DaemonInfoResultStartedBy::Login, "n"), &gate));
+        let gate = StopGate {
+            observed_nonces: Some(vec!["n".into()]),
+            unrestricted: false,
+        };
+        assert!(!can_stop_daemon(
+            &origin(DaemonInfoResultStartedBy::Login, "n"),
+            &gate
+        ));
         let failure = not_stoppable(&origin(DaemonInfoResultStartedBy::Login, "n"), 42);
-        assert!(failure.message.contains("cadre daemon disable"), "{}", failure.message);
+        assert!(
+            failure.message.contains("cadre daemon disable"),
+            "{}",
+            failure.message
+        );
     }
 
     #[test]
     fn an_app_started_daemon_is_stoppable_only_by_a_caller_that_observed_its_nonce() {
-        let mine = StopGate { observed_nonces: Some(vec!["mine".into()]), unrestricted: false };
-        assert!(can_stop_daemon(&origin(DaemonInfoResultStartedBy::App, "mine"), &mine));
-        assert!(!can_stop_daemon(&origin(DaemonInfoResultStartedBy::App, "theirs"), &mine));
+        let mine = StopGate {
+            observed_nonces: Some(vec!["mine".into()]),
+            unrestricted: false,
+        };
+        assert!(can_stop_daemon(
+            &origin(DaemonInfoResultStartedBy::App, "mine"),
+            &mine
+        ));
+        assert!(!can_stop_daemon(
+            &origin(DaemonInfoResultStartedBy::App, "theirs"),
+            &mine
+        ));
     }
 
     #[test]
     fn the_cli_is_unrestricted_because_a_terminal_order_is_explicit() {
-        let cli = StopGate { observed_nonces: None, unrestricted: true };
+        let cli = StopGate {
+            observed_nonces: None,
+            unrestricted: true,
+        };
         for started_by in [
             DaemonInfoResultStartedBy::Foreground,
             DaemonInfoResultStartedBy::Login,
@@ -1076,7 +1210,10 @@ mod tests {
         let file = cadred::paths::log_path(&dir);
         std::fs::create_dir_all(file.parent().expect("log dir")).expect("log dir");
         std::fs::write(&file, "a\nb\nc\n").expect("write");
-        assert_eq!(read_daemon_logs(&dir, Some(2)).1, vec!["b".to_string(), "c".to_string()]);
+        assert_eq!(
+            read_daemon_logs(&dir, Some(2)).1,
+            vec!["b".to_string(), "c".to_string()]
+        );
         assert_eq!(read_daemon_logs(&dir, None).1.len(), 3);
         // `--lines 0` is "no backlog", useful with `--follow`. A naive `slice(-0)` would return
         // everything, which is the defect this asserts against.
@@ -1097,16 +1234,23 @@ mod tests {
     fn the_status_json_is_the_typescripts_shape() {
         // The desktop app parses this (`packages/client/src/daemon/status.ts`), so the
         // discriminant, the camelCase keys and the omission of absent optionals are contract.
-        let stopped =
-            serde_json::to_value(DaemonStatus::Stopped { url: "ws://x".into(), can_start: true })
-                .expect("serialize");
+        let stopped = serde_json::to_value(DaemonStatus::Stopped {
+            url: "ws://x".into(),
+            can_start: true,
+        })
+        .expect("serialize");
         assert_eq!(stopped["state"], "stopped");
         assert_eq!(stopped["canStart"], true);
-        let starting =
-            serde_json::to_value(DaemonStatus::Starting { url: "ws://x".into(), pid: None })
-                .expect("serialize");
+        let starting = serde_json::to_value(DaemonStatus::Starting {
+            url: "ws://x".into(),
+            pid: None,
+        })
+        .expect("serialize");
         assert_eq!(starting["state"], "starting");
-        assert!(starting.get("pid").is_none(), "an unknown pid is absent, not null");
+        assert!(
+            starting.get("pid").is_none(),
+            "an unknown pid is absent, not null"
+        );
         let failed = serde_json::to_value(DaemonStatus::Failed {
             url: "ws://x".into(),
             kind: DaemonErrorKind::PortInUse,
@@ -1139,8 +1283,15 @@ mod tests {
     async fn stopping_nothing_is_a_no_op_rather_than_an_error() {
         let dir = temp_dir("stop-nothing");
         let result = stop_daemon(&StopOptions {
-            target: DaemonTarget { state_dir: Some(dir), port: Some(1), url: None },
-            gate: StopGate { observed_nonces: None, unrestricted: true },
+            target: DaemonTarget {
+                state_dir: Some(dir),
+                port: Some(1),
+                url: None,
+            },
+            gate: StopGate {
+                observed_nonces: None,
+                unrestricted: true,
+            },
             ..Default::default()
         })
         .await

@@ -13,12 +13,11 @@ use cadre_protocol::binding::{
 };
 use cadre_protocol::generated::{
     BindingSpec, EventKind, InjectedSpanKind, McpServerConfig, PermissionDecision,
-    PermissionDecisionScope, RebindTier,
-    PermissionWithdrawalCause, RebindTarget, Role, SessionActivityState, SessionInput,
-    SessionInterrupt, SessionLifecycleChange, SessionMcpRefresh, SessionMode, SessionQueueClear,
-    SessionQueueFlush,
-    SessionQueueRemove, SessionSetPermissionMode, SessionSpawn, SessionState,
-    SessionStatus, SessionSummary, SessionTakeover, SpawnArgs, Vendor, Viewer,
+    PermissionDecisionScope, PermissionWithdrawalCause, RebindTarget, RebindTier, Role,
+    SessionActivityState, SessionInput, SessionInterrupt, SessionLifecycleChange,
+    SessionMcpRefresh, SessionMode, SessionQueueClear, SessionQueueFlush, SessionQueueRemove,
+    SessionSetPermissionMode, SessionSpawn, SessionState, SessionStatus, SessionSummary,
+    SessionTakeover, SpawnArgs, Vendor, Viewer,
 };
 use cadre_protocol::lifecycle::Operation as LifecycleOperation;
 use serde_json::{json, Value};
@@ -59,7 +58,11 @@ fn refused_cwd(
     }
     let normalize = |path: &str| {
         let slashed = path.replace('\\', "/");
-        let cased = if cfg!(windows) { slashed.to_lowercase() } else { slashed };
+        let cased = if cfg!(windows) {
+            slashed.to_lowercase()
+        } else {
+            slashed
+        };
         let mut out: Vec<&str> = Vec::new();
         for segment in cased.split('/') {
             match segment {
@@ -76,7 +79,10 @@ fn refused_cwd(
 
     let target = normalize(cwd);
     // The exemption first: a worktree is inside the state directory and is the ordinary case.
-    if except.iter().any(|ok| under(&normalize(&ok.to_string_lossy()), &target)) {
+    if except
+        .iter()
+        .any(|ok| under(&normalize(&ok.to_string_lossy()), &target))
+    {
         return None;
     }
     refused.iter().find_map(|root| {
@@ -111,7 +117,9 @@ mod refused_cwd_tests {
     fn a_session_in_a_worktree_is_allowed() {
         let (under, except) = state();
         assert!(refused_cwd(&under, &except, "/home/me/.cadre/worktrees/feat-a").is_none());
-        assert!(refused_cwd(&under, &except, "/home/me/.cadre/worktrees/feat-a/packages").is_none());
+        assert!(
+            refused_cwd(&under, &except, "/home/me/.cadre/worktrees/feat-a/packages").is_none()
+        );
     }
 
     /// `..` is collapsed before the comparison, so the exemption is not a way back up.
@@ -228,8 +236,16 @@ pub(crate) fn binding_from(
             mcp: mcp_names(args.mcp_servers.as_ref()),
             // Only for a terminal-backed binding: recording a size on an `sdk` binding would make a
             // later `{ cols }` rebind compute a restart for a process that has no screen.
-            cols: if mode == SessionMode::Pty { args.cols } else { None },
-            rows: if mode == SessionMode::Pty { args.rows } else { None },
+            cols: if mode == SessionMode::Pty {
+                args.cols
+            } else {
+                None
+            },
+            rows: if mode == SessionMode::Pty {
+                args.rows
+            } else {
+                None
+            },
         },
         env,
         mcp_servers: args.mcp_servers.clone(),
@@ -299,7 +315,8 @@ impl SessionManager {
         // protocol crate is the fence that keeps it true.
         if let Some(flag) = reserved_cli_flag(command.vendor, &command.args.extra) {
             let message = reserved_cli_flag_refusal(flag, command.vendor);
-            self.inner.with_state(|state| state.emit_error(&session_id, &message, None));
+            self.inner
+                .with_state(|state| state.emit_error(&session_id, &message, None));
             return;
         }
         // The other escape hatch, checked in the same breath and for the same reason. `cliArgs` is
@@ -310,7 +327,8 @@ impl SessionManager {
         // capability it fails as silence.
         if let Some(key) = reserved_spawn_arg(command.vendor, &command.args.extra) {
             let message = reserved_spawn_arg_refusal(key, command.vendor);
-            self.inner.with_state(|state| state.emit_error(&session_id, &message, None));
+            self.inner
+                .with_state(|state| state.emit_error(&session_id, &message, None));
             return;
         }
         /*
@@ -332,7 +350,8 @@ impl SessionManager {
         */
         if let Some(mode) = &command.args.permission_mode {
             if let Some(refusal) = permission_mode_refusal(command.vendor, mode) {
-                self.inner.with_state(|state| state.emit_error(&session_id, &refusal, None));
+                self.inner
+                    .with_state(|state| state.emit_error(&session_id, &refusal, None));
                 return;
             }
         }
@@ -349,19 +368,29 @@ impl SessionManager {
             let vendor = crate::state::vendor_name(command.vendor);
             let message = match mode {
                 None => {
-                    let hint = adapter_id.unwrap_or_else(|| default_id_hint(command.vendor).to_string());
+                    let hint =
+                        adapter_id.unwrap_or_else(|| default_id_hint(command.vendor).to_string());
                     format!("no adapter for vendor {vendor} (id {hint})")
                 }
                 Some(mode) => {
-                    let modes: Vec<&str> = registry.modes_for(command.vendor).into_iter().map(mode_name).collect();
-                    let modes = if modes.is_empty() { "none".to_string() } else { modes.join(", ") };
+                    let modes: Vec<&str> = registry
+                        .modes_for(command.vendor)
+                        .into_iter()
+                        .map(mode_name)
+                        .collect();
+                    let modes = if modes.is_empty() {
+                        "none".to_string()
+                    } else {
+                        modes.join(", ")
+                    };
                     format!(
                         "no adapter for vendor {vendor} in mode {} (this daemon has: {modes})",
                         mode_name(mode)
                     )
                 }
             };
-            self.inner.with_state(|state| state.emit_error(&session_id, &message, None));
+            self.inner
+                .with_state(|state| state.emit_error(&session_id, &message, None));
             return;
         };
 
@@ -372,9 +401,10 @@ impl SessionManager {
         let mut project_id = None;
         let mut worktree_id = None;
         let mut r#ref = None;
-        if let (Some(target), Some(resolver)) =
-            (command.target.as_ref(), self.inner.deps.resolve_target.clone())
-        {
+        if let (Some(target), Some(resolver)) = (
+            command.target.as_ref(),
+            self.inner.deps.resolve_target.clone(),
+        ) {
             match resolver.resolve(target).await {
                 Ok(resolved) => {
                     cwd = Some(resolved.cwd);
@@ -388,14 +418,16 @@ impl SessionManager {
                     // scope: only the resolver's failure is caught here, because everything else on
                     // this path reports its own refusals and swallowing those would turn a precise
                     // sentence into a generic one.
-                    self.inner.with_state(|state| state.emit_error(&session_id, &message, None));
+                    self.inner
+                        .with_state(|state| state.emit_error(&session_id, &message, None));
                     return;
                 }
             }
         }
         let Some(cwd) = cwd.filter(|c| !c.is_empty()) else {
-            self.inner
-                .with_state(|state| state.emit_error(&session_id, "spawn requires cwd or target", None));
+            self.inner.with_state(|state| {
+                state.emit_error(&session_id, "spawn requires cwd or target", None)
+            });
             return;
         };
 
@@ -489,7 +521,8 @@ impl SessionManager {
         // lets discovery skip cadred's own sessions via `is_claimed`.
         let mut args = command.args.clone();
         if command.vendor == Vendor::Claude {
-            args.extra.insert("sessionId".to_string(), Value::String(session_id.clone()));
+            args.extra
+                .insert("sessionId".to_string(), Value::String(session_id.clone()));
         }
         self.start_managed(
             &session_id,
@@ -518,8 +551,11 @@ impl SessionManager {
         adapter: &dyn AgentAdapter,
         p: StartParams,
     ) {
-        let mut split =
-            binding_from(p.vendor, &p.args, adapter.capabilities().mode.unwrap_or(SessionMode::Sdk));
+        let mut split = binding_from(
+            p.vendor,
+            &p.args,
+            adapter.capabilities().mode.unwrap_or(SessionMode::Sdk),
+        );
         // A `pty` binding tails the transcript for its structured events (§3.1). For Claude the path
         // is derivable because the daemon supplied `--session-id` itself, which is why the *session*
         // id is the native id here.
@@ -603,7 +639,12 @@ impl SessionManager {
             let conversation_id = p
                 .conversation_id
                 .clone()
-                .or_else(|| state.conversation_of.get(session_id).map(|c| c.conversation_id.clone()))
+                .or_else(|| {
+                    state
+                        .conversation_of
+                        .get(session_id)
+                        .map(|c| c.conversation_id.clone())
+                })
                 .unwrap_or_else(|| (state.deps.new_conversation_id)());
             apply_binding(&mut summary, &conversation_id, &split.binding);
             /*
@@ -633,7 +674,9 @@ impl SessionManager {
             // CADRE launched this process, so its transcript is CADRE's to claim from discovery. Set
             // *before* `register`, because the `created` lifecycle it emits derives the state from
             // exactly this.
-            state.origins.insert(session_id.to_string(), Origin::Spawned);
+            state
+                .origins
+                .insert(session_id.to_string(), Origin::Spawned);
             let generation = state.next_generation;
             state.next_generation += 1;
             state.conversation_of.insert(
@@ -658,18 +701,25 @@ impl SessionManager {
         // metadata: a store that fails must not take the live session down with it, so the failure
         // goes into the session's own stream and the agent keeps running.
         if let Some(store) = self.inner.deps.conversations.clone() {
-            if let Err(err) =
-                store.open_binding(&opened, redact_binding(&split.binding), &started_at).await
+            if let Err(err) = store
+                .open_binding(&opened, redact_binding(&split.binding), &started_at)
+                .await
             {
                 self.inner
                     .with_state(|state| state.emit_error(session_id, &err.to_string(), None));
             }
         }
-        self.record_live_pty(session_id, &agent, &p.cwd, &started_at).await;
+        self.record_live_pty(session_id, &agent, &p.cwd, &started_at)
+            .await;
         // Both are fire-and-forget by design and for different reasons: the archiver start retries a
         // transcript lookup for seconds (see `crate::archive`), and the capture loop is a timer.
         // Neither may decide how long a `session.spawn` takes to answer.
-        self.launch_archiver_for(summary, agent, p.owner_user_id.clone(), p.parent_session_id.clone());
+        self.launch_archiver_for(
+            summary,
+            agent,
+            p.owner_user_id.clone(),
+            p.parent_session_id.clone(),
+        );
         self.start_capture(session_id);
     }
 
@@ -697,9 +747,13 @@ impl SessionManager {
                 return;
             }
             if let Some(resume_id) = &resume_id {
-                state.mirror_resume_ids.insert(session_id.to_string(), resume_id.clone());
+                state
+                    .mirror_resume_ids
+                    .insert(session_id.to_string(), resume_id.clone());
             }
-            state.origins.insert(session_id.to_string(), Origin::Discovered);
+            state
+                .origins
+                .insert(session_id.to_string(), Origin::Discovered);
             // `Running`, and unlike the discovery path this one is not a guess: `adopt` is handed
             // a live `StartedAgent`, so something is executing this transcript by construction.
             let mut summary = discovered_summary(
@@ -743,16 +797,28 @@ impl SessionManager {
     ) {
         let now = (self.inner.deps.now)();
         self.inner.with_state(|state| {
-            if state.sessions.contains_key(session_id) || state.deferred_mirrors.contains_key(session_id)
+            if state.sessions.contains_key(session_id)
+                || state.deferred_mirrors.contains_key(session_id)
             {
                 return;
             }
             if let Some(resume_id) = &resume_id {
-                state.mirror_resume_ids.insert(session_id.to_string(), resume_id.clone());
+                state
+                    .mirror_resume_ids
+                    .insert(session_id.to_string(), resume_id.clone());
             }
-            state.origins.insert(session_id.to_string(), Origin::Discovered);
+            state
+                .origins
+                .insert(session_id.to_string(), Origin::Discovered);
             let mut summary = discovered_summary(
-                session_id, machine_id, vendor, cwd, modified_at, started_at, now, status,
+                session_id,
+                machine_id,
+                vendor,
+                cwd,
+                modified_at,
+                started_at,
+                now,
+                status,
             );
             if let Some(parent) = &parent {
                 // The native id, as the transcript named it. `publishable` resolves it to a session
@@ -767,7 +833,9 @@ impl SessionManager {
             state.apply_session_meta(&mut summary);
             state.summaries.insert(session_id.to_string(), summary);
             if let Some(binding_id) = binding_id {
-                state.session_bindings.insert(session_id.to_string(), binding_id);
+                state
+                    .session_bindings
+                    .insert(session_id.to_string(), binding_id);
             }
             state.deferred_mirrors.insert(
                 session_id.to_string(),
@@ -848,27 +916,40 @@ impl SessionManager {
             }
             deferred
         });
-        let Some((factory, start_seq, start_offset, last_tick, seed)) = plan else { return Ok(()) };
+        let Some((factory, start_seq, start_offset, last_tick, seed)) = plan else {
+            return Ok(());
+        };
         self.evict_live_mirrors().await;
         // A factory that fails leaves the mirror deferred: the error goes to the requester and a
         // later attach can retry, rather than stranding a listed summary whose every attach answers
         // `unknown session`.
         let started = factory(start_offset).await?;
         self.inner.with_state(|state| {
-            let Some(summary) = state.summaries.get(session_id).cloned() else { return };
+            let Some(summary) = state.summaries.get(session_id).cloned() else {
+                return;
+            };
             state.deferred_mirrors.remove(session_id);
             state.mirror_tick += 1;
             let tick = state.mirror_tick;
             state.live_mirrors.insert(
                 session_id.to_string(),
-                LiveMirror { factory, last_attached_tick: tick.max(last_tick) },
+                LiveMirror {
+                    factory,
+                    last_attached_tick: tick.max(last_tick),
+                },
             );
             let binding_id = state.session_bindings.get(session_id).cloned();
             // The ring the evicted tailer built, carried into its replacement. `Vec::new()` here is
             // what made an evicted mirror render empty for good: the resumed tailer starts at the
             // byte offset it had reached, so nothing re-reads the transcript and nothing refills the
             // buffer.
-            state.register(session_id, summary, started, binding_id, Some((start_seq, seed)));
+            state.register(
+                session_id,
+                summary,
+                started,
+                binding_id,
+                Some((start_seq, seed)),
+            );
         });
         Ok(())
     }
@@ -886,7 +967,10 @@ impl SessionManager {
             if !state.live_mirrors.contains_key(session_id) {
                 return None;
             }
-            state.sessions.get(session_id).and_then(|session| session.agent.tail_offset())
+            state
+                .sessions
+                .get(session_id)
+                .and_then(|session| session.agent.tail_offset())
         })
     }
 
@@ -902,7 +986,10 @@ impl SessionManager {
     /// A no-op for a mirror that is not live, so a watchdog racing an eviction cannot resurrect a
     /// tailer nobody asked for.
     pub async fn remirror(&self, session_id: &str) {
-        if !self.inner.with_state(|state| state.live_mirrors.contains_key(session_id)) {
+        if !self
+            .inner
+            .with_state(|state| state.live_mirrors.contains_key(session_id))
+        {
             return;
         }
         self.evict_mirror(session_id).await;
@@ -951,7 +1038,10 @@ impl SessionManager {
                     if state.has_viewers(&session_id) {
                         continue;
                     }
-                    let tick = state.live_mirrors.get(&session_id).map_or(u64::MAX, |m| m.last_attached_tick);
+                    let tick = state
+                        .live_mirrors
+                        .get(&session_id)
+                        .map_or(u64::MAX, |m| m.last_attached_tick);
                     if oldest.as_ref().is_none_or(|(_, best)| tick < *best) {
                         oldest = Some((session_id, tick));
                     }
@@ -1014,7 +1104,8 @@ impl SessionManager {
 
     pub(crate) async fn attach(&self, session_id: &str, from_seq: i64, ctx: &ReplyContext) {
         let needs_materialise = self.inner.with_state(|state| {
-            !state.sessions.contains_key(session_id) && state.deferred_mirrors.contains_key(session_id)
+            !state.sessions.contains_key(session_id)
+                && state.deferred_mirrors.contains_key(session_id)
         });
         if needs_materialise {
             // First attach to a discovered mirror: build its tailer now, then attach for real.
@@ -1033,7 +1124,10 @@ impl SessionManager {
         */
         let fallback = {
             let key = self.inner.with_state(|state| {
-                state.summaries.get(session_id).map(|summary| (summary.vendor, summary.cwd.clone()))
+                state
+                    .summaries
+                    .get(session_id)
+                    .map(|summary| (summary.vendor, summary.cwd.clone()))
             });
             match key {
                 Some((vendor, cwd)) => self.inner.disk_commands.get(vendor, &cwd).await,
@@ -1044,7 +1138,12 @@ impl SessionManager {
             if !state.sessions.contains_key(session_id) {
                 // Replied to the requester only: a broadcast would tell every client about one
                 // connection's mistake.
-                state.reply_error(ctx, session_id, &format!("unknown session {session_id}"), None);
+                state.reply_error(
+                    ctx,
+                    session_id,
+                    &format!("unknown session {session_id}"),
+                    None,
+                );
                 return;
             }
             if state.live_mirrors.contains_key(session_id) {
@@ -1074,7 +1173,10 @@ impl SessionManager {
                 .map(|s| s.buffered(from_seq))
                 .unwrap_or_default();
             for event in replay {
-                state.reply(ctx, cadre_protocol::generated::DaemonEvent::SessionEvent(event));
+                state.reply(
+                    ctx,
+                    cadre_protocol::generated::DaemonEvent::SessionEvent(event),
+                );
             }
             state.emit_presence(session_id);
             // The `turn` event is ephemeral (not in the replay buffer), so an attaching client would
@@ -1157,7 +1259,12 @@ impl SessionManager {
                 /// travels so a refusal can put it back; see [`Session::restore_queued`]. Empty on
                 /// the `sdk` path, whose queued messages are already in the numbered stream and so
                 /// survive a refusal there.
-                Deliver(Arc<dyn crate::adapter::AgentSession>, bool, String, Vec<QueuedMessage>),
+                Deliver(
+                    Arc<dyn crate::adapter::AgentSession>,
+                    bool,
+                    String,
+                    Vec<QueuedMessage>,
+                ),
             }
             // Read before the lock, because the bridge map is a different lock and the two are never
             // held together. See `crate::pty::bridge`'s header.
@@ -1205,13 +1312,23 @@ impl SessionManager {
                 // Queueable SDK input can wait safely without starting a turn while Stop
                 // is pending. A simultaneous queue.flush must not discard that message.
                 if session.interrupting && (!command.queue_when_busy || has_terminal) {
-                    state.reply_error(ctx, &session_id, "interruption in progress; retry after it finishes", Some(&msg_id));
+                    state.reply_error(
+                        ctx,
+                        &session_id,
+                        "interruption in progress; retry after it finishes",
+                        Some(&msg_id),
+                    );
                     return Next::Done;
                 }
                 let agent = Arc::clone(&session.agent);
                 let who = identity_of(ctx, Some(&command.user_id));
                 if state.effective_role(&session_id, &who.user_id) == Role::Observer {
-                    state.reply_error(ctx, &session_id, "observer role is read-only", Some(&msg_id));
+                    state.reply_error(
+                        ctx,
+                        &session_id,
+                        "observer role is read-only",
+                        Some(&msg_id),
+                    );
                     return Next::Done;
                 }
                 // ------------------------------------------------------------ mentions
@@ -1228,11 +1345,10 @@ impl SessionManager {
                 // is no longer a mention and falls through to the ordinary paths below, which is the
                 // failure direction that matters: a message held for a mention the daemon refused to
                 // honour is one nobody ever receives.
-                let usable = crate::mentions::usable_mentions(
-                    &command.text,
-                    &command.mentions,
-                    |user_id| state.may_be_mentioned(&session_id, user_id),
-                );
+                let usable =
+                    crate::mentions::usable_mentions(&command.text, &command.mentions, |user_id| {
+                        state.may_be_mentioned(&session_id, user_id)
+                    });
                 if crate::mentions::is_held(&usable) {
                     // Logged for the humans, and **`mentions` on the event is what tells every
                     // reader the agent never saw this turn.** In `pty` mode this is also the one
@@ -1289,10 +1405,9 @@ impl SessionManager {
                 // typing at a busy `claude` or `codex` queues in the CLI — so a second queue here
                 // would hold a message the terminal was ready to accept. See the design doc.
                 if command.queue_when_busy && !has_terminal {
-                    let busy = state
-                        .sessions
-                        .get(&session_id)
-                        .is_some_and(|s| s.interrupting || *s.lifecycle.state() != SessionActivityState::Idle);
+                    let busy = state.sessions.get(&session_id).is_some_and(|s| {
+                        s.interrupting || *s.lifecycle.state() != SessionActivityState::Idle
+                    });
                     if busy {
                         let now = state.now();
                         let queued = state
@@ -1541,7 +1656,6 @@ impl SessionManager {
                         // send as work, with nothing to correct it) and this one, and this one errs
                         // in the direction `lifecycle.rs` argues for throughout — visibly wrong and
                         // corrected by the next settle, rather than invisibly wrong for ever.
-
                         Ok(()) => self.inner.with_state(|state| {
                             state.note_operation(&session_id, LifecycleOperation::Send);
                         }),
@@ -1710,7 +1824,12 @@ impl SessionManager {
         let session_id = command.session_id.clone();
         let agent = self.inner.with_state(|state| {
             if !state.summaries.contains_key(&session_id) {
-                state.reply_error(ctx, &session_id, &format!("unknown session {session_id}"), None);
+                state.reply_error(
+                    ctx,
+                    &session_id,
+                    &format!("unknown session {session_id}"),
+                    None,
+                );
                 return None;
             }
             match state.state_of(&session_id) {
@@ -1817,7 +1936,11 @@ impl SessionManager {
                 // session that can. The identity comparison is [`Self::interrupt_agent`]'s, for a
                 // weaker reason: that one must not *apply* an operation to a replacement, this one
                 // must not *report* one about it.
-                if !state.sessions.get(&session_id).is_some_and(|s| Arc::ptr_eq(&s.agent, &agent)) {
+                if !state
+                    .sessions
+                    .get(&session_id)
+                    .is_some_and(|s| Arc::ptr_eq(&s.agent, &agent))
+                {
                     return;
                 }
                 state.reply_error(
@@ -1833,43 +1956,77 @@ impl SessionManager {
     /// Keep the terminal notification and the command's settlement in one protected interval.
     /// A natural completion racing Stop must not dispatch a new turn in between (#646).
     pub(crate) async fn interrupt_agent(
-        &self, session_id: &str, agent: Arc<dyn crate::adapter::AgentSession>, ctx: &ReplyContext,
+        &self,
+        session_id: &str,
+        agent: Arc<dyn crate::adapter::AgentSession>,
+        ctx: &ReplyContext,
     ) -> bool {
         let activity = self.inner.with_state(|state| {
-            let Some(session) = state.sessions.get_mut(session_id) else { return None };
-            if !Arc::ptr_eq(&session.agent, &agent) { return None; }
+            let Some(session) = state.sessions.get_mut(session_id) else {
+                return None;
+            };
+            if !Arc::ptr_eq(&session.agent, &agent) {
+                return None;
+            }
             if session.interrupting {
-                state.reply_error(ctx, session_id, "an interruption is already in progress", None);
+                state.reply_error(
+                    ctx,
+                    session_id,
+                    "an interruption is already in progress",
+                    None,
+                );
                 return None;
             }
             session.interrupting = true;
             Some(session.activity.subscribe())
         });
-        let Some(mut activity) = activity else { return false; };
+        let Some(mut activity) = activity else {
+            return false;
+        };
         let mut result = agent.interrupt().await;
-        if matches!(result, Ok(cadre_protocol::lifecycle::InterruptOutcome::AlreadyIdle)) {
+        if matches!(
+            result,
+            Ok(cadre_protocol::lifecycle::InterruptOutcome::AlreadyIdle)
+        ) {
             // The vendor may have queued its natural completion just before Stop arrived.
             // Keep sends blocked until the daemon has processed that completion, not merely
             // until the adapter has received it.
-            let settled = tokio::time::timeout(std::time::Duration::from_secs(10),
-                activity.wait_for(|state| *state == SessionActivityState::Idle)).await;
+            let settled = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                activity.wait_for(|state| *state == SessionActivityState::Idle),
+            )
+            .await;
             if !matches!(settled, Ok(Ok(_))) {
-                result = Err(AgentError::new("the vendor is idle but its completion has not reached the session"));
+                result = Err(AgentError::new(
+                    "the vendor is idle but its completion has not reached the session",
+                ));
             }
         }
 
         self.inner.with_state(|state| {
-            let Some(session) = state.sessions.get_mut(session_id) else { return false };
+            let Some(session) = state.sessions.get_mut(session_id) else {
+                return false;
+            };
             // A replaced binding must never inherit this operation's cancellation.
-            if !Arc::ptr_eq(&session.agent, &agent) { return false; }
+            if !Arc::ptr_eq(&session.agent, &agent) {
+                return false;
+            }
             session.interrupting = false;
             if let Err(err) = result {
-                state.reply_error(ctx, session_id, &format!("could not interrupt the turn: {err}"), None);
+                state.reply_error(
+                    ctx,
+                    session_id,
+                    &format!("could not interrupt the turn: {err}"),
+                    None,
+                );
                 return false;
             }
             state.note_operation(session_id, LifecycleOperation::Interrupt);
-            state.withdraw_pending(session_id, &PermissionWithdrawalCause::Cancelled,
-                "the turn holding this call was interrupted");
+            state.withdraw_pending(
+                session_id,
+                &PermissionWithdrawalCause::Cancelled,
+                "the turn holding this call was interrupted",
+            );
             true
         })
     }
@@ -1947,7 +2104,12 @@ impl SessionManager {
         let session_id = command.session_id.clone();
         let agent = self.inner.with_state(|state| {
             if !state.summaries.contains_key(&session_id) {
-                state.reply_error(ctx, &session_id, &format!("unknown session {session_id}"), None);
+                state.reply_error(
+                    ctx,
+                    &session_id,
+                    &format!("unknown session {session_id}"),
+                    None,
+                );
                 return None;
             }
             // The same order `input` and `interrupt` use: unknown, then state, then role.
@@ -1985,7 +2147,9 @@ impl SessionManager {
             Some(Arc::clone(&session.agent))
         });
         if let Some(agent) = agent {
-            if !self.interrupt_agent(&session_id, agent, ctx).await { return; }
+            if !self.interrupt_agent(&session_id, agent, ctx).await {
+                return;
+            }
         }
         self.flush_queue(&session_id).await;
     }
@@ -2017,8 +2181,15 @@ impl SessionManager {
             // The agent is resolved **before** anything is drained. Draining first and then finding
             // no session would delete messages nobody had been given, which is precisely the
             // stranding this feature exists to prevent.
-            let agent = state.sessions.get(session_id).map(|s| Arc::clone(&s.agent))?;
-            if state.sessions.get(session_id).is_none_or(|s| s.interrupting || s.queued().is_empty()) {
+            let agent = state
+                .sessions
+                .get(session_id)
+                .map(|s| Arc::clone(&s.agent))?;
+            if state
+                .sessions
+                .get(session_id)
+                .is_none_or(|s| s.interrupting || s.queued().is_empty())
+            {
                 return None;
             }
             /*
@@ -2045,13 +2216,19 @@ impl SessionManager {
             if !started_the_turn {
                 return None;
             }
-            let queued =
-                state.sessions.get_mut(session_id).map(Session::drain_queued).unwrap_or_default();
+            let queued = state
+                .sessions
+                .get_mut(session_id)
+                .map(Session::drain_queued)
+                .unwrap_or_default();
             state.emit_queue_state(session_id);
             // The held exchange rides with the flush, because the flush *is* the next thing
             // addressed to the agent — the same claim `input` makes for an ordinary send.
-            let (carried, omitted) =
-                state.sessions.get_mut(session_id).map(Session::drain_held).unwrap_or_default();
+            let (carried, omitted) = state
+                .sessions
+                .get_mut(session_id)
+                .map(Session::drain_held)
+                .unwrap_or_default();
             let queued_text = state.emit_queued(session_id, &queued);
             let to_send = match crate::mentions::carry_block(&carried, omitted) {
                 Some(carry) => format!("{carry}{queued_text}"),
@@ -2059,7 +2236,9 @@ impl SessionManager {
             };
             Some((agent, to_send, started_the_turn))
         });
-        let Some((agent, to_send, started_the_turn)) = next else { return };
+        let Some((agent, to_send, started_the_turn)) = next else {
+            return;
+        };
         match agent.send(&to_send).await {
             Ok(()) => self.inner.with_state(|state| {
                 state.note_operation(session_id, LifecycleOperation::Send);
@@ -2142,7 +2321,10 @@ impl SessionManager {
             /// daemon's life.
             conversation_id: Option<String>,
         }
-        let mode = to.as_ref().and_then(|to| to.mode).unwrap_or(SessionMode::Sdk);
+        let mode = to
+            .as_ref()
+            .and_then(|to| to.mode)
+            .unwrap_or(SessionMode::Sdk);
         let registry = Arc::clone(&self.inner.deps.registry);
         // I1 at the one entry that is triggered *implicitly*: two messages typed into a dead
         // conversation in quick succession must not start two agents against one transcript. The
@@ -2304,13 +2486,18 @@ impl SessionManager {
         }
         if plan.summary.vendor == Vendor::Claude {
             // No `forkSession`, and no fresh `sessionId`: both are what made the old take-over a fork.
-            args.extra.insert("resume".to_string(), Value::String(plan.resume_id.clone()));
-        } else {
             args.extra
-                .insert("resumeThreadId".to_string(), Value::String(plan.resume_id.clone()));
+                .insert("resume".to_string(), Value::String(plan.resume_id.clone()));
+        } else {
+            args.extra.insert(
+                "resumeThreadId".to_string(),
+                Value::String(plan.resume_id.clone()),
+            );
         }
         self.inner.with_state(|state| {
-            state.origins.insert(session_id.to_string(), Origin::Spawned);
+            state
+                .origins
+                .insert(session_id.to_string(), Origin::Spawned);
             state.set_role(session_id, &plan.owner_user_id, Role::Owner);
         });
         self.start_managed(
@@ -2543,7 +2730,10 @@ impl SessionManager {
                 // survive a restart either and pretending otherwise would make clearing a name
                 // behave differently before and after one.
                 summary.name = if cmd.name.trim().is_empty() {
-                    summary.title.clone().unwrap_or_else(|| basename(&summary.cwd))
+                    summary
+                        .title
+                        .clone()
+                        .unwrap_or_else(|| basename(&summary.cwd))
                 } else {
                     cmd.name.clone()
                 };
@@ -2578,11 +2768,17 @@ impl SessionManager {
     /// transient lock becoming permanent loss on the next rename. See
     /// [`crate::state::State::session_meta_writable`].
     async fn persist_session_meta(&self, session_id: &str) {
-        let Some(store) = self.inner.deps.session_meta_store.clone() else { return };
-        let gate = self.inner.with_state(|state| Arc::clone(&state.meta_save_gate));
+        let Some(store) = self.inner.deps.session_meta_store.clone() else {
+            return;
+        };
+        let gate = self
+            .inner
+            .with_state(|state| Arc::clone(&state.meta_save_gate));
         let _held = gate.lock().await;
         let records = self.inner.with_state(|state| {
-            state.session_meta_writable.then(|| state.session_meta.records().to_vec())
+            state
+                .session_meta_writable
+                .then(|| state.session_meta.records().to_vec())
         });
         let Some(records) = records else { return };
         if let Err(err) = store.save(&records).await {
@@ -2609,7 +2805,9 @@ impl SessionManager {
     /// not see. Names and flags are list-tidying conveniences either way, and refusing to boot over
     /// them would be a daemon nobody can log in to in order to fix the database.
     pub async fn hydrate_session_meta(&self) {
-        let Some(store) = self.inner.deps.session_meta_store.clone() else { return };
+        let Some(store) = self.inner.deps.session_meta_store.clone() else {
+            return;
+        };
         let cap = self.inner.deps.session_meta_cap;
         match store.load().await {
             Ok(records) => self.inner.with_state(|state| {
@@ -2622,7 +2820,8 @@ impl SessionManager {
                     "[cadre] the session metadata could not be read ({err}) -- starting with none, \
                      and no change will be saved until a restart reads it"
                 );
-                self.inner.with_state(|state| state.session_meta_writable = false);
+                self.inner
+                    .with_state(|state| state.session_meta_writable = false);
             }
         }
     }
@@ -2636,7 +2835,9 @@ impl SessionManager {
     /// rows it could not see. The cost of a failed read is one cold derive, which is what every boot
     /// did before this table existed.
     pub async fn hydrate_mirror_titles(&self) {
-        let Some(store) = self.inner.deps.mirror_title_store.clone() else { return };
+        let Some(store) = self.inner.deps.mirror_title_store.clone() else {
+            return;
+        };
         let cap = self.inner.deps.mirror_title_cap;
         match store.load().await {
             Ok(records) => self.inner.with_state(|state| {
@@ -2660,7 +2861,9 @@ impl SessionManager {
     /// A failed read is logged and survivable: an empty set costs one cold walk, which is exactly
     /// the behaviour that predates the table.
     pub async fn hydrate_mirror_entries(&self) {
-        let Some(store) = self.inner.deps.mirror_entry_store.clone() else { return };
+        let Some(store) = self.inner.deps.mirror_entry_store.clone() else {
+            return;
+        };
         let cap = self.inner.deps.mirror_entry_cap;
         match store.load().await {
             Ok(records) => self.inner.with_state(|state| {
@@ -2704,8 +2907,11 @@ impl SessionManager {
             // tell this verdict is not its own. See `LOCATE_RULES`.
             rules: Some(cadre_daemon_support::mirror_entry::LOCATE_RULES),
         };
-        self.inner.with_state(|state| state.mirror_entries.insert(record.clone()));
-        let Some(store) = self.inner.deps.mirror_entry_store.clone() else { return };
+        self.inner
+            .with_state(|state| state.mirror_entries.insert(record.clone()));
+        let Some(store) = self.inner.deps.mirror_entry_store.clone() else {
+            return;
+        };
         let cap = self.inner.deps.mirror_entry_cap;
         if let Err(err) = store.put(&record, cap).await {
             eprintln!("[cadre] a transcript location could not be remembered ({err})");
@@ -2721,8 +2927,11 @@ impl SessionManager {
         if paths.is_empty() {
             return;
         }
-        self.inner.with_state(|state| state.mirror_entries.forget(paths));
-        let Some(store) = self.inner.deps.mirror_entry_store.clone() else { return };
+        self.inner
+            .with_state(|state| state.mirror_entries.forget(paths));
+        let Some(store) = self.inner.deps.mirror_entry_store.clone() else {
+            return;
+        };
         if let Err(err) = store.delete(paths).await {
             eprintln!(
                 "[cadre] {} remembered transcript location(s) for deleted files could not be                  dropped ({err}) -- the next start will try again",
@@ -2740,13 +2949,7 @@ impl SessionManager {
     ///
     /// A failed write is logged and dropped: the title is already on the roster and in the set, so
     /// the only thing lost is the shortcut on the *next* boot.
-    pub async fn remember_mirror_title(
-        &self,
-        session_id: &str,
-        title: &str,
-        size: u64,
-        cwd: &str,
-    ) {
+    pub async fn remember_mirror_title(&self, session_id: &str, title: &str, size: u64, cwd: &str) {
         let record = cadre_daemon_support::mirror_title::MirrorTitleRecord {
             session_id: session_id.to_string(),
             title: title.to_string(),
@@ -2757,8 +2960,11 @@ impl SessionManager {
             // answerable and is not.
             cwd: Some(cwd.to_string()).filter(|cwd| !cwd.is_empty()),
         };
-        self.inner.with_state(|state| state.mirror_titles.insert(record.clone()));
-        let Some(store) = self.inner.deps.mirror_title_store.clone() else { return };
+        self.inner
+            .with_state(|state| state.mirror_titles.insert(record.clone()));
+        let Some(store) = self.inner.deps.mirror_title_store.clone() else {
+            return;
+        };
         let cap = self.inner.deps.mirror_title_cap;
         if let Err(err) = store.put(&record, cap).await {
             eprintln!("[cadre] remembering the title of {session_id} failed ({err})");
@@ -2882,7 +3088,9 @@ impl SessionManager {
             }
         });
         // Reaching here means a signal was *found* — `occupied` is only ever derived from one.
-        let Some((vendor, native_id, occupant)) = target else { return true };
+        let Some((vendor, native_id, occupant)) = target else {
+            return true;
+        };
         let Some(probe) = self.inner.deps.liveness.clone() else {
             self.inner.with_state(|state| {
                 state.reply_error(
@@ -2896,7 +3104,12 @@ impl SessionManager {
         };
         if let Some(refusal) = probe.stop(vendor, &native_id, occupant).await {
             self.inner.with_state(|state| {
-                state.reply_error(ctx, session_id, &format!("take-over refused: {refusal}"), None);
+                state.reply_error(
+                    ctx,
+                    session_id,
+                    &format!("take-over refused: {refusal}"),
+                    None,
+                );
             });
             return false;
         }
@@ -3001,7 +3214,8 @@ impl SessionManager {
             // A gate change is T0 by construction — see `rebind_tier`. Nothing here restarts.
             restart: None,
         };
-        self.enqueue_rebind(&command.session_id, to, RebindTier::T0, false, ctx).await;
+        self.enqueue_rebind(&command.session_id, to, RebindTier::T0, false, ctx)
+            .await;
     }
 
     // ------------------------------------------------------------- decisions
@@ -3115,8 +3329,8 @@ impl SessionManager {
             if state.refuse_observer(ctx, &command.session_id, &who.user_id, None) {
                 return;
             }
-            let answered = command.outcome
-                == cadre_protocol::generated::QuestionAnswerOutcome::Answered;
+            let answered =
+                command.outcome == cadre_protocol::generated::QuestionAnswerOutcome::Answered;
             let answers: Vec<AnswerItem> = command
                 .answers
                 .iter()
@@ -3180,8 +3394,7 @@ impl SessionManager {
             // idempotent double-click, and the caller already saw the `question_answered` it is
             // repeating. Anything else has to say so, or a second answerer watches theirs vanish.
             if !state.is_resolved(&command.session_id, &command.request_id) {
-                let message =
-                    format!("no question {} is awaiting an answer", command.request_id);
+                let message = format!("no question {} is awaiting an answer", command.request_id);
                 state.reply_error(ctx, &command.session_id, &message, None);
             }
         });
@@ -3200,7 +3413,10 @@ impl SessionManager {
         // learns it only from the live agent, and the final capture pass runs after that agent is
         // gone. The *use* of it is below, after the process has stopped.
         let native_id = self.inner.with_state(|state| {
-            let late = state.sessions.get(session_id).and_then(Session::vendor_session_id);
+            let late = state
+                .sessions
+                .get(session_id)
+                .and_then(Session::vendor_session_id);
             let live = state.conversation_of.get_mut(session_id)?;
             if live.native_session_id.is_none() {
                 live.native_session_id = late;
@@ -3268,9 +3484,12 @@ impl SessionManager {
         // — and *before* the conversation row is deleted, because that row is what the pass reads to
         // know which conversation and which native id it is copying.
         self.stop_capture(session_id).await;
-        let conversation_id = self
-            .inner
-            .with_state(|state| state.conversation_of.get(session_id).map(|c| c.conversation_id.clone()));
+        let conversation_id = self.inner.with_state(|state| {
+            state
+                .conversation_of
+                .get(session_id)
+                .map(|c| c.conversation_id.clone())
+        });
         if let Some(conversation_id) = conversation_id {
             self.close_binding_for(&conversation_id, session_id).await;
         }

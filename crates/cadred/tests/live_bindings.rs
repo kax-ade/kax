@@ -31,7 +31,9 @@ use cadre_transport::{TransportClient, TransportClientOptions};
 async fn info(port: u16) -> DaemonInfoResult {
     let client = TransportClient::new(
         format!("ws://127.0.0.1:{port}"),
-        TransportClientOptions { connect_timeout_ms: 5_000 },
+        TransportClientOptions {
+            connect_timeout_ms: 5_000,
+        },
     );
     let (tx, rx) = tokio::sync::oneshot::channel();
     let tx = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
@@ -43,9 +45,11 @@ async fn info(port: u16) -> DaemonInfoResult {
         }
     }));
     client.connect().await.expect("connect");
-    client.send(&ClientCommand::DaemonInfoCmd(cadre_protocol::generated::DaemonInfoCmd {
-        r#type: cadre_protocol::generated::DaemonInfoCmd::TYPE.to_string(),
-    }));
+    client.send(&ClientCommand::DaemonInfoCmd(
+        cadre_protocol::generated::DaemonInfoCmd {
+            r#type: cadre_protocol::generated::DaemonInfoCmd::TYPE.to_string(),
+        },
+    ));
     let answer = tokio::time::timeout(Duration::from_secs(5), rx)
         .await
         .expect("daemon.info timed out")
@@ -59,7 +63,10 @@ async fn a_machine_enrolled_under_a_running_daemon_comes_online_without_a_restar
     let config_dir = std::env::temp_dir().join(format!(
         "cadred-live-bindings-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     std::fs::create_dir_all(&config_dir).expect("config dir");
     // Safe here in a way it would not be in `compose.rs`: one test, one process. See the module docs.
@@ -115,14 +122,21 @@ async fn a_machine_enrolled_under_a_running_daemon_comes_online_without_a_restar
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
-    assert_eq!(reported.len(), 1, "the running daemon never picked the new binding up");
+    assert_eq!(
+        reported.len(),
+        1,
+        "the running daemon never picked the new binding up"
+    );
     assert_eq!(reported[0].binding_id, "b-live");
     assert_eq!(reported[0].machine_id, "m-live");
     assert_eq!(reported[0].workspace_id.as_deref(), Some("w-live"));
     // §7.3: ids and URLs only. The secret key is in the file this test just wrote, so the assertion
     // is worth making here as well as in the unit tests — this is the payload that leaves the process.
     let serialised = serde_json::to_string(&reported[0]).expect("binding info");
-    assert!(!serialised.contains("sk"), "key material reached daemon.info: {serialised}");
+    assert!(
+        !serialised.contains("sk"),
+        "key material reached daemon.info: {serialised}"
+    );
 
     daemon.stop().await;
     let _ = std::fs::remove_dir_all(&config_dir);

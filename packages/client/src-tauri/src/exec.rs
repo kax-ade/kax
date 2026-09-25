@@ -70,7 +70,11 @@ pub fn run_engine_with_stdin(
     let mut command = Command::new(exe);
     command
         .args(args)
-        .stdin(if stdin_payload.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdin(if stdin_payload.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for (key, value) in env_overrides {
@@ -135,7 +139,9 @@ pub fn run_engine_with_stdin(
 }
 
 fn read_all<R: Read>(pipe: &mut Option<R>) -> String {
-    let Some(pipe) = pipe.as_mut() else { return String::new() };
+    let Some(pipe) = pipe.as_mut() else {
+        return String::new();
+    };
     let mut buffer = Vec::new();
     let _ = pipe.read_to_end(&mut buffer);
     String::from_utf8_lossy(&buffer).into_owned()
@@ -143,7 +149,11 @@ fn read_all<R: Read>(pipe: &mut Option<R>) -> String {
 
 /// Clamp a webview-supplied timeout. `0` means "use the default" so the TS side can omit it.
 pub fn clamp_timeout(timeout_ms: u64) -> Duration {
-    let ms = if timeout_ms == 0 { DEFAULT_TIMEOUT_MS } else { timeout_ms.min(MAX_TIMEOUT_MS) };
+    let ms = if timeout_ms == 0 {
+        DEFAULT_TIMEOUT_MS
+    } else {
+        timeout_ms.min(MAX_TIMEOUT_MS)
+    };
     Duration::from_millis(ms)
 }
 
@@ -157,7 +167,10 @@ mod tests {
     fn clamps_the_timeout_the_webview_asks_for() {
         assert_eq!(clamp_timeout(0), Duration::from_millis(DEFAULT_TIMEOUT_MS));
         assert_eq!(clamp_timeout(500), Duration::from_millis(500));
-        assert_eq!(clamp_timeout(u64::MAX), Duration::from_millis(MAX_TIMEOUT_MS));
+        assert_eq!(
+            clamp_timeout(u64::MAX),
+            Duration::from_millis(MAX_TIMEOUT_MS)
+        );
     }
 
     #[test]
@@ -169,6 +182,9 @@ mod tests {
             Duration::from_millis(500),
         )
         .unwrap_err();
-        assert!(err.contains("could not run the engine"), "unexpected: {err}");
+        assert!(
+            err.contains("could not run the engine"),
+            "unexpected: {err}"
+        );
     }
 }

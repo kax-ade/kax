@@ -203,7 +203,9 @@ impl Inner {
             }
         });
 
-        let Some((agent, text)) = decision else { return };
+        let Some((agent, text)) = decision else {
+            return;
+        };
         // Outside the lock, exactly as `input` does it, and the failure is reported the same way: a
         // refused send never happened, so the lifecycle is not told a turn started.
         match agent.send(&text).await {

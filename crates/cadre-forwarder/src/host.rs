@@ -243,7 +243,9 @@ pub struct ManagerHost {
 
 impl std::fmt::Debug for ManagerHost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ManagerHost").field("binding_id", &self.binding_id).finish_non_exhaustive()
+        f.debug_struct("ManagerHost")
+            .field("binding_id", &self.binding_id)
+            .finish_non_exhaustive()
     }
 }
 

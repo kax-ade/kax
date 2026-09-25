@@ -33,7 +33,10 @@ fn transcript() -> BTreeMap<String, Vec<String>> {
                 .iter()
                 .map(|line| line.as_str().expect("a string line").to_owned())
                 .collect::<Vec<_>>();
-            assert!(!lines.is_empty(), "{key} is empty; re-record the transcript");
+            assert!(
+                !lines.is_empty(),
+                "{key} is empty; re-record the transcript"
+            );
             (key.to_owned(), lines)
         })
         .collect()
@@ -50,8 +53,9 @@ fn every_line_the_relay_sent_decodes_to_the_message_it_is() {
 
     let mut seen: Vec<String> = Vec::new();
     for line in lines {
-        let envelope = decode_envelope(line)
-            .unwrap_or_else(|err| panic!("the relay sent a line this client ignores: {line} ({err})"));
+        let envelope = decode_envelope(line).unwrap_or_else(|err| {
+            panic!("the relay sent a line this client ignores: {line} ({err})")
+        });
         seen.push(envelope.name.clone());
 
         match envelope.name.as_str() {
@@ -87,14 +91,26 @@ fn every_line_the_relay_sent_decodes_to_the_message_it_is() {
             // rather than decoded, because decoding them here would re-import the strictness the
             // client deliberately does not apply — see `RelayEvent::Event`.
             other => assert!(
-                envelope.data.as_ref().is_some_and(serde_json::Value::is_object),
+                envelope
+                    .data
+                    .as_ref()
+                    .is_some_and(serde_json::Value::is_object),
                 "{other} carried no object payload: {line}"
             ),
         }
     }
 
-    for expected in [event::READY, event::ACK, event::FRAME, "registry", "presence"] {
-        assert!(seen.iter().any(|name| name == expected), "the corpus has no {expected}: {seen:?}");
+    for expected in [
+        event::READY,
+        event::ACK,
+        event::FRAME,
+        "registry",
+        "presence",
+    ] {
+        assert!(
+            seen.iter().any(|name| name == expected),
+            "the corpus has no {expected}: {seen:?}"
+        );
     }
 }
 
@@ -126,7 +142,11 @@ fn the_room_constructors_still_build_the_recorded_payloads() {
         .filter(|envelope| envelope.name == event::ROOM)
         .filter_map(|envelope| envelope.data)
         .collect();
-    assert_eq!(recorded.len(), 3, "the corpus should carry three room requests");
+    assert_eq!(
+        recorded.len(),
+        3,
+        "the corpus should carry three room requests"
+    );
 
     let rebuilt = [
         cadre_relay_client::machine_join("m-1"),

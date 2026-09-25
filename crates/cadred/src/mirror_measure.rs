@@ -59,8 +59,12 @@ fn corpus() -> Vec<(Vendor, Vec<PathBuf>)> {
 
 async fn locate_one(vendor: Vendor, path: &std::path::Path) -> bool {
     match vendor {
-        Vendor::Claude => cadre_adapter::claude_tail::locate_claude(path).await.is_some(),
-        Vendor::Codex => cadre_adapter::codex_tail::locate_codex(path).await.is_some(),
+        Vendor::Claude => cadre_adapter::claude_tail::locate_claude(path)
+            .await
+            .is_some(),
+        Vendor::Codex => cadre_adapter::codex_tail::locate_codex(path)
+            .await
+            .is_some(),
         Vendor::Gemini => false,
     }
 }

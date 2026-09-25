@@ -61,7 +61,10 @@ impl EventQueue {
     #[must_use]
     pub fn new() -> Self {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        Self { tx: Arc::new(Mutex::new(Some(tx))), rx: Arc::new(Mutex::new(Some(rx))) }
+        Self {
+            tx: Arc::new(Mutex::new(Some(tx))),
+            rx: Arc::new(Mutex::new(Some(rx))),
+        }
     }
 
     pub fn push(&self, event: NormalizedEvent) {
@@ -181,7 +184,10 @@ impl StallGate {
     #[must_use]
     pub fn new() -> Arc<Self> {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        Arc::new(Self { inner: Mutex::new(Some(tx)), slot: Mutex::new(Some(rx)) })
+        Arc::new(Self {
+            inner: Mutex::new(Some(tx)),
+            slot: Mutex::new(Some(rx)),
+        })
     }
 
     /// Fail the decision that is waiting.
@@ -300,7 +306,9 @@ impl AgentSession for FakeSession {
         if let Some(stall) = &self.stall {
             let rx = stall.slot.lock().unwrap().take();
             if let Some(rx) = rx {
-                let why = rx.await.unwrap_or_else(|_| "stalled agent dropped".to_string());
+                let why = rx
+                    .await
+                    .unwrap_or_else(|_| "stalled agent dropped".to_string());
                 return Err(AgentError::new(why));
             }
             return Err(AgentError::new("stalled agent already answered"));
@@ -400,7 +408,11 @@ impl AgentSession for FakeSession {
         if let Some(message) = self.permission_mode_error.clone() {
             return Err(AgentError::new(message));
         }
-        self.state.lock().unwrap().permission_modes.push(mode.to_string());
+        self.state
+            .lock()
+            .unwrap()
+            .permission_modes
+            .push(mode.to_string());
         Ok(())
     }
 
@@ -408,12 +420,22 @@ impl AgentSession for FakeSession {
         let (error, gate, idle) = {
             let mut state = self.state.lock().unwrap();
             state.interrupts += 1;
-            (state.interrupt_error.clone(), state.interrupt_gate.clone(), state.interrupt_already_idle)
+            (
+                state.interrupt_error.clone(),
+                state.interrupt_gate.clone(),
+                state.interrupt_already_idle,
+            )
         };
-        if let Some(gate) = gate { gate.notified().await; }
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
         match error {
             Some(message) => Err(AgentError::new(message)),
-            None => Ok(if idle { InterruptOutcome::AlreadyIdle } else { InterruptOutcome::Confirmed }),
+            None => Ok(if idle {
+                InterruptOutcome::AlreadyIdle
+            } else {
+                InterruptOutcome::Confirmed
+            }),
         }
     }
 }
@@ -437,13 +459,17 @@ impl AdvertisedCommands {
         // other.
         let mut held = self.commands.lock().unwrap();
         *held = commands;
-        self.revision.fetch_add(1, std::sync::atomic::Ordering::Release);
+        self.revision
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 
     /// The pair, read together — the property the production memo exists to guarantee.
     fn snapshot(&self) -> (Vec<cadre_protocol::generated::SlashCommand>, u64) {
         let held = self.commands.lock().unwrap();
-        (held.clone(), self.revision.load(std::sync::atomic::Ordering::Acquire))
+        (
+            held.clone(),
+            self.revision.load(std::sync::atomic::Ordering::Acquire),
+        )
     }
 
     fn revision(&self) -> u64 {
@@ -600,7 +626,9 @@ impl FakeAdapter {
 
     #[must_use]
     pub fn decisions(&self) -> Vec<RecordedDecision> {
-        self.last_session().map(|s| s.decisions()).unwrap_or_default()
+        self.last_session()
+            .map(|s| s.decisions())
+            .unwrap_or_default()
     }
 }
 
@@ -615,7 +643,10 @@ impl AgentAdapter for FakeAdapter {
     }
 
     fn capabilities(&self) -> AdapterCapabilities {
-        AdapterCapabilities { interactive_approvals: true, mode: self.options.mode }
+        AdapterCapabilities {
+            interactive_approvals: true,
+            mode: self.options.mode,
+        }
     }
 
     fn probe(&self) -> Option<AdapterAvailability> {
@@ -623,11 +654,19 @@ impl AgentAdapter for FakeAdapter {
     }
 
     fn models(&self) -> Vec<cadre_protocol::generated::MachineModel> {
-        self.options.models.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        self.options
+            .models
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     fn harvest(&self) -> Option<cadre_protocol::generated::MachineModelHarvest> {
-        self.options.harvest.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        self.options
+            .harvest
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     fn can_set_model(&self) -> bool {
@@ -682,7 +721,10 @@ impl AgentAdapter for FakeAdapter {
         });
         let _ = session.keep_open;
         self.sessions.lock().unwrap().push(Arc::clone(&session));
-        Ok(StartedAgent { session, events: queue.take_stream() })
+        Ok(StartedAgent {
+            session,
+            events: queue.take_stream(),
+        })
     }
 }
 
@@ -744,17 +786,23 @@ impl ManualTimers {
     /// The delays that were requested, in order. Lets a test assert *which* deadline was armed.
     #[must_use]
     pub fn delays(&self) -> Vec<Duration> {
-        self.timers.lock().unwrap().iter().map(|t| t.delay).collect()
+        self.timers
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|t| t.delay)
+            .collect()
     }
 }
 
 impl Timers for ManualTimers {
     fn schedule(&self, delay: Duration, cb: Box<dyn FnOnce() + Send>) -> Cancel {
         let canceled = Arc::new(Mutex::new(false));
-        self.timers
-            .lock()
-            .unwrap()
-            .push(ManualTimer { cb: Some(cb), canceled: Arc::clone(&canceled), delay });
+        self.timers.lock().unwrap().push(ManualTimer {
+            cb: Some(cb),
+            canceled: Arc::clone(&canceled),
+            delay,
+        });
         Arc::new(move || {
             *canceled.lock().unwrap() = true;
         })
@@ -764,12 +812,20 @@ impl Timers for ManualTimers {
 /// Ids handed out in order, then `extra-N`. `seqIds` in the TypeScript.
 #[must_use]
 pub fn seq_ids(ids: &[&str]) -> Arc<dyn Fn() -> String + Send + Sync> {
-    let queue = Mutex::new(ids.iter().map(|s| (*s).to_string()).collect::<VecDeque<_>>());
+    let queue = Mutex::new(
+        ids.iter()
+            .map(|s| (*s).to_string())
+            .collect::<VecDeque<_>>(),
+    );
     let counter = Mutex::new(0usize);
     Arc::new(move || {
         let mut n = counter.lock().unwrap();
         *n += 1;
-        queue.lock().unwrap().pop_front().unwrap_or_else(|| format!("extra-{n}"))
+        queue
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| format!("extra-{n}"))
     })
 }
 
@@ -788,7 +844,11 @@ pub struct FixedProbe {
 impl FixedProbe {
     #[must_use]
     pub fn reporting(occupant: Option<SessionOccupant>) -> Arc<Self> {
-        Arc::new(Self { occupant, stop_refusal: None, stopped: Mutex::new(Vec::new()) })
+        Arc::new(Self {
+            occupant,
+            stop_refusal: None,
+            stopped: Mutex::new(Vec::new()),
+        })
     }
 
     #[must_use]
@@ -838,7 +898,10 @@ pub struct MutableProbe {
 impl MutableProbe {
     #[must_use]
     pub fn new(initial: Option<SessionOccupant>) -> Arc<Self> {
-        Arc::new(Self { current: Mutex::new(initial), refreshes: Mutex::new(0) })
+        Arc::new(Self {
+            current: Mutex::new(initial),
+            refreshes: Mutex::new(0),
+        })
     }
 
     pub fn set(&self, next: Option<SessionOccupant>) {

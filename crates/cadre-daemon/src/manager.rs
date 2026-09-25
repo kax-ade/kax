@@ -9,25 +9,24 @@ use std::time::Duration;
 use cadre_archive::{KeyRotationSink, SessionKeyStore};
 use cadre_daemon_support::conversation::vault::TranscriptVault;
 use cadre_daemon_support::conversation::ConversationStore;
+use cadre_daemon_support::liveness::{DefaultProcessProbe, ProcessProbe};
 use cadre_daemon_support::mirror_entry::{MirrorEntryStore, DEFAULT_MIRROR_ENTRY_CAP};
 use cadre_daemon_support::mirror_title::{MirrorTitleStore, DEFAULT_MIRROR_TITLE_CAP};
 use cadre_daemon_support::session_meta::{SessionMetaStore, DEFAULT_SESSION_META_CAP};
-use cadre_daemon_support::liveness::{DefaultProcessProbe, ProcessProbe};
 use cadre_protocol::generated::{
     ClientCommand, CommandsListResult, DaemonEvent, Presence, RebindTarget, RebindTier, Role,
-    SessionEvent,
-    SessionLifecycleChange, SessionListResult, SessionState, SessionStatus, SessionSummary,
-    SpawnTarget, Vendor, Viewer,
+    SessionEvent, SessionLifecycleChange, SessionListResult, SessionState, SessionStatus,
+    SessionSummary, SpawnTarget, Vendor, Viewer,
 };
 
 use crate::adapter::ApprovalScope;
-use crate::session::Session;
 use crate::archive::{ArchiveEnvironment, ForkRestorer, LocateTranscript};
 use crate::contact_channel::{ApprovalContext, ContactChannel};
 use crate::durability::VendorTranscriptPath;
 use crate::liveness::LivenessProbe;
-use crate::registry::AdapterRegistry;
 use crate::pty::{PtyBridge, PtyBridgeOptions, PtySubscriber};
+use crate::registry::AdapterRegistry;
+use crate::session::Session;
 use crate::state::{
     identity_of, state_key, Origin, Outgoing, PtyOp, Replier, State, DEFAULT_MAX_LIVE_MIRRORS,
 };
@@ -218,7 +217,6 @@ pub struct Deps {
     pub refuse_cwd_except: Vec<std::path::PathBuf>,
 
     // -------------------------------------------------------------- archiving
-
     /// The relay archive environment. **Absent means no archiving**, which is a supported
     /// configuration rather than a degraded one: grants are then released at epoch 0 and everything
     /// else is unchanged. See [`crate::archive`].
@@ -240,7 +238,6 @@ pub struct Deps {
     pub archive_locate_delay_ms: u64,
 
     // ------------------------------------------------------------ durability
-
     /// Local transcript mirror (§2.2 layers 2 and 3). Requires [`Self::locate_transcript`] to know
     /// where the vendor keeps the file; absent, nothing is copied and nothing is restored.
     pub vault: Option<Arc<TranscriptVault>>,
@@ -259,7 +256,6 @@ pub struct Deps {
     pub process_probe: Arc<dyn ProcessProbe>,
 
     // --------------------------------------------------------- session metadata
-
     /// Where `session.rename` and `session.setDone` are remembered across restarts. See
     /// [`cadre_daemon_support::session_meta`].
     ///
@@ -334,7 +330,9 @@ impl Deps {
     pub fn new(registry: Arc<AdapterRegistry>) -> Self {
         Self {
             registry,
-            now: Arc::new(|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+            now: Arc::new(|| {
+                chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+            }),
             new_id: Arc::new(|| uuid::Uuid::new_v4().to_string()),
             new_conversation_id: Arc::new(|| uuid::Uuid::new_v4().to_string()),
             timers: Arc::new(TokioTimers),
@@ -529,8 +527,13 @@ impl Inner {
     fn deliver_one(&self, item: Outgoing) {
         match item {
             Outgoing::Broadcast(event) => {
-                let handlers: Vec<Handler> =
-                    self.handlers.read().unwrap().iter().map(|(_, h)| Arc::clone(h)).collect();
+                let handlers: Vec<Handler> = self
+                    .handlers
+                    .read()
+                    .unwrap()
+                    .iter()
+                    .map(|(_, h)| Arc::clone(h))
+                    .collect();
                 for handler in &handlers {
                     handler(event.clone());
                 }
@@ -543,7 +546,10 @@ impl Inner {
     /// Install or retire a terminal channel, with the state lock already gone.
     fn apply_pty_op(&self, op: PtyOp) {
         match op {
-            PtyOp::Install { session_id, channel } => {
+            PtyOp::Install {
+                session_id,
+                channel,
+            } => {
                 let previous = self.pty_bridges.lock().unwrap().remove(&session_id);
                 if let Some(previous) = previous {
                     previous.dispose();
@@ -600,7 +606,9 @@ impl Inner {
 
     /// Retire a session's terminal channel now. Idempotent.
     pub(crate) fn dispose_pty_bridge(&self, session_id: &str) {
-        self.apply_pty_op(PtyOp::Dispose { session_id: session_id.to_string() });
+        self.apply_pty_op(PtyOp::Dispose {
+            session_id: session_id.to_string(),
+        });
     }
 
     pub(crate) fn pty_bridge(&self, session_id: &str) -> Option<Arc<PtyBridge>> {
@@ -625,9 +633,16 @@ impl Inner {
     /// and choosing bytes there buys a second wrapper around the same base64. Here a relay caller
     /// simply registers no `send_binary`, so the condition is structural rather than a boolean.
     pub(crate) fn subscriber_for(&self, ctx: &ReplyContext, binary: bool) -> PtySubscriber {
-        let registered = self.connection_channels.lock().unwrap().get(&ctx.connection_id).cloned();
+        let registered = self
+            .connection_channels
+            .lock()
+            .unwrap()
+            .get(&ctx.connection_id)
+            .cloned();
         let mut subscriber = PtySubscriber::text(Arc::clone(&ctx.reply));
-        let Some(registered) = registered else { return subscriber };
+        let Some(registered) = registered else {
+            return subscriber;
+        };
         subscriber.buffered_bytes = registered.buffered_bytes;
         if binary {
             subscriber.send_binary = registered.send_binary;
@@ -637,14 +652,18 @@ impl Inner {
 
     /// Called before the pump task is spawned, so "no entry" can only ever mean "finished".
     pub(crate) fn pump_started(&self, session_id: &str, epoch: u64) {
-        self.pump_done
-            .lock()
-            .unwrap()
-            .insert((session_id.to_string(), epoch), Arc::new(tokio::sync::Semaphore::new(0)));
+        self.pump_done.lock().unwrap().insert(
+            (session_id.to_string(), epoch),
+            Arc::new(tokio::sync::Semaphore::new(0)),
+        );
     }
 
     pub(crate) fn pump_finished(&self, session_id: &str, epoch: u64) {
-        let gate = self.pump_done.lock().unwrap().remove(&(session_id.to_string(), epoch));
+        let gate = self
+            .pump_done
+            .lock()
+            .unwrap()
+            .remove(&(session_id.to_string(), epoch));
         if let Some(gate) = gate {
             gate.close();
         }
@@ -653,7 +672,12 @@ impl Inner {
     /// Return once this pump has drained and recorded its end. Returns immediately if it already
     /// has, or if it never started.
     pub(crate) async fn await_pump(&self, session_id: &str, epoch: u64) {
-        let gate = self.pump_done.lock().unwrap().get(&(session_id.to_string(), epoch)).cloned();
+        let gate = self
+            .pump_done
+            .lock()
+            .unwrap()
+            .get(&(session_id.to_string(), epoch))
+            .cloned();
         let Some(gate) = gate else { return };
         // `acquire` on a semaphore that is closed — now, or at any point after this clone — resolves
         // with `Err`. There is no window in which the close can be missed, which is the whole reason
@@ -663,10 +687,10 @@ impl Inner {
 
     /// Registered before the task is spawned, so "no entry" can only ever mean "finished".
     pub(crate) fn archiver_start_began(&self, session_id: &str) {
-        self.archiver_starts
-            .lock()
-            .unwrap()
-            .insert(session_id.to_string(), Arc::new(tokio::sync::Semaphore::new(0)));
+        self.archiver_starts.lock().unwrap().insert(
+            session_id.to_string(),
+            Arc::new(tokio::sync::Semaphore::new(0)),
+        );
     }
 
     pub(crate) fn archiver_start_finished(&self, session_id: &str) {
@@ -677,7 +701,12 @@ impl Inner {
     }
 
     pub(crate) async fn await_archiver_start(&self, session_id: &str) {
-        let gate = self.archiver_starts.lock().unwrap().get(session_id).cloned();
+        let gate = self
+            .archiver_starts
+            .lock()
+            .unwrap()
+            .get(session_id)
+            .cloned();
         let Some(gate) = gate else { return };
         let _ = gate.acquire().await;
     }
@@ -688,7 +717,9 @@ impl Inner {
     /// can be stopped, a request answered in-app, or a viewer can attach during the grace period,
     /// and all three mean nobody's phone should buzz.
     pub(crate) async fn escalate(self: Arc<Self>, ctx: ApprovalContext) {
-        let Some(channel) = self.deps.contact_channel.clone() else { return };
+        let Some(channel) = self.deps.contact_channel.clone() else {
+            return;
+        };
         let proceed = self.with_state(|state| {
             state.sessions.contains_key(&ctx.session_id)
                 && !state.is_resolved(&ctx.session_id, &ctx.request_id)
@@ -703,9 +734,13 @@ impl Inner {
         let deadline_channel = Arc::clone(&channel);
         let deadline_ctx = ctx.clone();
         let result = self
-            .await_with_deadline(channel.request_approval(ctx.clone()), self.deps.channel_timeout_ms, move || {
-                deadline_channel.cancel(&deadline_ctx.session_id, &deadline_ctx.request_id);
-            })
+            .await_with_deadline(
+                channel.request_approval(ctx.clone()),
+                self.deps.channel_timeout_ms,
+                move || {
+                    deadline_channel.cancel(&deadline_ctx.session_id, &deadline_ctx.request_id);
+                },
+            )
             .await;
         let Some(Some(decision)) = result else { return };
         self.with_state(|state| {
@@ -790,10 +825,18 @@ impl SessionManager {
             *next += 1;
             *next
         };
-        self.inner.handlers.write().unwrap().push((id, Arc::new(handler)));
+        self.inner
+            .handlers
+            .write()
+            .unwrap()
+            .push((id, Arc::new(handler)));
         let inner = Arc::clone(&self.inner);
         move || {
-            inner.handlers.write().unwrap().retain(|(existing, _)| *existing != id);
+            inner
+                .handlers
+                .write()
+                .unwrap()
+                .retain(|(existing, _)| *existing != id);
         }
     }
 
@@ -833,7 +876,8 @@ impl SessionManager {
                     // and the pinned T0 ceiling refuses it — that is not this field's business.
                     restart: None,
                 };
-                self.enqueue_rebind(&cmd.session_id, to, RebindTier::T0, false, ctx).await;
+                self.enqueue_rebind(&cmd.session_id, to, RebindTier::T0, false, ctx)
+                    .await;
             }
             // The other narrow T0 front door, and the only command in this match that *widens* what
             // an agent may do without being asked -- so unlike `SessionSetModel` it is gated before
@@ -934,9 +978,13 @@ impl SessionManager {
                     );
                 });
             }
-            ClientCommand::SessionAttach(cmd) => self.attach(&cmd.session_id, cmd.from_seq, ctx).await,
+            ClientCommand::SessionAttach(cmd) => {
+                self.attach(&cmd.session_id, cmd.from_seq, ctx).await
+            }
             ClientCommand::SessionDetach(cmd) => self.inner.with_state(|state| {
-                let Some(conn) = state.connections.get_mut(&ctx.connection_id) else { return };
+                let Some(conn) = state.connections.get_mut(&ctx.connection_id) else {
+                    return;
+                };
                 if !conn.sessions.remove(&cmd.session_id) {
                     return;
                 }
@@ -975,7 +1023,9 @@ impl SessionManager {
             // what is left is the copy this manager cached at attach time, which presence reads from.
             ClientCommand::ClientHello(_) => self.inner.with_state(|state| {
                 let next = identity_of(ctx, None);
-                let Some(conn) = state.connections.get_mut(&ctx.connection_id) else { return };
+                let Some(conn) = state.connections.get_mut(&ctx.connection_id) else {
+                    return;
+                };
                 // Nothing is emitted for a connection that is not attached anywhere, or whose
                 // identity did not actually change: a hello arrives on every connect, and
                 // re-broadcasting the roster for each of them would be pure noise.
@@ -1064,7 +1114,8 @@ impl SessionManager {
     /// this length before". See [`cadre_daemon_support::mirror_title`].
     #[must_use]
     pub fn mirror_title_size(&self, session_id: &str) -> Option<u64> {
-        self.inner.with_state(|state| state.mirror_titles.derived_size(session_id))
+        self.inner
+            .with_state(|state| state.mirror_titles.derived_size(session_id))
     }
 
     /// What `locate` last read out of this transcript, if the file is still exactly as it was.
@@ -1085,37 +1136,41 @@ impl SessionManager {
     ) -> Option<Option<cadre_daemon_support::mirror::MirrorLocation>> {
         self.inner.with_state(|state| {
             let key = cadre_daemon_support::mirror_entry::vendor_key(vendor);
-            state.mirror_entries.fresh(path, key, size, modified_ms).and_then(|record| {
-                // All three or none. A located row is written with every field and a refusal with
-                // none, so a row carrying *some* of them was written by something this code does not
-                // understand — a hand-edited database, or a future column set. Reported as a cache
-                // **miss**, so the file is read again: the alternative readings are to register a
-                // session under a half-known identity, or to refuse a transcript for ever on the
-                // strength of a row nobody can vouch for. A miss costs one head read. The parent
-                // fields are genuinely optional - a conversation of its own has none - so they are
-                // carried as they are.
-                match (&record.session_id, &record.resume_id, &record.cwd) {
-                    (Some(session_id), Some(resume_id), Some(cwd)) => {
-                        Some(Some(cadre_daemon_support::mirror::MirrorLocation {
-                            vendor,
-                            session_id: session_id.clone(),
-                            resume_id: resume_id.clone(),
-                            cwd: cwd.clone(),
-                            parent_session_id: record.parent_session_id.clone(),
-                            parent_tool_call_id: record.parent_tool_call_id.clone(),
-                        }))
+            state
+                .mirror_entries
+                .fresh(path, key, size, modified_ms)
+                .and_then(|record| {
+                    // All three or none. A located row is written with every field and a refusal with
+                    // none, so a row carrying *some* of them was written by something this code does not
+                    // understand — a hand-edited database, or a future column set. Reported as a cache
+                    // **miss**, so the file is read again: the alternative readings are to register a
+                    // session under a half-known identity, or to refuse a transcript for ever on the
+                    // strength of a row nobody can vouch for. A miss costs one head read. The parent
+                    // fields are genuinely optional - a conversation of its own has none - so they are
+                    // carried as they are.
+                    match (&record.session_id, &record.resume_id, &record.cwd) {
+                        (Some(session_id), Some(resume_id), Some(cwd)) => {
+                            Some(Some(cadre_daemon_support::mirror::MirrorLocation {
+                                vendor,
+                                session_id: session_id.clone(),
+                                resume_id: resume_id.clone(),
+                                cwd: cwd.clone(),
+                                parent_session_id: record.parent_session_id.clone(),
+                                parent_tool_call_id: record.parent_tool_call_id.clone(),
+                            }))
+                        }
+                        // A refusal carries no parent either: a row that names one while naming no
+                        // session is the half-known shape above, and is re-read rather than trusted to
+                        // keep a transcript refused. (Raised by an independent review.)
+                        (None, None, None)
+                            if record.parent_session_id.is_none()
+                                && record.parent_tool_call_id.is_none() =>
+                        {
+                            Some(None)
+                        }
+                        _ => None,
                     }
-                    // A refusal carries no parent either: a row that names one while naming no
-                    // session is the half-known shape above, and is re-read rather than trusted to
-                    // keep a transcript refused. (Raised by an independent review.)
-                    (None, None, None)
-                        if record.parent_session_id.is_none() && record.parent_tool_call_id.is_none() =>
-                    {
-                        Some(None)
-                    }
-                    _ => None,
-                }
-            })
+                })
         })
     }
 
@@ -1136,7 +1191,13 @@ impl SessionManager {
             state
                 .publishable_all()
                 .into_iter()
-                .filter(|s| state.session_bindings.get(&s.session_id).map(String::as_str) == Some(binding_id))
+                .filter(|s| {
+                    state
+                        .session_bindings
+                        .get(&s.session_id)
+                        .map(String::as_str)
+                        == Some(binding_id)
+                })
                 .collect()
         })
     }
@@ -1167,7 +1228,10 @@ impl SessionManager {
                         .get(&id)
                         .cloned()
                         .or_else(|| {
-                            state.conversation_of.get(&id).and_then(|c| c.native_session_id.clone())
+                            state
+                                .conversation_of
+                                .get(&id)
+                                .and_then(|c| c.native_session_id.clone())
                         })
                         .or_else(|| state.sessions.get(&id).and_then(Session::vendor_session_id));
                     SearchRosterEntry {
@@ -1272,9 +1336,15 @@ impl SessionManager {
     /// daemon what it already knew is silent on the wire — which matters because that event is also
     /// what the forwarder uplinks, and an echo per reconnect would put the whole fleet's badge state
     /// back on the wire on every relay hiccup.
-    pub fn seed_mentions(&self, session_id: &str, pending: std::collections::BTreeMap<String, i64>) {
+    pub fn seed_mentions(
+        &self,
+        session_id: &str,
+        pending: std::collections::BTreeMap<String, i64>,
+    ) {
         self.inner.with_state(|state| {
-            let Some(session) = state.sessions.get_mut(session_id) else { return };
+            let Some(session) = state.sessions.get_mut(session_id) else {
+                return;
+            };
             if !session.seed_pending_mentions(pending) {
                 return;
             }
@@ -1377,7 +1447,8 @@ impl SessionManager {
 
     /// 0c: relay-merged presence injected by the forwarder; rebroadcast to local clients.
     pub fn emit_external_presence(&self, presence: Presence) {
-        self.inner.with_state(|state| state.emit(DaemonEvent::Presence(presence)));
+        self.inner
+            .with_state(|state| state.emit(DaemonEvent::Presence(presence)));
     }
 
     /// 0c: current local viewer lists (the same data the presence events carry).
@@ -1392,7 +1463,10 @@ impl SessionManager {
                     }
                 }
             }
-            session_ids.iter().map(|id| state.presence_for(id)).collect()
+            session_ids
+                .iter()
+                .map(|id| state.presence_for(id))
+                .collect()
         })
     }
 
@@ -1420,12 +1494,18 @@ impl SessionManager {
                 bridge.detach(connection_id);
             }
         }
-        self.inner.connection_channels.lock().unwrap().remove(connection_id);
+        self.inner
+            .connection_channels
+            .lock()
+            .unwrap()
+            .remove(connection_id);
         self.inner.with_state(|state| {
             for session_id in state.turns.keys().cloned().collect::<Vec<_>>() {
                 state.release_turn_of(&session_id, connection_id);
             }
-            let Some(conn) = state.connections.remove(connection_id) else { return };
+            let Some(conn) = state.connections.remove(connection_id) else {
+                return;
+            };
             for session_id in conn.sessions {
                 state.emit_presence(&session_id);
             }
@@ -1441,7 +1521,9 @@ impl SessionManager {
     /// escalates out of band.
     pub fn release_relay_viewer(&self, connection_id: &str, session_id: &str) {
         self.inner.with_state(|state| {
-            let Some(conn) = state.connections.get_mut(connection_id) else { return };
+            let Some(conn) = state.connections.get_mut(connection_id) else {
+                return;
+            };
             if !conn.sessions.remove(session_id) {
                 return;
             }
@@ -1459,7 +1541,9 @@ impl SessionManager {
     /// between running and ended on idle.
     pub fn mark_status(&self, session_id: &str, status: SessionStatus) {
         self.inner.with_state(|state| {
-            let Some(summary) = state.summaries.get_mut(session_id) else { return };
+            let Some(summary) = state.summaries.get_mut(session_id) else {
+                return;
+            };
             if summary.status == status {
                 return;
             }
@@ -1501,7 +1585,9 @@ impl SessionManager {
     pub fn mark_title(&self, session_id: &str, title: Option<&str>) {
         self.inner.with_state(|state| {
             let chosen = state.session_meta.name(session_id).is_some();
-            let Some(summary) = state.summaries.get_mut(session_id) else { return };
+            let Some(summary) = state.summaries.get_mut(session_id) else {
+                return;
+            };
             let settled = summary.title_pending.take().is_some();
             let Some(title) = title else {
                 // Nothing to name it, so nothing changes but the waiting. Broadcast only if this row
@@ -1545,7 +1631,9 @@ impl SessionManager {
     /// discovered conversation exits and nothing tells anybody, so a roster keeps offering to stop a
     /// process that is already gone instead of letting the user simply type.
     pub async fn refresh_liveness(&self) {
-        let Some(probe) = self.inner.deps.liveness.clone() else { return };
+        let Some(probe) = self.inner.deps.liveness.clone() else {
+            return;
+        };
         probe.refresh().await;
         self.inner.with_state(|state| {
             for session_id in state.summaries.keys() {

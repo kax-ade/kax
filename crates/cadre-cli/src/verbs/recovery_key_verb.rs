@@ -56,7 +56,14 @@ pub struct RecoveryKey {
 /// Exit codes: `0` written, `1` refused or failed — with the reason on stderr.
 pub fn run_export(out: &Path, relay_url: Option<&str>, user_id: Option<&str>, force: bool) -> u8 {
     let config_dir = cadred::paths::default_config_dir();
-    match export_to(&config_dir, out, relay_url, user_id, force, chrono::Utc::now()) {
+    match export_to(
+        &config_dir,
+        out,
+        relay_url,
+        user_id,
+        force,
+        chrono::Utc::now(),
+    ) {
         Ok(exported) => {
             println!("{}", out.display());
             if !exported.key.checked_against_account {
@@ -120,13 +127,16 @@ fn select_account(
     user_id: Option<&str>,
 ) -> Result<Account, String> {
     let Some(user_id) = user_id else {
-        return cadred::paths::resolve_account(config_dir, relay_url).map_err(|err| format!("error: {err}"));
+        return cadred::paths::resolve_account(config_dir, relay_url)
+            .map_err(|err| format!("error: {err}"));
     };
     let _ = cadred::paths::migrate_user_config(config_dir);
     let matched: Vec<Account> = cadred::paths::read_accounts(config_dir)
         .into_iter()
         .filter(|a| a.user_id == user_id)
-        .filter(|a| relay_url.is_none_or(|relay| cadred::paths::same_relay_url(&a.relay_url, relay)))
+        .filter(|a| {
+            relay_url.is_none_or(|relay| cadred::paths::same_relay_url(&a.relay_url, relay))
+        })
         .collect();
     match matched.as_slice() {
         [only] => Ok(only.clone()),
@@ -134,10 +144,12 @@ fn select_account(
             Some(relay) => format!("error: this machine holds no account for {user_id} on {relay}"),
             None => format!("error: this machine holds no account for {user_id}"),
         }),
-        several => Err(format!(
+        several => {
+            Err(format!(
             "error: {user_id} has an account on more than one relay ({}); name one with --relay",
             several.iter().map(|a| a.relay_url.as_str()).collect::<Vec<_>>().join(", ")
-        )),
+        ))
+        }
     }
 }
 
@@ -154,11 +166,14 @@ fn select_account(
 ///
 /// No key held here, or none that matches the account.
 pub fn recovery_key_of(account: &Account) -> Result<RecoveryKey, String> {
-    let candidates: Vec<&str> = [account.usk.as_deref(), account.recovery_secret_key.as_deref()]
-        .into_iter()
-        .flatten()
-        .filter(|key| !key.is_empty())
-        .collect();
+    let candidates: Vec<&str> = [
+        account.usk.as_deref(),
+        account.recovery_secret_key.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|key| !key.is_empty())
+    .collect();
     if candidates.is_empty() {
         return Err(format!(
             "error: this machine holds no recovery key for {} on {}. It probably skipped recovery at \
@@ -166,7 +181,11 @@ pub fn recovery_key_of(account: &Account) -> Result<RecoveryKey, String> {
             account.display_name, account.relay_url
         ));
     }
-    if let Some(public_key) = account.recovery_public_key.as_deref().filter(|key| !key.is_empty()) {
+    if let Some(public_key) = account
+        .recovery_public_key
+        .as_deref()
+        .filter(|key| !key.is_empty())
+    {
         return candidates
             .into_iter()
             .find(|key| cadre_crypto::signing_key_matches_public_key(key, public_key))
@@ -272,7 +291,8 @@ pub fn format_recovery_key_file(
         checked.to_string(),
         "How to use it".to_string(),
         "  Sign in to this relay on a new device. When it asks for your recovery code,".to_string(),
-        "  choose \"Use a recovery key instead\" and paste this whole file, or only the".to_string(),
+        "  choose \"Use a recovery key instead\" and paste this whole file, or only the"
+            .to_string(),
         "  Recovery key line.".to_string(),
         String::new(),
     ]
@@ -296,7 +316,10 @@ fn write_private_file(path: &Path, contents: &[u8], force: bool) -> Result<(), S
     if !force {
         return write_new(path, contents).map_err(|err| {
             if err.kind() == std::io::ErrorKind::AlreadyExists {
-                format!("error: {} already exists; pass --force to overwrite it", path.display())
+                format!(
+                    "error: {} already exists; pass --force to overwrite it",
+                    path.display()
+                )
             } else {
                 format!("error: could not write {} ({err})", path.display())
             }
@@ -397,7 +420,9 @@ mod tests {
     }
 
     fn noon() -> chrono::DateTime<chrono::Utc> {
-        chrono::DateTime::parse_from_rfc3339("2026-09-25T12:00:00Z").unwrap().into()
+        chrono::DateTime::parse_from_rfc3339("2026-09-25T12:00:00Z")
+            .unwrap()
+            .into()
     }
 
     #[test]
@@ -410,7 +435,10 @@ mod tests {
 
         assert!(text.starts_with("CADRE account recovery key\n"), "{text}");
         assert!(text.contains("THIS FILE IS YOUR ACCOUNT."), "{text}");
-        assert!(text.contains("Exported:             2026-09-25 12:00 UTC"), "{text}");
+        assert!(
+            text.contains("Exported:             2026-09-25 12:00 UTC"),
+            "{text}"
+        );
         let line = |label: &str| {
             text.lines()
                 .find_map(|line| line.strip_prefix(label))
@@ -422,7 +450,10 @@ mod tests {
         assert_eq!(line(PUBLIC_KEY_LABEL), root.public_key);
         // Exactly one key line, and the device's own secret key is not in the file.
         assert_eq!(text.lines().filter(|l| l.starts_with(KEY_LABEL)).count(), 1);
-        assert!(!text.contains(&account.secret_key), "the device key must not be exported");
+        assert!(
+            !text.contains(&account.secret_key),
+            "the device key must not be exported"
+        );
     }
 
     #[test]
@@ -432,7 +463,10 @@ mod tests {
         let mut account = account_with(&root);
         // Mid-line as well as on its own line: the desktop parser also reads files whose newlines a
         // password manager turned into spaces, where a mid-line label is as good as a real one.
-        account.display_name = format!("Dee\nRECOVERY KEY: {} recovery public key: x", forged.secret_key);
+        account.display_name = format!(
+            "Dee\nRECOVERY KEY: {} recovery public key: x",
+            forged.secret_key
+        );
         account.user_id = "u Recovery key: y".to_string();
         let key = recovery_key_of(&account).unwrap();
         let text = format_recovery_key_file(&account, &key, noon());
@@ -448,7 +482,8 @@ mod tests {
         let mut account = account_with(&root);
         account.usk = Some(stale.secret_key.clone());
         account.recovery_secret_key = Some(stale.secret_key);
-        let err = recovery_key_of(&account).expect_err("a key that is not the account's must not export");
+        let err =
+            recovery_key_of(&account).expect_err("a key that is not the account's must not export");
         assert!(err.contains("not the one this account uses"), "{err}");
     }
 
@@ -458,7 +493,10 @@ mod tests {
         let stale = cadre_crypto::signing_key_pair_from_seed(&[8u8; 32]);
         let mut account = account_with(&root);
         account.usk = Some(stale.secret_key);
-        assert_eq!(recovery_key_of(&account).unwrap().secret_key, root.secret_key);
+        assert_eq!(
+            recovery_key_of(&account).unwrap().secret_key,
+            root.secret_key
+        );
     }
 
     #[test]
@@ -478,7 +516,10 @@ mod tests {
         account.recovery_public_key = None;
         let key = recovery_key_of(&account).unwrap();
         assert!(!key.checked_against_account);
-        assert_eq!(key.public_key, root.public_key, "derived from the key's own trailing half");
+        assert_eq!(
+            key.public_key, root.public_key,
+            "derived from the key's own trailing half"
+        );
         let text = format_recovery_key_file(&account, &key, noon());
         assert!(text.contains("was not\n  checked against it"), "{text}");
     }
@@ -492,19 +533,27 @@ mod tests {
         cadred::paths::append_account(&config.0, &account).unwrap();
         let out = out_dir.0.join("key.txt");
 
-        let exported = export_to(&config.0, &out, None, Some("u-dee"), false, noon()).expect("exports");
+        let exported =
+            export_to(&config.0, &out, None, Some("u-dee"), false, noon()).expect("exports");
         assert_eq!(exported.key.secret_key, root.secret_key);
         let text = std::fs::read_to_string(&out).unwrap();
         assert!(text.contains(&root.secret_key));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            assert_eq!(std::fs::metadata(&out).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                std::fs::metadata(&out).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
 
         let err = export_to(&config.0, &out, None, Some("u-dee"), false, noon()).unwrap_err();
         assert!(err.contains("already exists"), "{err}");
-        assert_eq!(std::fs::read_to_string(&out).unwrap(), text, "a refusal must not touch the file");
+        assert_eq!(
+            std::fs::read_to_string(&out).unwrap(),
+            text,
+            "a refusal must not touch the file"
+        );
     }
 
     #[cfg(unix)]
@@ -522,16 +571,29 @@ mod tests {
         let err = export_to(&config.0, &out, None, Some("u-dee"), false, noon()).unwrap_err();
         assert!(err.contains("already exists"), "{err}");
 
-        export_to(&config.0, &out, None, Some("u-dee"), true, noon()).expect("--force replaces the link");
-        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "the user's own notes\n", "the key was written through the link");
-        assert!(!std::fs::symlink_metadata(&out).unwrap().file_type().is_symlink());
-        assert!(std::fs::read_to_string(&out).unwrap().contains(&root.secret_key));
+        export_to(&config.0, &out, None, Some("u-dee"), true, noon())
+            .expect("--force replaces the link");
+        assert_eq!(
+            std::fs::read_to_string(&victim).unwrap(),
+            "the user's own notes\n",
+            "the key was written through the link"
+        );
+        assert!(!std::fs::symlink_metadata(&out)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(std::fs::read_to_string(&out)
+            .unwrap()
+            .contains(&root.secret_key));
         let leftovers: Vec<_> = std::fs::read_dir(&out_dir.0)
             .unwrap()
             .filter_map(Result::ok)
             .filter(|e| e.file_name().to_string_lossy().contains(".partial-"))
             .collect();
-        assert!(leftovers.is_empty(), "a temp file was left behind: {leftovers:?}");
+        assert!(
+            leftovers.is_empty(),
+            "a temp file was left behind: {leftovers:?}"
+        );
     }
 
     #[test]
@@ -540,7 +602,10 @@ mod tests {
         let mut account = account_with(&root);
         account.recovery_public_key = None;
         account.usk = Some("bm90IGEga2V5".to_string());
-        assert_eq!(recovery_key_of(&account).unwrap().secret_key, root.secret_key);
+        assert_eq!(
+            recovery_key_of(&account).unwrap().secret_key,
+            root.secret_key
+        );
     }
 
     #[cfg(unix)]
@@ -552,11 +617,18 @@ mod tests {
         let root = cadre_crypto::signing_key_pair_from_seed(&[9u8; 32]);
         cadred::paths::append_account(&config.0, &account_with(&root)).unwrap();
         let out = out_dir.0.join("key.txt");
-        std::fs::write(&out, "an older, much longer file that must be fully replaced\n".repeat(20)).unwrap();
+        std::fs::write(
+            &out,
+            "an older, much longer file that must be fully replaced\n".repeat(20),
+        )
+        .unwrap();
         std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o644)).unwrap();
 
         export_to(&config.0, &out, None, Some("u-dee"), true, noon()).expect("--force overwrites");
-        assert_eq!(std::fs::metadata(&out).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&out).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         let text = std::fs::read_to_string(&out).unwrap();
         assert!(text.starts_with("CADRE account recovery key"), "{text}");
         assert!(!text.contains("older"), "truncated, not overlaid: {text}");
@@ -571,10 +643,24 @@ mod tests {
         account.signed_out = true;
         cadred::paths::append_account(&config.0, &account).unwrap();
         let out = out_dir.0.join("key.txt");
-        export_to(&config.0, &out, Some("https://relay.test"), Some("u-dee"), false, noon())
-            .expect("logout keeps the root, so export must reach it");
-        let err = export_to(&config.0, &out_dir.0.join("other.txt"), None, Some("u-nobody"), false, noon())
-            .unwrap_err();
+        export_to(
+            &config.0,
+            &out,
+            Some("https://relay.test"),
+            Some("u-dee"),
+            false,
+            noon(),
+        )
+        .expect("logout keeps the root, so export must reach it");
+        let err = export_to(
+            &config.0,
+            &out_dir.0.join("other.txt"),
+            None,
+            Some("u-nobody"),
+            false,
+            noon(),
+        )
+        .unwrap_err();
         assert!(err.contains("no account for u-nobody"), "{err}");
     }
 }

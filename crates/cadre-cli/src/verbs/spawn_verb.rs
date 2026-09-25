@@ -32,9 +32,7 @@ use cadre_protocol::generated::Vendor;
 use cadre_transport::session_transport::SessionTransport;
 use cadre_transport::{TransportClient, TransportClientOptions};
 
-use super::session_client::{
-    run_session, PermissionPolicy, RunSessionOptions, RunSessionStart,
-};
+use super::session_client::{run_session, PermissionPolicy, RunSessionOptions, RunSessionStart};
 use super::NOT_LOGGED_IN;
 use crate::cli::SpawnArgs;
 use crate::errors::EXIT_USAGE;
@@ -201,7 +199,13 @@ mod tests {
     fn the_vendor_is_a_string_checked_against_two_literals_and_nothing_else() {
         assert_eq!(parse_vendor(Some("claude")), Ok(Vendor::Claude));
         assert_eq!(parse_vendor(Some("codex")), Ok(Vendor::Codex));
-        for refused in [None, Some("gemini"), Some("Claude"), Some(""), Some("claude ")] {
+        for refused in [
+            None,
+            Some("gemini"),
+            Some("Claude"),
+            Some(""),
+            Some("claude "),
+        ] {
             assert_eq!(
                 parse_vendor(refused),
                 Err(VENDOR_REFUSAL),
@@ -215,9 +219,15 @@ mod tests {
     #[test]
     fn permissions_default_to_prompt_and_anything_else_is_refused_by_name() {
         assert_eq!(parse_permissions(None), Ok(PermissionPolicy::Prompt));
-        assert_eq!(parse_permissions(Some("allow")), Ok(PermissionPolicy::Allow));
+        assert_eq!(
+            parse_permissions(Some("allow")),
+            Ok(PermissionPolicy::Allow)
+        );
         assert_eq!(parse_permissions(Some("deny")), Ok(PermissionPolicy::Deny));
-        assert_eq!(parse_permissions(Some("prompt")), Ok(PermissionPolicy::Prompt));
+        assert_eq!(
+            parse_permissions(Some("prompt")),
+            Ok(PermissionPolicy::Prompt)
+        );
         assert_eq!(parse_permissions(Some("maybe")), Err(PERMISSIONS_REFUSAL));
         assert_eq!(parse_permissions(Some("ALLOW")), Err(PERMISSIONS_REFUSAL));
     }
@@ -227,7 +237,10 @@ mod tests {
     #[test]
     fn the_refusal_sentences_are_the_typescripts_byte_for_byte() {
         assert_eq!(VENDOR_REFUSAL, "--vendor must be claude or codex");
-        assert_eq!(PERMISSIONS_REFUSAL, "--permissions must be allow, deny, or prompt");
+        assert_eq!(
+            PERMISSIONS_REFUSAL,
+            "--permissions must be allow, deny, or prompt"
+        );
     }
 
     /// `values.cwd ?? process.cwd()` — the flag wins, and an absent one is this process's own.
@@ -236,7 +249,10 @@ mod tests {
         assert_eq!(resolve_cwd(Some("/work")), "/work");
         assert_eq!(
             resolve_cwd(None),
-            std::env::current_dir().expect("a cwd").to_string_lossy().into_owned()
+            std::env::current_dir()
+                .expect("a cwd")
+                .to_string_lossy()
+                .into_owned()
         );
     }
 }

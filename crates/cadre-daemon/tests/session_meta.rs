@@ -39,8 +39,8 @@ use cadre_daemon_support::session_meta::{
     SessionMetaRecord, SessionMetaStore, SessionMetaStoreError,
 };
 use cadre_protocol::generated::{
-    ClientCommand, DaemonEvent, Role, RoleGrant, SessionOccupant, SessionOccupantKind, SessionRename,
-    SessionSetDone, SessionState, SessionStatus, SessionSummary, Vendor,
+    ClientCommand, DaemonEvent, Role, RoleGrant, SessionOccupant, SessionOccupantKind,
+    SessionRename, SessionSetDone, SessionState, SessionStatus, SessionSummary, Vendor,
 };
 use common::{ctx, quiet_ctx, Harness, HarnessOptions, Sink};
 
@@ -189,10 +189,19 @@ async fn an_observer_is_refused_and_the_flag_does_not_move() {
     grant_observer(&h).await;
 
     let replies = Sink::new();
-    h.manager.handle(set_done("s-1", true), &ctx("c-obs", Some(OBS), &replies)).await;
+    h.manager
+        .handle(set_done("s-1", true), &ctx("c-obs", Some(OBS), &replies))
+        .await;
 
-    assert_eq!(replies.errors(), vec!["observer role is read-only".to_string()]);
-    assert_eq!(summary_of(&h, "s-1").done, None, "a refused gesture changes nothing");
+    assert_eq!(
+        replies.errors(),
+        vec!["observer role is read-only".to_string()]
+    );
+    assert_eq!(
+        summary_of(&h, "s-1").done,
+        None,
+        "a refused gesture changes nothing"
+    );
 }
 
 async fn grant_observer(h: &Harness) {
@@ -221,16 +230,31 @@ async fn grant_observer(h: &Harness) {
 #[tokio::test]
 async fn an_observer_cannot_clear_a_flag_either() {
     let h = ended_session(HarnessOptions::default()).await;
-    h.manager.handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
-    assert_eq!(summary_of(&h, "s-1").done, Some(true), "precondition: it is filed");
+    h.manager
+        .handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
+    assert_eq!(
+        summary_of(&h, "s-1").done,
+        Some(true),
+        "precondition: it is filed"
+    );
 
     grant_observer(&h).await;
 
     let replies = Sink::new();
-    h.manager.handle(set_done("s-1", false), &ctx("c-obs", Some(OBS), &replies)).await;
+    h.manager
+        .handle(set_done("s-1", false), &ctx("c-obs", Some(OBS), &replies))
+        .await;
 
-    assert_eq!(replies.errors(), vec!["observer role is read-only".to_string()]);
-    assert_eq!(summary_of(&h, "s-1").done, Some(true), "the flag is untouched");
+    assert_eq!(
+        replies.errors(),
+        vec!["observer role is read-only".to_string()]
+    );
+    assert_eq!(
+        summary_of(&h, "s-1").done,
+        Some(true),
+        "the flag is untouched"
+    );
 }
 
 /// D4, the `alive` half: filing something an agent is executing hides work in progress.
@@ -241,13 +265,17 @@ async fn an_alive_session_is_refused_with_a_reason() {
     assert_eq!(summary_of(&h, "s-1").state, SessionState::Alive);
 
     let replies = Sink::new();
-    h.manager.handle(set_done("s-1", true), &ctx("c-a", Some(ALICE), &replies)).await;
+    h.manager
+        .handle(set_done("s-1", true), &ctx("c-a", Some(ALICE), &replies))
+        .await;
 
     assert_eq!(
         replies.errors(),
-        vec!["an agent is running this conversation right now -- stop it or let it finish before \
+        vec![
+            "an agent is running this conversation right now -- stop it or let it finish before \
               marking it done"
-            .to_string()]
+                .to_string()
+        ]
     );
     assert_eq!(summary_of(&h, "s-1").done, None);
 }
@@ -272,7 +300,12 @@ async fn an_occupied_session_is_refused_and_the_occupant_is_named() {
     assert_eq!(summary_of(&h, "mirror-1").state, SessionState::Occupied);
 
     let replies = Sink::new();
-    h.manager.handle(set_done("mirror-1", true), &ctx("c-a", Some(ALICE), &replies)).await;
+    h.manager
+        .handle(
+            set_done("mirror-1", true),
+            &ctx("c-a", Some(ALICE), &replies),
+        )
+        .await;
 
     assert!(
         h.out.error_text().is_empty() && replies.error_text().contains("pid 4821"),
@@ -298,7 +331,12 @@ async fn the_gate_reads_the_derived_state_and_not_the_stored_placeholder() {
     assert_eq!(summary_of(&h, "mirror-1").state, SessionState::Dead);
 
     let replies = Sink::new();
-    h.manager.handle(set_done("mirror-1", true), &ctx("c-a", Some(ALICE), &replies)).await;
+    h.manager
+        .handle(
+            set_done("mirror-1", true),
+            &ctx("c-a", Some(ALICE), &replies),
+        )
+        .await;
 
     assert_eq!(replies.errors(), Vec::<String>::new());
     assert_eq!(summary_of(&h, "mirror-1").done, Some(true));
@@ -311,10 +349,20 @@ async fn a_session_whose_status_is_running_but_state_is_dead_can_be_filed() {
     let h = Harness::build(HarnessOptions::default());
     register_mirror(&h, "mirror-1", "/x");
     let before = summary_of(&h, "mirror-1");
-    assert_eq!(before.status, SessionStatus::Running, "the conversation is ongoing");
-    assert_eq!(before.state, SessionState::Dead, "but nothing is executing it");
+    assert_eq!(
+        before.status,
+        SessionStatus::Running,
+        "the conversation is ongoing"
+    );
+    assert_eq!(
+        before.state,
+        SessionState::Dead,
+        "but nothing is executing it"
+    );
 
-    h.manager.handle(set_done("mirror-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(set_done("mirror-1", true), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
     assert_eq!(summary_of(&h, "mirror-1").done, Some(true));
 }
 
@@ -323,7 +371,9 @@ async fn a_session_whose_status_is_running_but_state_is_dead_can_be_filed() {
 #[tokio::test]
 async fn un_marking_a_live_session_is_allowed() {
     let h = ended_session(HarnessOptions::default()).await;
-    h.manager.handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
     assert_eq!(summary_of(&h, "s-1").done, Some(true));
 
     // Awakened: the very case the exception exists for. A spawned session whose status goes back to
@@ -331,9 +381,15 @@ async fn un_marking_a_live_session_is_allowed() {
     h.manager.mark_status("s-1", SessionStatus::Running);
     assert_eq!(summary_of(&h, "s-1").state, SessionState::Alive);
     let replies = Sink::new();
-    h.manager.handle(set_done("s-1", false), &ctx("c-a", Some(ALICE), &replies)).await;
+    h.manager
+        .handle(set_done("s-1", false), &ctx("c-a", Some(ALICE), &replies))
+        .await;
 
-    assert_eq!(replies.errors(), Vec::<String>::new(), "un-doing is never refused");
+    assert_eq!(
+        replies.errors(),
+        Vec::<String>::new(),
+        "un-doing is never refused"
+    );
     assert_eq!(summary_of(&h, "s-1").done, None);
 }
 
@@ -342,7 +398,9 @@ async fn un_marking_a_live_session_is_allowed() {
 async fn an_unknown_session_is_answered_rather_than_dropped() {
     let h = Harness::build(HarnessOptions::default());
     let asker = Sink::new();
-    h.manager.handle(set_done("s-nope", true), &ctx("c-a", Some(ALICE), &asker)).await;
+    h.manager
+        .handle(set_done("s-nope", true), &ctx("c-a", Some(ALICE), &asker))
+        .await;
     assert_eq!(asker.errors(), vec!["unknown session s-nope".to_string()]);
 }
 
@@ -357,7 +415,9 @@ async fn an_unknown_session_is_answered_rather_than_dropped() {
 #[tokio::test]
 async fn the_flag_rides_the_broadcast_lifecycle_summary() {
     let h = ended_session(HarnessOptions::default()).await;
-    h.manager.handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
 
     let seen: Vec<Option<bool>> = broadcast_summaries(&h.out).iter().map(|s| s.done).collect();
     assert_eq!(seen, vec![Some(true)], "one broadcast, carrying the flag");
@@ -372,7 +432,9 @@ async fn the_flag_rides_the_broadcast_lifecycle_summary() {
 #[tokio::test]
 async fn the_flag_survives_publishables_re_derivation() {
     let h = ended_session(HarnessOptions::default()).await;
-    h.manager.handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
     h.out.clear();
 
     // Anything that re-publishes the row. `mark_status` goes through `publishable` exactly as
@@ -380,24 +442,38 @@ async fn the_flag_survives_publishables_re_derivation() {
     h.manager.mark_status("s-1", SessionStatus::Error);
 
     assert_eq!(
-        broadcast_summaries(&h.out).iter().map(|s| s.done).collect::<Vec<_>>(),
+        broadcast_summaries(&h.out)
+            .iter()
+            .map(|s| s.done)
+            .collect::<Vec<_>>(),
         vec![Some(true)],
         "a later broadcast still carries the flag"
     );
-    assert_eq!(summary_of(&h, "s-1").done, Some(true), "and so does session.list");
+    assert_eq!(
+        summary_of(&h, "s-1").done,
+        Some(true),
+        "and so does session.list"
+    );
 }
 
 /// Absent, not `false` — spec §3.1, so a roster nobody has filed carries no extra key per row.
 #[tokio::test]
 async fn clearing_the_flag_omits_the_field_rather_than_writing_false() {
     let h = ended_session(HarnessOptions::default()).await;
-    h.manager.handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
-    h.manager.handle(set_done("s-1", false), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
+    h.manager
+        .handle(set_done("s-1", false), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
 
     let summary = summary_of(&h, "s-1");
     assert_eq!(summary.done, None);
     let json = serde_json::to_value(&summary).expect("serialise");
-    assert!(json.get("done").is_none(), "the key is omitted, not sent as false");
+    assert!(
+        json.get("done").is_none(),
+        "the key is omitted, not sent as false"
+    );
 }
 
 // --------------------------------------------------------------- persistence
@@ -411,14 +487,18 @@ async fn filing_a_session_writes_it_to_the_store() {
         ..HarnessOptions::default()
     })
     .await;
-    h.manager.handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
 
     assert!(path.exists(), "the gesture wrote the database");
     assert_eq!(stored_ids(&store).await, vec!["s-1".to_string()]);
 
     // And un-doing removes the row, rather than leaving a `done = 0` tombstone to be rehydrated next
     // boot.
-    h.manager.handle(set_done("s-1", false), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(set_done("s-1", false), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
     assert_eq!(stored_ids(&store).await, Vec::<String>::new());
     store.close().await.expect("close");
 }
@@ -449,7 +529,9 @@ async fn a_filed_mirror_is_still_filed_after_a_restart() {
         register_mirror(&h, "mirror-1", "/x");
         // No `mark_status` needed: nothing is executing this transcript, so its derived state is
         // already `dead`. That is the ordinary condition of the sessions this feature is for.
-        h.manager.handle(set_done("mirror-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
+        h.manager
+            .handle(set_done("mirror-1", true), &quiet_ctx("c-a", Some(ALICE)))
+            .await;
         assert_eq!(summary_of(&h, "mirror-1").done, Some(true));
         store.close().await.expect("close");
     }
@@ -495,12 +577,20 @@ async fn a_summary_built_before_the_metadata_is_read_is_not_filed() {
         ..HarnessOptions::default()
     });
     register_mirror(&h, "mirror-1", "/x");
-    assert_eq!(summary_of(&h, "mirror-1").done, None, "nothing was read yet");
+    assert_eq!(
+        summary_of(&h, "mirror-1").done,
+        None,
+        "nothing was read yet"
+    );
 
     // Reading it afterwards does *not* retro-fit the row: rehydration happens where a summary is
     // built, and this one already was. That is why the boot order in `cadred::daemon::start` matters.
     h.manager.hydrate_session_meta().await;
-    assert_eq!(summary_of(&h, "mirror-1").done, None, "an existing row is not revisited");
+    assert_eq!(
+        summary_of(&h, "mirror-1").done,
+        None,
+        "an existing row is not revisited"
+    );
     store.close().await.expect("close");
 }
 
@@ -525,8 +615,14 @@ async fn an_unreadable_store_costs_the_metadata_and_not_the_boot() {
     // Booted, and serving.
     assert_eq!(summary_of(&h, "s-1").done, None);
     let replies = Sink::new();
-    h.manager.handle(set_done("s-1", true), &ctx("c-a", Some(ALICE), &replies)).await;
-    assert_eq!(replies.errors(), Vec::<String>::new(), "the gesture is not refused");
+    h.manager
+        .handle(set_done("s-1", true), &ctx("c-a", Some(ALICE), &replies))
+        .await;
+    assert_eq!(
+        replies.errors(),
+        Vec::<String>::new(),
+        "the gesture is not refused"
+    );
     assert_eq!(summary_of(&h, "s-1").done, Some(true));
 }
 
@@ -537,7 +633,9 @@ async fn without_a_store_the_flag_still_works_in_memory() {
     let h = ended_session(HarnessOptions::default()).await;
     h.manager.hydrate_session_meta().await;
     let replies = Sink::new();
-    h.manager.handle(set_done("s-1", true), &ctx("c-a", Some(ALICE), &replies)).await;
+    h.manager
+        .handle(set_done("s-1", true), &ctx("c-a", Some(ALICE), &replies))
+        .await;
     assert_eq!(replies.errors(), Vec::<String>::new());
     assert_eq!(summary_of(&h, "s-1").done, Some(true));
 }
@@ -572,17 +670,30 @@ async fn a_failed_boot_read_stops_writing_rather_than_emptying_the_table() {
 
     let saves = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let h = ended_session(HarnessOptions {
-        session_meta_store: Some(Arc::new(UnreadableButWritable { saves: Arc::clone(&saves) })),
+        session_meta_store: Some(Arc::new(UnreadableButWritable {
+            saves: Arc::clone(&saves),
+        })),
         ..HarnessOptions::default()
     })
     .await;
     h.manager.hydrate_session_meta().await;
 
     let replies = Sink::new();
-    h.manager.handle(set_done("s-1", true), &ctx("c-a", Some(ALICE), &replies)).await;
-    h.manager.handle(rename("s-1", "still usable"), &ctx("c-a", Some(ALICE), &replies)).await;
+    h.manager
+        .handle(set_done("s-1", true), &ctx("c-a", Some(ALICE), &replies))
+        .await;
+    h.manager
+        .handle(
+            rename("s-1", "still usable"),
+            &ctx("c-a", Some(ALICE), &replies),
+        )
+        .await;
 
-    assert_eq!(replies.errors(), Vec::<String>::new(), "the gestures are not refused");
+    assert_eq!(
+        replies.errors(),
+        Vec::<String>::new(),
+        "the gestures are not refused"
+    );
     let summary = summary_of(&h, "s-1");
     assert_eq!(summary.done, Some(true), "and they apply in memory");
     assert_eq!(summary.name, "still usable");
@@ -604,7 +715,9 @@ async fn a_successful_boot_read_leaves_writing_on() {
     })
     .await;
     h.manager.hydrate_session_meta().await;
-    h.manager.handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
     assert_eq!(stored_ids(&store).await, vec!["s-1".to_string()]);
     store.close().await.expect("close");
 }
@@ -615,22 +728,31 @@ async fn a_successful_boot_read_leaves_writing_on() {
 async fn a_retried_command_is_answered_without_rewriting_the_table() {
     let (_, inner) = temp_store("idempotent");
     let saves = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let store: Arc<dyn SessionMetaStore> =
-        Arc::new(CountingStore { inner: meta(&inner), saves: Arc::clone(&saves) });
+    let store: Arc<dyn SessionMetaStore> = Arc::new(CountingStore {
+        inner: meta(&inner),
+        saves: Arc::clone(&saves),
+    });
     let h = ended_session(HarnessOptions {
         session_meta_store: Some(store),
         ..HarnessOptions::default()
     })
     .await;
 
-    h.manager.handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
     assert_eq!(saves.load(std::sync::atomic::Ordering::SeqCst), 1);
     h.out.clear();
 
-    h.manager.handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
 
     assert_eq!(
-        broadcast_summaries(&h.out).iter().map(|s| s.done).collect::<Vec<_>>(),
+        broadcast_summaries(&h.out)
+            .iter()
+            .map(|s| s.done)
+            .collect::<Vec<_>>(),
         vec![Some(true)],
         "the retry is still answered"
     );
@@ -651,7 +773,9 @@ async fn a_store_that_refuses_to_write_reports_without_undoing_the_flag() {
         ..HarnessOptions::default()
     })
     .await;
-    h.manager.handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
 
     assert_eq!(summary_of(&h, "s-1").done, Some(true), "the gesture stands");
     assert!(
@@ -758,16 +882,30 @@ async fn the_cap_evicts_the_oldest_flag_from_the_table_but_not_from_the_roster()
         ..HarnessOptions::default()
     });
     h.spawn(&quiet_ctx("c-a", Some(ALICE))).await;
-    h.manager.handle(common::spawn_command(), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(common::spawn_command(), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
     h.settle().await;
     h.manager.mark_status("s-1", SessionStatus::Ended);
     h.manager.mark_status("s-2", SessionStatus::Ended);
 
-    h.manager.handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
-    h.manager.handle(set_done("s-2", true), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
+    h.manager
+        .handle(set_done("s-2", true), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
 
-    assert_eq!(stored_ids(&store).await, vec!["s-2".to_string()], "the table holds one");
-    assert_eq!(summary_of(&h, "s-1").done, Some(true), "the evicted row is not un-filed live");
+    assert_eq!(
+        stored_ids(&store).await,
+        vec!["s-2".to_string()],
+        "the table holds one"
+    );
+    assert_eq!(
+        summary_of(&h, "s-1").done,
+        Some(true),
+        "the evicted row is not un-filed live"
+    );
     assert_eq!(summary_of(&h, "s-2").done, Some(true));
     store.close().await.expect("close");
 }
@@ -807,7 +945,12 @@ async fn the_cap_evicts_a_session_nobody_has_seen_before_one_that_is_still_here(
     register_mirror(&h, "mirror-live", "/repos/x");
 
     h.spawn(&quiet_ctx("c-a", Some(ALICE))).await;
-    h.manager.handle(rename("s-1", "a third session"), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(
+            rename("s-1", "a third session"),
+            &quiet_ctx("c-a", Some(ALICE)),
+        )
+        .await;
 
     assert_eq!(
         stored_ids(&store).await,
@@ -857,12 +1000,23 @@ async fn a_row_for_a_session_nobody_has_registered_is_kept_and_not_rewritten() {
     // Now something does write. Every row survives -- the cap is nowhere near -- and the only change
     // is that the session the daemon found has moved behind the one it did not.
     h.spawn(&quiet_ctx("c-a", Some(ALICE))).await;
-    h.manager.handle(rename("s-1", "a third session"), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(
+            rename("s-1", "a third session"),
+            &quiet_ctx("c-a", Some(ALICE)),
+        )
+        .await;
 
     let rows = meta(&store).load().await.expect("load");
     assert_eq!(
-        rows.iter().map(|r| r.session_id.clone()).collect::<Vec<_>>(),
-        vec!["mirror-unseen".to_string(), "mirror-seen".to_string(), "s-1".to_string()],
+        rows.iter()
+            .map(|r| r.session_id.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            "mirror-unseen".to_string(),
+            "mirror-seen".to_string(),
+            "s-1".to_string()
+        ],
         "the unseen row is only ahead in the queue, never gone"
     );
     assert_eq!(
@@ -902,8 +1056,17 @@ async fn a_renamed_mirror_keeps_its_name_after_a_restart() {
         });
         h.manager.hydrate_session_meta().await;
         register_mirror(&h, "mirror-1", "/repos/x");
-        assert_eq!(summary_of(&h, "mirror-1").name, "x", "precondition: the directory basename");
-        h.manager.handle(rename("mirror-1", "the deploy one"), &quiet_ctx("c-a", Some(ALICE))).await;
+        assert_eq!(
+            summary_of(&h, "mirror-1").name,
+            "x",
+            "precondition: the directory basename"
+        );
+        h.manager
+            .handle(
+                rename("mirror-1", "the deploy one"),
+                &quiet_ctx("c-a", Some(ALICE)),
+            )
+            .await;
         assert_eq!(summary_of(&h, "mirror-1").name, "the deploy one");
         store.close().await.expect("close");
     }
@@ -942,8 +1105,17 @@ async fn a_stored_name_beats_the_one_a_spawn_supplies() {
         });
         h.manager.hydrate_session_meta().await;
         h.spawn(&quiet_ctx("c-a", Some(ALICE))).await;
-        assert_eq!(summary_of(&h, "s-1").name, "x", "precondition: the spawn's own name");
-        h.manager.handle(rename("s-1", "Refactor scheduler"), &quiet_ctx("c-a", Some(ALICE))).await;
+        assert_eq!(
+            summary_of(&h, "s-1").name,
+            "x",
+            "precondition: the spawn's own name"
+        );
+        h.manager
+            .handle(
+                rename("s-1", "Refactor scheduler"),
+                &quiet_ctx("c-a", Some(ALICE)),
+            )
+            .await;
         h.manager.stop_all().await;
         store.close().await.expect("close");
     }
@@ -976,11 +1148,23 @@ async fn an_observer_cannot_rename_and_the_name_does_not_move() {
     grant_observer(&h).await;
 
     let replies = Sink::new();
-    h.manager.handle(rename("s-1", "mine now"), &ctx("c-obs", Some(OBS), &replies)).await;
+    h.manager
+        .handle(
+            rename("s-1", "mine now"),
+            &ctx("c-obs", Some(OBS), &replies),
+        )
+        .await;
 
-    assert_eq!(replies.errors(), vec!["observer role is read-only".to_string()]);
+    assert_eq!(
+        replies.errors(),
+        vec!["observer role is read-only".to_string()]
+    );
     assert_eq!(summary_of(&h, "s-1").name, "x", "the name is untouched");
-    assert_eq!(stored_ids(&store).await, Vec::<String>::new(), "and nothing was written");
+    assert_eq!(
+        stored_ids(&store).await,
+        Vec::<String>::new(),
+        "and nothing was written"
+    );
     store.close().await.expect("close");
 }
 
@@ -1009,12 +1193,22 @@ async fn a_refused_rename_is_attributed_to_the_request_that_caused_it() {
 
     let replies = Sink::new();
     let observer = ctx("c-obs", Some(OBS), &replies);
-    h.manager.handle(rename_as("s-1", "mine now", Some("req-obs")), &observer).await;
-    h.manager.handle(rename_as("s-nope", "whatever", Some("req-unknown")), &observer).await;
+    h.manager
+        .handle(rename_as("s-1", "mine now", Some("req-obs")), &observer)
+        .await;
+    h.manager
+        .handle(
+            rename_as("s-nope", "whatever", Some("req-unknown")),
+            &observer,
+        )
+        .await;
 
     let errors = replies.session_events(cadre_protocol::generated::EventKind::Error);
     assert_eq!(
-        errors.iter().map(|e| e.request_id.clone()).collect::<Vec<_>>(),
+        errors
+            .iter()
+            .map(|e| e.request_id.clone())
+            .collect::<Vec<_>>(),
         vec![Some("req-obs".to_string()), Some("req-unknown".to_string())],
         "a refused rename arrived with no id to attribute it to",
     );
@@ -1022,7 +1216,10 @@ async fn a_refused_rename_is_attributed_to_the_request_that_caused_it() {
     // And the accepted one, whose answer is the lifecycle broadcast rather than an error.
     h.out.clear();
     h.manager
-        .handle(rename_as("s-1", "the deploy one", Some("req-ok")), &quiet_ctx("c-a", Some(ALICE)))
+        .handle(
+            rename_as("s-1", "the deploy one", Some("req-ok")),
+            &quiet_ctx("c-a", Some(ALICE)),
+        )
         .await;
     let lifecycles: Vec<Option<String>> = h
         .out
@@ -1033,7 +1230,11 @@ async fn a_refused_rename_is_attributed_to_the_request_that_caused_it() {
             _ => None,
         })
         .collect();
-    assert_eq!(lifecycles, vec![Some("req-ok".to_string())], "the accepted rename lost its id");
+    assert_eq!(
+        lifecycles,
+        vec![Some("req-ok".to_string())],
+        "the accepted rename lost its id"
+    );
     store.close().await.expect("close");
 }
 
@@ -1043,15 +1244,22 @@ async fn a_refused_rename_is_attributed_to_the_request_that_caused_it() {
 async fn renaming_writes_through_once_per_distinct_name() {
     let (_, inner) = temp_store("rename-write-through");
     let saves = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let store: Arc<dyn SessionMetaStore> =
-        Arc::new(CountingStore { inner: meta(&inner), saves: Arc::clone(&saves) });
+    let store: Arc<dyn SessionMetaStore> = Arc::new(CountingStore {
+        inner: meta(&inner),
+        saves: Arc::clone(&saves),
+    });
     let h = ended_session(HarnessOptions {
         session_meta_store: Some(store),
         ..HarnessOptions::default()
     })
     .await;
 
-    h.manager.handle(rename("s-1", "the deploy one"), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(
+            rename("s-1", "the deploy one"),
+            &quiet_ctx("c-a", Some(ALICE)),
+        )
+        .await;
     assert_eq!(saves.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(
         meta(&inner).load().await.expect("load")[0].name.as_deref(),
@@ -1059,9 +1267,17 @@ async fn renaming_writes_through_once_per_distinct_name() {
     );
 
     h.out.clear();
-    h.manager.handle(rename("s-1", "the deploy one"), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(
+            rename("s-1", "the deploy one"),
+            &quiet_ctx("c-a", Some(ALICE)),
+        )
+        .await;
     assert_eq!(
-        broadcast_summaries(&h.out).iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
+        broadcast_summaries(&h.out)
+            .iter()
+            .map(|s| s.name.clone())
+            .collect::<Vec<_>>(),
         vec!["the deploy one".to_string()],
         "the re-send is still answered"
     );
@@ -1084,15 +1300,28 @@ async fn filing_and_un_filing_a_renamed_session_keeps_the_name() {
     })
     .await;
 
-    h.manager.handle(rename("s-1", "the deploy one"), &quiet_ctx("c-a", Some(ALICE))).await;
-    h.manager.handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
-    h.manager.handle(set_done("s-1", false), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(
+            rename("s-1", "the deploy one"),
+            &quiet_ctx("c-a", Some(ALICE)),
+        )
+        .await;
+    h.manager
+        .handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
+    h.manager
+        .handle(set_done("s-1", false), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
 
     let summary = summary_of(&h, "s-1");
     assert_eq!(summary.name, "the deploy one");
     assert_eq!(summary.done, None);
     let rows = meta(&store).load().await.expect("load");
-    assert_eq!(rows.len(), 1, "the row survives because it still says something");
+    assert_eq!(
+        rows.len(),
+        1,
+        "the row survives because it still says something"
+    );
     assert_eq!(rows[0].name.as_deref(), Some("the deploy one"));
     assert!(!rows[0].done);
     store.close().await.expect("close");
@@ -1104,7 +1333,12 @@ async fn filing_and_un_filing_a_renamed_session_keeps_the_name() {
 async fn renaming_an_unknown_session_is_answered_rather_than_dropped() {
     let h = Harness::build(HarnessOptions::default());
     let asker = Sink::new();
-    h.manager.handle(rename("s-nope", "whatever"), &ctx("c-a", Some(ALICE), &asker)).await;
+    h.manager
+        .handle(
+            rename("s-nope", "whatever"),
+            &ctx("c-a", Some(ALICE), &asker),
+        )
+        .await;
     assert_eq!(asker.errors(), vec!["unknown session s-nope".to_string()]);
 }
 
@@ -1118,7 +1352,12 @@ async fn renaming_a_live_session_is_allowed() {
     assert_eq!(summary_of(&h, "s-1").state, SessionState::Alive);
 
     let replies = Sink::new();
-    h.manager.handle(rename("s-1", "watching this one"), &ctx("c-a", Some(ALICE), &replies)).await;
+    h.manager
+        .handle(
+            rename("s-1", "watching this one"),
+            &ctx("c-a", Some(ALICE), &replies),
+        )
+        .await;
 
     assert_eq!(replies.errors(), Vec::<String>::new());
     assert_eq!(summary_of(&h, "s-1").name, "watching this one");

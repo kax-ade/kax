@@ -174,7 +174,10 @@ fn random_writer_id() -> String {
 /// [`MAX_FENCE_EPOCH`] must read back as itself so that [`claim_writer_lease`] can refuse the
 /// next epoch; clamping it to 0 here would silently re-issue epoch 1 to a host the relay has
 /// long since moved past.
-#[allow(clippy::cast_possible_truncation, reason = "float→int `as` saturates; the > 0 and fract checks above have already rejected everything but a positive whole number, and a value beyond i64 range saturates to i64::MAX, which `claim_writer_lease` then refuses as exhausted")]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "float→int `as` saturates; the > 0 and fract checks above have already rejected everything but a positive whole number, and a value beyond i64 range saturates to i64::MAX, which `claim_writer_lease` then refuses as exhausted"
+)]
 async fn read_epoch(path: &Path) -> i64 {
     let Ok(text) = tokio::fs::read_to_string(path).await else {
         return 0;
@@ -237,7 +240,10 @@ struct TempFileGuard {
 
 impl TempFileGuard {
     fn new(path: &Path) -> Self {
-        Self { path: path.to_path_buf(), armed: true }
+        Self {
+            path: path.to_path_buf(),
+            armed: true,
+        }
     }
 
     fn disarm(&mut self) {

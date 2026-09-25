@@ -21,7 +21,10 @@ fn temp_state_dir(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "cadred-compose-{name}-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     std::fs::create_dir_all(&dir).expect("state dir");
     dir
@@ -50,7 +53,9 @@ async fn ask<T: Send + 'static>(
 ) -> Option<T> {
     let client = TransportClient::new(
         format!("ws://127.0.0.1:{port}"),
-        TransportClientOptions { connect_timeout_ms: 5_000 },
+        TransportClientOptions {
+            connect_timeout_ms: 5_000,
+        },
     );
     let (tx, rx) = tokio::sync::oneshot::channel();
     let tx = Arc::new(Mutex::new(Some(tx)));
@@ -63,7 +68,10 @@ async fn ask<T: Send + 'static>(
     }));
     client.connect().await.expect("connect");
     client.send(&command);
-    let answer = tokio::time::timeout(Duration::from_secs(5), rx).await.ok().and_then(Result::ok);
+    let answer = tokio::time::timeout(Duration::from_secs(5), rx)
+        .await
+        .ok()
+        .and_then(Result::ok);
     client.close().await;
     answer
 }
@@ -71,7 +79,9 @@ async fn ask<T: Send + 'static>(
 #[tokio::test]
 async fn the_daemon_comes_up_and_answers_daemon_info_over_a_real_socket() {
     let state_dir = temp_state_dir("info");
-    let daemon = cadred::start_daemon(options(&state_dir)).await.expect("start");
+    let daemon = cadred::start_daemon(options(&state_dir))
+        .await
+        .expect("start");
     let info = ask(
         daemon.port,
         ClientCommand::DaemonInfoCmd(cadre_protocol::generated::DaemonInfoCmd {
@@ -85,7 +95,11 @@ async fn the_daemon_comes_up_and_answers_daemon_info_over_a_real_socket() {
     .await
     .expect("daemon.info answered");
 
-    assert_eq!(info.port, i64::from(daemon.port), "the reported port must be the bound one");
+    assert_eq!(
+        info.port,
+        i64::from(daemon.port),
+        "the reported port must be the bound one"
+    );
     assert_eq!(info.url, format!("ws://127.0.0.1:{}", daemon.port));
     assert_eq!(info.pid, i64::from(std::process::id()));
     assert_eq!(info.state_dir, state_dir.to_string_lossy());
@@ -102,7 +116,12 @@ async fn the_daemon_comes_up_and_answers_daemon_info_over_a_real_socket() {
     // cadred's version inside the Node field and made every reader print "node none (rust cadred
     // 0.0.0)". cadred's version has a field of its own, and this assertion is what keeps a second
     // copy of it from creeping back in here.
-    assert_eq!(info.node_version, cadre_protocol::DAEMON_NODE_VERSION_NONE, "{}", info.node_version);
+    assert_eq!(
+        info.node_version,
+        cadre_protocol::DAEMON_NODE_VERSION_NONE,
+        "{}",
+        info.node_version
+    );
     assert_eq!(
         info.cadre_version,
         cadred::CADRE_VERSION,
@@ -133,7 +152,9 @@ async fn the_daemon_comes_up_and_answers_daemon_info_over_a_real_socket() {
 #[tokio::test]
 async fn a_client_shutdown_is_acked_and_releases_the_wait() {
     let state_dir = temp_state_dir("shutdown");
-    let daemon = cadred::start_daemon(options(&state_dir)).await.expect("start");
+    let daemon = cadred::start_daemon(options(&state_dir))
+        .await
+        .expect("start");
     let ack = ask(
         daemon.port,
         ClientCommand::DaemonShutdownCmd(cadre_protocol::generated::DaemonShutdownCmd {
@@ -161,7 +182,9 @@ async fn session_list_reaches_the_session_manager() {
     // real socket. If the spawn-and-forward in `DaemonHost::handle` were wrong, this would time out
     // rather than fail loudly — which is why it is asserted rather than assumed.
     let state_dir = temp_state_dir("list");
-    let daemon = cadred::start_daemon(options(&state_dir)).await.expect("start");
+    let daemon = cadred::start_daemon(options(&state_dir))
+        .await
+        .expect("start");
     let sessions = ask(
         daemon.port,
         ClientCommand::SessionList(cadre_protocol::generated::SessionList {
@@ -174,7 +197,10 @@ async fn session_list_reaches_the_session_manager() {
     )
     .await
     .expect("session.list answered");
-    assert!(sessions.is_empty(), "a fresh daemon holds no sessions: {sessions:?}");
+    assert!(
+        sessions.is_empty(),
+        "a fresh daemon holds no sessions: {sessions:?}"
+    );
     daemon.stop().await;
     let _ = std::fs::remove_dir_all(&state_dir);
 }
@@ -185,7 +211,9 @@ async fn project_list_reaches_the_project_manager() {
     // the session manager knows nothing about. Together with the test above this pins all three
     // branches of the router.
     let state_dir = temp_state_dir("projects");
-    let daemon = cadred::start_daemon(options(&state_dir)).await.expect("start");
+    let daemon = cadred::start_daemon(options(&state_dir))
+        .await
+        .expect("start");
     let projects = ask(
         daemon.port,
         ClientCommand::ProjectListCmd(cadre_protocol::generated::ProjectListCmd {
@@ -209,10 +237,17 @@ async fn a_second_daemon_on_one_state_dir_is_refused_and_the_first_keeps_serving
     // state dir enrol as the same relay machine id, split the session registry and contend over
     // archive key epochs.
     let state_dir = temp_state_dir("lock");
-    let first = cadred::start_daemon(options(&state_dir)).await.expect("first start");
+    let first = cadred::start_daemon(options(&state_dir))
+        .await
+        .expect("first start");
     let refusal = cadred::start_daemon(options(&state_dir)).await;
-    let message = refusal.expect_err("the second daemon must be refused").to_string();
-    assert!(message.contains(&std::process::id().to_string()), "{message}");
+    let message = refusal
+        .expect_err("the second daemon must be refused")
+        .to_string();
+    assert!(
+        message.contains(&std::process::id().to_string()),
+        "{message}"
+    );
 
     // And the refusal did not take the first daemon's lock with it — the failure mode of a naive
     // "release on error" path, which would leave the machine with a running daemon and a free lock.
@@ -229,7 +264,9 @@ async fn a_second_daemon_on_one_state_dir_is_refused_and_the_first_keeps_serving
     .await
     .expect("the first daemon still answers");
     assert_eq!(
-        cadred::lock::read_lock_record(&state_dir).expect("lock record").nonce,
+        cadred::lock::read_lock_record(&state_dir)
+            .expect("lock record")
+            .nonce,
         info.nonce,
         "the lock must still name the daemon that is actually running"
     );
@@ -257,7 +294,9 @@ async fn ask_as<T: Send + 'static>(
 ) -> Option<T> {
     let client = TransportClient::new(
         format!("ws://127.0.0.1:{port}"),
-        TransportClientOptions { connect_timeout_ms: 5_000 },
+        TransportClientOptions {
+            connect_timeout_ms: 5_000,
+        },
     );
     let (tx, rx) = tokio::sync::oneshot::channel();
     let tx = Arc::new(Mutex::new(Some(tx)));
@@ -269,15 +308,20 @@ async fn ask_as<T: Send + 'static>(
         }
     }));
     client.connect().await.expect("connect");
-    client.send(&ClientCommand::ClientHello(cadre_protocol::generated::ClientHello {
-        r#type: cadre_protocol::generated::ClientHello::TYPE.to_string(),
-        user_id: user_id.to_string(),
-        name: "compose test".to_string(),
-        protocol_version: None,
-        token: None,
-    }));
+    client.send(&ClientCommand::ClientHello(
+        cadre_protocol::generated::ClientHello {
+            r#type: cadre_protocol::generated::ClientHello::TYPE.to_string(),
+            user_id: user_id.to_string(),
+            name: "compose test".to_string(),
+            protocol_version: None,
+            token: None,
+        },
+    ));
     client.send(&command);
-    let answer = tokio::time::timeout(Duration::from_secs(5), rx).await.ok().and_then(Result::ok);
+    let answer = tokio::time::timeout(Duration::from_secs(5), rx)
+        .await
+        .ok()
+        .and_then(Result::ok);
     client.close().await;
     answer
 }
@@ -285,7 +329,9 @@ async fn ask_as<T: Send + 'static>(
 #[tokio::test]
 async fn fs_roots_is_answered_and_a_path_outside_every_grant_is_refused() {
     let state_dir = temp_state_dir("fs");
-    let daemon = cadred::start_daemon(options(&state_dir)).await.expect("start");
+    let daemon = cadred::start_daemon(options(&state_dir))
+        .await
+        .expect("start");
 
     // Routing: before the `FsManager` was wired this timed out.
     let roots = ask(
@@ -323,7 +369,10 @@ async fn fs_roots_is_answered_and_a_path_outside_every_grant_is_refused() {
     )
     .await
     .expect("fs.stat must be answered");
-    assert!(refusal.error.is_some(), "a path under no granted root must be refused: {refusal:?}");
+    assert!(
+        refusal.error.is_some(),
+        "a path under no granted root must be refused: {refusal:?}"
+    );
 
     daemon.stop().await;
     let _ = std::fs::remove_dir_all(&state_dir);
@@ -332,7 +381,9 @@ async fn fs_roots_is_answered_and_a_path_outside_every_grant_is_refused() {
 #[tokio::test]
 async fn shell_list_is_answered_over_a_real_socket() {
     let state_dir = temp_state_dir("shell");
-    let daemon = cadred::start_daemon(options(&state_dir)).await.expect("start");
+    let daemon = cadred::start_daemon(options(&state_dir))
+        .await
+        .expect("start");
 
     // `shell.list.result` *or* `shell.error`: both are answers, and which one arrives is a fact
     // about the machine rather than about the routing. `cadred` running elevated refuses every
@@ -364,7 +415,10 @@ async fn shell_list_is_answered_over_a_real_socket() {
     match (answer, elevated) {
         (Ok(list), false) => {
             assert_eq!(list.request_id.as_deref(), Some("r1"));
-            assert!(list.terminals.is_empty(), "a fresh daemon runs no terminals: {list:?}");
+            assert!(
+                list.terminals.is_empty(),
+                "a fresh daemon runs no terminals: {list:?}"
+            );
         }
         (Err(error), true) => {
             assert!(
@@ -386,7 +440,9 @@ async fn an_anonymous_caller_is_refused_a_terminal_rather_than_ignored() {
     // Ownership is the basis of every later shell check, so an absent id would make every terminal
     // on the machine belong to the same nobody.
     let state_dir = temp_state_dir("shell-anon");
-    let daemon = cadred::start_daemon(options(&state_dir)).await.expect("start");
+    let daemon = cadred::start_daemon(options(&state_dir))
+        .await
+        .expect("start");
     let error = ask(
         daemon.port,
         ClientCommand::ShellList(cadre_protocol::generated::ShellList {
@@ -425,7 +481,9 @@ async fn an_anonymous_caller_is_refused_a_terminal_rather_than_ignored() {
 #[tokio::test]
 async fn a_fresh_daemon_offers_the_builtin_floor_and_nothing_more() {
     let state_dir = temp_state_dir("models-absent");
-    let daemon = cadred::start_daemon(options(&state_dir)).await.expect("start");
+    let daemon = cadred::start_daemon(options(&state_dir))
+        .await
+        .expect("start");
     let info = ask(
         daemon.port,
         ClientCommand::DaemonInfoCmd(cadre_protocol::generated::DaemonInfoCmd {
@@ -440,7 +498,11 @@ async fn a_fresh_daemon_offers_the_builtin_floor_and_nothing_more() {
     .expect("daemon.info.result");
 
     if info.capabilities.is_empty() {
-        assert!(info.models.is_none(), "a machine that can launch nothing advertised {:?}", info.models);
+        assert!(
+            info.models.is_none(),
+            "a machine that can launch nothing advertised {:?}",
+            info.models
+        );
         // And it reaches the wire as a *missing key*, not as `null` -- the two are the same to
         // serde here but not to every reader on the far side.
         let encoded = serde_json::to_value(&info).expect("serialisable");
@@ -449,12 +511,17 @@ async fn a_fresh_daemon_offers_the_builtin_floor_and_nothing_more() {
         return;
     }
 
-    let models = info.models.clone().expect("a launchable vendor must be offered a floor");
+    let models = info
+        .models
+        .clone()
+        .expect("a launchable vendor must be offered a floor");
     for vendor in &info.capabilities {
         let expected = cadre_protocol::builtin_models::builtin_models(*vendor);
         for wanted in expected {
             assert!(
-                models.iter().any(|m| m.vendor == wanted.vendor && m.id == wanted.id),
+                models
+                    .iter()
+                    .any(|m| m.vendor == wanted.vendor && m.id == wanted.id),
                 "the floor for {vendor:?} is missing {}: {models:?}",
                 wanted.id
             );
@@ -481,7 +548,9 @@ async fn a_fresh_daemon_offers_the_builtin_floor_and_nothing_more() {
 #[tokio::test]
 async fn a_models_write_is_visible_to_the_next_read_without_a_restart() {
     let state_dir = temp_state_dir("models-command");
-    let daemon = cadred::start_daemon(options(&state_dir)).await.expect("start");
+    let daemon = cadred::start_daemon(options(&state_dir))
+        .await
+        .expect("start");
 
     let before = ask(
         daemon.port,
@@ -497,18 +566,28 @@ async fn a_models_write_is_visible_to_the_next_read_without_a_restart() {
     )
     .await
     .expect("machine.models.result");
-    assert_eq!(before.request_id.as_deref(), Some("r-1"), "the correlation must come back");
+    assert_eq!(
+        before.request_id.as_deref(),
+        Some("r-1"),
+        "the correlation must come back"
+    );
     // Nothing *configured* yet -- which since the built-in floor landed is no longer the same
     // statement as "no models at all", and asserting the latter would fail on any machine with a
     // vendor installed. What the read must not contain is a custom id, because none was written.
     assert!(
-        !before.models.iter().any(|m| m.source == cadre_protocol::generated::ModelSource::Custom),
+        !before
+            .models
+            .iter()
+            .any(|m| m.source == cadre_protocol::generated::ModelSource::Custom),
         "nothing is configured yet: {:?}",
         before.models
     );
     // The harvest field is present-and-possibly-empty rather than absent: this daemon *does* report
     // harvest state, and a client must be able to tell that from an older one that cannot.
-    assert!(before.harvest.is_some(), "a current daemon must report its harvest state");
+    assert!(
+        before.harvest.is_some(),
+        "a current daemon must report its harvest state"
+    );
 
     let after = ask(
         daemon.port,
@@ -516,7 +595,7 @@ async fn a_models_write_is_visible_to_the_next_read_without_a_restart() {
             r#type: cadre_protocol::generated::MachineModelsWriteCmd::TYPE.to_string(),
             machine_id: "local".to_string(),
             vendor: cadre_protocol::generated::Vendor::Claude,
-            ids: vec!["claude-opus-5[1m]".to_string()],
+            ids: vec!["claude-opus-5[1m]".to_string()],
             models: None,
             default_model: None,
             expected_version: None,
@@ -533,7 +612,10 @@ async fn a_models_write_is_visible_to_the_next_read_without_a_restart() {
 
     // It reached the file, which is what survives a restart.
     let raw = std::fs::read_to_string(state_dir.join("config.json")).expect("config.json");
-    assert!(raw.contains("claude-opus-5[1m]"), "the write did not reach the file: {raw}");
+    assert!(
+        raw.contains("claude-opus-5[1m]"),
+        "the write did not reach the file: {raw}"
+    );
 
     // And the *advertisement* now carries it -- but only on a machine that can launch claude, which
     // CI cannot be assumed to be. Both branches are asserted so this test says something either way:
@@ -553,7 +635,10 @@ async fn a_models_write_is_visible_to_the_next_read_without_a_restart() {
     .await
     .expect("machine.models.result");
     let info = daemon.info();
-    if info.capabilities.contains(&cadre_protocol::generated::Vendor::Claude) {
+    if info
+        .capabilities
+        .contains(&cadre_protocol::generated::Vendor::Claude)
+    {
         let written: Vec<&cadre_protocol::generated::MachineModel> = read_back
             .models
             .iter()
@@ -584,7 +669,9 @@ async fn a_models_write_is_visible_to_the_next_read_without_a_restart() {
 async fn a_write_against_an_unparseable_config_is_refused_and_says_so() {
     let state_dir = temp_state_dir("models-broken");
     std::fs::write(state_dir.join("config.json"), "{ not json").expect("write");
-    let daemon = cadred::start_daemon(options(&state_dir)).await.expect("start");
+    let daemon = cadred::start_daemon(options(&state_dir))
+        .await
+        .expect("start");
 
     let refusal = ask(
         daemon.port,
@@ -592,7 +679,7 @@ async fn a_write_against_an_unparseable_config_is_refused_and_says_so() {
             r#type: cadre_protocol::generated::MachineModelsWriteCmd::TYPE.to_string(),
             machine_id: "local".to_string(),
             vendor: cadre_protocol::generated::Vendor::Claude,
-            ids: vec!["opus".to_string()],
+            ids: vec!["opus".to_string()],
             models: None,
             default_model: None,
             expected_version: None,
@@ -609,8 +696,15 @@ async fn a_write_against_an_unparseable_config_is_refused_and_says_so() {
     )
     .await
     .expect("a refusal must be reported, not dropped");
-    assert_eq!(refusal.request_id.as_deref(), Some("w-9"), "the refusal must name the write");
-    let message = refusal.event.data.expect("data")["message"].as_str().unwrap().to_string();
+    assert_eq!(
+        refusal.request_id.as_deref(),
+        Some("w-9"),
+        "the refusal must name the write"
+    );
+    let message = refusal.event.data.expect("data")["message"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert!(message.contains("could not be saved"), "{message}");
     assert_eq!(
         std::fs::read_to_string(state_dir.join("config.json")).expect("read"),

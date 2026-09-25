@@ -573,7 +573,10 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             )
             .with_service(crate::godot_play::PLUGIN_ID, Arc::new(godot_play))
             .with_service(crate::gear_zero_sync::PLUGIN_ID, Arc::new(gear_zero_sync))
-            .with_service(crate::gear_zero_assets::PLUGIN_ID, Arc::new(gear_zero_assets))
+            .with_service(
+                crate::gear_zero_assets::PLUGIN_ID,
+                Arc::new(gear_zero_assets),
+            )
             .with_service(
                 crate::gear_zero_sync::HELP_PLUGIN_ID,
                 Arc::new(gear_zero_help),

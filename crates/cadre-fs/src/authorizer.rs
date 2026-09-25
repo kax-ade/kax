@@ -154,7 +154,12 @@ impl FsRootGrant {
     /// The common case: a grant with no display name of its own.
     #[must_use]
     pub fn new(id: impl Into<String>, kind: FsRootKind, path: impl Into<String>) -> Self {
-        Self { id: id.into(), kind, path: path.into(), name: None }
+        Self {
+            id: id.into(),
+            kind,
+            path: path.into(),
+            name: None,
+        }
     }
 }
 
@@ -180,7 +185,10 @@ pub struct FsRequester {
 impl FsRequester {
     #[must_use]
     pub fn local(connection_id: impl Into<String>) -> Self {
-        Self { connection_id: connection_id.into(), identity: None }
+        Self {
+            connection_id: connection_id.into(),
+            identity: None,
+        }
     }
 }
 
@@ -240,8 +248,14 @@ impl PathProbe for HostPathProbe {
 /// The verdict on one path.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FsDecision {
-    Allowed { root: FsRootGrant, path: String },
-    Denied { reason: FsDenialReason, message: &'static str },
+    Allowed {
+        root: FsRootGrant,
+        path: String,
+    },
+    Denied {
+        reason: FsDenialReason,
+        message: &'static str,
+    },
 }
 
 impl FsDecision {
@@ -251,7 +265,10 @@ impl FsDecision {
     }
 
     fn denied(reason: FsDenialReason) -> Self {
-        Self::Denied { reason, message: reason.message() }
+        Self::Denied {
+            reason,
+            message: reason.message(),
+        }
     }
 }
 
@@ -287,7 +304,10 @@ impl FsProtectedRoot {
     /// A protected root with nothing carved out of it.
     #[must_use]
     pub fn new(path: impl Into<String>) -> Self {
-        Self { path: path.into(), except: Vec::new() }
+        Self {
+            path: path.into(),
+            except: Vec::new(),
+        }
     }
 
     /// Carve a subtree out of the protection.
@@ -484,7 +504,9 @@ impl FsAuthorizer {
     ) -> Option<String> {
         let root = paths::lexical_resolve(self.flavor, &protected.path);
         let except = paths::lexical_resolve(self.flavor, except);
-        let suffix = fold(&except).strip_prefix(&format!("{}/", fold(&root)))?.to_string();
+        let suffix = fold(&except)
+            .strip_prefix(&format!("{}/", fold(&root)))?
+            .to_string();
         let real_root = self.real_or_ancestor(&root).await?;
         let real_except = self.real_or_ancestor(&except).await?;
         let expected = format!("{}/{suffix}", fold(&real_root));
@@ -536,7 +558,11 @@ pub struct RootSource {
 impl RootSource {
     #[must_use]
     pub fn new(id: impl Into<String>, path: impl Into<String>) -> Self {
-        Self { id: id.into(), path: path.into(), name: None }
+        Self {
+            id: id.into(),
+            path: path.into(),
+            name: None,
+        }
     }
 }
 
@@ -807,7 +833,10 @@ impl FsAuthorizer {
         if access == FsAccess::Write && !can_write(Some(role)) {
             return FsDecision::denied(FsDenialReason::ReadOnlyRole);
         }
-        FsDecision::Allowed { root: matched, path: absolute }
+        FsDecision::Allowed {
+            root: matched,
+            path: absolute,
+        }
     }
 
     /// Re-run containment on the *resolved* paths.
@@ -1016,8 +1045,7 @@ mod tests {
 
     #[tokio::test]
     async fn allows_a_path_inside_a_granted_root() {
-        let authz = authorizer(vec![project()], Some(Role::Owner))
-            .with_symlink_resolution(false);
+        let authz = authorizer(vec![project()], Some(Role::Owner)).with_symlink_resolution(false);
         let decision = authz
             .authorize(&local(), "/srv/project/inside.txt", FsAccess::Read)
             .await;
@@ -1083,7 +1111,11 @@ mod tests {
         assert_eq!(
             decision,
             FsDecision::Allowed {
-                root: FsRootGrant::new(UNSCOPED_ROOT_ID, FsRootKind::Other, "/tmp/scratch/report.md"),
+                root: FsRootGrant::new(
+                    UNSCOPED_ROOT_ID,
+                    FsRootKind::Other,
+                    "/tmp/scratch/report.md"
+                ),
                 path: "/tmp/scratch/report.md".to_string(),
             }
         );
@@ -1136,7 +1168,9 @@ mod tests {
     async fn the_exception_does_not_reach_a_relative_path_or_a_device_name() {
         let posix = unscoped(vec![project()], Some(Role::Owner));
         assert_eq!(
-            posix.authorize(&local(), "sub/file.txt", FsAccess::Read).await,
+            posix
+                .authorize(&local(), "sub/file.txt", FsAccess::Read)
+                .await,
             FsDecision::denied(FsDenialReason::OutsideRoots)
         );
 
@@ -1144,7 +1178,9 @@ mod tests {
             .with_flavor(Flavor::Windows)
             .with_unscoped_owner_reads(true);
         assert_eq!(
-            windows.authorize(&local(), r"C:\elsewhere\NUL", FsAccess::Read).await,
+            windows
+                .authorize(&local(), r"C:\elsewhere\NUL", FsAccess::Read)
+                .await,
             FsDecision::denied(FsDenialReason::OutsideRoots)
         );
     }
@@ -1177,7 +1213,11 @@ mod tests {
         // A sibling that merely shares the prefix as a string is *not* protected - the exclusion is
         // a directory, not a `starts_with`.
         assert!(authz
-            .authorize(&local(), r"C:\Users\you\.cadre-notes\report.md", FsAccess::Read)
+            .authorize(
+                &local(),
+                r"C:\Users\you\.cadre-notes\report.md",
+                FsAccess::Read
+            )
             .await
             .is_allowed());
     }
@@ -1198,7 +1238,11 @@ mod tests {
             .with_protected_roots(vec![FsProtectedRoot::new(r"C:\Users\you\.cadre")]);
         assert_eq!(
             authz
-                .authorize(&local(), r"C:\Users\you\notcadre\state.json", FsAccess::Read)
+                .authorize(
+                    &local(),
+                    r"C:\Users\you\notcadre\state.json",
+                    FsAccess::Read
+                )
                 .await,
             FsDecision::denied(FsDenialReason::OutsideRoots)
         );
@@ -1235,7 +1279,9 @@ mod tests {
         )];
         let authz = protecting(granted, Some(Role::Owner));
         assert_eq!(
-            authz.authorize(&local(), "/home/me/.cadre/user.json", FsAccess::Read).await,
+            authz
+                .authorize(&local(), "/home/me/.cadre/user.json", FsAccess::Read)
+                .await,
             FsDecision::denied(FsDenialReason::OutsideRoots)
         );
     }
@@ -1244,11 +1290,17 @@ mod tests {
     /// owner *and* a collaborator, over a relay included.
     #[tokio::test]
     async fn a_grant_over_the_state_directory_does_not_make_it_writable() {
-        let granted = vec![FsRootGrant::new("p1", FsRootKind::Project, "/home/me/.cadre")];
+        let granted = vec![FsRootGrant::new(
+            "p1",
+            FsRootKind::Project,
+            "/home/me/.cadre",
+        )];
         for role in [Role::Owner, Role::Collaborator] {
             let authz = protecting(granted.clone(), Some(role));
             assert_eq!(
-                authz.authorize(&local(), "/home/me/.cadre/user.json", FsAccess::Write).await,
+                authz
+                    .authorize(&local(), "/home/me/.cadre/user.json", FsAccess::Write)
+                    .await,
                 FsDecision::denied(FsDenialReason::OutsideRoots),
                 "{role:?} wrote the signing key"
             );
@@ -1260,7 +1312,9 @@ mod tests {
     async fn the_floor_holds_with_the_unscoped_exception_off() {
         let authz = protecting(vec![project()], Some(Role::Owner));
         assert_eq!(
-            authz.authorize(&local(), "/home/me/.cadre/accounts/a.json", FsAccess::Read).await,
+            authz
+                .authorize(&local(), "/home/me/.cadre/accounts/a.json", FsAccess::Read)
+                .await,
             FsDecision::denied(FsDenialReason::OutsideRoots)
         );
     }
@@ -1277,11 +1331,19 @@ mod tests {
         )];
         let authz = protecting(granted, Some(Role::Owner));
         assert!(authz
-            .authorize(&local(), "/home/me/.cadre/worktrees/feat-a/src/App.tsx", FsAccess::Read)
+            .authorize(
+                &local(),
+                "/home/me/.cadre/worktrees/feat-a/src/App.tsx",
+                FsAccess::Read
+            )
             .await
             .is_allowed());
         assert!(authz
-            .authorize(&local(), "/home/me/.cadre/worktrees/feat-a/src/App.tsx", FsAccess::Write)
+            .authorize(
+                &local(),
+                "/home/me/.cadre/worktrees/feat-a/src/App.tsx",
+                FsAccess::Write
+            )
             .await
             .is_allowed());
     }
@@ -1298,7 +1360,11 @@ mod tests {
         let authz = protecting(granted, Some(Role::Owner));
         assert_eq!(
             authz
-                .authorize(&local(), "/home/me/.cadre/worktrees/../user.json", FsAccess::Read)
+                .authorize(
+                    &local(),
+                    "/home/me/.cadre/worktrees/../user.json",
+                    FsAccess::Read
+                )
                 .await,
             FsDecision::denied(FsDenialReason::OutsideRoots)
         );
@@ -1308,16 +1374,25 @@ mod tests {
     /// back inside the protection, and the exemption only counts for a path that is *really* there.
     #[tokio::test]
     async fn a_link_out_of_the_worktree_exemption_is_refused() {
-        let probe = MapProbe::new().link("/home/me/.cadre/worktrees/feat-a/peek", "/home/me/.cadre");
+        let probe =
+            MapProbe::new().link("/home/me/.cadre/worktrees/feat-a/peek", "/home/me/.cadre");
         let authz = authorizer(
-            vec![FsRootGrant::new("w1", FsRootKind::Worktree, "/home/me/.cadre/worktrees")],
+            vec![FsRootGrant::new(
+                "w1",
+                FsRootKind::Worktree,
+                "/home/me/.cadre/worktrees",
+            )],
             Some(Role::Owner),
         )
         .with_probe(Arc::new(probe))
         .with_protected_roots(vec![state_dir()]);
         assert_eq!(
             authz
-                .authorize(&local(), "/home/me/.cadre/worktrees/feat-a/peek/user.json", FsAccess::Read)
+                .authorize(
+                    &local(),
+                    "/home/me/.cadre/worktrees/feat-a/peek/user.json",
+                    FsAccess::Read
+                )
                 .await,
             FsDecision::denied(FsDenialReason::OutsideRoots)
         );
@@ -1335,14 +1410,22 @@ mod tests {
         for aimed_at in ["/home/me/.cadre", "/home/me/.cadre/accounts"] {
             let probe = MapProbe::new().link("/home/me/.cadre/worktrees", aimed_at);
             let authz = authorizer(
-                vec![FsRootGrant::new("w1", FsRootKind::Worktree, "/home/me/.cadre/worktrees")],
+                vec![FsRootGrant::new(
+                    "w1",
+                    FsRootKind::Worktree,
+                    "/home/me/.cadre/worktrees",
+                )],
                 Some(Role::Owner),
             )
             .with_probe(Arc::new(probe))
             .with_protected_roots(vec![state_dir()]);
             assert_eq!(
                 authz
-                    .authorize(&local(), "/home/me/.cadre/worktrees/user.json", FsAccess::Read)
+                    .authorize(
+                        &local(),
+                        "/home/me/.cadre/worktrees/user.json",
+                        FsAccess::Read
+                    )
                     .await,
                 FsDecision::denied(FsDenialReason::OutsideRoots),
                 "exemption aimed at {aimed_at}"
@@ -1369,13 +1452,19 @@ mod tests {
             .with_protected_roots(vec![state_dir()])
             .with_unscoped_owner_reads(true);
         assert!(authz
-            .authorize(&local(), "/home/me/.cadre/worktrees/feat-a/vendor/lib.rs", FsAccess::Read)
+            .authorize(
+                &local(),
+                "/home/me/.cadre/worktrees/feat-a/vendor/lib.rs",
+                FsAccess::Read
+            )
             .await
             .is_allowed());
         // And the state directory beside it is still refused, so this is not the protection simply
         // having stopped working.
         assert_eq!(
-            authz.authorize(&local(), "/home/me/.cadre/user.json", FsAccess::Read).await,
+            authz
+                .authorize(&local(), "/home/me/.cadre/user.json", FsAccess::Read)
+                .await,
             FsDecision::denied(FsDenialReason::OutsideRoots)
         );
     }
@@ -1391,7 +1480,9 @@ mod tests {
                 FsProtectedRoot::new("/home/me/.cadre").except(useless),
             ]);
             assert_eq!(
-                authz.authorize(&local(), "/home/me/.cadre/user.json", FsAccess::Read).await,
+                authz
+                    .authorize(&local(), "/home/me/.cadre/user.json", FsAccess::Read)
+                    .await,
                 FsDecision::denied(FsDenialReason::OutsideRoots),
                 "except({useless}) disabled the protection"
             );
@@ -1414,7 +1505,11 @@ mod tests {
     #[tokio::test]
     async fn a_grant_is_a_path_not_a_name_to_be_asserted() {
         let authz = authorizer(
-            vec![FsRootGrant::new("p1", FsRootKind::Project, "/srv/never-granted")],
+            vec![FsRootGrant::new(
+                "p1",
+                FsRootKind::Project,
+                "/srv/never-granted",
+            )],
             Some(Role::Owner),
         );
         assert_eq!(
@@ -1487,7 +1582,10 @@ mod tests {
         //
         // (Found by `mutation-sweep.py`: a mutation that reintroduced cwd resolution left the
         // test above green.)
-        let cwd = std::env::current_dir().unwrap().to_string_lossy().into_owned();
+        let cwd = std::env::current_dir()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         let authz = FsAuthorizer::new(
             roots_of(vec![FsRootGrant::new("p1", FsRootKind::Project, cwd)]),
             role_of(Some(Role::Owner)),
@@ -1507,8 +1605,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_observer_reads_and_may_not_write() {
-        let authz = authorizer(vec![project()], Some(Role::Observer))
-            .with_symlink_resolution(false);
+        let authz =
+            authorizer(vec![project()], Some(Role::Observer)).with_symlink_resolution(false);
         assert!(authz
             .authorize(&remote(), "/srv/project/inside.txt", FsAccess::Read)
             .await
@@ -1618,7 +1716,11 @@ mod tests {
     async fn resolves_the_root_too_so_a_linked_root_contains_its_own_files() {
         let probe = MapProbe::new().link("/srv/linked", "/srv/project");
         let authz = FsAuthorizer::new(
-            roots_of(vec![FsRootGrant::new("p1", FsRootKind::Project, "/srv/linked")]),
+            roots_of(vec![FsRootGrant::new(
+                "p1",
+                FsRootKind::Project,
+                "/srv/linked",
+            )]),
             role_of(Some(Role::Owner)),
         )
         .with_flavor(Flavor::Posix)
@@ -1648,13 +1750,21 @@ mod tests {
     async fn cannot_be_used_as_an_existence_oracle() {
         // Outside every root either way, and the answer must not depend on whether it resolves.
         let resolvable = FsAuthorizer::new(
-            roots_of(vec![FsRootGrant::new("p1", FsRootKind::Project, "/srv/other-root")]),
+            roots_of(vec![FsRootGrant::new(
+                "p1",
+                FsRootKind::Project,
+                "/srv/other-root",
+            )]),
             role_of(Some(Role::Owner)),
         )
         .with_flavor(Flavor::Posix)
         .with_probe(Arc::new(MapProbe::new()));
         let dangling = FsAuthorizer::new(
-            roots_of(vec![FsRootGrant::new("p1", FsRootKind::Project, "/srv/other-root")]),
+            roots_of(vec![FsRootGrant::new(
+                "p1",
+                FsRootKind::Project,
+                "/srv/other-root",
+            )]),
             role_of(Some(Role::Owner)),
         )
         .with_flavor(Flavor::Posix)
@@ -1663,7 +1773,9 @@ mod tests {
             resolvable
                 .authorize(&local(), "/srv/project/x", FsAccess::Read)
                 .await,
-            dangling.authorize(&local(), "/srv/project/x", FsAccess::Read).await
+            dangling
+                .authorize(&local(), "/srv/project/x", FsAccess::Read)
+                .await
         );
     }
 
@@ -1681,7 +1793,12 @@ mod tests {
             .await
             .is_allowed());
         assert!(
-            probe.seen.lock().unwrap().iter().any(|p| p == "/srv/project"),
+            probe
+                .seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|p| p == "/srv/project"),
             "the walk never reached the nearest existing ancestor"
         );
     }
@@ -1711,10 +1828,8 @@ mod tests {
         let direct = authz
             .authorize(&local(), "/srv/elsewhere/secret.txt", FsAccess::Read)
             .await;
-        let (
-            FsDecision::Denied { message: a, .. },
-            FsDecision::Denied { message: b, .. },
-        ) = (&via_link, &direct)
+        let (FsDecision::Denied { message: a, .. }, FsDecision::Denied { message: b, .. }) =
+            (&via_link, &direct)
         else {
             panic!("both must be refusals: {via_link:?} {direct:?}");
         };
@@ -1793,7 +1908,9 @@ mod tests {
         // ...and the refusal is indistinguishable from any other, so it is not an oracle for what
         // the daemon special-cases.
         assert_eq!(
-            authz.authorize(&local(), r"C:\srv\project\NUL", FsAccess::Write).await,
+            authz
+                .authorize(&local(), r"C:\srv\project\NUL", FsAccess::Write)
+                .await,
             authz
                 .authorize(&local(), r"C:\srv\elsewhere\x", FsAccess::Write)
                 .await
@@ -1814,7 +1931,10 @@ mod tests {
             r"C:\srv\project\a.txt ",
         ] {
             assert!(
-                authz.authorize(&local(), inside, FsAccess::Read).await.is_allowed(),
+                authz
+                    .authorize(&local(), inside, FsAccess::Read)
+                    .await
+                    .is_allowed(),
                 "{inside} was refused"
             );
         }
@@ -1822,13 +1942,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_windows_junction_out_of_the_root_is_refused_like_a_symlink() {
-        let authz = win_authorizer(MapProbe::new().link(
-            r"C:\srv\project\junction",
-            r"C:\srv\elsewhere",
-        ));
+        let authz =
+            win_authorizer(MapProbe::new().link(r"C:\srv\project\junction", r"C:\srv\elsewhere"));
         assert_eq!(
             authz
-                .authorize(&local(), r"C:\srv\project\junction\secret.txt", FsAccess::Read)
+                .authorize(
+                    &local(),
+                    r"C:\srv\project\junction\secret.txt",
+                    FsAccess::Read
+                )
                 .await,
             FsDecision::denied(FsDenialReason::SymlinkEscape)
         );
@@ -2019,7 +2141,11 @@ mod tests {
         let authz = host_authorizer(vec![tree.grant()]);
         assert_eq!(
             authz
-                .authorize(&local(), &tree.at("project/escape/secret.txt"), FsAccess::Read)
+                .authorize(
+                    &local(),
+                    &tree.at("project/escape/secret.txt"),
+                    FsAccess::Read
+                )
                 .await,
             FsDecision::denied(FsDenialReason::SymlinkEscape)
         );
@@ -2036,7 +2162,11 @@ mod tests {
             linked.to_string_lossy().into_owned(),
         )]);
         assert!(authz
-            .authorize(&local(), &tree.at("linked-project/inside.txt"), FsAccess::Read)
+            .authorize(
+                &local(),
+                &tree.at("linked-project/inside.txt"),
+                FsAccess::Read
+            )
             .await
             .is_allowed());
     }
@@ -2057,7 +2187,10 @@ mod tests {
         // The shape the whole check turns on, asserted rather than assumed: following the link
         // says "absent", not following it says "here".
         assert!(std::fs::metadata(&link).is_err(), "the link must dangle");
-        assert!(std::fs::symlink_metadata(&link).is_ok(), "the name must still exist");
+        assert!(
+            std::fs::symlink_metadata(&link).is_ok(),
+            "the name must still exist"
+        );
         let authz = host_authorizer(vec![tree.grant()]);
         assert_eq!(
             authz
@@ -2065,7 +2198,10 @@ mod tests {
                 .await,
             FsDecision::denied(FsDenialReason::SymlinkEscape)
         );
-        assert!(!missing.exists(), "nothing may have been created outside the root");
+        assert!(
+            !missing.exists(),
+            "nothing may have been created outside the root"
+        );
     }
 
     #[tokio::test]
@@ -2079,7 +2215,10 @@ mod tests {
         // Half one: the traversal is *not* ignored. Nothing in `lexical_resolve` stops at a NUL, so
         // the `..` collapse happens and the path is judged outside the root — refused before any
         // syscall, exactly as the un-poisoned spelling would be.
-        let escaping = format!("{}\0/../../elsewhere/secret.txt", tree.at("project/inside.txt"));
+        let escaping = format!(
+            "{}\0/../../elsewhere/secret.txt",
+            tree.at("project/inside.txt")
+        );
         assert_eq!(
             authz.authorize(&local(), &escaping, FsAccess::Read).await,
             FsDecision::denied(FsDenialReason::OutsideRoots)
@@ -2089,7 +2228,10 @@ mod tests {
         // to refuse it for — and the syscall then rejects it outright (measured: `InvalidInput`),
         // so the truncated prefix is never opened either.
         let inside = format!("{}\0/junk", tree.at("project/inside.txt"));
-        assert!(authz.authorize(&local(), &inside, FsAccess::Read).await.is_allowed());
+        assert!(authz
+            .authorize(&local(), &inside, FsAccess::Read)
+            .await
+            .is_allowed());
         assert_eq!(
             tokio::fs::read(&inside).await.unwrap_err().kind(),
             std::io::ErrorKind::InvalidInput
@@ -2103,8 +2245,7 @@ mod tests {
     #[test]
     fn local_owner_resolver_treats_a_loopback_connection_as_the_machine_owner() {
         let shares: HashMap<&str, Role> = [("u-share", Role::Observer)].into_iter().collect();
-        let resolve =
-            local_owner_role_resolver(move |user| shares.get(user).copied());
+        let resolve = local_owner_role_resolver(move |user| shares.get(user).copied());
         assert_eq!(resolve(&FsRequester::local("conn-1")), Some(Role::Owner));
     }
 
@@ -2114,7 +2255,10 @@ mod tests {
         let resolve = local_owner_role_resolver(move |user| shares.get(user).copied());
         let sharer = FsRequester {
             connection_id: "relay:m1:u-share".into(),
-            identity: Some(CallerIdentity { user_id: "u-share".into(), name: "S".into() }),
+            identity: Some(CallerIdentity {
+                user_id: "u-share".into(),
+                name: "S".into(),
+            }),
         };
         assert_eq!(resolve(&sharer), Some(Role::Observer));
     }
@@ -2124,7 +2268,10 @@ mod tests {
         let resolve = local_owner_role_resolver(|_| None);
         let stranger = FsRequester {
             connection_id: "relay:m1:u-x".into(),
-            identity: Some(CallerIdentity { user_id: "u-x".into(), name: "X".into() }),
+            identity: Some(CallerIdentity {
+                user_id: "u-x".into(),
+                name: "X".into(),
+            }),
         };
         assert_eq!(resolve(&stranger), None);
         // ...and a relay connection with no identity at all likewise.
@@ -2139,8 +2286,7 @@ mod tests {
             .checkouts(|| vec![RootSource::new("c1", "/c")])
             .sessions(|| vec![RootSource::new("s1", "/d")])
             .build();
-        let got: Vec<(FsRootKind, String)> =
-            roots().into_iter().map(|g| (g.kind, g.id)).collect();
+        let got: Vec<(FsRootKind, String)> = roots().into_iter().map(|g| (g.kind, g.id)).collect();
         assert_eq!(
             got,
             vec![

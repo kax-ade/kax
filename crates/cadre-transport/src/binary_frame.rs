@@ -60,9 +60,9 @@
 //! a workaround for a problem this runtime does not have — and the `Blob` branch, the only reason
 //! `toBytesAsync` exists at all, has no counterpart outside a browser.
 
+use base64::alphabet;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, STANDARD};
 use base64::engine::{DecodePaddingMode, Engine};
-use base64::alphabet;
 use bytes::Bytes;
 use cadre_protocol::generated::{BinaryEnvelope, BinaryFrameHeader};
 
@@ -124,14 +124,22 @@ pub fn encode_binary_frame(
     let header_bytes = serde_json::to_vec(header)
         .expect("BinaryFrameHeader is a plain struct of scalars; serialization cannot fail");
     if header_bytes.len() > MAX_HEADER_BYTES {
-        return Err(EncodeError::HeaderTooLarge { actual: header_bytes.len(), limit: MAX_HEADER_BYTES });
+        return Err(EncodeError::HeaderTooLarge {
+            actual: header_bytes.len(),
+            limit: MAX_HEADER_BYTES,
+        });
     }
-    let mut out = Vec::with_capacity(BINARY_FRAME_PREFIX_BYTES + header_bytes.len() + payload.len());
+    let mut out =
+        Vec::with_capacity(BINARY_FRAME_PREFIX_BYTES + header_bytes.len() + payload.len());
     out.extend_from_slice(&BINARY_FRAME_MAGIC);
     // `to_be_bytes`, spelled out, because the TypeScript relies on `DataView.setUint32` defaulting
     // to big-endian — a default that reads as an accident unless the port states the intent.
     // The cast cannot truncate: the length was just checked against 64 KiB.
-    out.extend_from_slice(&u32::try_from(header_bytes.len()).expect("checked <= MAX_HEADER_BYTES").to_be_bytes());
+    out.extend_from_slice(
+        &u32::try_from(header_bytes.len())
+            .expect("checked <= MAX_HEADER_BYTES")
+            .to_be_bytes(),
+    );
     out.extend_from_slice(&header_bytes);
     out.extend_from_slice(payload);
     Ok(out)
@@ -173,13 +181,17 @@ pub fn decode_binary_frame(bytes: impl Into<Bytes>) -> Option<BinaryFrame> {
     let header_text = std::str::from_utf8(&bytes[BINARY_FRAME_PREFIX_BYTES..header_end]).ok()?;
     let parsed: serde_json::Value = serde_json::from_str(header_text).ok()?;
     let header = parse_binary_frame_header(parsed)?;
-    Some(BinaryFrame { header, payload: bytes.slice(header_end..) })
+    Some(BinaryFrame {
+        header,
+        payload: bytes.slice(header_end..),
+    })
 }
 
 /// True when a buffer starts with the CADRE binary-frame magic. Cheap pre-filter for a decoder.
 #[must_use]
 pub fn is_binary_frame(bytes: &[u8]) -> bool {
-    bytes.len() >= BINARY_FRAME_MAGIC.len() && bytes[..BINARY_FRAME_MAGIC.len()] == BINARY_FRAME_MAGIC
+    bytes.len() >= BINARY_FRAME_MAGIC.len()
+        && bytes[..BINARY_FRAME_MAGIC.len()] == BINARY_FRAME_MAGIC
 }
 
 /* ------------------------------------------------------------------ *
@@ -239,7 +251,12 @@ fn header_satisfies_the_schema(header: &BinaryFrameHeader) -> bool {
     if header.r#type.is_empty() || header.request_id.is_empty() {
         return false;
     }
-    for optional in [&header.machine_id, &header.session_id, &header.content_type, &header.error] {
+    for optional in [
+        &header.machine_id,
+        &header.session_id,
+        &header.content_type,
+        &header.error,
+    ] {
         if optional.as_deref().is_some_and(str::is_empty) {
             return false;
         }
@@ -298,7 +315,10 @@ pub fn from_binary_envelope(envelope: BinaryEnvelope) -> Option<BinaryFrame> {
         return None;
     }
     let payload = base64_decode(&envelope.payload_b64)?;
-    Some(BinaryFrame { header: envelope.header, payload: Bytes::from(payload) })
+    Some(BinaryFrame {
+        header: envelope.header,
+        payload: Bytes::from(payload),
+    })
 }
 
 /// Standard base64 (RFC 4648 §4), padded — what `Buffer.from(bytes).toString("base64")` emits.
@@ -388,7 +408,11 @@ fn expected_base64_bytes(value: &str) -> Option<usize> {
     if !value.len().is_multiple_of(4) {
         return None;
     }
-    let padding = if value.ends_with("==") { 2 } else { usize::from(value.ends_with('=')) };
+    let padding = if value.ends_with("==") {
+        2
+    } else {
+        usize::from(value.ends_with('='))
+    };
     Some((value.len() / 4) * 3 - padding)
 }
 
@@ -428,7 +452,10 @@ mod tests {
                 h.r#type = "shell.output".to_owned();
                 h.session_id = Some("s-1".to_owned());
             }),
-            ("cols is capped so a header cannot size an allocation", |h| h.cols = Some(1_000_000)),
+            (
+                "cols is capped so a header cannot size an allocation",
+                |h| h.cols = Some(1_000_000),
+            ),
             ("rows is capped too", |h| h.rows = Some(0)),
             ("seq is non-negative", |h| h.seq = Some(-1)),
             ("requestId is min(1)", |h| h.request_id = String::new()),
@@ -442,7 +469,10 @@ mod tests {
             assert!(decode_binary_frame(frame).is_none(), "byte path: {why}");
             // ...and so must the text path.
             let envelope = to_binary_envelope(bad, b"payload");
-            assert!(from_binary_envelope(envelope).is_none(), "envelope path: {why}");
+            assert!(
+                from_binary_envelope(envelope).is_none(),
+                "envelope path: {why}"
+            );
         }
 
         // And a good header still round-trips, so the check is not simply refusing everything.

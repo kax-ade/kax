@@ -60,9 +60,9 @@ impl ClaudeLiveness {
     #[must_use]
     pub fn new(opts: ClaudeLivenessOptions) -> Self {
         Self {
-            dir: opts.dir.unwrap_or_else(|| {
-                crate::home::home_dir().join(".claude").join("sessions")
-            }),
+            dir: opts
+                .dir
+                .unwrap_or_else(|| crate::home::home_dir().join(".claude").join("sessions")),
             processes: opts
                 .processes
                 .unwrap_or_else(|| Arc::new(DefaultProcessProbe::new())),
@@ -216,16 +216,16 @@ impl LivenessProbe for ClaudeLiveness {
         // comparison that token supports.
         self.refresh().await;
         let current = match self.snapshot() {
-            RegistrySnapshot::Known { live } => {
-                live.into_values().find(|entry| entry.pid == pid)
-            }
+            RegistrySnapshot::Known { live } => live.into_values().find(|entry| entry.pid == pid),
             RegistrySnapshot::Unknown { .. } => None,
         };
         let Some(current) = current else {
             return None; // already gone; nothing to stop
         };
-        if let (Some(seen), Some(now)) = (occupant.proc_start.as_deref(), current.proc_start.as_deref())
-        {
+        if let (Some(seen), Some(now)) = (
+            occupant.proc_start.as_deref(),
+            current.proc_start.as_deref(),
+        ) {
             if seen != now {
                 return Some(format!(
                     "pid {pid} is no longer the process CADRE saw; refusing to stop it"

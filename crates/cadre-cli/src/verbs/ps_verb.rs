@@ -23,8 +23,8 @@ use cadre_forwarder::relay_transport::{
     RelayIdentity, RelayTransportClient, RelayTransportClientOptions,
 };
 use cadre_forwarder::rest::RelayRest;
-use cadre_transport::SessionTransport;
 use cadre_protocol::generated::{ClientHello, DaemonEvent};
+use cadre_transport::SessionTransport;
 
 use super::ps::{format_ps_json, format_ps_roster, PsSessions};
 use super::relay_rest::fetch_machines;

@@ -9,6 +9,7 @@ mod common;
 
 use cadre_daemon::testing::{FakeAdapter, FixedProbe};
 use cadre_daemon::{AgentAdapter, NormalizedEvent, SpawnOptions};
+use cadre_protocol::generated::SessionStatus;
 use cadre_protocol::generated::{
     ClientCommand, EventKind, PermissionDecision, PermissionDecisionDecision,
     PermissionDecisionScope, RebindTarget, RebindTier, Role, RoleGrant, SessionAttach,
@@ -18,7 +19,6 @@ use cadre_protocol::generated::{
 use common::{ctx, quiet_ctx, Harness, HarnessOptions, Sink};
 use serde_json::{json, Value};
 use std::sync::Arc;
-use cadre_protocol::generated::SessionStatus;
 
 /// Every `state_update` the daemon put on the wire, as `(seq, state, stopReason)`.
 fn states(out: &Sink) -> Vec<(i64, String, Option<String>)> {
@@ -28,8 +28,13 @@ fn states(out: &Sink) -> Vec<(i64, String, Option<String>)> {
             let data = e.event.data.clone().unwrap_or(Value::Null);
             (
                 e.seq,
-                data.get("state").and_then(Value::as_str).unwrap_or_default().to_string(),
-                data.get("stopReason").and_then(Value::as_str).map(str::to_string),
+                data.get("state")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                data.get("stopReason")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
             )
         })
         .collect()
@@ -37,7 +42,10 @@ fn states(out: &Sink) -> Vec<(i64, String, Option<String>)> {
 
 /// The seq of the first event of `kind`.
 fn seq_of(out: &Sink, kind: EventKind) -> i64 {
-    out.session_events(kind).first().map(|e: &SessionEvent| e.seq).expect("the event was emitted")
+    out.session_events(kind)
+        .first()
+        .map(|e: &SessionEvent| e.seq)
+        .expect("the event was emitted")
 }
 
 /// Every session event as `(kind, seq)`, **in the order a client received them**.
@@ -96,17 +104,26 @@ async fn live() -> (Harness, cadre_daemon::testing::EventQueue) {
 async fn output_starts_the_session_and_the_edge_follows_the_event_that_caused_it() {
     let (h, queue) = live().await;
 
-    queue.push(NormalizedEvent::new(EventKind::AssistantText, json!({ "text": "working" })));
+    queue.push(NormalizedEvent::new(
+        EventKind::AssistantText,
+        json!({ "text": "working" }),
+    ));
     h.settle().await;
 
     let cause = seq_of(&h.out, EventKind::AssistantText);
-    assert_eq!(states(&h.out), vec![(cause + 1, "running".to_string(), None)]);
+    assert_eq!(
+        states(&h.out),
+        vec![(cause + 1, "running".to_string(), None)]
+    );
     // …and in the outbox as well as in the numbering. A client reads the stream in the order it
     // arrives, so a `state_update` broadcast ahead of the event it describes is out of order even
     // with the higher seq.
     assert_eq!(
         delivered(&h.out),
-        vec![(EventKind::AssistantText, cause), (EventKind::StateUpdate, cause + 1)]
+        vec![
+            (EventKind::AssistantText, cause),
+            (EventKind::StateUpdate, cause + 1)
+        ]
     );
     h.manager.stop_all().await;
 }
@@ -118,11 +135,19 @@ async fn a_running_session_does_not_re_announce_itself_on_every_event() {
     let (h, queue) = live().await;
 
     for text in ["one", "two", "three"] {
-        queue.push(NormalizedEvent::new(EventKind::AssistantText, json!({ "text": text })));
+        queue.push(NormalizedEvent::new(
+            EventKind::AssistantText,
+            json!({ "text": text }),
+        ));
     }
     h.settle().await;
 
-    assert_eq!(states(&h.out).len(), 1, "one edge for one turn: {:?}", states(&h.out));
+    assert_eq!(
+        states(&h.out).len(),
+        1,
+        "one edge for one turn: {:?}",
+        states(&h.out)
+    );
     h.manager.stop_all().await;
 }
 
@@ -133,8 +158,14 @@ async fn a_running_session_does_not_re_announce_itself_on_every_event() {
 async fn a_finished_turn_settles_the_session_with_its_reason() {
     for phase in ["result", "turn/completed"] {
         let (h, queue) = live().await;
-        queue.push(NormalizedEvent::new(EventKind::AssistantText, json!({ "text": "hi" })));
-        queue.push(NormalizedEvent::new(EventKind::Status, json!({ "phase": phase })));
+        queue.push(NormalizedEvent::new(
+            EventKind::AssistantText,
+            json!({ "text": "hi" }),
+        ));
+        queue.push(NormalizedEvent::new(
+            EventKind::Status,
+            json!({ "phase": phase }),
+        ));
         h.settle().await;
 
         let seen = states(&h.out);
@@ -165,11 +196,16 @@ async fn a_question_blocks_the_session_and_the_answer_resumes_it_exactly_once() 
     ));
     h.settle().await;
     assert_eq!(
-        states(&h.out).iter().map(|s| s.1.clone()).collect::<Vec<_>>(),
+        states(&h.out)
+            .iter()
+            .map(|s| s.1.clone())
+            .collect::<Vec<_>>(),
         vec!["requires_action".to_string()]
     );
 
-    h.manager.handle(allow("r-1"), &quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
+    h.manager
+        .handle(allow("r-1"), &quiet_ctx("c-1", Some(("u-1", "Ann"))))
+        .await;
     h.settle().await;
 
     let seen = states(&h.out);
@@ -195,12 +231,21 @@ async fn output_arriving_while_blocked_publishes_nothing() {
         EventKind::PermissionRequest,
         json!({ "requestId": "r-1", "tool": "Bash" }),
     ));
-    queue.push(NormalizedEvent::new(EventKind::AssistantText, json!({ "text": "meanwhile" })));
-    queue.push(NormalizedEvent::new(EventKind::ToolResult, json!({ "toolCallId": "other" })));
+    queue.push(NormalizedEvent::new(
+        EventKind::AssistantText,
+        json!({ "text": "meanwhile" }),
+    ));
+    queue.push(NormalizedEvent::new(
+        EventKind::ToolResult,
+        json!({ "toolCallId": "other" }),
+    ));
     h.settle().await;
 
     assert_eq!(
-        states(&h.out).iter().map(|s| s.1.clone()).collect::<Vec<_>>(),
+        states(&h.out)
+            .iter()
+            .map(|s| s.1.clone())
+            .collect::<Vec<_>>(),
         vec!["requires_action".to_string()]
     );
     h.manager.stop_all().await;
@@ -214,11 +259,19 @@ async fn output_arriving_while_blocked_publishes_nothing() {
 async fn a_send_the_agent_accepted_starts_the_session() {
     let (h, _queue) = live().await;
 
-    h.manager.handle(input("do the thing"), &quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
+    h.manager
+        .handle(
+            input("do the thing"),
+            &quiet_ctx("c-1", Some(("u-1", "Ann"))),
+        )
+        .await;
     h.settle().await;
 
     assert_eq!(
-        states(&h.out).iter().map(|s| s.1.clone()).collect::<Vec<_>>(),
+        states(&h.out)
+            .iter()
+            .map(|s| s.1.clone())
+            .collect::<Vec<_>>(),
         vec!["running".to_string()]
     );
     h.manager.stop_all().await;
@@ -253,15 +306,27 @@ async fn a_refused_send_settles_the_session_it_started_and_says_so_in_the_log() 
     h.spawn(&quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
     h.out.clear();
 
-    h.manager.handle(input("do the thing"), &ctx("c-1", Some(("u-1", "Ann")), &asker)).await;
+    h.manager
+        .handle(
+            input("do the thing"),
+            &ctx("c-1", Some(("u-1", "Ann")), &asker),
+        )
+        .await;
     h.settle().await;
 
     // The sender's own answer, correlated to the draft it refused.
-    assert!(asker.error_text().contains("did not accept your message"), "{}", asker.error_text());
+    assert!(
+        asker.error_text().contains("did not accept your message"),
+        "{}",
+        asker.error_text()
+    );
 
     // The `user_message` started it, and the refusal settled it.
     assert_eq!(
-        states(&h.out).iter().map(|s| (s.1.clone(), s.2.clone())).collect::<Vec<_>>(),
+        states(&h.out)
+            .iter()
+            .map(|s| (s.1.clone(), s.2.clone()))
+            .collect::<Vec<_>>(),
         vec![
             ("running".to_string(), None),
             ("idle".to_string(), Some("_error".to_string())),
@@ -271,8 +336,12 @@ async fn a_refused_send_settles_the_session_it_started_and_says_so_in_the_log() 
 
     // On the numbered stream, where the `user_message` it corrects is — not out of band, or a
     // replaying client and the archive would hold the turn and never the reason it went nowhere.
-    let logged: Vec<SessionEvent> =
-        h.out.session_events(EventKind::Error).into_iter().filter(|e| e.seq >= 0).collect();
+    let logged: Vec<SessionEvent> = h
+        .out
+        .session_events(EventKind::Error)
+        .into_iter()
+        .filter(|e| e.seq >= 0)
+        .collect();
     assert_eq!(logged.len(), 1, "exactly one logged refusal: {logged:?}");
     assert!(
         logged[0].event.data.as_ref().unwrap()["message"]
@@ -318,21 +387,43 @@ async fn a_refused_send_does_not_settle_a_turn_it_did_not_start() {
     h.out.clear();
 
     let asker = Sink::new();
-    h.manager.handle(input("me too"), &ctx("c-1", Some(("u-1", "Ann")), &asker)).await;
+    h.manager
+        .handle(input("me too"), &ctx("c-1", Some(("u-1", "Ann")), &asker))
+        .await;
     h.settle().await;
 
     // The sender is still told, because their message really was refused.
-    assert!(asker.error_text().contains("did not accept your message"), "{}", asker.error_text());
+    assert!(
+        asker.error_text().contains("did not accept your message"),
+        "{}",
+        asker.error_text()
+    );
     // ...and nothing was said about the session, which is still waiting on a person.
-    assert_eq!(states(&h.out), Vec::new(), "a refusal settled a turn it had nothing to do with");
-    let numbered: Vec<SessionEvent> =
-        h.out.session_events(EventKind::Error).into_iter().filter(|e| e.seq >= 0).collect();
-    assert!(numbered.is_empty(), "the log must stay quiet about somebody else's turn: {numbered:?}");
+    assert_eq!(
+        states(&h.out),
+        Vec::new(),
+        "a refusal settled a turn it had nothing to do with"
+    );
+    let numbered: Vec<SessionEvent> = h
+        .out
+        .session_events(EventKind::Error)
+        .into_iter()
+        .filter(|e| e.seq >= 0)
+        .collect();
+    assert!(
+        numbered.is_empty(),
+        "the log must stay quiet about somebody else's turn: {numbered:?}"
+    );
     // The proof it is still blocked: answering the question is what resumes it.
-    h.manager.handle(allow("r-1"), &quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
+    h.manager
+        .handle(allow("r-1"), &quiet_ctx("c-1", Some(("u-1", "Ann"))))
+        .await;
     h.settle().await;
     assert_eq!(
-        states(&h.out).iter().map(|s| s.1.clone()).collect::<Vec<_>>(),
+        states(&h.out)
+            .iter()
+            .map(|s| s.1.clone())
+            .collect::<Vec<_>>(),
         vec!["running".to_string()],
         "the block survived the refusal, so the answer unblocks it"
     );
@@ -355,7 +446,11 @@ async fn stopping_a_session_settles_it_before_its_questions_are_withdrawn() {
 
     let seen = states(&h.out);
     let settle = seen.last().expect("stopping settles the session");
-    assert_eq!((settle.1.as_str(), settle.2.as_deref()), ("idle", Some("_stopped")), "{seen:?}");
+    assert_eq!(
+        (settle.1.as_str(), settle.2.as_deref()),
+        ("idle", Some("_stopped")),
+        "{seen:?}"
+    );
     assert!(
         settle.0 < seq_of(&h.out, EventKind::PermissionWithdrawn),
         "the settle precedes the withdrawal it causes"
@@ -376,11 +471,17 @@ async fn stopping_a_session_settles_it_before_its_questions_are_withdrawn() {
 /// been cancelled.
 #[tokio::test]
 async fn a_t0_rebind_that_interrupts_a_turn_reports_the_cancellation_and_not_the_rebind() {
-    let h = Harness::build(HarnessOptions { can_set_model: true, ..HarnessOptions::default() });
+    let h = Harness::build(HarnessOptions {
+        can_set_model: true,
+        ..HarnessOptions::default()
+    });
     let owner = quiet_ctx("c-1", Some(("u-1", "Ann")));
     h.spawn(&owner).await;
     let queue = h.adapter.last_session().expect("one session").queue();
-    queue.push(NormalizedEvent::new(EventKind::AssistantText, json!({ "text": "working" })));
+    queue.push(NormalizedEvent::new(
+        EventKind::AssistantText,
+        json!({ "text": "working" }),
+    ));
     h.settle().await;
     h.out.clear();
 
@@ -419,7 +520,10 @@ async fn a_t0_rebind_that_interrupts_a_turn_reports_the_cancellation_and_not_the
 
     let seen = states(&h.out);
     assert_eq!(seen.len(), 1, "one settle, not two: {seen:?}");
-    assert_eq!((seen[0].1.as_str(), seen[0].2.as_deref()), ("idle", Some("cancelled")));
+    assert_eq!(
+        (seen[0].1.as_str(), seen[0].2.as_deref()),
+        ("idle", Some("cancelled"))
+    );
     assert!(
         seen[0].0 < seq_of(&h.out, EventKind::BindingChanged),
         "the interrupt settles the session before the rebind is announced"
@@ -436,11 +540,22 @@ async fn a_t0_rebind_that_interrupts_a_turn_reports_the_cancellation_and_not_the
 async fn the_daemons_own_state_update_does_not_produce_another_one() {
     let (h, queue) = live().await;
 
-    queue.push(NormalizedEvent::new(EventKind::AssistantText, json!({ "text": "hi" })));
-    queue.push(NormalizedEvent::new(EventKind::Status, json!({ "phase": "result" })));
+    queue.push(NormalizedEvent::new(
+        EventKind::AssistantText,
+        json!({ "text": "hi" }),
+    ));
+    queue.push(NormalizedEvent::new(
+        EventKind::Status,
+        json!({ "phase": "result" }),
+    ));
     h.settle().await;
 
-    assert_eq!(states(&h.out).len(), 2, "exactly one edge each: {:?}", states(&h.out));
+    assert_eq!(
+        states(&h.out).len(),
+        2,
+        "exactly one edge each: {:?}",
+        states(&h.out)
+    );
     h.manager.stop_all().await;
 }
 
@@ -483,7 +598,9 @@ async fn a_mirrored_conversation_publishes_no_activity_state() {
         None,
         SessionStatus::Running,
     );
-    h.manager.handle(attach("mirror-1"), &quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
+    h.manager
+        .handle(attach("mirror-1"), &quiet_ctx("c-1", Some(("u-1", "Ann"))))
+        .await;
     let queue = h.adapter.last_session().expect("a tailer").queue();
     h.out.clear();
 
@@ -491,10 +608,17 @@ async fn a_mirrored_conversation_publishes_no_activity_state() {
         EventKind::UserMessage,
         json!({ "text": "something from last Tuesday" }),
     ));
-    queue.push(NormalizedEvent::new(EventKind::AssistantText, json!({ "text": "and its reply" })));
+    queue.push(NormalizedEvent::new(
+        EventKind::AssistantText,
+        json!({ "text": "and its reply" }),
+    ));
     h.settle().await;
 
-    assert_eq!(states(&h.out), vec![], "a re-read transcript is not a running session");
+    assert_eq!(
+        states(&h.out),
+        vec![],
+        "a re-read transcript is not a running session"
+    );
 
     // …and retiring it says nothing either. `stop` feeds the machine a `Stop` without consulting
     // `alive` — an operation is something the daemon *did*, not something it observed — and this is
@@ -502,7 +626,11 @@ async fn a_mirrored_conversation_publishes_no_activity_state() {
     // reducer's `(idle, Settle)` cell is silent. A settle announced for a mirror would be the
     // daemon claiming it had stopped work it was never doing.
     h.manager.stop("mirror-1").await;
-    assert_eq!(states(&h.out), vec![], "retiring a mirror settles nothing, because nothing ran");
+    assert_eq!(
+        states(&h.out),
+        vec![],
+        "retiring a mirror settles nothing, because nothing ran"
+    );
 }
 
 fn attach(session_id: &str) -> ClientCommand {
@@ -531,50 +659,89 @@ fn interrupt(session_id: &str, user_id: &str) -> ClientCommand {
 #[tokio::test]
 async fn an_interrupt_stops_the_turn_and_settles_it_as_cancelled() {
     let (h, queue) = live().await;
-    queue.push(NormalizedEvent::new(EventKind::AssistantText, json!({ "text": "working" })));
+    queue.push(NormalizedEvent::new(
+        EventKind::AssistantText,
+        json!({ "text": "working" }),
+    ));
     h.settle().await;
     h.out.clear();
 
     let replies = Sink::new();
-    h.manager.handle(interrupt("s-1", "u-1"), &ctx("c-1", Some(("u-1", "Ann")), &replies)).await;
+    h.manager
+        .handle(
+            interrupt("s-1", "u-1"),
+            &ctx("c-1", Some(("u-1", "Ann")), &replies),
+        )
+        .await;
     h.settle().await;
 
     assert_eq!(replies.errors(), Vec::<String>::new());
-    assert_eq!(h.adapter.last_session().expect("one session").interrupts(), 1);
+    assert_eq!(
+        h.adapter.last_session().expect("one session").interrupts(),
+        1
+    );
     let seen = states(&h.out);
     assert_eq!(seen.len(), 1, "one settle: {seen:?}");
-    assert_eq!((seen[0].1.as_str(), seen[0].2.as_deref()), ("idle", Some("cancelled")));
+    assert_eq!(
+        (seen[0].1.as_str(), seen[0].2.as_deref()),
+        ("idle", Some("cancelled"))
+    );
     h.manager.stop_all().await;
 }
 
 #[tokio::test]
 async fn issue_646_failed_interrupt_preserves_activity_and_pending_permissions() {
     let (h, queue) = live().await;
-    queue.push(NormalizedEvent::new(EventKind::PermissionRequest,
-        json!({ "requestId": "r-1", "tool": "Bash" })));
+    queue.push(NormalizedEvent::new(
+        EventKind::PermissionRequest,
+        json!({ "requestId": "r-1", "tool": "Bash" }),
+    ));
     h.settle().await;
-    h.adapter.last_session().unwrap().fail_interrupt("Codex did not confirm interruption");
+    h.adapter
+        .last_session()
+        .unwrap()
+        .fail_interrupt("Codex did not confirm interruption");
     h.out.clear();
     let replies = Sink::new();
-    h.manager.handle(interrupt("s-1", "u-1"), &ctx("c-1", Some(("u-1", "Ann")), &replies)).await;
+    h.manager
+        .handle(
+            interrupt("s-1", "u-1"),
+            &ctx("c-1", Some(("u-1", "Ann")), &replies),
+        )
+        .await;
     h.settle().await;
-    assert!(replies.errors().iter().any(|s| s.contains("did not confirm")));
-    assert!(states(&h.out).is_empty(), "failure must not claim cancellation");
-    assert!(h.out.session_events(EventKind::PermissionWithdrawn).is_empty());
+    assert!(replies
+        .errors()
+        .iter()
+        .any(|s| s.contains("did not confirm")));
+    assert!(
+        states(&h.out).is_empty(),
+        "failure must not claim cancellation"
+    );
+    assert!(h
+        .out
+        .session_events(EventKind::PermissionWithdrawn)
+        .is_empty());
     h.manager.stop_all().await;
 }
 
 #[tokio::test]
 async fn issue_646_vendor_interrupted_completion_is_cancelled_not_successful() {
     let (h, queue) = live().await;
-    queue.push(NormalizedEvent::new(EventKind::AssistantText, json!({ "text": "working" })));
+    queue.push(NormalizedEvent::new(
+        EventKind::AssistantText,
+        json!({ "text": "working" }),
+    ));
     h.settle().await;
     h.out.clear();
     queue.push(NormalizedEvent::new(EventKind::Status, json!({
         "phase": "turn/completed", "detail": { "threadId": "t-1", "turn": { "id": "turn-1", "status": "interrupted" } }
     })));
     h.settle().await;
-    assert_eq!(states(&h.out).last().unwrap().2.as_deref(), Some("cancelled"));
+    assert_eq!(
+        states(&h.out).last().unwrap().2.as_deref(),
+        Some("cancelled")
+    );
     h.manager.stop_all().await;
 }
 
@@ -587,12 +754,24 @@ async fn an_interrupt_of_an_idle_session_is_carried_out_and_announces_nothing() 
     let (h, _queue) = live().await;
 
     let replies = Sink::new();
-    h.manager.handle(interrupt("s-1", "u-1"), &ctx("c-1", Some(("u-1", "Ann")), &replies)).await;
+    h.manager
+        .handle(
+            interrupt("s-1", "u-1"),
+            &ctx("c-1", Some(("u-1", "Ann")), &replies),
+        )
+        .await;
     h.settle().await;
 
     assert_eq!(replies.errors(), Vec::<String>::new());
-    assert_eq!(h.adapter.last_session().expect("one session").interrupts(), 1);
-    assert_eq!(states(&h.out), Vec::new(), "nothing was running, so nothing settled");
+    assert_eq!(
+        h.adapter.last_session().expect("one session").interrupts(),
+        1
+    );
+    assert_eq!(
+        states(&h.out),
+        Vec::new(),
+        "nothing was running, so nothing settled"
+    );
     h.manager.stop_all().await;
 }
 
@@ -609,12 +788,20 @@ async fn an_interrupt_withdraws_the_questions_the_turn_was_holding() {
     h.settle().await;
     h.out.clear();
 
-    h.manager.handle(interrupt("s-1", "u-1"), &quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
+    h.manager
+        .handle(
+            interrupt("s-1", "u-1"),
+            &quiet_ctx("c-1", Some(("u-1", "Ann"))),
+        )
+        .await;
     h.settle().await;
 
     let withdrawn = h.out.session_events(EventKind::PermissionWithdrawn);
     assert_eq!(
-        withdrawn.iter().map(|e| e.event.data.clone().unwrap()).collect::<Vec<_>>(),
+        withdrawn
+            .iter()
+            .map(|e| e.event.data.clone().unwrap())
+            .collect::<Vec<_>>(),
         vec![json!({
             "requestId": "r-1",
             "cause": "cancelled",
@@ -622,8 +809,14 @@ async fn an_interrupt_withdraws_the_questions_the_turn_was_holding() {
         })]
     );
     let settle = states(&h.out).pop().expect("the cancelled turn settled");
-    assert_eq!((settle.1.as_str(), settle.2.as_deref()), ("idle", Some("cancelled")));
-    assert!(settle.0 < withdrawn[0].seq, "the settle precedes the withdrawal it causes");
+    assert_eq!(
+        (settle.1.as_str(), settle.2.as_deref()),
+        ("idle", Some("cancelled"))
+    );
+    assert!(
+        settle.0 < withdrawn[0].seq,
+        "the settle precedes the withdrawal it causes"
+    );
     h.manager.stop_all().await;
 }
 
@@ -644,17 +837,30 @@ async fn an_observer_may_not_stop_a_turn() {
             &quiet_ctx("c-1", Some(("u-1", "Ann"))),
         )
         .await;
-    queue.push(NormalizedEvent::new(EventKind::AssistantText, json!({ "text": "working" })));
+    queue.push(NormalizedEvent::new(
+        EventKind::AssistantText,
+        json!({ "text": "working" }),
+    ));
     h.settle().await;
     h.out.clear();
 
     let replies = Sink::new();
     // Bob's connection, Ann's id in the payload: the stamped identity is what is checked.
-    h.manager.handle(interrupt("s-1", "u-1"), &ctx("c-2", Some(("u-2", "Bob")), &replies)).await;
+    h.manager
+        .handle(
+            interrupt("s-1", "u-1"),
+            &ctx("c-2", Some(("u-2", "Bob")), &replies),
+        )
+        .await;
     h.settle().await;
 
-    assert!(replies.errors().contains(&"observer role is read-only".to_string()));
-    assert_eq!(h.adapter.last_session().expect("one session").interrupts(), 0);
+    assert!(replies
+        .errors()
+        .contains(&"observer role is read-only".to_string()));
+    assert_eq!(
+        h.adapter.last_session().expect("one session").interrupts(),
+        0
+    );
     assert_eq!(states(&h.out), Vec::new(), "a refused stop settles nothing");
     h.manager.stop_all().await;
 }
@@ -666,9 +872,18 @@ async fn an_interrupt_for_an_unknown_session_is_answered() {
     let (h, _queue) = live().await;
 
     let replies = Sink::new();
-    h.manager.handle(interrupt("s-nope", "u-1"), &ctx("c-1", Some(("u-1", "Ann")), &replies)).await;
+    h.manager
+        .handle(
+            interrupt("s-nope", "u-1"),
+            &ctx("c-1", Some(("u-1", "Ann")), &replies),
+        )
+        .await;
 
-    assert!(replies.error_text().contains("unknown session s-nope"), "{}", replies.error_text());
+    assert!(
+        replies.error_text().contains("unknown session s-nope"),
+        "{}",
+        replies.error_text()
+    );
     h.manager.stop_all().await;
 }
 
@@ -707,11 +922,16 @@ async fn an_interrupt_is_refused_for_a_session_another_process_is_running() {
 
     let replies = Sink::new();
     h.manager
-        .handle(interrupt("mirror-1", "u-1"), &ctx("c-1", Some(("u-1", "Ann")), &replies))
+        .handle(
+            interrupt("mirror-1", "u-1"),
+            &ctx("c-1", Some(("u-1", "Ann")), &replies),
+        )
         .await;
 
     assert!(
-        replies.error_text().contains("another process is running this session (pid 4821"),
+        replies
+            .error_text()
+            .contains("another process is running this session (pid 4821"),
         "{}",
         replies.error_text()
     );
@@ -745,13 +965,21 @@ async fn an_interrupt_of_a_dead_conversation_refuses_rather_than_awakening_it() 
 
     let replies = Sink::new();
     h.manager
-        .handle(interrupt("mirror-1", "u-1"), &ctx("c-1", Some(("u-1", "Ann")), &replies))
+        .handle(
+            interrupt("mirror-1", "u-1"),
+            &ctx("c-1", Some(("u-1", "Ann")), &replies),
+        )
         .await;
 
     assert!(
-        replies.error_text().contains("the session is not running, so there is no turn to stop"),
+        replies
+            .error_text()
+            .contains("the session is not running, so there is no turn to stop"),
         "{}",
         replies.error_text()
     );
-    assert!(h.manager.list_sessions().is_empty(), "nothing was awakened to be stopped");
+    assert!(
+        h.manager.list_sessions().is_empty(),
+        "nothing was awakened to be stopped"
+    );
 }

@@ -94,7 +94,9 @@ async fn a_lifecycle_change_is_upserted_from_inside_the_managers_own_broadcast()
         options.host = Arc::clone(&host) as Arc<dyn ForwarderHost>;
     })
     .await;
-    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
 
     // **Nothing subscribes the uplink here, and that is the assertion.** `start()` took the
     // daemon's broadcast through `ForwarderHost::subscribe_events` — see issue #177, where it did
@@ -129,13 +131,19 @@ async fn a_lifecycle_change_is_upserted_from_inside_the_managers_own_broadcast()
         .keys
         .get("s-1")
         .expect("the forwarder minted a session key while inside the broadcast");
-    let sealed: serde_json::Value =
-        serde_json::from_str(upserts[0]["session"]["encryptedMeta"].as_str().expect("a string"))
-            .expect("encryptedMeta is JSON");
+    let sealed: serde_json::Value = serde_json::from_str(
+        upserts[0]["session"]["encryptedMeta"]
+            .as_str()
+            .expect("a string"),
+    )
+    .expect("encryptedMeta is JSON");
     let plain = cadre_crypto::secretbox_open(
         &cadre_crypto::Sealed {
             nonce: sealed["nonce"].as_str().expect("a nonce").to_owned(),
-            ciphertext: sealed["ciphertext"].as_str().expect("a ciphertext").to_owned(),
+            ciphertext: sealed["ciphertext"]
+                .as_str()
+                .expect("a ciphertext")
+                .to_owned(),
         },
         &key,
     )
@@ -181,19 +189,31 @@ async fn two_bindings_over_one_manager_advertise_only_their_own_sessions() {
     deliver(&h1, "m-b1", &key1, spawn("/b1"), Some("u-owner"));
     let recorded1 = h1
         .relay
-        .wait_for("binding-1's upsert", |r| !r.uplinks("uplink.session.upsert").is_empty())
+        .wait_for("binding-1's upsert", |r| {
+            !r.uplinks("uplink.session.upsert").is_empty()
+        })
         .await;
-    assert_eq!(recorded1.uplinks("uplink.session.upsert")[0]["session"]["sessionId"], "s-b1");
+    assert_eq!(
+        recorded1.uplinks("uplink.session.upsert")[0]["session"]["sessionId"],
+        "s-b1"
+    );
 
     deliver(&h2, "m-b2", &key2, spawn("/b2"), Some("u-owner"));
     let recorded2 = h2
         .relay
-        .wait_for("binding-2's upsert", |r| !r.uplinks("uplink.session.upsert").is_empty())
+        .wait_for("binding-2's upsert", |r| {
+            !r.uplinks("uplink.session.upsert").is_empty()
+        })
         .await;
     let upserts2: Vec<String> = recorded2
         .uplinks("uplink.session.upsert")
         .iter()
-        .map(|u| u["session"]["sessionId"].as_str().unwrap_or_default().to_owned())
+        .map(|u| {
+            u["session"]["sessionId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        })
         .collect();
     assert_eq!(
         upserts2,
@@ -208,7 +228,12 @@ async fn two_bindings_over_one_manager_advertise_only_their_own_sessions() {
         .recorded()
         .uplinks("uplink.session.upsert")
         .iter()
-        .map(|u| u["session"]["sessionId"].as_str().unwrap_or_default().to_owned())
+        .map(|u| {
+            u["session"]["sessionId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        })
         .collect();
     assert_eq!(upserts1, vec!["s-b1".to_owned()]);
 

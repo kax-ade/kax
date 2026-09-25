@@ -130,8 +130,14 @@ async fn relay_json(
     describe_status: DescribeStatus<'_>,
 ) -> Result<serde_json::Value, String> {
     // `${session.relayUrl.replace(/\/$/, "")}${path}` — one trailing slash, not every one.
-    let base = session.relay_url.strip_suffix('/').unwrap_or(&session.relay_url);
-    let mut headers = vec![("authorization".to_string(), format!("Bearer {}", session.token))];
+    let base = session
+        .relay_url
+        .strip_suffix('/')
+        .unwrap_or(&session.relay_url);
+    let mut headers = vec![(
+        "authorization".to_string(),
+        format!("Bearer {}", session.token),
+    )];
     if body.is_some() {
         headers.push(("content-type".to_string(), "application/json".to_string()));
     }
@@ -155,8 +161,10 @@ async fn relay_json(
         // `res.json().catch(() => ({}))`, so an HTML error page still produces a sentence.
         let payload: serde_json::Value = serde_json::from_slice(&response.body)
             .unwrap_or_else(|_| serde_json::Value::Object(serde_json::Map::new()));
-        let detail =
-            payload.get("error").and_then(serde_json::Value::as_str).unwrap_or("unknown error");
+        let detail = payload
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown error");
         return Err(format!(
             "relay {method} {path} failed ({}): {detail}",
             response.status
@@ -179,9 +187,17 @@ pub struct Workspace {
 impl Workspace {
     fn from_value(raw: serde_json::Value) -> Self {
         let field = |key: &str| {
-            raw.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_string()
+            raw.get(key)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string()
         };
-        Self { workspace_id: field("workspaceId"), name: field("name"), role: field("role"), raw }
+        Self {
+            workspace_id: field("workspaceId"),
+            name: field("name"),
+            role: field("role"),
+            raw,
+        }
     }
 
     fn manageable(&self) -> bool {
@@ -209,9 +225,16 @@ pub struct AuthKey {
 impl AuthKey {
     fn from_value(raw: serde_json::Value) -> Self {
         let text = |key: &str| {
-            raw.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_string()
+            raw.get(key)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string()
         };
-        let number = |key: &str| raw.get(key).and_then(serde_json::Value::as_i64).unwrap_or_default();
+        let number = |key: &str| {
+            raw.get(key)
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or_default()
+        };
         Self {
             id: text("id"),
             role: text("role"),
@@ -248,13 +271,15 @@ pub async fn list_workspaces(session: &RelaySession) -> Result<Vec<Workspace>, S
 /// # Errors
 ///
 /// [`relay_json`]'s.
-pub async fn create_workspace(
-    session: &RelaySession,
-    name: &str,
-) -> Result<Workspace, String> {
-    let body =
-        relay_json(session, "POST", "/workspaces", Some(serde_json::json!({ "name": name })), None)
-            .await?;
+pub async fn create_workspace(session: &RelaySession, name: &str) -> Result<Workspace, String> {
+    let body = relay_json(
+        session,
+        "POST",
+        "/workspaces",
+        Some(serde_json::json!({ "name": name })),
+        None,
+    )
+    .await?;
     Ok(Workspace::from_value(body))
 }
 
@@ -282,8 +307,7 @@ pub fn select_workspace(
         if let Some(by_id) = workspaces.iter().find(|w| w.workspace_id == requested) {
             return Ok(by_id.clone());
         }
-        let by_name: Vec<&Workspace> =
-            workspaces.iter().filter(|w| w.name == requested).collect();
+        let by_name: Vec<&Workspace> = workspaces.iter().filter(|w| w.name == requested).collect();
         if by_name.len() == 1 {
             return Ok(by_name[0].clone());
         }
@@ -387,7 +411,10 @@ pub async fn mint_auth_key_for(
     let minted = relay_json(
         session,
         "POST",
-        &format!("/workspaces/{}/auth-keys", encode_uri_component(&workspace.workspace_id)),
+        &format!(
+            "/workspaces/{}/auth-keys",
+            encode_uri_component(&workspace.workspace_id)
+        ),
         Some(serde_json::json!({
             "name": options.name,
             "role": options.role,
@@ -403,7 +430,12 @@ pub async fn mint_auth_key_for(
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default()
             .to_string(),
-        info: AuthKey::from_value(minted.get("info").cloned().unwrap_or(serde_json::Value::Null)),
+        info: AuthKey::from_value(
+            minted
+                .get("info")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null),
+        ),
         workspace,
     })
 }
@@ -420,7 +452,10 @@ pub async fn list_auth_keys(
     let body = relay_json(
         session,
         "GET",
-        &format!("/workspaces/{}/auth-keys", encode_uri_component(workspace_id)),
+        &format!(
+            "/workspaces/{}/auth-keys",
+            encode_uri_component(workspace_id)
+        ),
         None,
         None,
     )
@@ -502,7 +537,10 @@ mod tests {
 
     impl StubRelay {
         fn new(routes: Vec<(&'static str, u16, serde_json::Value)>) -> Arc<Self> {
-            Arc::new(Self { routes, calls: Mutex::new(Vec::new()) })
+            Arc::new(Self {
+                routes,
+                calls: Mutex::new(Vec::new()),
+            })
         }
 
         fn calls(&self) -> Vec<Call> {
@@ -518,7 +556,10 @@ mod tests {
             self.calls.lock().expect("calls").push((
                 request.method.to_string(),
                 path,
-                request.body.as_deref().and_then(|raw| serde_json::from_slice(raw).ok()),
+                request
+                    .body
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_slice(raw).ok()),
                 request
                     .headers
                     .iter()
@@ -530,12 +571,19 @@ mod tests {
                 .iter()
                 .find(|(route, _, _)| *route == key)
                 .unwrap_or_else(|| panic!("unexpected request: {key}"));
-            Ok(HttpResponse { status: *status, body: serde_json::to_vec(body).expect("body") })
+            Ok(HttpResponse {
+                status: *status,
+                body: serde_json::to_vec(body).expect("body"),
+            })
         }
     }
 
     fn session(http: Arc<StubRelay>) -> RelaySession {
-        RelaySession { relay_url: "http://relay.test".into(), token: "tok".into(), http }
+        RelaySession {
+            relay_url: "http://relay.test".into(),
+            token: "tok".into(),
+            http,
+        }
     }
 
     fn workspace_value(id: &str, name: &str, role: &str) -> serde_json::Value {
@@ -584,24 +632,41 @@ mod tests {
     fn a_lifetime_beyond_the_relays_cap_is_refused_by_naming_the_bound() {
         assert_eq!(
             parse_ttl_seconds("31d"),
-            Err("--ttl must not exceed 2592000s (30d); an enrollment key is a bearer secret".into())
+            Err(
+                "--ttl must not exceed 2592000s (30d); an enrollment key is a bearer secret".into()
+            )
         );
-        assert!(parse_ttl_seconds("365d").expect_err("365d").contains("bearer secret"));
+        assert!(parse_ttl_seconds("365d")
+            .expect_err("365d")
+            .contains("bearer secret"));
         // Exactly the cap is allowed; one second past it is not.
         assert_eq!(parse_ttl_seconds("30d"), Ok(AUTH_KEY_MAX_TTL_SECONDS));
-        assert_eq!(parse_ttl_seconds("2592001"), Err(
-            "--ttl must not exceed 2592000s (30d); an enrollment key is a bearer secret".into()
-        ));
+        assert_eq!(
+            parse_ttl_seconds("2592001"),
+            Err(
+                "--ttl must not exceed 2592000s (30d); an enrollment key is a bearer secret".into()
+            )
+        );
         // A digit string too large for an integer lands on the cap rather than wrapping.
-        assert!(parse_ttl_seconds(&"9".repeat(40)).expect_err("huge").contains("must not exceed"));
+        assert!(parse_ttl_seconds(&"9".repeat(40))
+            .expect_err("huge")
+            .contains("must not exceed"));
     }
 
     /// `invite.test.ts`: "refuses zero, negatives and things that are not durations".
     #[test]
     fn zero_negatives_and_non_durations_are_refused() {
-        assert_eq!(parse_ttl_seconds("0"), Err("--ttl must be greater than zero".into()));
-        assert_eq!(parse_ttl_seconds("0m"), Err("--ttl must be greater than zero".into()));
-        for bad in ["-5m", "soon", "2w", "", "1.5h", "1e3", "30 m", "0x10", "m", "30md"] {
+        assert_eq!(
+            parse_ttl_seconds("0"),
+            Err("--ttl must be greater than zero".into())
+        );
+        assert_eq!(
+            parse_ttl_seconds("0m"),
+            Err("--ttl must be greater than zero".into())
+        );
+        for bad in [
+            "-5m", "soon", "2w", "", "1.5h", "1e3", "30 m", "0x10", "m", "30md",
+        ] {
             assert_eq!(
                 parse_ttl_seconds(bad),
                 Err(format!(
@@ -615,9 +680,14 @@ mod tests {
     /// `invite.test.ts`: "uses the one workspace the caller manages".
     #[test]
     fn the_one_manageable_workspace_is_chosen_without_asking() {
-        let rows =
-            vec![workspace("w-1", "Dev", "owner"), workspace("w-2", "Other", "viewer")];
-        assert_eq!(select_workspace(&rows, None).expect("one").workspace_id, "w-1");
+        let rows = vec![
+            workspace("w-1", "Dev", "owner"),
+            workspace("w-2", "Other", "viewer"),
+        ];
+        assert_eq!(
+            select_workspace(&rows, None).expect("one").workspace_id,
+            "w-1"
+        );
     }
 
     /// `invite.test.ts`: "refuses to guess between several manageable workspaces". The workspace
@@ -625,7 +695,10 @@ mod tests {
     /// admin never named.
     #[test]
     fn several_manageable_workspaces_are_refused_rather_than_guessed_between() {
-        let rows = vec![workspace("w-1", "Dev", "owner"), workspace("w-2", "Ops", "admin")];
+        let rows = vec![
+            workspace("w-1", "Dev", "owner"),
+            workspace("w-2", "Ops", "admin"),
+        ];
         assert_eq!(
             select_workspace(&rows, None).expect_err("ambiguous"),
             "you manage 2 workspaces; pass --workspace <id|name>:\n  w-1  Dev  (owner)\n  w-2  Ops  (admin)"
@@ -655,9 +728,20 @@ mod tests {
     /// matches neither".
     #[test]
     fn workspace_matches_by_id_then_by_name_and_lists_the_options_otherwise() {
-        let rows = vec![workspace("w-1", "Dev", "owner"), workspace("w-2", "Ops", "admin")];
-        assert_eq!(select_workspace(&rows, Some("w-2")).expect("by id").name, "Ops");
-        assert_eq!(select_workspace(&rows, Some("Ops")).expect("by name").workspace_id, "w-2");
+        let rows = vec![
+            workspace("w-1", "Dev", "owner"),
+            workspace("w-2", "Ops", "admin"),
+        ];
+        assert_eq!(
+            select_workspace(&rows, Some("w-2")).expect("by id").name,
+            "Ops"
+        );
+        assert_eq!(
+            select_workspace(&rows, Some("Ops"))
+                .expect("by name")
+                .workspace_id,
+            "w-2"
+        );
         assert_eq!(
             select_workspace(&rows, Some("Nope")).expect_err("neither"),
             "no workspace matches \"Nope\". Yours:\n  w-1  Dev  (owner)\n  w-2  Ops  (admin)"
@@ -671,7 +755,10 @@ mod tests {
     /// `invite.test.ts`: "refuses an ambiguous --workspace name instead of taking the first".
     #[test]
     fn an_ambiguous_workspace_name_is_refused_instead_of_taking_the_first() {
-        let rows = vec![workspace("w-1", "Dev", "owner"), workspace("w-2", "Dev", "admin")];
+        let rows = vec![
+            workspace("w-1", "Dev", "owner"),
+            workspace("w-2", "Dev", "admin"),
+        ];
         assert_eq!(
             select_workspace(&rows, Some("Dev")).expect_err("ambiguous"),
             "2 workspaces are named \"Dev\"; pass --workspace <id>:\n  w-1  Dev  (owner)\n  w-2  Dev  (admin)"
@@ -684,16 +771,30 @@ mod tests {
     #[test]
     fn an_explicit_workspace_is_selected_even_when_the_caller_only_views_it() {
         let rows = vec![workspace("w-1", "Dev", "viewer")];
-        assert_eq!(select_workspace(&rows, Some("w-1")).expect("explicit").role, "viewer");
+        assert_eq!(
+            select_workspace(&rows, Some("w-1")).expect("explicit").role,
+            "viewer"
+        );
     }
 
     /// **The looseness this module exists for**: a role no build has heard of neither selects nor
     /// crashes. A closed enum here would take the whole listing down.
     #[test]
     fn a_role_this_build_has_never_heard_of_is_carried_rather_than_refused() {
-        let rows = vec![workspace("w-1", "Dev", "guest"), workspace("w-2", "Ops", "owner")];
-        assert_eq!(select_workspace(&rows, None).expect("one manageable").workspace_id, "w-2");
-        assert_eq!(select_workspace(&rows, Some("w-1")).expect("explicit").role, "guest");
+        let rows = vec![
+            workspace("w-1", "Dev", "guest"),
+            workspace("w-2", "Ops", "owner"),
+        ];
+        assert_eq!(
+            select_workspace(&rows, None)
+                .expect("one manageable")
+                .workspace_id,
+            "w-2"
+        );
+        assert_eq!(
+            select_workspace(&rows, Some("w-1")).expect("explicit").role,
+            "guest"
+        );
     }
 
     /// `invite.test.ts`: "mints against the resolved workspace and carries the limits it was
@@ -702,7 +803,11 @@ mod tests {
     async fn mints_against_the_resolved_workspace_and_carries_the_limits_it_was_given() {
         let info = auth_key_value(serde_json::json!({}));
         let http = StubRelay::new(vec![
-            ("GET /workspaces", 200, serde_json::json!([workspace_value("w-1", "Dev", "owner")])),
+            (
+                "GET /workspaces",
+                200,
+                serde_json::json!([workspace_value("w-1", "Dev", "owner")]),
+            ),
             (
                 "POST /workspaces/w-1/auth-keys",
                 200,
@@ -742,7 +847,11 @@ mod tests {
     #[tokio::test]
     async fn a_uniform_401_becomes_the_role_the_caller_is_missing() {
         let http = StubRelay::new(vec![
-            ("GET /workspaces", 200, serde_json::json!([workspace_value("w-1", "Dev", "admin")])),
+            (
+                "GET /workspaces",
+                200,
+                serde_json::json!([workspace_value("w-1", "Dev", "admin")]),
+            ),
             (
                 "POST /workspaces/w-1/auth-keys",
                 401,
@@ -771,16 +880,33 @@ mod tests {
     #[tokio::test]
     async fn a_status_the_describer_does_not_claim_keeps_the_generic_sentence() {
         let http = StubRelay::new(vec![
-            ("GET /workspaces", 200, serde_json::json!([workspace_value("w-1", "Dev", "owner")])),
-            ("POST /workspaces/w-1/auth-keys", 500, serde_json::json!({ "error": "boom" })),
+            (
+                "GET /workspaces",
+                200,
+                serde_json::json!([workspace_value("w-1", "Dev", "owner")]),
+            ),
+            (
+                "POST /workspaces/w-1/auth-keys",
+                500,
+                serde_json::json!({ "error": "boom" }),
+            ),
         ]);
         let err = mint_auth_key(
             &session(http),
-            &MintOptions { workspace: None, role: "member", uses: 1, ttl_seconds: 3600, name: "x" },
+            &MintOptions {
+                workspace: None,
+                role: "member",
+                uses: 1,
+                ttl_seconds: 3600,
+                name: "x",
+            },
         )
         .await
         .expect_err("500");
-        assert_eq!(err, "relay POST /workspaces/w-1/auth-keys failed (500): boom");
+        assert_eq!(
+            err,
+            "relay POST /workspaces/w-1/auth-keys failed (500): boom"
+        );
     }
 
     /// `invite.test.ts`: "lists keys and never receives a raw token to print".
@@ -796,7 +922,9 @@ mod tests {
         assert_eq!(keys.len(), 1);
         assert_eq!(keys[0].id, "k-1");
         assert!(
-            !serde_json::to_string(&keys[0].raw).expect("json").contains("authKey"),
+            !serde_json::to_string(&keys[0].raw)
+                .expect("json")
+                .contains("authKey"),
             "the relay stores a hash; there is no key to leak here"
         );
     }
@@ -804,12 +932,21 @@ mod tests {
     /// `invite.test.ts`: "revokes a key, and says what a 401 means for a caller that has a token".
     #[tokio::test]
     async fn revoking_a_key_names_the_route_and_reads_a_401_as_a_caller_with_a_token() {
-        let http =
-            StubRelay::new(vec![("DELETE /workspaces/w-1/auth-keys/k-1", 200, serde_json::json!({ "ok": true }))]);
-        revoke_auth_key(&session(http.clone()), "w-1", "k-1").await.expect("revoke");
+        let http = StubRelay::new(vec![(
+            "DELETE /workspaces/w-1/auth-keys/k-1",
+            200,
+            serde_json::json!({ "ok": true }),
+        )]);
+        revoke_auth_key(&session(http.clone()), "w-1", "k-1")
+            .await
+            .expect("revoke");
         assert_eq!(http.calls()[0].0, "DELETE");
         assert_eq!(http.calls()[0].1, "/workspaces/w-1/auth-keys/k-1");
-        assert_eq!(http.calls()[0].2, None, "no body, so no content-type either");
+        assert_eq!(
+            http.calls()[0].2,
+            None,
+            "no body, so no content-type either"
+        );
 
         let denied = StubRelay::new(vec![(
             "DELETE /workspaces/w-1/auth-keys/k-9",
@@ -817,7 +954,9 @@ mod tests {
             serde_json::json!({ "error": "unauthorized" }),
         )]);
         assert_eq!(
-            revoke_auth_key(&session(denied), "w-1", "k-9").await.expect_err("401"),
+            revoke_auth_key(&session(denied), "w-1", "k-9")
+                .await
+                .expect_err("401"),
             "cannot revoke k-9: no such key in workspace w-1, or you do not manage that workspace"
         );
     }
@@ -831,7 +970,9 @@ mod tests {
             200,
             serde_json::json!({ "ok": true }),
         )]);
-        revoke_auth_key(&session(http.clone()), "w/1", "k?x").await.expect("revoke");
+        revoke_auth_key(&session(http.clone()), "w/1", "k?x")
+            .await
+            .expect("revoke");
         assert_eq!(http.calls()[0].1, "/workspaces/w%2F1/auth-keys/k%3Fx");
     }
 
@@ -839,8 +980,14 @@ mod tests {
     #[test]
     fn the_four_states_are_distinguished() {
         let key = |overrides: serde_json::Value| AuthKey::from_value(auth_key_value(overrides));
-        assert_eq!(describe_auth_key_state(&key(serde_json::json!({})), NOW_MS), "live");
-        assert_eq!(describe_auth_key_state(&key(serde_json::json!({ "uses": 1 })), NOW_MS), "spent");
+        assert_eq!(
+            describe_auth_key_state(&key(serde_json::json!({})), NOW_MS),
+            "live"
+        );
+        assert_eq!(
+            describe_auth_key_state(&key(serde_json::json!({ "uses": 1 })), NOW_MS),
+            "spent"
+        );
         assert_eq!(
             describe_auth_key_state(&key(serde_json::json!({ "maxUses": 0, "uses": 9 })), NOW_MS),
             "live",
@@ -874,14 +1021,18 @@ mod tests {
     #[test]
     fn an_absent_revoked_at_reads_as_revoked_and_a_broken_expiry_reads_as_live() {
         let mut without_revoked = auth_key_value(serde_json::json!({}));
-        without_revoked.as_object_mut().expect("object").remove("revokedAt");
+        without_revoked
+            .as_object_mut()
+            .expect("object")
+            .remove("revokedAt");
         assert_eq!(
             describe_auth_key_state(&AuthKey::from_value(without_revoked), NOW_MS),
             "revoked",
             "`undefined !== null` is true, so the absent field reads as revoked"
         );
 
-        let broken = AuthKey::from_value(auth_key_value(serde_json::json!({ "expiresAt": "soon" })));
+        let broken =
+            AuthKey::from_value(auth_key_value(serde_json::json!({ "expiresAt": "soon" })));
         assert_eq!(
             describe_auth_key_state(&broken, NOW_MS),
             "live",
