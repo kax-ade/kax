@@ -575,7 +575,7 @@ the default is `false`, because desktop and CLI builds released before the proof
 Turn it on **together with** a `minClientVersion` of 0.2.18 or later, the first release that sends
 the proof. The floor stops older desktop builds at sign-in with an "update" message. Without it
 they would get a failed sign-in instead. The CLI does not read the floor, so an older `cadre`
-fails at `cadre pair` with `key proof required`, and the fix is to update it. See
+fails at `cadre login <relay-url>` with `key proof required`, and the fix is to update it. See
 [Relay compatibility](../docs/releasing.md#relay-compatibility-minclientversion) in
 `docs/releasing.md` for the order.
 
