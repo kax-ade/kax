@@ -1287,3 +1287,73 @@ async fn a_rotation_still_accepts_a_command_under_the_retired_key_and_skips_keyl
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
 }
+
+/// **Exploit case** (independent review of #870). A revoked user's frame is not dispatched at all,
+/// whatever key it is sealed under and whichever path it arrived by -- including one the relay routed
+/// before its room re-check ran, and one under a key still in its retirement grace. Before the fix a
+/// read such as `session.attach` or `session.list` from them still reached the daemon, since a
+/// retracted role blocks writes only, and could re-create the attachment the relay had just retired.
+#[tokio::test]
+async fn nothing_from_a_revoked_user_is_dispatched() {
+    let h = harness("m-deaf", vec![summary("s-1")], |_| {}).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
+    let old_machine = common::machine_key(&recorded, &h.rest.owner.secret_key);
+    share_live(&h, "m-deaf", "u-sharee").await;
+    h.relay.push(
+        "share.revoked",
+        serde_json::json!({ "machineId": "m-deaf", "userId": "u-sharee" }),
+    );
+    let before = h.relay.recorded().grants().len();
+    let recorded = h
+        .relay
+        .wait_for("the rotated owner grant", |r| {
+            r.grants()[before.min(r.grants().len())..]
+                .iter()
+                .any(|grant| {
+                    grant.grantee_user_id == "u-owner" && grant.scope == FrameScope::Machine
+                })
+        })
+        .await;
+    let new_machine = latest_key(
+        &recorded,
+        "u-owner",
+        FrameScope::Machine,
+        None,
+        &h.rest.owner.secret_key,
+    )
+    .expect("the owner opens the rotated key");
+
+    // The revoked user, under the retired key and under the new one; then the owner as the barrier.
+    for key in [&old_machine, &new_machine] {
+        common::deliver(
+            &h,
+            "m-deaf",
+            key,
+            serde_json::json!({ "type": "session.list" }),
+            Some("u-sharee"),
+        );
+    }
+    common::deliver(
+        &h,
+        "m-deaf",
+        &new_machine,
+        serde_json::json!({ "type": "session.list" }),
+        Some("u-owner"),
+    );
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while h.host.connection_ids().is_empty() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the owner's command never arrived"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let dispatched = h.host.connection_ids();
+    assert!(
+        dispatched.iter().all(|id| !id.contains("u-sharee")),
+        "a revoked user's frame was dispatched: {dispatched:?}"
+    );
+}

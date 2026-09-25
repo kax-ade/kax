@@ -473,6 +473,16 @@ struct Inner {
     /// Scope keys a revocation replaced, still accepted inbound until they expire. See
     /// [`RETIRED_KEY_GRACE`] and [`RelayForwarder::rotate_scope_keys`].
     retired_keys: Mutex<Vec<RetiredKey>>,
+    /// Held across every step that decides who is sealed to and installs what they are sealed
+    /// (issue #870): a rotation, and publishing every key to one grantee. Without it a rotation
+    /// racing another could install a key it had already sealed to a user the other revoked, and
+    /// a republish could seal the fresh keys to a user revoked between its decision and its send.
+    /// Never held across an await.
+    sealing: Mutex<()>,
+    /// Serialises [`RelayForwarder::refresh_grantees`]. Each reads an unversioned snapshot over
+    /// HTTP and then commits it, so two overlapping refreshes could commit out of order and the
+    /// older one re-admit a user the newer one had just dropped -- undoing a revocation.
+    refreshing: tokio::sync::Mutex<()>,
     /// Users this uplink has revoked and not re-admitted since (issue #870). A WebRTC offer from
     /// one of them is refused: the relay already stops forwarding their signals, and this is the
     /// line that holds for an offer that was in flight when the revocation landed.
@@ -606,6 +616,8 @@ impl RelayForwarder {
                 token: Mutex::new(String::new()),
                 grantees: Mutex::new(Grantees::new()),
                 retired_keys: Mutex::new(Vec::new()),
+                sealing: Mutex::new(()),
+                refreshing: tokio::sync::Mutex::new(()),
                 revoked_users: Mutex::new(HashSet::new()),
                 live_share_changes: Mutex::new(Vec::new()),
                 next_share_watch: AtomicU64::new(0),
@@ -896,7 +908,9 @@ impl RelayForwarder {
     /// publishing it would stamp the old key over the grant that was just written. So a rotation
     /// ends the call, and otherwise the key store's current key is preferred over the argument.
     pub async fn republish_session_key(&self, session_id: &str, key: Option<&str>) {
-        if self.refresh_grantees().await {
+        // Deferred-grant mode rotates only the machine key (see `rotate_scope_keys`), so this
+        // session's grant is still this call's to publish there.
+        if self.refresh_grantees().await && !self.inner.defer_session_grants {
             return;
         }
         if !self.owns_session(session_id) {
@@ -1699,6 +1713,7 @@ impl RelayForwarder {
     /// Answers whether the refresh dropped a grantee and therefore rotated every scope key
     /// (issue #870; see [`Self::cut_off`]).
     async fn refresh_grantees(&self) -> bool {
+        let _serial = self.inner.refreshing.lock().await;
         let token = self.token();
         if let Ok(owner) = self.inner.rest.owner(&token).await {
             // Every use below is of the *admitted* answer, never the relay's: a key this machine
@@ -1972,6 +1987,7 @@ impl RelayForwarder {
     /// open that epoch's chunks. Session keys are therefore left alone in that mode (the machine key
     /// is still rotated) and the gap is logged. No shipped build runs the archiver today.
     fn rotate_scope_keys(&self) {
+        let _sealing = self.inner.sealing.lock().expect("sealing mutex poisoned");
         let until = std::time::Instant::now() + RETIRED_KEY_GRACE;
         let machine_key = generate_symmetric_key();
         let mut sessions: Vec<(String, String, String)> = Vec::new();
@@ -2084,6 +2100,19 @@ impl RelayForwarder {
     /// Extracted from `admit_sharee` so the owner path can share it rather than grow a second copy.
     /// Two copies is how the session half gets fixed in one and not the other.
     fn publish_all_to(&self, grantee_user_id: &str, devices: &[GranteeDevice]) {
+        // Decided and sent under the sealing lock (issue #870): a caller that chose this grantee
+        // before a revocation must not seal the keys that revocation just rotated to them.
+        let _sealing = self.inner.sealing.lock().expect("sealing mutex poisoned");
+        if self.is_revoked(grantee_user_id)
+            || !self
+                .inner
+                .grantees
+                .lock()
+                .expect("grantees mutex poisoned")
+                .holds(grantee_user_id)
+        {
+            return;
+        }
         for device in devices {
             self.publish_grant_to(
                 grantee_user_id,
@@ -2551,6 +2580,12 @@ impl RelayForwarder {
     }
 
     async fn dispatch_frame(&self, frame: &RelayFrame, sender: Option<&str>) {
+        // Issue #870: nothing from a user this uplink has revoked is dispatched, whichever path it
+        // came by -- a frame the relay routed before its room re-check, one still buffered on a
+        // data channel being torn down, or one sealed under a key in its retirement grace.
+        if sender.is_some_and(|sender| self.is_revoked(sender)) {
+            return;
+        }
         if frame.machine_id != self.inner.machine_id {
             // Reported like the rest, and for the same reason: on the relay this cannot happen
             // without a routing defect, and on a WebRTC channel it is a peer addressing somebody
@@ -3032,6 +3067,13 @@ impl RelayForwarder {
     }
 
     fn ensure_session_key(&self, session_id: &str) -> String {
+        if let Some(existing) = self.inner.keys.get(session_id) {
+            return existing;
+        }
+        // Minted and published under the sealing lock (issue #870), so a rotation cannot land
+        // between the two: it would replace this key and then have its own grant overwritten by
+        // this one's, leaving every grantee holding a key the machine no longer seals with.
+        let _sealing = self.inner.sealing.lock().expect("sealing mutex poisoned");
         if let Some(existing) = self.inner.keys.get(session_id) {
             return existing;
         }

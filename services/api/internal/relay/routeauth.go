@@ -373,13 +373,11 @@ func (s *Server) evictViewer(conn *Conn, sessionID, machineID string) {
 		return
 	}
 	state.joinedMu.Lock()
+	defer state.joinedMu.Unlock()
 	held, ok := state.joined[sessionID]
-	evict := ok && held == machineID && !s.hub.in(conn, "session:"+sessionID)
-	if evict {
+	if ok && held == machineID && !s.hub.in(conn, "session:"+sessionID) {
 		delete(state.joined, sessionID)
-	}
-	state.joinedMu.Unlock()
-	if evict {
+		// Under the lock, for the join's reason: see onRoom's session-join bookkeeping.
 		s.retireRelayViewer(sessionID, conn.principal.ID, machineID)
 	}
 }

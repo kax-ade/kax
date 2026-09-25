@@ -846,6 +846,63 @@ async fn a_frame_under_the_key_a_rotation_replaced_still_opens() {
     );
 }
 
+/// Issue #870, from the independent review: a grant fetch already in flight when a rotated grant is
+/// pushed returns the rows as they stood before it. Applying them would put the old key back -- the
+/// one a revoked user holds -- and demote the new one to the inbound fallback, where it keeps frames
+/// opening and so hides the rollback while every command goes out under the old key. Red before the
+/// fix: the command after the stale fetch is sealed under the old key.
+#[tokio::test]
+async fn a_fetch_overtaken_by_a_pushed_rotation_does_not_reinstate_the_old_key() {
+    let harness = connected(|_| {}).await;
+    let fetches = harness.rest.key_fetches();
+    // A miss starts a fetch, which snapshots the old grants and stalls.
+    harness
+        .rest
+        .gate_next_keys
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    harness.deliver(
+        FrameScope::Session,
+        Some("s-unknown"),
+        &generate_symmetric_key(),
+        &a_session_event("s-unknown", "status"),
+    );
+    until("the stalled fetch", || {
+        harness.rest.key_fetches() == fetches + 1
+    })
+    .await;
+
+    let rotated = generate_symmetric_key();
+    let grant = harness.grant(FrameScope::Session, &rotated, Some("s-1"));
+    harness.relay.push(
+        "key.grant",
+        serde_json::json!({ "type": "key.grant", "grant": grant }),
+    );
+    until("the pushed rotation to land", || {
+        harness.deliver(
+            FrameScope::Session,
+            Some("s-1"),
+            &rotated,
+            &a_session_event("s-1", "status"),
+        );
+        !harness.events.lock().expect("events mutex").is_empty()
+    })
+    .await;
+
+    harness.rest.keys_gate.notify_one();
+    settle().await;
+    settle().await;
+
+    let sent_before = harness.frames().len();
+    harness
+        .client
+        .send(&session_input("s-1", "after the stale fetch"));
+    let frames = harness.wait_for_frames(sent_before + 1).await;
+    assert!(
+        open(&frames[sent_before], &rotated).is_some(),
+        "the stale fetch put the pre-rotation key back"
+    );
+}
+
 /// "accepts live key.grant events".
 #[tokio::test]
 async fn a_pushed_key_grant_makes_its_session_readable() {

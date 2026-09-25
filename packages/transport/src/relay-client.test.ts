@@ -533,6 +533,72 @@ describe("RelayTransportClient", () => {
     expect(keysFetches).toBe(fetchesAfterConnect + 1);
   });
 
+  /**
+   * Issue #870, from the independent review: a grant fetch in flight when a rotated grant is pushed
+   * returns the rows as they stood before it, and applying them would reinstate the old key -- the
+   * one a revoked user holds -- while hiding the rollback behind the previous-key fallback.
+   */
+  it("does not let a fetch overtaken by a pushed rotation reinstate the old key", async () => {
+    await client.connect();
+    let release: (() => void) | undefined;
+    const stalled = new Promise<void>((resolve) => { release = resolve; });
+    const snapshot = [...grants];
+    const baseline = fetchImpl.getMockImplementation()!;
+    fetchImpl.mockImplementationOnce(async (url: string) => {
+      if (!url.endsWith(`/machines/${MACHINE_ID}/keys`)) return baseline(url);
+      keysFetches += 1;
+      await stalled;
+      return { ok: true, status: 200, json: async () => snapshot };
+    });
+    const fetchesBefore = keysFetches;
+    // A miss starts the fetch that stalls.
+    serverSockets[0]!.emit("frame", { type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-unknown", ...secretboxSeal("{}", generateSymmetricKey()) });
+    await vi.waitFor(() => expect(keysFetches).toBe(fetchesBefore + 1));
+
+    const rotated = generateSymmetricKey();
+    serverSockets[0]!.emit("key.grant", { type: "key.grant", grant: grantFor("session", rotated, "s-1") });
+    const events: unknown[] = [];
+    client.onEvent((event) => events.push(event));
+    const event = { type: "session.event", sessionId: "s-1", seq: 1, ts: new Date().toISOString(), event: { kind: "status", data: {} } };
+    await vi.waitFor(async () => {
+      serverSockets[0]!.emit("frame", { type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-1", ...secretboxSeal(JSON.stringify(event), rotated) });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(events.length).toBeGreaterThanOrEqual(1);
+    });
+    release!();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    uplink.frames.length = 0;
+    client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "m-2", mentions: [], queueWhenBusy: false });
+    await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
+    const sent = uplink.frames[0] as { nonce: string; ciphertext: string };
+    expect(secretboxOpen({ nonce: sent.nonce, ciphertext: sent.ciphertext }, rotated)).not.toBeNull();
+  });
+
+  /** A re-fetch that failed recovered nothing, so the next unopenable frame may ask again. */
+  it("asks again after a re-fetch for an unopenable frame fails", async () => {
+    await client.connect();
+    const rotated = generateSymmetricKey();
+    const fetchesBefore = keysFetches;
+    keysStatus = 503;
+    const event = { type: "session.event", sessionId: "s-1", seq: 1, ts: new Date().toISOString(), event: { kind: "status", data: {} } };
+    const frame = () => ({ type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-1", ...secretboxSeal(JSON.stringify(event), rotated) });
+    serverSockets[0]!.emit("frame", frame());
+    await vi.waitFor(() => expect(keysFetches).toBe(fetchesBefore + 1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    keysStatus = 200;
+    grants = [grantFor("machine", machineKey), grantFor("session", rotated, "s-1")];
+    const events: unknown[] = [];
+    client.onEvent((e) => events.push(e));
+    serverSockets[0]!.emit("frame", frame());
+    await vi.waitFor(() => expect(keysFetches).toBe(fetchesBefore + 2));
+    await vi.waitFor(async () => {
+      serverSockets[0]!.emit("frame", frame());
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(events.length).toBeGreaterThanOrEqual(1);
+    });
+  });
+
   it("accepts live key.grant events", async () => {
     await client.connect();
     const lateKey = generateSymmetricKey();

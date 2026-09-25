@@ -1141,20 +1141,24 @@ func (s *Server) onRoom(ctx context.Context, conn *Conn, state *userState, data 
 	// A held entry naming a *different* machine is a session id that was removed and claimed again
 	// since this connection joined it. That old attachment is retired first, so the departure is
 	// told to the machine the viewer was attached to and the new one hears of the arrival.
+	// One critical section for the room check, the entry and the roster (issue #870). The attachment
+	// re-check can evict this room from another goroutine at any point after the join above; doing
+	// the bookkeeping under joinedMu -- which evictViewer also takes -- means an eviction either
+	// lands before this section, and then the room is gone and the join answers `false`, or after
+	// it, and then it finds the entry and the roster row this section wrote and retires both. A
+	// roster row added after an eviction had run would otherwise be a ghost nothing retires until
+	// the socket goes away.
 	state.joinedMu.Lock()
-	previous, held := state.joined[request.SessionID]
-	if held && previous != machine.ID {
+	if !s.hub.in(conn, "session:"+request.SessionID) {
+		state.joinedMu.Unlock()
+		return false
+	}
+	if previous, held := state.joined[request.SessionID]; held && previous != machine.ID {
 		delete(state.joined, request.SessionID)
-	}
-	_, already := state.joined[request.SessionID]
-	if !already {
-		state.joined[request.SessionID] = machine.ID
-	}
-	state.joinedMu.Unlock()
-	if held && previous != machine.ID {
 		s.retireRelayViewer(request.SessionID, userID, previous)
 	}
-	if !already {
+	if _, already := state.joined[request.SessionID]; !already {
+		state.joined[request.SessionID] = machine.ID
 		s.presence.AddRelayViewer(request.SessionID, PresenceViewer{
 			UserID: userID, Name: state.displayName,
 			// Only the relay stamps this. A daemon's own viewers are self-declared and have no
@@ -1163,6 +1167,7 @@ func (s *Server) onRoom(ctx context.Context, conn *Conn, state *userState, data 
 			Avatar: optionalAvatar(state.avatarVersion),
 		})
 	}
+	state.joinedMu.Unlock()
 	// Emitted either way: a retried join still wants to be told who is watching.
 	s.emitPresence(request.SessionID, machine.ID)
 	return true
