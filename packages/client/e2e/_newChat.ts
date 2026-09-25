@@ -28,7 +28,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 export async function selectMachine(page: Page, machine: string): Promise<void> {
   await expect(page.locator("[role='menu']")).toHaveCount(0);
   await page.getByLabel("Switch machine").click();
-  await page.getByRole("menuitem", { name: `show ${machine}`, exact: true }).click();
+  await page.getByRole("menuitemradio", { name: `show ${machine}`, exact: true }).click();
   await expect(page.getByLabel("Switch machine")).toContainText(machine);
 }
 

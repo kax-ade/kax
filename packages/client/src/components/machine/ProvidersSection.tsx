@@ -1781,10 +1781,8 @@ function AuthGroup({
                   onChange={() => send({ activeProfileId: profile.id })}
                 />
                 <span className="min-w-0 flex-1">
-                  <span className="flex min-w-0 items-baseline gap-2">
-                    <span className="truncate font-medium">{profile.name}</span>
-                    <span className="truncate text-xs text-muted-foreground">{profile.baseUrl}</span>
-                  </span>
+                  <span className="block min-w-0 break-words font-medium">{profile.name}</span>
+                  <span className="block min-w-0 break-all font-mono text-xs text-muted-foreground">{profile.baseUrl}</span>
                   <span className="block truncate text-xs text-muted-foreground">
                     {/* Whether a token is stored, which is the whole of what a client is told: the
                         secret itself has no field on the read shape at all. Its own element rather

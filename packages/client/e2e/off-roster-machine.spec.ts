@@ -36,7 +36,7 @@ test.describe("a machine only a session names", () => {
     await gotoScenario(page, "machine-off-roster-session");
 
     await openMenu(page);
-    const entry = page.getByRole("menuitem", { name: "show DESKTOP-2ULEA0L", exact: true });
+    const entry = page.getByRole("menuitemradio", { name: "show DESKTOP-2ULEA0L", exact: true });
     await expect(entry).toBeVisible();
     // The whole of the bug, stated as its absence.
     await expect(page.getByText("Unknown machine")).toHaveCount(0);
@@ -88,12 +88,12 @@ test.describe("a machine only a session names", () => {
     await gotoScenario(page, "machine-off-roster-session");
 
     await openMenu(page);
-    const entry = page.getByRole("menuitem", { name: "show DESKTOP-2ULEA0L", exact: true });
+    const entry = page.getByRole("menuitemradio", { name: "show DESKTOP-2ULEA0L", exact: true });
     await expect(entry).toContainText("liveness unknown");
     await expect(entry).not.toContainText("online");
     // Against the machine that *did* report, so "offline" is the fixture's answer rather than the
     // only word the menu can print.
-    await expect(page.getByRole("menuitem", { name: "show Studio Workstation", exact: true })).toContainText("online");
+    await expect(page.getByRole("menuitemradio", { name: "show Studio Workstation", exact: true })).toContainText("online");
     await page.keyboard.press("Escape");
     await expect(page.getByRole("menu")).toHaveCount(0);
 

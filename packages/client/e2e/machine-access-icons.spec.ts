@@ -9,7 +9,7 @@ const SWITCHER = "Switch machine";
 async function selectMachine(page: Page, name: string): Promise<void> {
   await page.getByLabel(SWITCHER).click();
   await expect(page.getByRole("menu").first()).toBeVisible();
-  await page.getByRole("menuitem", { name: `show ${name}`, exact: true }).click();
+  await page.getByRole("menuitemradio", { name: `show ${name}`, exact: true }).click();
   await expect(page.getByRole("menu")).toHaveCount(0);
   await expect(page.getByLabel(SWITCHER)).toContainText(name);
 }
@@ -152,7 +152,7 @@ test.describe("machines you cannot use", () => {
       the sidebar showed nowhere.
     */
     for (const name of ["Studio Workstation", "Shared Build Box", "Offline Lab Box", "machine-elsewhere"]) {
-      await expect(menu.getByRole("menuitem", { name: `show ${name}`, exact: true })).toBeVisible();
+      await expect(menu.getByRole("menuitemradio", { name: `show ${name}`, exact: true })).toBeVisible();
     }
 
     /*
@@ -163,8 +163,8 @@ test.describe("machines you cannot use", () => {
       running, so the column answered two unrelated questions and never said which. It became an
       ONLINE/OFFLINE heading over a roster; with the roster in a menu it is a word on each row.
     */
-    await expect(menu.getByRole("menuitem", { name: "show Shared Build Box", exact: true })).toContainText("online");
-    await expect(menu.getByRole("menuitem", { name: "show Offline Lab Box", exact: true })).toContainText("offline");
+    await expect(menu.getByRole("menuitemradio", { name: "show Shared Build Box", exact: true })).toContainText("online");
+    await expect(menu.getByRole("menuitemradio", { name: "show Offline Lab Box", exact: true })).toContainText("offline");
     await page.keyboard.press("Escape");
     await expect(page.getByRole("menu")).toHaveCount(0);
 
@@ -193,7 +193,7 @@ test.describe("machines you cannot use", () => {
     await expect(trigger.getByRole("img", { name: "You have no access to this machine", exact: true })).toBeVisible();
 
     await trigger.click();
-    await expect(page.getByRole("menuitem", { name: "show Shared Build Box", exact: true })).toContainText("online");
+    await expect(page.getByRole("menuitemradio", { name: "show Shared Build Box", exact: true })).toContainText("online");
   });
 
   /**

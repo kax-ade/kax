@@ -232,7 +232,7 @@ test("choosing a machine re-scopes the chat list and persists the selection", as
   await expect(chats.getByRole("button", { name: laptopRow })).toHaveCount(0);
 
   await page.getByLabel("Switch machine").click();
-  await page.getByRole("menuitem", { name: "show Travel Laptop" }).click();
+  await page.getByRole("menuitemradio", { name: "show Travel Laptop" }).click();
 
   // The switcher is one line and it is the machine it moved to. The workspace shares that line's own
   // tooltip, which is the only place it is shown.
