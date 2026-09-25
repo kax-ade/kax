@@ -90,7 +90,7 @@ export function ShowRecoveryCode({
         </Button>
       </div>
       {copyStatus || saveStatus ? (
-        <p className="text-xs text-muted-foreground">{[copyStatus, saveStatus].filter(Boolean).join(" · ")}</p>
+        <p role="status" className="text-xs text-muted-foreground">{[copyStatus, saveStatus].filter(Boolean).join(" · ")}</p>
       ) : null}
     </div>
   );
@@ -130,7 +130,13 @@ export function RecoverWithCode({
   // signed in by its completion. Guarding only the parent does not cover this -- `onRecovered`
   // is called from here, after an await.
   const live = useRef(true);
-  useEffect(() => () => { live.current = false; }, []);
+  // Set on mount as well as cleared on unmount: StrictMode runs the cleanup once and then mounts
+  // again, and a guard that is only ever cleared stays false - every recovery result after it was
+  // dropped and the button never left "busy".
+  useEffect(() => {
+    live.current = true;
+    return () => { live.current = false; };
+  }, []);
 
   async function submit(): Promise<void> {
     const trimmed = (mode === "code" ? code : keyText).trim();

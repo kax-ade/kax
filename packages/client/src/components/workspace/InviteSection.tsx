@@ -141,7 +141,7 @@ export function InviteSection({
         </p>
       )}
       {error ? (
-        <p aria-label="invite error" className="text-xs text-destructive">
+        <p role="alert" aria-label="invite error" className="text-xs text-destructive">
           {error}
         </p>
       ) : null}

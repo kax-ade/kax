@@ -100,7 +100,7 @@ export function DaemonUnavailable({
         ) : null}
 
         {!noDaemon && reason !== undefined ? (
-          <p className="mt-3 text-sm text-muted-foreground">{reason}</p>
+          <p className="mt-3 break-words text-sm text-destructive">{reason}</p>
         ) : null}
 
         <div className="mt-5 flex flex-wrap gap-2">

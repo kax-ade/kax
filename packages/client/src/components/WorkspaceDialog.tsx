@@ -201,11 +201,11 @@ function CreateJoinTabs({
           {clash ? (
             // Said while typing rather than after Create is pressed: the point is to stop the
             // duplicate being made, and a message that arrives afterwards has not done that.
-            <p className="text-sm text-destructive" role="alert">
+            <p className="text-xs text-destructive" role="alert">
               {t("project.workspaceDialog.duplicateName", { name: clash.name })}
             </p>
           ) : null}
-          {problem ? <p className="text-sm text-destructive">{problem}</p> : null}
+          {problem ? <p role="alert" className="text-xs text-destructive">{problem}</p> : null}
           <Button type="submit" disabled={busy || !name.trim() || clash !== undefined}>
             {t("project.workspaceDialog.createCta")}
           </Button>
@@ -303,7 +303,7 @@ function CreateJoinTabs({
               {t("project.workspaceDialog.inviteHint")}
             </p>
           </div>
-          {problem ? <p className="text-sm text-destructive">{problem}</p> : null}
+          {problem ? <p role="alert" className="text-xs text-destructive">{problem}</p> : null}
           <Button type="submit" disabled={busy || !inviteCode.trim()}>
             {t("project.workspaceDialog.joinCta")}
           </Button>

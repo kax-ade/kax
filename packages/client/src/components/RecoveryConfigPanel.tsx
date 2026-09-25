@@ -164,8 +164,8 @@ export function RecoveryConfigPanel({
           {mode === "none" ? <RotateCcw aria-hidden /> : mode === "guardians" ? <ShieldCheck aria-hidden /> : <KeyRound aria-hidden />}
           {busy ? t("signin.recoveryConfig.savingCta") : t("signin.recoveryConfig.saveCta")}
         </Button>
-        {status ? <span className="text-xs text-muted-foreground">{status}</span> : null}
-        {error ? <span className="text-xs text-destructive">{error}</span> : null}
+        {status ? <span role="status" className="text-xs text-muted-foreground">{status}</span> : null}
+        {error ? <span role="alert" className="text-xs text-destructive">{error}</span> : null}
       </div>
     </section>
   );

@@ -325,7 +325,7 @@ export function PathPicker({ machineId, machineName, select, initialPath, onSele
             takes longer than the harness's own settle.
           */}
           {loading ? (
-            <p data-scenario-loading="the path tree to load" className="text-xs text-muted-foreground">
+            <p role="status" data-scenario-loading="the path tree to load" className="text-xs text-muted-foreground">
               {t("project.pathPicker.listing")}
             </p>
           ) : null}

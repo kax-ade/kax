@@ -87,6 +87,8 @@ export const STYLES = `
   button:disabled { cursor: default; opacity: 0.5; }
   input:focus-visible, button:focus-visible, a:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  /* A link line under the action row (the reclaim link on login) sits one gap below it. */
+  .actions + p { margin-top: 12px; }
   /* Helper and error text, text-xs, sitting against the field it belongs to rather than a whole
      form gap below it. */
   .hint, .error, .success { font-size: 12px; line-height: 1.4; margin: 0; }

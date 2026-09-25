@@ -174,11 +174,11 @@ export function ForkSessionDialog({
           </Button>
 
           {successSessionId ? (
-            <p className="text-xs text-muted-foreground">
+            <p role="status" className="text-xs text-muted-foreground">
               {t("session.forkSessionDialog.forkRequested", { sessionId: successSessionId })}
             </p>
           ) : null}
-          {error ? <p className="text-xs text-destructive">{error}</p> : null}
+          {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
         </div>
       </DialogContent>
     </Dialog>

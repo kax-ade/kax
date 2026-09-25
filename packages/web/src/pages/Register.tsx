@@ -287,7 +287,9 @@ export function Register({ navigate }: { navigate: (path: string) => void }): JS
             * Live, because it changes while the user is typing elsewhere and it is the reason the
             * button is disabled.
             */}
-          <p className="hint" aria-live="polite" data-testid="altcha-status">
+          {/* The same always-mounted region either way, so the change is still announced; a failed
+              check blocks the form, so it is drawn as an error rather than as progress. */}
+          <p className={proofBroken ? "error" : "hint"} aria-live="polite" data-testid="altcha-status">
             {proofPending ? t("register.proofPending") : proofBroken ? t("register.proofFailed") : ""}
           </p>
           {/*

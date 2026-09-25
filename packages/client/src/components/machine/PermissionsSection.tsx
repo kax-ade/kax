@@ -149,7 +149,7 @@ export function PermissionsSection({
       </p>
 
       {error ? (
-        <p aria-label="permissions error" className="text-xs text-destructive">
+        <p role="alert" aria-label="permissions error" className="text-xs text-destructive">
           {error}
         </p>
       ) : null}

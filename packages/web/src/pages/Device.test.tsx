@@ -139,7 +139,7 @@ describe("the device page", () => {
     window.history.replaceState(null, "", "/device");
     render(<Device navigate={vi.fn()} />);
 
-    expect(screen.getByText("Missing device code.")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toMatch(/no device code/);
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
   });
 
