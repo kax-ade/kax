@@ -6,7 +6,7 @@ import type { SessionSummary } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
-import { FOCUS_RING } from "./ui/focus.js";
+import { FOCUS_RING, FOCUS_RING_ROW } from "./ui/focus.js";
 import { HIT_TARGET_24_POSITIONED } from "./ui/hit-target.js";
 import { useChatListModel } from "./use-chat-list.js";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu.js";
@@ -341,7 +341,8 @@ function DraftRow({
       <button
         type="button"
         aria-label={t("spawn.draft.rowAria", { machine: machineName, title })}
-        className="flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-2 text-left"
+        aria-current={active ? "page" : undefined}
+        className={`flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-2 text-left ${FOCUS_RING_ROW}`}
         onClick={() => void openDraftPane(machineId)}
       >
         {/* The one icon left in the list, and with the italics the only mark that says this row is
@@ -501,7 +502,7 @@ function SessionRowMenu({
            `data-[state=open]` keeps it lit while its own menu is up: the pointer has left the row to
            reach the items, so the `group-hover` that revealed it is gone, and a trigger that
            disappears under an open menu leaves the menu belonging to nothing. */
-        className={`absolute right-1 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100 data-[state=open]:bg-accent data-[state=open]:text-foreground data-[state=open]:opacity-100 ${HIT_TARGET_24_POSITIONED}`}
+        className={`absolute right-1 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100 any-pointer-coarse:opacity-100 data-[state=open]:bg-accent data-[state=open]:text-foreground data-[state=open]:opacity-100 ${HIT_TARGET_24_POSITIONED}`}
       >
         <MoreHorizontal className="h-3 w-3" aria-hidden />
       </DropdownMenuTrigger>
@@ -800,7 +801,7 @@ const SessionRow = memo(function SessionRow({
           : session.done === true
             ? t("session.chatList.openDoneSessionAria", { title, status: session.status, when })
             : t("session.chatList.openSessionAria", { title, status: session.status, when })}
-        className="flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-7 text-left"
+        className={`flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-7 text-left ${FOCUS_RING_ROW}`}
         onClick={() => onOpenSession(session.sessionId)}
       >
         <StatusDot status={session.status} />

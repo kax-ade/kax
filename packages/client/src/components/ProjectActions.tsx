@@ -5,6 +5,7 @@ import { useT } from "../i18n/index.js";
 import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu.js";
 import { openMachineSettings } from "./workspacePages/route.js";
 import type { ProjectCheckout, ProjectEntry } from "./session-list.js";
+import { Button } from "./ui/button.js";
 
 /**
  * The project-level actions the retired Projects pane owned, re-homed on the switcher.
@@ -107,17 +108,24 @@ export function ProjectHealthAction({ entry }: { entry: ProjectEntry }) {
         // after it so a translation can put it where it belongs.
         const vars = { count: broken.length, project: entry.name, machine: machineName(machines, checkout) };
         return (
-          <button
+          <Button
             key={checkoutKey(checkout)}
             type="button"
+            size="xs"
+            variant="ghost"
             aria-label={t("project.projectActions.reconnectAria", vars)}
-            className="rounded bg-destructive/10 px-2 py-0.5 text-2xs text-destructive hover:opacity-90"
+            // The shared compact action, keeping the destructive *tint* the chip had (a broken checkout
+            // is a problem to fix, and `e2e/palette-alpha.spec.ts` holds that tint at 10%), but now with
+            // the primitive's focus ring and disabled state, which the hand-rolled 20px chip lacked.
+            // `h-auto whitespace-normal`: several broken checkouts put a machine name in each label, and
+            // a long one has to wrap inside the card rather than push the button past its edge.
+            className="h-auto min-h-7 max-w-full whitespace-normal break-words bg-destructive/10 py-1 text-left text-destructive hover:bg-destructive/15 hover:text-destructive"
             onClick={() => controller.reconnectProject(checkout.project.projectId)}
           >
             {checkout.project.health === "unauthenticated"
               ? t("project.projectActions.signInLabel", vars)
               : t("project.projectActions.reconnectLabel", vars)}
-          </button>
+          </Button>
         );
       })}
     </div>

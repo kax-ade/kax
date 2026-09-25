@@ -120,6 +120,8 @@ export const project = {
     projectSettings: "项目设置…",
     workspaceSettingsAria: "工作区设置",
     invitePeopleAria: "邀请成员",
+    workspaceSettings: "工作区设置…",
+    invitePeople: "邀请成员…",
     selectProjectAria: "选择项目 {{name}}",
     addProjectAria: "添加项目",
     addProject: "添加项目…",

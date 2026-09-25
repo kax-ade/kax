@@ -1204,6 +1204,8 @@ describe("chat list highlighting", () => {
     renderSidebar(store);
 
     expect(washOf(/unsent/)).toContain(ACTIVE);
+    // Said, not only painted, as a session row says it.
+    expect(screen.getByLabelText(/unsent/).getAttribute("aria-current")).toBe("page");
   });
 
   /**
@@ -1232,6 +1234,7 @@ describe("chat list highlighting", () => {
     renderSidebar(store);
 
     expect(washOf(/unsent/)).not.toContain(ACTIVE);
+    expect(screen.getByLabelText(/unsent/).hasAttribute("aria-current")).toBe(false);
     expect(washOf(/open session Fix the transport race/)).toContain(ACTIVE);
   });
 

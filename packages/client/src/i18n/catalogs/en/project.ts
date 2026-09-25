@@ -178,6 +178,8 @@ export const project = {
     projectSettings: "Project settings…",
     workspaceSettingsAria: "workspace settings",
     invitePeopleAria: "invite people",
+    workspaceSettings: "Workspace settings…",
+    invitePeople: "Invite people…",
     selectProjectAria: "select project {{name}}",
     addProjectAria: "add project",
     addProject: "Add project…",

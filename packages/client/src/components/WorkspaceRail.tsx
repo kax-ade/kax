@@ -8,6 +8,7 @@ import { useT } from "../i18n/index.js";
 import { selectRailServer, type ContextId, type PinnedWorkspace, type RelayContext } from "../store/context.js";
 import { ServerMenu } from "./ServerMenu.js";
 import { WorkspaceDialog } from "./WorkspaceDialog.js";
+import { FOCUS_RING, FOCUS_RING_ROW } from "./ui/focus.js";
 
 /**
  * Required, not optional: the settings button is rendered unconditionally, so a rail mounted
@@ -121,7 +122,7 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
           // The dashed circle became a filled one, so the hover has to go *past* the resting fill:
           // `hover:bg-accent` on top of `bg-accent` is the same colour twice and the button would
           // stop acknowledging the pointer. Same 14% step the outline button variant takes.
-          className="relative flex h-9 w-9 items-center justify-center rounded-full bg-accent text-muted-foreground hover:bg-[color-mix(in_srgb,var(--foreground)_14%,transparent)] hover:text-foreground"
+          className={`relative flex h-9 w-9 items-center justify-center rounded-full bg-accent text-muted-foreground hover:bg-[color-mix(in_srgb,var(--foreground)_14%,transparent)] hover:text-foreground ${FOCUS_RING}`}
           onClick={() => setAddOpen((open) => !open)}
         >
           <Plus className="h-4 w-4" aria-hidden />
@@ -143,7 +144,7 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
           type="button"
           aria-label={t("project.workspaceRail.settingsAria")}
           title={t("project.workspaceRail.settingsTitle")}
-          className="flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
+          className={`flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
           onClick={onOpenSettings}
         >
           <Settings className="h-4 w-4" aria-hidden />
@@ -203,6 +204,10 @@ function RailButton({
         aria-current={active}
         className={cn(
           "flex h-10 w-10 items-center justify-center rounded-full bg-background text-muted-foreground hover:bg-accent hover:text-foreground",
+          // A keyboard ring, unlike the selection: that is marked by the bar and the fill, but the
+          // rail had no focus indicator at all, so tabbing through it showed nothing. Inset, because
+          // the workspace stack scrolls and clips a ring drawn outside its first and last buttons.
+          FOCUS_RING_ROW,
           // No ring: the selected workspace is already marked twice over - the primary bar to its
           // left, drawn above, and the fill - and a third marker was the one outline left on a
           // shell that separates by fill everywhere else. The heavier hover is for the same reason
