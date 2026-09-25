@@ -74,3 +74,19 @@ describe("KeyTrustNotice", () => {
     expect(screen.getByRole("alert").textContent).toMatch(/2 more/);
   });
 });
+
+// The refusals past the first three are readable, not only counted; and a new set starts collapsed.
+describe("KeyTrustNotice disclosure", () => {
+  it("reveals the rest on request, and collapses again for a new set", () => {
+    const { rerender } = mount({ status: status([binding(["a", "b", "c", "d", "e"])]) });
+    fireEvent.click(screen.getByRole("button", { name: /2 more/ }));
+    expect(screen.getByRole("alert").textContent).toContain("e");
+    rerender(
+      <LocalDaemonContext.Provider value={{ ...INERT_LOCAL_DAEMON, available: true, status: status([binding(["v", "w", "x", "y", "z"])]) }}>
+        <KeyTrustNotice />
+      </LocalDaemonContext.Provider>,
+    );
+    expect(screen.getByRole("alert").textContent).not.toContain("z");
+    expect(screen.getByRole("button", { name: /2 more/ })).toBeDefined();
+  });
+});
