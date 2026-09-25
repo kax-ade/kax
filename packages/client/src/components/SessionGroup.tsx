@@ -207,7 +207,7 @@ export function SessionGroup({
             aria-label={t("session.chatList.newChatIn", { name: group.name })}
             title={t("session.chatList.newChatIn", { name: group.name })}
             className={cn(
-              "flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100",
+              "flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100 any-pointer-coarse:opacity-100",
               HIT_TARGET_24, FOCUS_RING,
             )}
             onClick={() => openNewChat(machine.machineId, group.folders[0]?.path)}
@@ -219,7 +219,7 @@ export function SessionGroup({
           <DropdownMenuTrigger
             aria-label={t("session.chatList.projectMenuAria", { name: group.name })}
             className={cn(
-              "flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100 data-[state=open]:bg-accent data-[state=open]:opacity-100",
+              "flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100 any-pointer-coarse:opacity-100 data-[state=open]:bg-accent data-[state=open]:opacity-100",
               HIT_TARGET_24, FOCUS_RING,
             )}
           >

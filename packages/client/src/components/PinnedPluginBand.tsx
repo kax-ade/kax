@@ -87,7 +87,7 @@ export function PinnedPluginBand({ machineId }: { machineId?: string }) {
                 aria-label={t("session.chatList.unpinPlugin")}
                 title={t("session.chatList.unpinPlugin")}
                 className={cn(
-                  "absolute right-1 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100",
+                  "absolute right-1 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100 any-pointer-coarse:opacity-100",
                   FOCUS_RING,
                 )}
                 onClick={() => setPluginPinned(machineId, pluginContributionRef(action), false)}
