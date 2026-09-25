@@ -307,16 +307,21 @@ fn alive(pid: i64) -> bool {
     cadre_daemon_support::liveness::DefaultProcessProbe::new().is_alive(pid)
 }
 
-/// The pid of a process that has exited.
+/// A pid that no process holds, and that no process can be handed while the test runs.
+///
+/// This used to spawn `cadre --version` and report the pid it had just exited with. That is a
+/// *plausible* pid, and Windows recycles them, so the probe could find a live process wearing it
+/// and the purge would refuse - the product behaving correctly on a fixture that was never really
+/// dead. Measured on the nightly Windows job (#754): `daemon.lock names pid 2524, which is still
+/// running but has not bound a port yet`.
+///
+/// `i32::MAX` is above every pid either platform issues (Linux's `pid_max` ceiling is 4,194,304,
+/// macOS's 99,999, and Windows' process table hands out far lower values), and it still reaches
+/// the real liveness check: on POSIX it fits `pid_t`, so `kill(pid, 0)` runs and answers `ESRCH`;
+/// on Windows `OpenProcess` fails with an error other than `ERROR_ACCESS_DENIED`, which the probe
+/// reads as not alive.
 fn dead_pid() -> u32 {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_cadre"))
-        .arg("--version")
-        .stdout(Stdio::null())
-        .spawn()
-        .expect("spawn");
-    let pid = child.id();
-    child.wait().expect("wait");
-    pid
+    i32::MAX as u32
 }
 
 fn write_lock(dir: &Path, pid: u32, port: u16) {

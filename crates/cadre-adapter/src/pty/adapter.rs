@@ -2190,9 +2190,27 @@ mod tests {
         (session, events)
     }
 
-    /// Wait out one silence deadline with room for the timer task to run.
-    async fn past_the_deadline() {
-        tokio::time::sleep(Duration::from_millis(60)).await;
+    /// Wait until the silence window this test just armed has **closed**, i.e. its verdict is in.
+    ///
+    /// This used to be a fixed 60ms sleep past the 10ms deadline, and that raced on a loaded hosted
+    /// Windows runner, where timers tick at ~15.6ms (nightly Windows job, #754). A late window
+    /// broke the test two ways: the read found an empty queue, and the *next* `arm_silence_check`
+    /// was silently dropped, because arming is a no-op while a window is still open.
+    ///
+    /// The window's task clears `silence_armed` right after `report_silence`, with no `.await`
+    /// between them on this current-thread runtime. So "no longer armed" means the verdict,
+    /// warning or silence, is already in the queue. That makes a negative assertion meaningful as
+    /// well: it now proves the check ran and stayed quiet, not that it had not run yet. Call it only
+    /// after an arm, since the flag is also false before the first one.
+    async fn window_closes(session: &PtySession) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while session.silence_armed.load(Ordering::SeqCst) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the silence window never closed; the watchdog task did not run"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     /// The complaint the watchdog makes, or `None` if it stayed quiet.
@@ -2225,7 +2243,7 @@ mod tests {
         // Turn one: the transcript answers, so nothing is said.
         session.arm_silence_check();
         session.note_observations(1);
-        past_the_deadline().await;
+        window_closes(&session).await;
         assert_eq!(
             warning(&mut events),
             None,
@@ -2234,7 +2252,7 @@ mod tests {
 
         // Turn two: it does not.
         session.arm_silence_check();
-        past_the_deadline().await;
+        window_closes(&session).await;
         let first =
             warning(&mut events).expect("a transcript that stopped mid-session is reported");
         assert!(first.contains("no transcript lines"), "{first}");
@@ -2242,7 +2260,7 @@ mod tests {
         // It recovers, is retracted, and goes quiet a third time — which is reported again.
         session.note_observations(1);
         session.arm_silence_check();
-        past_the_deadline().await;
+        window_closes(&session).await;
         assert!(
             warning(&mut events).is_some(),
             "a recovered-then-silent channel must be reportable more than once"
@@ -2271,7 +2289,7 @@ mod tests {
 
         session.arm_silence_check();
         session.note_observations(produced.len() as u64);
-        past_the_deadline().await;
+        window_closes(&session).await;
 
         let reason = warning(&mut events).expect("an unnormalizable transcript is still empty");
         assert!(reason.contains("no transcript lines"), "{reason}");
@@ -2304,7 +2322,7 @@ mod tests {
         let _ = warning(&mut events);
 
         session.arm_silence_check();
-        past_the_deadline().await;
+        window_closes(&session).await;
         assert_eq!(
             warning(&mut events),
             None,
@@ -2328,7 +2346,7 @@ mod tests {
         // A first turn that answered: whatever it subscribed must not still be live afterwards.
         session.arm_silence_check();
         session.note_observations(1);
-        past_the_deadline().await;
+        window_closes(&session).await;
         assert_eq!(
             live.load(Ordering::SeqCst),
             0,
@@ -2343,7 +2361,7 @@ mod tests {
             "the check subscribes for its own window"
         );
         channel.produce(b"\x1b[2Kredrawing");
-        past_the_deadline().await;
+        window_closes(&session).await;
 
         let reason = warning(&mut events).expect("the transcript is silent");
         assert!(
