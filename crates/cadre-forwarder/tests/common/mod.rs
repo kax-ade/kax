@@ -953,6 +953,7 @@ impl ForwarderHost for TestHost {
 /// One running session on `m-relay`.
 pub fn summary(session_id: &str) -> SessionSummary {
     SessionSummary {
+        repo_root: None,
         permission_mode: None,
         conversation_id: None,
         cwd: "C:/work".to_owned(),

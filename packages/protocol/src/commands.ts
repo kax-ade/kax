@@ -568,6 +568,14 @@ export const ProjectAddCmd = z.object({
   machineId: MachineId,
   path: z.string().min(1),
   requestId: RequestId.optional(),
+  /**
+   * File the folder under this project (the local workspace's "add folder to project", #914).
+   *
+   * A folder already registered is **moved**: it leaves whichever project held it, and a project
+   * left with no folder of its own disappears with it. Absent leaves an existing folder's filing as it
+   * is, so the idempotent re-add a spawn performs never un-files anything.
+   */
+  parentProjectId: ProjectId.optional(),
 });
 export const ProjectRemoveCmd = z.object({ type: z.literal("project.remove"), projectId: ProjectId });
 export const ProjectReconnectCmd = z.object({ type: z.literal("project.reconnect"), projectId: ProjectId });

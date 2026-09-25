@@ -52,6 +52,10 @@ cadre-protocol = { path = "../cadre-protocol" }
 # spells the manager as `MirrorManager` / `ProjectEventSink` traits precisely so it need not), so
 # this edge cannot close a cycle.
 cadre-daemon-support = { path = "../cadre-daemon-support" }
+# `repo_root::main_checkout_root` only: every `SessionSummary` names the repository its `cwd` is in
+# (#914), and that is a read of git's own `.git` / `commondir` records -- no process, no provider.
+# `cadre-daemon-support` already depends on it, so this adds an edge, not a crate.
+cadre-vcs = { path = "../cadre-vcs" }
 # The archive subsystem, for the same reason: `SessionArchiver`, `SessionKeyStore` and
 # `restore_fork_transcript` are the objects the daemon *drives*, and the key-epoch invariant that
 # crate exists to preserve ("the key that sealed a chunk must be the key wrapped at

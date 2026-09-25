@@ -78,6 +78,18 @@ impl ProjectManager {
         }
     }
 
+    /// Announce folders whose filing changed as a side effect of a move or a removal (#914).
+    fn emit_refiled(&self, projects: Vec<ProjectInfo>) {
+        for project in projects {
+            self.emit(ProjectEvent::Project(ProjectLifecycle {
+                r#type: ProjectLifecycle::TYPE.to_string(),
+                change: ProjectLifecycleChange::Added,
+                project,
+                request_id: None,
+            }));
+        }
+    }
+
     pub fn on_event(&self, handler: ProjectEventSink) {
         self.handlers.lock().expect("handlers").push(handler);
     }
@@ -112,8 +124,18 @@ impl ProjectManager {
                 machine_id,
                 path,
                 request_id,
+                parent_project_id,
             } => {
-                let project = self.registry.add(&machine_id, &path).await?;
+                let outcome = self
+                    .registry
+                    .add_filed(&machine_id, &path, parent_project_id.as_deref())
+                    .await?;
+                // The folders a move re-filed go out first, so by the time the caller's own answer
+                // (the one carrying its `requestId`) lands, the store already holds the whole move.
+                // `added` is the upsert every client already applies (`store.ts`), so a re-filing
+                // needs no lifecycle change of its own.
+                self.emit_refiled(outcome.changed);
+                let project = outcome.project;
                 self.emit(ProjectEvent::Project(ProjectLifecycle {
                     r#type: ProjectLifecycle::TYPE.to_string(),
                     change: ProjectLifecycleChange::Added,
@@ -124,7 +146,7 @@ impl ProjectManager {
             ProjectCommand::ProjectRemove { project_id } => {
                 let project = self.require_project(&project_id)?;
                 self.stop_project_watchers(&project_id).await;
-                self.registry.remove(&project_id).await?;
+                let refiled = self.registry.remove(&project_id).await?;
                 self.worktree_managers
                     .lock()
                     .expect("worktree managers")
@@ -135,6 +157,7 @@ impl ProjectManager {
                     project,
                     request_id: None,
                 }));
+                self.emit_refiled(refiled);
             }
             ProjectCommand::ProjectReconnect { project_id } => {
                 let project = self.require_project(&project_id)?;

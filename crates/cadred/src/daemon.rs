@@ -1855,6 +1855,7 @@ mod tests {
         host.handle(
             cadre_protocol::generated::ClientCommand::ProjectAddCmd(
                 cadre_protocol::generated::ProjectAddCmd {
+                    parent_project_id: None,
                     r#type: cadre_protocol::generated::ProjectAddCmd::TYPE.to_string(),
                     machine_id: "m1".to_string(),
                     path: project_dir.display().to_string(),

@@ -584,6 +584,7 @@ dependencies = [
  "cadre-crypto",
  "cadre-daemon-support",
  "cadre-protocol",
+ "cadre-vcs",
  "chrono",
  "futures",
  "serde_json",

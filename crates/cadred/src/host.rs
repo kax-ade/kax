@@ -637,6 +637,7 @@ pub(crate) fn project_command(command: &ClientCommand) -> Option<ProjectCommand>
             machine_id: cmd.machine_id.clone(),
             path: cmd.path.clone(),
             request_id: cmd.request_id.clone(),
+            parent_project_id: cmd.parent_project_id.clone(),
         },
         ClientCommand::ProjectRemoveCmd(cmd) => ProjectCommand::ProjectRemove {
             project_id: cmd.project_id.clone(),

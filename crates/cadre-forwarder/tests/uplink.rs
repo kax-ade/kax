@@ -2133,6 +2133,7 @@ async fn a_project_lifecycle_is_broadcast_even_though_it_names_no_session() {
         .on_daemon_event(&DaemonEvent::ProjectLifecycle(ProjectLifecycle {
             change: ProjectLifecycleChange::Added,
             project: ProjectInfo {
+                parent_project_id: None,
                 default_ref: None,
                 health: VcsHealth::Ok,
                 machine_id: "m-proj".to_owned(),
