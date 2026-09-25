@@ -892,25 +892,31 @@ impl FsAuthorizer {
             return FsDecision::denied(FsDenialReason::OutsideRoots);
         }
 
-        let roots = (self.roots_of)();
-        let matched = roots.into_iter().find(|root| {
-            self.grants_to(root, role)
+        let mut matched = None;
+        for root in (self.roots_of)() {
+            let contains = self.grants_to(&root, role)
                 && self
-                    .resolved_root(root)
-                    .is_some_and(|root| paths::is_under_root(&root, &absolute))
-        });
+                    .resolved_root(&root)
+                    .is_some_and(|root| paths::is_under_root(&root, &absolute));
+            if !contains {
+                continue;
+            }
+            // `grants_to` judged the grant as written. A root that is a link — or was replaced by
+            // one after it was registered — to `/` or the home directory shares the disk just the
+            // same, so for a sharee the test is repeated on where it really points (issue #877).
+            // Skipped rather than refused, so a narrower grant listed after it still answers.
+            if role != Role::Owner && self.resolve_symlinks && self.really_over_broad(&root).await {
+                continue;
+            }
+            matched = Some(root);
+            break;
+        }
         let Some(matched) = matched else {
             return self.unscoped_read(role, access, &absolute).await;
         };
 
         if self.resolve_symlinks && !self.real_contains(&matched, &absolute).await {
             return FsDecision::denied(FsDenialReason::SymlinkEscape);
-        }
-        // `grants_to` judged the grant as written. A root that is a link — or was replaced by one
-        // after it was registered — to `/` or the home directory shares the disk just the same, so
-        // for a sharee the test is repeated on where it really points (issue #877).
-        if role != Role::Owner && self.resolve_symlinks && self.really_over_broad(&matched).await {
-            return FsDecision::denied(FsDenialReason::OutsideRoots);
         }
         if access == FsAccess::Write && !can_write(Some(role)) {
             return FsDecision::denied(FsDenialReason::ReadOnlyRole);
@@ -1882,6 +1888,23 @@ mod tests {
                 .await,
             FsDecision::Allowed { .. }
         ));
+        // A narrower grant listed after the linked one still answers for what is under it.
+        let nested = FsRootGrant::new("p-app", FsRootKind::Project, "/srv/shared/code/app");
+        let authz = authorizer(vec![linked.clone(), nested], Some(Role::Observer))
+            .with_probe(Arc::new(MapProbe::new().link("/srv/shared", "/home/me")))
+            .with_home_dir("/home/me");
+        assert!(matches!(
+            authz
+                .authorize(&remote(), "/srv/shared/code/app/README.md", FsAccess::Read)
+                .await,
+            FsDecision::Allowed { .. }
+        ));
+        assert_eq!(
+            authz
+                .authorize(&remote(), "/srv/shared/.ssh/id_ed25519", FsAccess::Read)
+                .await,
+            FsDecision::denied(FsDenialReason::OutsideRoots)
+        );
         let inside = MapProbe::new().link("/srv/shared", "/home/me/code/app");
         let authz = authorizer(vec![linked], Some(Role::Observer))
             .with_probe(Arc::new(inside))
