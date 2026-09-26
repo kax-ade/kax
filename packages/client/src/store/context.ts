@@ -13,6 +13,7 @@ import type {
   VendorUnavailable,
   Viewer,
   WorkspaceRole,
+  WorkspaceTrustMode,
   WorktreeInfo,
   WorktreeStatus,
 } from "@cadre/protocol";
@@ -809,6 +810,12 @@ export interface ActiveWorkspace {
   createdAt?: string;
   /** True for the direct-daemon context, which has no workspace and therefore nothing to manage. */
   local: boolean;
+  /**
+   * Who the workspace trusts with its sessions, from the org tree. Absent for `Local`, for the
+   * pinned fallback, and from a relay that predates the field - read those through
+   * `workspaceTrustMode`, which says `trusted`.
+   */
+  trustMode?: WorkspaceTrustMode;
 }
 
 /**
@@ -849,6 +856,7 @@ export function selectActiveWorkspace(state: {
       role: node.role,
       createdAt: node.createdAt,
       local: false,
+      trustMode: node.trustMode,
     };
   }
 

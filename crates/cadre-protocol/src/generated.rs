@@ -4982,6 +4982,8 @@ pub struct OrgWorkspaceNode {
     pub name: String,
     pub projects: Vec<OrgProjectNode>,
     pub role: WorkspaceRole,
+    #[serde(rename = "trustMode", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub trust_mode: Option<WorkspaceTrustMode>,
     #[serde(rename = "workspaceId")]
     pub workspace_id: String,
 }
@@ -10088,6 +10090,8 @@ pub enum WorkspaceArchiveSettingsRequestRecoveryMode {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WorkspaceCreateRequest {
     pub name: String,
+    #[serde(rename = "trustMode", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub trust_mode: Option<WorkspaceTrustMode>,
 }
 
 /// `#/$defs/WorkspaceInfo`
@@ -10099,6 +10103,8 @@ pub struct WorkspaceInfo {
     pub created_at: Timestamp,
     pub name: String,
     pub role: WorkspaceRole,
+    #[serde(rename = "trustMode", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub trust_mode: Option<WorkspaceTrustMode>,
     #[serde(rename = "workspaceId")]
     pub workspace_id: String,
 }
@@ -10168,6 +10174,15 @@ pub enum WorkspaceRole {
     Member,
     #[serde(rename = "viewer")]
     Viewer,
+}
+
+/// `#/$defs/WorkspaceTrustMode`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum WorkspaceTrustMode {
+    #[serde(rename = "trusted")]
+    Trusted,
+    #[serde(rename = "private")]
+    Private,
 }
 
 /// `#/$defs/WorkspaceUpdateRequest`

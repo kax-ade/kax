@@ -199,6 +199,31 @@ function CreateJoinTabs({
               onChange={(event) => setName(event.target.value)}
             />
           </div>
+          {/*
+           * Every workspace is a trusted-relay one; private (end-to-end encrypted) is a future
+           * feature the relay refuses to create. It is shown, disabled, so the choice is visible
+           * rather than silently made - and nothing here sends a `trustMode`, so the relay's
+           * default is what applies.
+           */}
+          <fieldset className="grid gap-1.5" aria-label={t("project.workspaceDialog.trustAria")}>
+            <legend className="mb-1 text-sm font-medium">{t("project.workspaceDialog.trustLabel")}</legend>
+            <label className="flex items-start gap-2 text-sm">
+              <input type="radio" name="workspace-trust" className="mt-1" checked readOnly />
+              <span>
+                {t("project.workspaceDialog.trustTrusted")}
+                <span className="block text-xs text-muted-foreground">
+                  {t("project.workspaceDialog.trustTrustedHint")}
+                </span>
+              </span>
+            </label>
+            <label className="flex items-start gap-2 text-sm text-muted-foreground">
+              <input type="radio" name="workspace-trust" className="mt-1" disabled />
+              <span>
+                {t("project.workspaceDialog.trustPrivate")}
+                <span className="block text-xs">{t("project.workspaceDialog.trustPrivateSoon")}</span>
+              </span>
+            </label>
+          </fieldset>
           {clash ? (
             // Said while typing rather than after Create is pressed: the point is to stop the
             // duplicate being made, and a message that arrives afterwards has not done that.

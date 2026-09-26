@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { workspaceTrustMode, type WorkspaceTrustMode } from "@cadre/protocol";
 import { useController } from "../../react/context.js";
 import type { ActiveWorkspace } from "../../store/context.js";
 import { Button } from "../ui/button.js";
@@ -13,7 +14,22 @@ const ROLE_MEANING: Record<string, string> = {
   viewer: "You can watch sessions in this workspace but not drive them.",
 };
 
-/** The workspace's name and what your role in it means. */
+const TRUST_MODE_LABEL: Record<WorkspaceTrustMode, string> = {
+  trusted: "Trusted relay",
+  private: "Private (end-to-end encrypted)",
+};
+
+/**
+ * Every workspace is `trusted` today; `private` is a future feature the relay refuses to create.
+ * Its wording is here anyway so a relay that one day reports it is not rendered as a blank.
+ */
+const TRUST_MODE_MEANING: Record<WorkspaceTrustMode, string> = {
+  trusted:
+    "This server is trusted with the workspace's sessions: traffic is encrypted in transit, and the server decides who may reach what. Private, end-to-end encrypted workspaces are planned for a later release.",
+  private: "Only members' devices can read this workspace's sessions. The server sees ciphertext.",
+};
+
+/** The workspace's name, what your role in it means, and who it trusts. */
 export function GeneralSection({
   workspace,
   canManage,
@@ -112,6 +128,16 @@ export function GeneralSection({
               : "The workspace roster has not arrived yet, so nothing here can be managed."}
         </p>
       </div>
+
+      {workspace.local ? null : (
+        <div className="grid gap-1">
+          <span className="text-xs font-medium">Trust mode</span>
+          <span aria-label="trust mode" className="text-sm">
+            {TRUST_MODE_LABEL[workspaceTrustMode(workspace)]}
+          </span>
+          <p className="text-xs text-muted-foreground">{TRUST_MODE_MEANING[workspaceTrustMode(workspace)]}</p>
+        </div>
+      )}
 
       {workspace.createdAt ? (
         <div className="grid gap-1">

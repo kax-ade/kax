@@ -747,11 +747,33 @@ export type DeviceInfo = z.infer<typeof DeviceInfo>;
 export const WorkspaceRole = z.enum(["owner", "admin", "member", "viewer"]);
 export type WorkspaceRole = z.infer<typeof WorkspaceRole>;
 
+/**
+ * Who a workspace trusts with its sessions.
+ *
+ * - `trusted` — the relay operator is trusted: TLS protects traffic in transit and the relay's
+ *   authorization keeps members apart. **Every workspace is one**; migration 00021 moved every
+ *   existing workspace to it.
+ * - `private` — the zero-trust mode, where the relay sees only ciphertext. A **future feature**:
+ *   the relay refuses to create one (`POST /workspaces` answers 400 "private workspaces are not
+ *   available yet") and its database refuses the value outright. See DESIGN.md §10.
+ *
+ * Optional on the read shapes so a relay that predates the field still parses; read an absent
+ * value as `trusted` ({@link workspaceTrustMode}).
+ */
+export const WorkspaceTrustMode = z.enum(["trusted", "private"]);
+export type WorkspaceTrustMode = z.infer<typeof WorkspaceTrustMode>;
+
+/** A workspace's trust mode, reading a relay that predates the field as `trusted`. */
+export function workspaceTrustMode(workspace: { trustMode?: WorkspaceTrustMode }): WorkspaceTrustMode {
+  return workspace.trustMode ?? "trusted";
+}
+
 export const WorkspaceInfo = z.object({
   workspaceId: z.string(),
   name: z.string(),
   createdAt: Timestamp,
   role: WorkspaceRole, // the caller's effective role in this workspace
+  trustMode: WorkspaceTrustMode.optional(),
 });
 export type WorkspaceInfo = z.infer<typeof WorkspaceInfo>;
 
@@ -968,7 +990,11 @@ export const OrgProjectInfo = z.object({
 });
 export type OrgProjectInfo = z.infer<typeof OrgProjectInfo>;
 
-export const WorkspaceCreateRequest = z.object({ name: z.string().min(1) });
+/** `trustMode` defaults to `trusted`; `private` is refused until private mode ships. */
+export const WorkspaceCreateRequest = z.object({
+  name: z.string().min(1),
+  trustMode: WorkspaceTrustMode.optional(),
+});
 export type WorkspaceCreateRequest = z.infer<typeof WorkspaceCreateRequest>;
 
 export const WorkspaceUpdateRequest = z.object({ name: z.string().min(1) });
@@ -1582,6 +1608,7 @@ export const OrgWorkspaceNode = z.object({
   name: z.string(),
   role: WorkspaceRole,
   createdAt: Timestamp,
+  trustMode: WorkspaceTrustMode.optional(),
   projects: z.array(OrgProjectNode),
 });
 export type OrgWorkspaceNode = z.infer<typeof OrgWorkspaceNode>;
