@@ -3,6 +3,7 @@ import type { SessionEventMsg } from "@cadre/protocol";
 import type { TFunction } from "i18next";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { useController } from "../../react/context.js";
+import { FOCUS_RING } from "../ui/focus.js";
 import { sessionActivity, type ActivityVerb, type SessionActivity } from "./activity.js";
 
 /**
@@ -150,7 +151,7 @@ export function ActivityLine({
             aria-label={t("session.agent.stopAria", { hint: t("session.agent.stopHint") })}
             className={
               "-my-1 shrink-0 rounded py-1 underline-offset-2 hover:text-foreground hover:underline"
-              + " focus-visible:text-foreground focus-visible:underline"
+              + ` focus-visible:text-foreground focus-visible:underline ${FOCUS_RING}`
             }
             onClick={() => controller.interrupt(sessionId)}
           >

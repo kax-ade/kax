@@ -120,6 +120,10 @@
      border color to the themed token (this is what `shadcn init` adds; we skipped init).
      Any explicit `border-*` color utility still wins via the utilities layer. */
   * { border-color: var(--border); }
+  /* An alert is the one message that must be read whole, and it is where untrusted text lands: a
+     filename, a path, a daemon's raw refusal. None of those has to contain a space, so an alert
+     breaks inside a word rather than running past a narrow pane. */
+  [role="alert"] { overflow-wrap: anywhere; }
 
   /* **There is deliberately no `select` rule here any more.**
      The app ships no native `<select>`: every picker is `ui/select.tsx`, whose menu is ordinary DOM
