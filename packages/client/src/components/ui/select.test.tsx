@@ -47,3 +47,25 @@ describe("select trigger chevron", () => {
     expect(container.querySelector(".lucide-chevron-down")).toBeNull();
   });
 });
+
+// A machine or session name need not contain a space. The item breaks it, and the menu is capped at
+// the width Radix says is available, so a long one cannot push the menu past the viewport.
+describe("select long names", () => {
+  it("breaks an unbroken item label and caps the menu's width", () => {
+    const name = "build-server-with-an-extremely-long-hostname-that-has-no-spaces-01";
+    render(
+      <Select open value="a">
+        <SelectTrigger aria-label="machine">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="a">{name}</SelectItem>
+        </SelectContent>
+      </Select>,
+    );
+    const option = screen.getByRole("option");
+    expect(option.querySelector(".\\[overflow-wrap\\:anywhere\\]")).toBeTruthy();
+    // Radix sets the variable in popper mode only; item-aligned falls back to the viewport.
+    expect(screen.getByRole("listbox").className).toContain("max-w-[var(--radix-select-content-available-width,calc(100vw-1rem))]");
+  });
+});

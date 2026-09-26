@@ -168,13 +168,17 @@ export function ToolRun({
               failed ? "bg-destructive" : "bg-muted-foreground/60",
             )}
           />
+          {/* Only the tool names truncate. The failure words sit outside that span, so a narrow pane
+              cuts the names first and never leaves the red dot as the only sign of a failure. */}
           <span className="min-w-0 truncate text-foreground">
             {tr("session.round.toolRun", { tools: label })}
             <span className={cn(failed ? "text-destructive" : "text-muted-foreground")}>
               {` · ${tr("session.round.toolCalls", { count })}`}
-              {failed ? ` · ${tr("session.round.someFailed")}` : ""}
             </span>
           </span>
+          {failed ? (
+            <span className="shrink-0 text-destructive">{`· ${tr("session.round.someFailed")}`}</span>
+          ) : null}
           <span aria-hidden className="shrink-0 opacity-60">
             {expanded ? "▾" : "▸"}
           </span>

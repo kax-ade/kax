@@ -196,7 +196,9 @@ const DialogTitle = React.forwardRef<
     ref={ref}
     className={cn(
       // The display face, as every page title is (`PAGE_TITLE`): a dialog title heads a surface.
-      "font-display text-lg font-semibold leading-none tracking-tight",
+      // `overflow-wrap:anywhere`: a title often names a machine or folder, which need not contain a
+      // space to break at. `leading-tight` rather than `none`, so a title that wraps has room to.
+      "font-display text-lg font-semibold leading-tight tracking-tight [overflow-wrap:anywhere]",
       className
     )}
     {...props}
