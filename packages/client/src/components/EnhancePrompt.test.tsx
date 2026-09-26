@@ -219,3 +219,94 @@ describe("what an enhancement does to the draft", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("The enhancement could not reach this machine: prompt.enhance timeout");
   });
 });
+
+describe("review findings (#1001): never over newer words, never an orphaned Cancel, never a stolen caret", () => {
+  /** A controlled `enhancePrompt`: resolves only when the test says so. */
+  function deferred() {
+    let finish: (result: PromptEnhanceResultMsg) => void = () => {};
+    const enhancePrompt = vi.fn(
+      (_m: string, _d: string, options?: { signal?: AbortSignal }) =>
+        new Promise<PromptEnhanceResultMsg>((resolve) => {
+          finish = resolve;
+          options?.signal?.addEventListener("abort", () => resolve(result({ outcome: "cancelled" })));
+        }),
+    );
+    return { enhancePrompt: enhancePrompt as unknown as Controller["enhancePrompt"], finish: (r: PromptEnhanceResultMsg) => finish(r) };
+  }
+
+  it("does not write the rewrite over a draft that changed while it ran", async () => {
+    const user = userEvent.setup();
+    const pending = deferred();
+    const { store, draft } = setup({ controller: stubController({ enhancePrompt: pending.enhancePrompt }) });
+    store.getState().setMachinePromptEnhancement("m-1", READY);
+    await user.type(message(), "first");
+    await user.click(await screen.findByRole("button", { name: "enhance prompt" }));
+    await screen.findByRole("button", { name: "cancel enhancement" });
+    await user.type(message(), " and more");
+    await act(async () => pending.finish(result({ text: "Rewritten." })));
+    expect(draft()).toBe("first and more");
+    expect(await screen.findByText("Your draft changed while it was being enhanced, so the rewrite was not applied.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "restore the original draft" })).toBeNull();
+  });
+
+  it("keeps Cancel for a running enhancement when the machine stops being ready", async () => {
+    const user = userEvent.setup();
+    const pending = deferred();
+    const { store, draft } = setup({ controller: stubController({ enhancePrompt: pending.enhancePrompt }) });
+    store.getState().setMachinePromptEnhancement("m-1", READY);
+    await user.type(message(), "keep");
+    await user.click(await screen.findByRole("button", { name: "enhance prompt" }));
+    // Another window switches the feature off mid-run.
+    act(() => store.getState().setMachinePromptEnhancement("m-1", OFF));
+    await user.click(await screen.findByRole("button", { name: "cancel enhancement" }));
+    await waitFor(() => expect(enhanceButton()).toBeNull());
+    expect(draft()).toBe("keep");
+  });
+
+  it("leaves the caret where the reader is when the answer arrives", async () => {
+    const user = userEvent.setup();
+    const pending = deferred();
+    const { store } = setup({ controller: stubController({ enhancePrompt: pending.enhancePrompt }) });
+    store.getState().setMachinePromptEnhancement("m-1", READY);
+    const elsewhere = document.createElement("input");
+    document.body.appendChild(elsewhere);
+    try {
+      await user.type(message(), "draft");
+      await user.click(await screen.findByRole("button", { name: "enhance prompt" }));
+      elsewhere.focus();
+      await act(async () => pending.finish(result({ text: "Rewritten." })));
+      await waitFor(() => expect(message().value).toBe("Rewritten."));
+      expect(document.activeElement).toBe(elsewhere);
+    } finally {
+      elsewhere.remove();
+    }
+  });
+});
+
+describe("a machine whose access is still being checked", () => {
+  it("is not offered the paid action until write access is confirmed", async () => {
+    const RELAY_URL = "https://relay.example";
+    const SERVER_ID = `${RELAY_URL}#u-1`;
+    const user = {
+      serverId: SERVER_ID, relayUrl: RELAY_URL, userId: "u-1",
+      publicKey: "G7af/fGQIF/psdf3c1g5cCs1SE4C34M0BRRdm3hD8i4=",
+      secretKey: "pRHfIGzbQgD//cScUO6v1LQnbO089qrZIQJtgwNrnxkbtp/98ZAgX+mx1/dzWDlwKzVITgLfgzQFFF2beEPyLg==",
+      displayName: "Tester", relayOnly: true,
+    };
+    const store = createSessionStore();
+    store.getState().addServer(user);
+    store.getState().ensureContextForServer(user);
+    store.getState().setActiveScope({ contextId: SERVER_ID, workspaceId: "ws-1" });
+    store.getState().setMachines([STUDIO], SERVER_ID);
+    store.getState().setMachinePromptEnhancement("m-1", READY);
+    const controller = stubController();
+    render(
+      <AppProvider value={{ store, controller }}>
+        <DraftPanel machineId="m-1" />
+      </AppProvider>,
+    );
+    await waitFor(() => expect(screen.getByLabelText("message")).toBeTruthy());
+    expect(enhanceButton()).toBeNull();
+  });
+});
+

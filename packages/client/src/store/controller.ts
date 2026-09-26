@@ -5365,6 +5365,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           pendingEnhance.delete(requestId);
           reject(new Error("prompt.enhance timeout"));
         }, enhanceTimeoutMs);
+        // Aborted before it began: nothing is sent, so nothing is spent.
+        if (options.signal?.aborted === true) {
+          clearTimeout(timer);
+          resolve({ type: "prompt.enhance.result", machineId, requestId, outcome: "cancelled" });
+          return;
+        }
         pendingEnhance.set(requestId, { resolve, reject, timer, machineId });
         const sent = engine.send({
           type: "prompt.enhance",

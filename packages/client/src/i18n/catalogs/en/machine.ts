@@ -833,6 +833,8 @@ export const machine = {
     checking: "Checking this machine…",
     /** A daemon that predates the feature never answers the read. */
     unsupported: "This machine's CADRE is too old for prompt enhancement. Update it to use this.",
+    readFailed: "Could not read this machine's settings: {{message}}",
+    retry: "Retry",
     /** Owner-only, like every other machine setting; names who may. */
     denied: "Only the machine's owner can change these settings.",
     /** Why the composer will not offer the action even though it is switched on. */

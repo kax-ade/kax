@@ -368,6 +368,8 @@ export const machine: Catalog["machine"] = {
     saved: "已保存。",
     checking: "正在检查这台机器…",
     unsupported: "这台机器上的 CADRE 版本过旧，不支持提示词增强。请先更新。",
+    readFailed: "无法读取这台机器的设置：{{message}}",
+    retry: "重试",
     denied: "只有这台机器的所有者可以修改这些设置。",
     blockedProviderMissing: "这台机器上没有可用的 {{provider}}，因此输入框不会提供“增强提示词”。",
     blockedNoModel: "请先选择一个供应方再开启。",

@@ -88,6 +88,14 @@ describe("controller prompt.enhance", () => {
     engine.emit({ type: "prompt.enhance.result", machineId: "m-1", requestId: cmd.requestId, outcome: "ok", text: "late" });
   });
 
+  it("sends nothing for a signal that was aborted before the call", async () => {
+    const { controller, engine } = harness();
+    const abort = new AbortController();
+    abort.abort();
+    await expect(controller.enhancePrompt("m-1", "x", { signal: abort.signal })).resolves.toMatchObject({ outcome: "cancelled" });
+    expect(engine.send).not.toHaveBeenCalled();
+  });
+
   it("rejects when nothing answers in time", async () => {
     vi.useFakeTimers();
     try {

@@ -1546,6 +1546,8 @@ export const session = {
     timeout: "The enhancement took too long and was stopped.",
     busy: "Too many enhancements are running on this machine. Try again in a moment.",
     empty: "The model answered without a rewritten prompt. Your draft is unchanged.",
+    /** The draft moved on while the rewrite ran, so it was not written over the newer text. */
+    changed: "Your draft changed while it was being enhanced, so the rewrite was not applied.",
     failed: "The enhancement failed: {{message}}",
     /** The request never reached the machine, or nothing answered. */
     unreachable: "The enhancement could not reach this machine: {{message}}",

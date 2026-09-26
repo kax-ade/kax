@@ -671,6 +671,7 @@ export const session = {
     timeout: "增强耗时过长，已被停止。",
     busy: "这台机器上正在进行的增强过多，请稍后再试。",
     empty: "模型没有给出改写后的提示词。你的草稿没有改动。",
+    changed: "增强期间草稿有了改动，因此没有应用改写结果。",
     failed: "增强失败：{{message}}",
     unreachable: "无法连接到这台机器进行增强：{{message}}",
   },

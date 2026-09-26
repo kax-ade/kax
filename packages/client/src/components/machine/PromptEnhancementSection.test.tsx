@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PromptEnhancementSettingsMsg } from "@cadre/protocol";
@@ -34,7 +34,12 @@ const RELAY_USER = {
  * A machine reached over a relay -- not this box -- so what decides who may change it is the relay's
  * `manage` verdict, the same gate the daemon's owner check stands behind.
  */
-function mount(options: { manage?: boolean; snapshot?: PromptEnhancementSnapshot; read?: () => Promise<PromptEnhancementSnapshot> } = {}) {
+function mount(options: {
+  manage?: boolean;
+  snapshot?: PromptEnhancementSnapshot;
+  read?: () => Promise<PromptEnhancementSnapshot>;
+  write?: () => Promise<PromptEnhancementSnapshot>;
+} = {}) {
   const store = createSessionStore();
   store.getState().setMachines(
     [{ machineId: "m-this-box", name: "Mine", online: true, capabilities: [], lastSeenAt: "2026-09-27T00:00:00.000Z" }],
@@ -62,8 +67,8 @@ function mount(options: { manage?: boolean; snapshot?: PromptEnhancementSnapshot
   };
   const controller = {
     readPromptEnhancement: vi.fn(options.read ?? (async () => file(options.snapshot ?? OFF))),
-    writePromptEnhancement: vi.fn(async (_m: string, settings: PromptEnhancementSettingsMsg) =>
-      file({ settings, version: "v1", ready: settings.enabled && settings.vendor !== undefined }),
+    writePromptEnhancement: vi.fn(options.write ?? (async (_m: string, settings: PromptEnhancementSettingsMsg) =>
+      file({ settings, version: "v1", ready: settings.enabled && settings.vendor !== undefined })),
     ),
   } as unknown as Controller;
   render(
@@ -144,5 +149,43 @@ describe("the prompt enhancement settings page", () => {
   it("says so when the machine is too old to answer", async () => {
     mount({ read: async () => { throw new Error("machine.promptEnhancement.read m-1 timeout"); } });
     expect(await screen.findByText("This machine's CADRE is too old for prompt enhancement. Update it to use this.")).toBeTruthy();
+  });
+
+  it("saves under the version the form came from, so another window's change is a conflict, not overwritten", async () => {
+    const user = userEvent.setup();
+    const { controller, store } = mount();
+    await screen.findByRole("switch", { name: "offer enhance prompt" });
+    await user.type(screen.getByLabelText("custom instruction"), "Mine.");
+    // Another window saves while this form is being edited.
+    act(() => store.getState().setMachinePromptEnhancement("m-1", { settings: { enabled: false, vendor: "codex" }, version: "v9", ready: false, blocked: "disabled" }));
+    await user.click(screen.getByRole("button", { name: "save prompt enhancement settings" }));
+    await waitFor(() => expect(controller.writePromptEnhancement).toHaveBeenCalled());
+    expect(vi.mocked(controller.writePromptEnhancement).mock.calls[0]?.[2]).toBe("v0");
+  });
+
+  it("keeps the reader's edits when a save fails for a reason other than a conflict", async () => {
+    const user = userEvent.setup();
+    mount({ write: async () => { throw new Error("machine.promptEnhancement.write m-1 was not sent: no connection to this machine"); } });
+    await screen.findByRole("switch", { name: "offer enhance prompt" });
+    await user.type(screen.getByLabelText("custom instruction"), "Keep me.");
+    await user.click(screen.getByRole("button", { name: "save prompt enhancement settings" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(/no connection/);
+    expect((screen.getByLabelText("custom instruction") as HTMLTextAreaElement).value).toBe("Keep me.");
+  });
+
+  it("offers a retry when the machine could not be reached, rather than blaming its version", async () => {
+    const user = userEvent.setup();
+    let calls = 0;
+    mount({
+      read: async () => {
+        calls += 1;
+        if (calls === 1) throw new Error("machine.promptEnhancement.read m-1 was not sent: no connection to this machine");
+        return OFF;
+      },
+    });
+    expect((await screen.findByRole("alert")).textContent).toMatch(/Could not read this machine's settings/);
+    expect(screen.queryByText(/too old/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(calls).toBe(2));
   });
 });

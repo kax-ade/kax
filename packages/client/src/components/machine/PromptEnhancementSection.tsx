@@ -14,13 +14,12 @@
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { PromptEnhancementSettingsMsg, Vendor } from "@cadre/protocol";
-import { useController } from "../../react/context.js";
+import { useController, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { useLocalMachineId } from "../../store/localMachine.js";
 import type { PromptEnhancementSnapshot } from "../../store/context.js";
 import { useMachineManageable } from "../MachinePermissionIcon.js";
 import { useAvailableModels } from "../useAvailableModels.js";
-import { usePromptEnhancement } from "../usePromptEnhancement.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
@@ -83,7 +82,9 @@ export function PromptEnhancementSection({ machineId }: { machineId: string; mac
   const localMachineId = useLocalMachineId();
   const manageable = useMachineManageable(machineId);
   const mayChange = machineId === localMachineId ? true : manageable;
-  const snapshot = usePromptEnhancement(machineId);
+  // The row, not `usePromptEnhancement`: this page makes its own read below (so it can say why one
+  // failed and offer a retry), and a second automatic read beside it would only race it.
+  const snapshot = useSessionState((s) => s.machines.get(machineId)?.promptEnhancement);
   const claudeModels = useAvailableModels(machineId, "claude");
   const codexModels = useAvailableModels(machineId, "codex");
   const listed = useCallback(
@@ -99,27 +100,40 @@ export function PromptEnhancementSection({ machineId }: { machineId: string; mac
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   const [saved, setSaved] = useState(false);
-  const [unsupported, setUnsupported] = useState(false);
+  /** Why the read failed: an old daemon (it never answers) or anything else, which can be retried. */
+  const [readFailure, setReadFailure] = useState<{ tooOld: boolean; message: string } | undefined>(undefined);
+  /**
+   * The version the form's values came from. Saved with the form, **not** the latest snapshot's, so a
+   * broadcast of somebody else's change while this form is being edited makes the save a conflict
+   * rather than silently overwriting it. (Raised by an independent review.)
+   */
+  const [baseVersion, setBaseVersion] = useState<string | undefined>(undefined);
+  const [readNonce, setReadNonce] = useState(0);
   const generation = useRef(0);
 
   // Read on mount, so the page shows the machine's own answer rather than whatever a composer last
   // cached -- and learns when the machine cannot answer at all.
   useEffect(() => {
     const mine = ++generation.current;
-    setUnsupported(false);
-    void controller.readPromptEnhancement(machineId).catch(() => {
-      if (generation.current === mine) setUnsupported(true);
+    setReadFailure(undefined);
+    void controller.readPromptEnhancement(machineId).catch((err: unknown) => {
+      if (generation.current !== mine) return;
+      const message = err instanceof Error ? err.message : String(err);
+      // A daemon that predates the feature drops the command, so the read times out; anything else
+      // is a failure to reach the machine, which a retry can fix.
+      setReadFailure({ tooOld: /timeout/.test(message), message });
     });
     return () => {
       generation.current += 1;
     };
-  }, [controller, machineId]);
+  }, [controller, machineId, readNonce]);
 
   // Follow the machine while the reader has not started editing: another window's save arrives here
   // as a broadcast and replaces the form, and an edit in progress is never overwritten by one.
   useEffect(() => {
     if (snapshot === undefined || dirty) return;
     setForm(formFor(snapshot, listed));
+    setBaseVersion(snapshot.version);
   }, [snapshot, dirty, listed]);
 
   const edit = (patch: Partial<Form>) => {
@@ -135,17 +149,25 @@ export function PromptEnhancementSection({ machineId }: { machineId: string; mac
     setBusy(true);
     setError(undefined);
     try {
-      const next = await controller.writePromptEnhancement(machineId, settingsFor(form), snapshot.version);
+      const next = await controller.writePromptEnhancement(machineId, settingsFor(form), baseVersion ?? snapshot.version);
       if (generation.current !== mine) return;
       setForm(formFor(next, listed));
+      setBaseVersion(next.version);
       setDirty(false);
       setSaved(true);
     } catch (err: unknown) {
       if (generation.current !== mine) return;
-      setError(t("machine.promptEnhancement.writeFailed", { message: err instanceof Error ? err.message : String(err) }));
-      // Re-read, so a refused compare-and-swap leaves the page on what the machine holds.
-      setDirty(false);
-      void controller.readPromptEnhancement(machineId).catch(() => undefined);
+      const message = err instanceof Error ? err.message : String(err);
+      setError(t("machine.promptEnhancement.writeFailed", { message }));
+      /*
+        A **conflict** puts the page back on what the machine now holds -- that is the point of the
+        refusal. Any other failure (a dropped connection, a timeout) keeps the reader's edits on
+        screen, so pressing Save again is all it takes. (Raised by an independent review.)
+      */
+      if (/changed while you were editing/.test(message)) {
+        setDirty(false);
+        void controller.readPromptEnhancement(machineId).catch(() => undefined);
+      }
     } finally {
       if (generation.current === mine) setBusy(false);
     }
@@ -158,9 +180,24 @@ export function PromptEnhancementSection({ machineId }: { machineId: string; mac
     return (
       <div className="flex flex-col gap-3 text-sm" data-testid="prompt-enhancement-settings">
         {heading}
-        <p role="status" className="text-xs text-muted-foreground">
-          {unsupported ? t("machine.promptEnhancement.unsupported") : t("machine.promptEnhancement.checking")}
-        </p>
+        {readFailure === undefined ? (
+          <p role="status" className="text-xs text-muted-foreground">
+            {t("machine.promptEnhancement.checking")}
+          </p>
+        ) : readFailure.tooOld ? (
+          <p role="status" className="text-xs text-muted-foreground">
+            {t("machine.promptEnhancement.unsupported")}
+          </p>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <p role="alert" className="text-xs text-destructive">
+              {t("machine.promptEnhancement.readFailed", { message: readFailure.message })}
+            </p>
+            <Button type="button" variant="outline" size="sm" onClick={() => setReadNonce((n) => n + 1)}>
+              {t("machine.promptEnhancement.retry")}
+            </Button>
+          </div>
+        )}
       </div>
     );
   }

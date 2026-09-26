@@ -23,7 +23,7 @@ import { useController } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { COMPOSER_ICON_BUTTON } from "./composer-chrome.js";
-import { useMachineWritable } from "./MachinePermissionIcon.js";
+import { useMachineAccessState } from "./MachinePermissionIcon.js";
 import { usePromptEnhancement } from "./usePromptEnhancement.js";
 import { COMPOSER_FOCUS_ATTR } from "./transcript/Transcript.js";
 
@@ -58,9 +58,15 @@ function replaceComposerText(field: HTMLTextAreaElement, text: string, caret: "s
   if (setter === undefined) return;
   setter.call(field, text);
   field.dispatchEvent(new Event("input", { bubbles: true }));
-  field.focus();
-  const at = caret === "start" ? 0 : text.length;
-  field.setSelectionRange(at, at);
+  // Focus only if the reader is still in this composer (or nowhere): an answer that arrives while
+  // they type in another pane must not pull their keystrokes into this one.
+  const active = document.activeElement;
+  const root = field.closest("[data-cadre-composer-root]");
+  if (active === null || active === document.body || (root !== null && root.contains(active))) {
+    field.focus();
+    const at = caret === "start" ? 0 : text.length;
+    field.setSelectionRange(at, at);
+  }
   // A rewrite is there to be read from its first line; parking the caret at the end would open a
   // long one scrolled to its bottom with the beginning out of sight.
   if (caret === "start") field.scrollTop = 0;
@@ -83,7 +89,13 @@ export function EnhancePromptButton({ machineId, draft, context, disabled = fals
   const t = useT();
   const controller = useController();
   const snapshot = usePromptEnhancement(machineId);
-  const writable = useMachineWritable(machineId);
+  /*
+    **Confirmed** permission to run agents, not the optimistic `useMachineWritable`: that one also
+    passes while access is still being checked, which is right for a settings form and wrong for a
+    paid action -- an observer would be offered a working-looking button until the answer landed.
+  */
+  const access = useMachineAccessState(machineId);
+  const mayRun = access === "local" || access === "write";
   const anchor = useRef<HTMLSpanElement>(null);
   const [running, setRunning] = useState(false);
   /** The draft before the last enhancement, while undo is on offer. */
@@ -132,9 +144,17 @@ export function EnhancePromptButton({ machineId, draft, context, disabled = fals
       });
       if (result.outcome === "ok" && result.text !== undefined) {
         const target = field();
-        // The draft as it stands *now*, which is what undo must give back -- a reader who kept typing
-        // while the rewrite ran gets their latest words back, not the ones that were sent.
-        setOriginal(target?.value ?? text);
+        /*
+          **Never over a draft that moved on.** If the field no longer holds what was sent -- the
+          reader kept typing, or sent it and started the next message -- the rewrite describes words
+          that are no longer there, and writing it in would replace newer text without being asked.
+          (Raised by an independent review.)
+        */
+        if ((target?.value ?? text) !== text) {
+          setNotice({ kind: "status", text: t("session.enhance.changed") });
+          return;
+        }
+        setOriginal(text);
         if (target !== null) replaceComposerText(target, result.text, "start");
         setNotice(
           result.truncated === true
@@ -175,24 +195,31 @@ export function EnhancePromptButton({ machineId, draft, context, disabled = fals
   // A pane that unmounts mid-run cancels its turn rather than leaving it to bill for nothing.
   useEffect(() => () => abort.current?.abort(), []);
 
-  const offered = snapshot?.ready === true && writable;
+  /** Whether a *new* enhancement may start. Cancel and undo of one already begun never depend on it. */
+  const offered = snapshot?.ready === true && mayRun;
+  /*
+    Still rendered while a run or an undo is outstanding, even if the machine stops being ready: a
+    settings change in another window must not take away the Cancel for a turn that is still billing,
+    or the only way back to a draft the rewrite replaced. (Raised by an independent review.)
+  */
+  const shown = offered || running || original !== undefined;
 
   // The shortcut, scoped to this composer's card so a split editor's other pane does not answer it.
   useEffect(() => {
-    if (!offered) return;
+    if (!shown) return;
     const root = anchor.current?.closest("[data-cadre-composer-root]");
     if (!(root instanceof HTMLElement)) return;
     const onKey = (event: KeyboardEvent) => {
       if (!isEnhanceShortcut(event)) return;
       event.preventDefault();
       if (running) cancel();
-      else if (!disabled) void run();
+      else if (!disabled && offered) void run();
     };
     root.addEventListener("keydown", onKey);
     return () => root.removeEventListener("keydown", onKey);
-  }, [cancel, disabled, offered, run, running]);
+  }, [cancel, disabled, offered, run, running, shown]);
 
-  if (!offered) return null;
+  if (!shown) return null;
 
   const empty = draft.trim() === "";
   const label = running ? t("session.enhance.cancel") : t("session.enhance.action", { shortcut: enhanceShortcutLabel() });
@@ -238,7 +265,7 @@ export function EnhancePromptButton({ machineId, draft, context, disabled = fals
         aria-busy={running}
         aria-keyshortcuts="Meta+Shift+E Control+Shift+E"
         title={label}
-        disabled={!running && (disabled || empty)}
+        disabled={!running && (disabled || empty || !offered)}
         onClick={() => (running ? cancel() : void run())}
       >
         {running ? (
