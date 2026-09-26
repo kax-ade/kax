@@ -221,6 +221,8 @@ describe("confirming the password on the register tab", () => {
 
     await waitFor(() => expect(screen.getByRole("tab", { name: "Create account" })).toHaveProperty("disabled", true));
     expect(screen.getByRole("tab", { name: "Sign in" })).toHaveProperty("disabled", false);
+    // The disabled submit's busy words are announced, since a disabled button's change is not read.
+    expect(screen.getAllByRole("status").some((node) => (node.textContent ?? "").trim().length > 0)).toBe(true);
     finish({ ok: false, status: 401, url: "https://relay.test/auth/login", json: async () => ({}), text: async () => "{}" } as unknown as Response);
     await waitFor(() => expect(screen.getByRole("tab", { name: "Create account" })).toHaveProperty("disabled", false));
   });

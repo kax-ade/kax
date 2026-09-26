@@ -173,9 +173,11 @@ describe("RelayStep progress", () => {
     const fetchImpl = vi.fn(() => new Promise<Response>((resolve) => {
       release = () => resolve(new Response(JSON.stringify(CADRE), { status: 200, headers: { "content-type": "application/json" } }));
     })) as unknown as typeof fetch;
-    render(<RelayStep fetchImpl={fetchImpl} onResolved={vi.fn()} />);
+    const onResolved = vi.fn();
+    render(<RelayStep fetchImpl={fetchImpl} onResolved={onResolved} />);
     typeAndContinue("https://relay.example");
     await waitFor(() => expect(screen.getAllByRole("status").some((node) => node.textContent === "Checking...")).toBe(true));
     release();
+    await waitFor(() => expect(onResolved).toHaveBeenCalled());
   });
 });
