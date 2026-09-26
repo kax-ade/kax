@@ -670,6 +670,12 @@ export const session = {
   },
   sessionHeader: {
     nameAria: "session name",
+    /**
+     * Closes the view, never the conversation: the agent keeps running and the chat stays in the
+     * sidebar. The tooltip says so because "close" beside a running agent could read as "stop".
+     */
+    close: "Close",
+    closeHint: "Close ({{combo}}). The chat keeps running and stays in the sidebar.",
     merge: "Merge",
     discard: "Discard",
     openReview: "Open Review",

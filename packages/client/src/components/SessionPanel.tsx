@@ -317,6 +317,7 @@ export function SessionPanel({
   kind = "chat",
   onOpenView,
   headerSlot,
+  onClose,
 }: {
   sessionId: string;
   kind?: SessionViewKind;
@@ -335,6 +336,12 @@ export function SessionPanel({
    * means the header renders where it always did. See `titleBarSlot` in `workbench/panes.tsx`.
    */
   headerSlot?: HTMLElement | undefined;
+  /**
+   * Close this chat's tab (#975), shown as the header's Close button. Only `panes.tsx` passes it,
+   * and only while the header stands in for a hidden tab (buddy mode): a visible tab has its own
+   * close, a subagent's pane has its own tab, and a panel outside a workbench has nothing to close.
+   */
+  onClose?: (() => void) | undefined;
 }) {
   const t = useT();
   const controller = useController();
@@ -1322,7 +1329,7 @@ export function SessionPanel({
    * `headerSlot` is only honoured while there is a header to place: a session that has not loaded
    * yet renders nothing in either position rather than an empty strip.
    */
-  const header = session ? <SessionHeader session={session} /> : null;
+  const header = session ? <SessionHeader session={session} onClose={onClose} /> : null;
   const placedHeader = header !== null && headerSlot ? createPortal(header, headerSlot) : header;
 
   /**

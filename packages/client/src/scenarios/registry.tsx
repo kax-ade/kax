@@ -14000,6 +14000,48 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "session-close-local",
+    title: "Close an open chat - local workspace",
+    description:
+      "A conversation open in the local workspace, in the default buddy layout. The header ends in a "
+      + "Close button (#975): it closes the view and returns the editor to the machine's home page, "
+      + "while the agent keeps running and the chat stays in the sidebar.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        providers: [scenarioProvider("claude", true), scenarioProvider("codex", true)],
+      });
+    },
+  },
+  {
+    id: "session-close-relay",
+    title: "Close an open chat - shared workspace",
+    description:
+      "The same Close button on a conversation in a shared workspace. Closing it returns the editor "
+      + "to the workspace's Start page rather than to a local machine's page.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        remoteMachine: true,
+        orgTree: {
+          workspaces: [{ workspaceId: "workspace-core", name: "Core", role: "owner", createdAt: "2026-06-25T00:00:00.000Z", projects: [] }],
+        },
+      });
+    },
+  },
+  {
+    id: "session-close-tabs",
+    title: "Close an open chat - two chat tabs",
+    description:
+      "Workbench layout with two conversations in tabs. Closing the focused one shows the other tab, "
+      + "not the start page: the start page is only for an editor with nothing left in it.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "workbench", secondSession: true });
+    },
+  },
+  {
     id: "local-home-broken-agent",
     title: "Local Home - an agent that cannot answer",
     description:

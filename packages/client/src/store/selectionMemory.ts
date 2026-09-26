@@ -160,6 +160,22 @@ export function recallSession(
 }
 
 /**
+ * Forget one session wherever it is remembered, in every scope and project slot (#975).
+ *
+ * The reader closed it, so no slot may put it back. Slots are keyed by the project that was derived
+ * *when the session was chosen*, and that key has usually moved on by the time the tab closes -
+ * closing it clears the derived project - so deleting only the current slot left the old one behind
+ * and `useRememberedSession` reopened the chat the moment it was closed. Identity when nothing named it.
+ */
+export function forgetSession(memory: SelectionMemory, sessionId: string): SelectionMemory {
+  const keys = Object.keys(memory.sessions).filter((key) => memory.sessions[key] === sessionId);
+  if (keys.length === 0) return memory;
+  const sessions = { ...memory.sessions };
+  for (const key of keys) delete sessions[key];
+  return { ...memory, sessions };
+}
+
+/**
  * Drop everything filed under one context.
  *
  * Signing out of a server removes the membership, its pins and its context; without this it would

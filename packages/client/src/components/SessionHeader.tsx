@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { X } from "lucide-react";
 import type { SessionSummary } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
@@ -37,8 +38,35 @@ const HEADER_ACTION = `${buttonVariants({ variant: "outline", size: "xs" })} tex
  */
 const UNDO_WINDOW_MS = 12_000;
 
-export function SessionHeader({ session }: { session: SessionSummary }) {
+/**
+ * A stored chord as a reader would write it: `Meta+w` becomes `Cmd+W` on a Mac and `Meta+W` elsewhere.
+ * Only for the tooltip; the stored form is what `useKeybindings` compares against.
+ */
+export function describeCombo(combo: string): string {
+  const mac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);
+  return combo
+    .split("+")
+    .map((part) => (part === "Meta" && mac ? "Cmd" : part.length === 1 ? part.toUpperCase() : part))
+    .join("+");
+}
+
+/**
+ * The header's Close button (#975): the same ghost icon recipe as the page and dialog closes, at the
+ * 24px the design system asks of an icon-only control, sized down from `icon`'s 36px so it fits the
+ * 40px strip buddy mode hoists this row into. `Button`'s recipe carries the focus ring.
+ */
+const CLOSE_BUTTON = cn(
+  buttonVariants({ variant: "ghost", size: "icon" }),
+  "h-6 w-6 shrink-0 text-muted-foreground hover:text-foreground [&_svg]:size-3.5",
+);
+
+export function SessionHeader({ session, onClose }: {
+  session: SessionSummary;
+  /** Close this chat's tab. Absent where there is no tab to close, and then there is no button. */
+  onClose?: (() => void) | undefined;
+}) {
   const t = useT();
+  const closeCombo = useSessionState((s) => s.keybindings.closeSession);
   const controller = useController();
   const project = useSessionState((s) => (session.projectId ? s.projects.get(session.projectId) : undefined));
   const worktree = useSessionState(useShallow((s) => {
@@ -264,6 +292,24 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
         viewers, so there is nothing to guard here -- a solo session gets no gap.
       */}
       <PresenceAvatars sessionId={session.sessionId} />
+      {/*
+        Close, after everything else, where a tab's own close button sits (#975). It closes the view
+        and nothing more - the agent keeps running and the chat stays in the sidebar - which is why the
+        label says "Close" and the tooltip says the rest: beside a running agent, an unexplained `x`
+        could read as "stop".
+      */}
+      {onClose === undefined ? null : (
+        <button
+          type="button"
+          data-testid="session-close"
+          aria-label={t("session.sessionHeader.close")}
+          title={t("session.sessionHeader.closeHint", { combo: describeCombo(closeCombo) })}
+          className={CLOSE_BUTTON}
+          onClick={onClose}
+        >
+          <X aria-hidden />
+        </button>
+      )}
     </div>
   );
 }

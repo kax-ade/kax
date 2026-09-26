@@ -55,6 +55,8 @@ import { draftPaneMachineId } from "./draftPane.js";
 import { COMPOSER_FOCUS_ATTR } from "../components/transcript/Transcript.js";
 import { TERMINAL_FOCUS_ATTR } from "../components/terminal/ptyStream.js";
 import { isWorkbenchStarted } from "./host.js";
+import { reportWorkbenchProblem } from "./problems.js";
+import { keepCloseChordInTextField } from "../hooks/useKeybindings.js";
 import { registerMarkdownEditor } from "./markdownPane.js";
 import { registerMcpPane } from "./mcpPane.js";
 import { registerPreviewPane } from "./previewPane.js";
@@ -250,6 +252,19 @@ const openInputs = new Set<SessionInputLike>();
  */
 const closeListeners = new Set<(sessionId: string) => void>();
 
+/**
+ * Whether any tab still shows this session (#975).
+ *
+ * A session restored into two groups has an input per group, and an input is disposed alone - so
+ * "a tab of this session closed" is not "this session's tabs are gone". `track` drops the disposed
+ * input from {@link openInputs} before the close listeners run, which is what makes this answer the
+ * question after the close rather than before it.
+ */
+export function sessionEditorOpen(sessionId: string): boolean {
+  for (const input of openInputs) if (input.sessionId === sessionId) return true;
+  return false;
+}
+
 /** Test/inspection seam: which sessions are mounted, and how many times each. */
 export function mountedSessionPanes(): string[] {
   return [...panes.values()].map((entry) => entry.sessionId);
@@ -289,7 +304,33 @@ function body(
    */
   const draftMachineId = draftPaneMachineId(sessionId);
   if (draftMachineId !== undefined) return <DraftPanel machineId={draftMachineId} />;
-  return <SessionPanel sessionId={sessionId} kind={kind} onOpenView={onOpenView} headerSlot={headerSlot} />;
+  return (
+    <SessionPanel
+      sessionId={sessionId}
+      kind={kind}
+      onOpenView={onOpenView}
+      headerSlot={headerSlot}
+      {...(headerSlot === undefined ? {} : { onClose: () => closeFromHeader(sessionId) })}
+    />
+  );
+}
+
+/**
+ * The header's Close button (#975): every tab of this session, in every group, and nothing else.
+ *
+ * **Only where the header has taken the tab's place** - buddy mode, where `titleBarSlot` hoists it
+ * into the strip whose tabs are hidden, and with them the only close button a chat had. In the
+ * workbench layout the tab is on screen with its own close, directly above the header; a second one
+ * there would say the same thing twice, so the header offers none and the tab's does the job.
+ *
+ * Every group rather than this pane's, because the button reads as "close this chat", and a copy left
+ * open in a split would keep it selected under a sidebar that says otherwise. The deselection that
+ * follows is `AppShell`'s close listener, the same one the workbench's own tab close reaches.
+ */
+function closeFromHeader(sessionId: string): void {
+  void closeSessionEditor(sessionId).catch((error: unknown) => {
+    reportWorkbenchProblem("Could not close the chat", error);
+  });
 }
 
 /** The class on the node `panes.tsx` lends the editor group's title bar. */
@@ -350,6 +391,8 @@ export const DRAFT_PANE_ATTR = "data-cadre-draft";
 function newTitleSlot(): HTMLElement {
   const slot = document.createElement("div");
   slot.addEventListener("mousedown", (event) => event.stopPropagation());
+  // The rename field lives here in buddy mode, so the close chord must stay in it (#975).
+  slot.addEventListener("keydown", keepCloseChordInTextField);
   return slot;
 }
 
@@ -854,6 +897,8 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
         host.style.width = "100%";
         host.style.overflow = "hidden";
         host.setAttribute("data-cadre-session-pane", "");
+        // Ctrl/Cmd+W typed in the composer stays there instead of closing the chat (#975).
+        host.addEventListener("keydown", keepCloseChordInTextField);
         parent.appendChild(host);
         this.host = host;
       }

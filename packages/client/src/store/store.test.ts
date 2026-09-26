@@ -3,6 +3,7 @@ import type { DaemonEventMsg, OrgTree, ProjectInfo, SessionEventMsg, SessionSumm
 import { emptyContext, selectActiveServer } from "./context.js";
 import { MAX_DRAFT_TEXT } from "./drafts.js";
 import { createSessionStore, DEFAULT_KEYBINDINGS, RECENT_SEARCH_LIMIT } from "./store.js";
+import { recallSession } from "./selectionMemory.js";
 import { LOCAL_MACHINE } from "./controller.js";
 // The consumer of `liveEventAt`, so the store tests can assert the *row* a provenance decision
 // produces rather than only the map behind it.
@@ -1790,8 +1791,9 @@ describe("keybindings slice", () => {
       navBack: "Alt+ArrowLeft",
       navForward: "Alt+ArrowRight",
       openSearch: "Ctrl+Shift+F",
+      closeSession: DEFAULT_KEYBINDINGS.closeSession,
     });
-    const rebound = { navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+P" };
+    const rebound = { navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+P", closeSession: "Ctrl+w" };
     store.getState().setKeybindings(rebound);
     expect(createSessionStore().getState().keybindings).toEqual(rebound);
   });
@@ -1813,6 +1815,7 @@ describe("keybindings slice", () => {
       navBack: "Ctrl+9",
       navForward: "Ctrl+0",
       openSearch: "Ctrl+Shift+F",
+      closeSession: DEFAULT_KEYBINDINGS.closeSession,
     });
   });
 
@@ -2443,5 +2446,51 @@ describe("session commands", () => {
     store.getState().setCommands("s1", [goal]);
     store.getState().clearCommands();
     expect(store.getState().commands.size).toBe(0);
+  });
+});
+
+/**
+ * Closing a chat (#975): deselected, and forgotten wherever a restore could find it again - but only
+ * the *selection*; nothing about the session itself changes.
+ */
+describe("deselectSession", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it("deselects the chat on screen and persists that, so a reload does not reopen it", () => {
+    const store = createSessionStore();
+    store.getState().setDerivedProjectKey("project-a");
+    store.getState().setActiveSession("s-1");
+    store.getState().deselectSession("s-1");
+    expect(store.getState().activeSessionId).toBeUndefined();
+    const reloaded = createSessionStore().getState();
+    expect(JSON.stringify(reloaded.selectionMemory.sessions)).not.toContain("s-1");
+  });
+
+  it("does not bring back an older chat remembered before a project was derived", () => {
+    const store = createSessionStore();
+    const s = () => store.getState();
+    // A is chosen while no project is derived yet, B once one is.
+    s().setActiveSession("s-a");
+    s().setDerivedProjectKey("project-a");
+    s().setActiveSession("s-b");
+    s().deselectSession("s-b");
+    // Closing clears the derived project, which is when the remembered-session hook looks again.
+    s().setDerivedProjectKey(undefined);
+    expect(recallSession(s().selectionMemory, s().active, undefined)).toBeUndefined();
+    expect(recallSession(s().selectionMemory, s().active, "project-a")).toBeUndefined();
+  });
+
+  it("keeps another project's last chat, and ignores a chat that is not on screen", () => {
+    const store = createSessionStore();
+    const s = () => store.getState();
+    s().setDerivedProjectKey("project-x");
+    s().setActiveSession("s-x");
+    s().setDerivedProjectKey("project-y");
+    s().setActiveSession("s-y");
+    s().deselectSession("s-other");
+    expect(s().activeSessionId).toBe("s-y");
+    s().deselectSession("s-y");
+    expect(recallSession(s().selectionMemory, s().active, "project-x")).toBe("s-x");
   });
 });

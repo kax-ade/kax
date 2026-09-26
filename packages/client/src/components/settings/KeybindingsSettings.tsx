@@ -10,6 +10,7 @@ const ROWS = [
   { key: "navBack", labelKey: "settings.keybindings.navBack" },
   { key: "navForward", labelKey: "settings.keybindings.navForward" },
   { key: "openSearch", labelKey: "settings.keybindings.openSearch" },
+  { key: "closeSession", labelKey: "settings.keybindings.closeSession" },
 ] as const satisfies readonly { key: keyof KeyBindings; labelKey: MessageKey }[];
 
 const MODIFIERS = new Set(["Control", "Alt", "Shift", "Meta"]);

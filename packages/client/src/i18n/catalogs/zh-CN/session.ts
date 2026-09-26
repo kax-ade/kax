@@ -252,6 +252,8 @@ export const session = {
   },
   sessionHeader: {
     nameAria: "会话名称",
+    close: "关闭",
+    closeHint: "关闭（{{combo}}）。会话会继续运行，并保留在侧边栏中。",
     merge: "合并",
     discard: "丢弃",
     openReview: "打开评审",
