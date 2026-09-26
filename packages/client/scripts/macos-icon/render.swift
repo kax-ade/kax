@@ -13,8 +13,10 @@
 // 824 px body, clips it to Apple's shape, and adds the shadow. The artwork itself is unchanged.
 //
 // Shape and shadow were fitted against /System/Applications/Calculator.app's AppIcon.icns on
-// macOS 27: an 824 px body with a continuous corner of radius 181 differs from Calculator's
-// silhouette by ~1000 pixels (under one pixel along the edge), and the shadow's alpha profile
+// macOS 27: of the candidates tried (circular and continuous corners, 820-826 px bodies), an
+// 824 px body with a continuous corner of radius 181 differed least from Calculator's silhouette,
+// ~1000 pixels in total over a ~3300 px outline. The opaque bounds land 2 px per side outside
+// Calculator's alpha>200 box, which is anti-aliasing rather than size. The shadow's alpha profile
 // was matched to within a few levels on each side.
 import CoreGraphics
 import Foundation
@@ -108,8 +110,8 @@ let squared = filled.makeImage()!
 
 // --- 3. Apple's continuous-corner rounded rect. ---------------------------------------------------
 // The widely used reconstruction of UIKit's continuous corners: each corner starts 1.5287 r from
-// the vertex and blends in over three cubic segments, so curvature has no step where the straight
-// edge ends (unlike a circular arc).
+// the vertex and blends in over three cubic segments, so curvature ramps up from near zero where
+// the straight edge ends instead of jumping straight to 1/r as a circular arc does.
 func continuousRect(_ rect: CGRect, _ r: CGFloat) -> CGPath {
   let p = CGMutablePath()
   let (x0, y0, x1, y1) = (rect.minX, rect.minY, rect.maxX, rect.maxY)

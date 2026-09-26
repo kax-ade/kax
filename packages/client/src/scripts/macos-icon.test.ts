@@ -106,15 +106,17 @@ function bbox({ width, height, alpha }: ReturnType<typeof pngAlpha>, threshold: 
 
 describe("macOS app icon", () => {
   const pngs = icnsPngs(readFileSync(ICNS));
-  // The PNG entries large enough for pixel margins to mean something: 64 px (ic12) and up.
-  const sized = [...pngs].map(([type, png]) => ({ type, image: pngAlpha(png) })).filter((e) => e.image.width >= 64);
+  // Every PNG entry, retina duplicates (ic11, ic13, ic14) included: iconutil stores those
+  // separately, and any one of them left full-bleed is the bug again at that size. The 16/32 px
+  // non-retina entries (ic04, ic05) are ARGB rather than PNG and are not decoded here.
+  const sized = [...pngs].map(([type, png]) => ({ type, image: pngAlpha(png) }));
 
   it("carries the 1024 px artwork and the retina sizes", () => {
     expect(pngs.has("ic10")).toBe(true);
-    expect(sized.map((e) => e.image.width).sort((a, b) => a - b)).toEqual(expect.arrayContaining([64, 128, 256, 512, 1024]));
+    expect(sized.map((e) => e.image.width).sort((a, b) => a - b)).toEqual(expect.arrayContaining([32, 64, 128, 256, 512, 1024]));
   });
 
-  it.each(["ic10", "ic09", "ic08", "ic07", "ic12"])("%s draws an ~824/1024 body inside a transparent margin", (type) => {
+  it.each(["ic10", "ic14", "ic09", "ic13", "ic08", "ic07", "ic12", "ic11"])("%s draws an ~824/1024 body inside a transparent margin", (type) => {
     const entry = sized.find((e) => e.type === type);
     expect(entry, `${type} missing from icon.icns`).toBeDefined();
     const image = entry!.image;
@@ -122,8 +124,8 @@ describe("macOS app icon", () => {
 
     // The opaque body: Apple's grid puts it at 100..924 of 1024. Allow a little either way so a
     // regeneration with a slightly different shadow or resampler still passes, but a full-bleed
-    // (0..1024) or a shrunken icon does not. One pixel of slack on top, since one pixel is 16/1024
-    // at 64 px.
+    // (0..1024) or a shrunken icon does not. One pixel of slack on top, since one pixel is 32/1024
+    // at 32 px.
     const pixel = 1 / scale;
     const body = bbox(image, 200);
     for (const inset of [body.left, body.top, image.width - body.right, image.height - body.bottom]) {
@@ -138,7 +140,16 @@ describe("macOS app icon", () => {
       expect(inset / scale).toBeGreaterThanOrEqual(48);
     }
 
-    // Rounded, not square: the body's own corner is transparent.
-    expect(image.alpha[(body.top + 1) * image.width + body.left + 1]).toBeLessThan(50);
+    // Rounded, not square: each corner of the body's own bounding box falls outside the curve.
+    // (The shadow's alpha there is 0 at every size from 32 px up; a square body would be 255.)
+    const at = (x: number, y: number) => image.alpha[y * image.width + x];
+    for (const corner of [
+      at(body.left, body.top),
+      at(body.right - 1, body.top),
+      at(body.left, body.bottom - 1),
+      at(body.right - 1, body.bottom - 1),
+    ]) {
+      expect(corner).toBeLessThan(50);
+    }
   });
 });
