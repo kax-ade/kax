@@ -545,6 +545,17 @@ impl PromptEnhancer {
                 None,
             );
         }
+        // Nothing to rewrite: refused before a turn is spent. The schema's `min(1)` lets `"   "` in.
+        if cmd.draft.trim().is_empty() {
+            return answer(
+                fail(
+                    PromptEnhanceErrorCode::Empty,
+                    "there is no draft to enhance",
+                ),
+                None,
+                None,
+            );
+        }
         let settings = read_settings(&self.state_dir);
         let (vendor, model) = (settings.vendor, settings.model.clone());
         if let Some(code) = self.blocked(&settings) {
@@ -688,8 +699,46 @@ impl PromptEnhancer {
         // On every path, including cancel and the timeout: an enhancement must not leave a vendor
         // process running that nobody can see.
         let _ = session.stop().await;
+        if vendor == Vendor::Claude {
+            if let Some(name) = scratch.path().file_name().and_then(|n| n.to_str()) {
+                remove_empty_project_dirs(&crate::mirror::claude_projects_root(), name);
+            }
+        }
         drop(scratch);
         outcome
+    }
+}
+
+/// Remove the project directory Claude creates for an enhancement's scratch cwd, **if it holds no
+/// file**.
+///
+/// Measured with Claude Code 2.1.280: `--no-session-persistence` writes no transcript, but the CLI
+/// still creates `~/.claude/projects/<sanitized cwd>/memory/`, empty. Nothing lists it as a chat
+/// (there is no `.jsonl`), but one empty directory per enhancement is litter in the user's Claude
+/// folder. Matched by the scratch directory's name, which ends in six random characters, and only
+/// removed when the whole tree is directories: a file in it would be the vendor's, and not ours to
+/// delete. Best effort; a failure here costs nothing but the litter.
+fn remove_empty_project_dirs(projects_root: &Path, scratch_name: &str) {
+    fn holds_a_file(dir: &Path) -> bool {
+        std::fs::read_dir(dir).map_or(true, |entries| {
+            entries.flatten().any(|entry| match entry.file_type() {
+                Ok(kind) if kind.is_dir() => holds_a_file(&entry.path()),
+                _ => true,
+            })
+        })
+    }
+    let Ok(entries) = std::fs::read_dir(projects_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let ours = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(scratch_name));
+        if ours && path.is_dir() && !holds_a_file(&path) {
+            let _ = std::fs::remove_dir_all(&path);
+        }
     }
 }
 
@@ -711,6 +760,7 @@ async fn one_turn(
 ) -> Result<String, String> {
     session.send(request).await.map_err(|e| e.to_string())?;
     let mut last_text: Option<String> = None;
+    let mut last_error: Option<String> = None;
     while let Some(event) = events.next().await {
         let event = event.map_err(|e| e.to_string())?;
         match event.kind {
@@ -750,6 +800,16 @@ async fn one_turn(
                             vendor_wire_name(vendor)
                         )
                     });
+                // Codex reports each of its own reconnect attempts as an `error` ending in
+                // "(retrying)" and then carries on. A transient one is read past, so the retry it
+                // announces can still succeed; one that names the model or the credential will not
+                // get better by retrying, so it ends the turn at once rather than after five tries.
+                if message.contains("(retrying)")
+                    && classify_error(&message) == PromptEnhanceErrorCode::Failed
+                {
+                    last_error = Some(message);
+                    continue;
+                }
                 return Err(message);
             }
             // Fence 3: rewriting text needs no tool. Denied, and the turn reads on.
@@ -774,7 +834,10 @@ async fn one_turn(
     }
     // The stream ended without a turn-end marker: whatever text arrived is the answer, and none is
     // an error the caller reports as `empty`.
-    last_text.ok_or_else(|| format!("{} stopped without answering", vendor_wire_name(vendor)))
+    last_text.ok_or_else(|| {
+        last_error
+            .unwrap_or_else(|| format!("{} stopped without answering", vendor_wire_name(vendor)))
+    })
 }
 
 #[cfg(test)]

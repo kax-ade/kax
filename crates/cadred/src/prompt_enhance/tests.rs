@@ -14,6 +14,8 @@ enum Script {
     AskThenReply(String),
     /// Report this error.
     Fail(String),
+    /// Report a transient, retried error, then answer.
+    RetryThenReply(String),
     /// Never answer.
     Hang,
 }
@@ -73,6 +75,20 @@ impl dm::AgentSession for FakeSession {
             }
             Script::Fail(message) => {
                 emit(EventKind::Error, serde_json::json!({ "message": message }));
+            }
+            Script::RetryThenReply(text) => {
+                emit(
+                    EventKind::Error,
+                    serde_json::json!({ "message": "Reconnecting... 1/5: stream disconnected (retrying)" }),
+                );
+                emit(
+                    EventKind::AssistantText,
+                    serde_json::json!({ "text": text }),
+                );
+                emit(
+                    EventKind::Status,
+                    serde_json::json!({ "phase": "turn/completed" }),
+                );
             }
             Script::Hang => {}
         }
@@ -448,6 +464,33 @@ async fn an_enhancement_returns_the_rewritten_prompt_and_leaves_nothing_behind()
 }
 
 #[test]
+fn only_an_empty_vendor_project_dir_for_this_scratch_is_removed() {
+    let root = tempfile::tempdir().unwrap();
+    let name = "cadre-enhance-AbC123";
+    let empty = root.path().join(format!("-private-var-T-{name}"));
+    std::fs::create_dir_all(empty.join("memory")).unwrap();
+    let with_file = root.path().join(format!("-other-{name}"));
+    std::fs::create_dir_all(&with_file).unwrap();
+    std::fs::write(with_file.join("session.jsonl"), "{}").unwrap();
+    let unrelated = root.path().join("-Users-me-project");
+    std::fs::create_dir_all(unrelated.join("memory")).unwrap();
+
+    remove_empty_project_dirs(root.path(), name);
+    assert!(
+        !empty.exists(),
+        "the empty directory Claude made for the scratch cwd is removed"
+    );
+    assert!(
+        with_file.exists(),
+        "a directory holding a file is never ours to delete"
+    );
+    assert!(
+        unrelated.exists(),
+        "another project's directory is untouched"
+    );
+}
+
+#[test]
 fn the_enhancement_scratch_prefix_is_one_the_mirror_refuses() {
     assert!(
         cadre_daemon_support::mirror::INTERNAL_SCRATCH_PREFIXES.contains(&SCRATCH_PREFIX),
@@ -523,6 +566,26 @@ async fn a_caller_without_the_spawn_permit_is_refused_before_anything_starts() {
         0,
         "no vendor turn was spent"
     );
+}
+
+#[tokio::test]
+async fn a_blank_draft_is_refused_without_starting_a_vendor() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = FakeAdapter::new(Vendor::Claude, Script::Reply("never".into()));
+    let enhancer = enhancer(dir.path(), &adapter, &[Vendor::Claude]);
+    write_settings(
+        dir.path(),
+        settings(Vendor::Claude, "claude-sonnet-5"),
+        None,
+    )
+    .unwrap();
+    let result = result_of(
+        enhancer
+            .enhance("local-1", &enhance_cmd(" \n\t "), true)
+            .await,
+    );
+    assert_eq!(result.error.unwrap().code, PromptEnhanceErrorCode::Empty);
+    assert_eq!(adapter.starts.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -648,6 +711,37 @@ async fn provider_errors_surface_with_a_code_and_the_vendors_words() {
         assert_eq!(error.message, message);
         assert!(adapter.stopped.load(Ordering::SeqCst));
     }
+}
+
+#[tokio::test]
+async fn a_transient_retried_error_is_read_past_but_a_retried_model_error_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = FakeAdapter::new(Vendor::Codex, Script::RetryThenReply("Recovered.".into()));
+    let transient = enhancer(dir.path(), &adapter, &[Vendor::Codex]);
+    write_settings(dir.path(), settings(Vendor::Codex, "gpt-5.6-luna"), None).unwrap();
+    let result = result_of(transient.enhance("local-1", &enhance_cmd("x"), true).await);
+    assert_eq!(result.text.as_deref(), Some("Recovered."), "{result:?}");
+
+    // The measured Codex 404 also ends in "(retrying)", and must still fail at once.
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = FakeAdapter::new(
+        Vendor::Codex,
+        Script::Fail(
+            "Reconnecting... 1/5: unexpected status 404 Not Found: Model \"gpt-luna\" is not supported (retrying)"
+                .into(),
+        ),
+    );
+    let model_error = enhancer(dir.path(), &adapter, &[Vendor::Codex]);
+    write_settings(dir.path(), settings(Vendor::Codex, "gpt-luna"), None).unwrap();
+    let result = result_of(
+        model_error
+            .enhance("local-1", &enhance_cmd("x"), true)
+            .await,
+    );
+    assert_eq!(
+        result.error.unwrap().code,
+        PromptEnhanceErrorCode::ModelUnavailable
+    );
 }
 
 #[tokio::test]
