@@ -118,6 +118,12 @@ first conversation comes after the update is not added until you import it or ad
 In a shared workspace, the editor area shows a **Start** page when nothing is open, with **Create
 project** and **Search all chats**.
 
+To get back to that page from an open chat, press the **×** at the right of the chat's header (in
+the workbench layout, the × on its tab), or **Cmd+W** on macOS / **Ctrl+W** elsewhere while you are
+not typing in a text field. You can rebind the key under **Settings › Keybindings**. Closing only
+closes the view: the agent keeps running, the chat stays in the sidebar, and clicking it opens it
+again. If another chat is open in a tab, that one is shown instead of the start page.
+
 To group folders in the local workspace, open
 a project's **⋯** menu in the chat list and choose **Add folder…**: pick a folder sessions have run
 in, a folder that is in another project, or **Browse…** for any other. A folder is in one project at

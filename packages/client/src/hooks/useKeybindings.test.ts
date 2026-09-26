@@ -1,13 +1,17 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook } from "@testing-library/react";
 import { eventToCombo, isBindableCombo, isTypingTarget, useKeybindings } from "./useKeybindings.js";
 import { navigateBack, navigateForward } from "../workbench/history.js";
+import { closeActiveSessionView } from "../components/closeSession.js";
 import { onSearchIntent, resetSearchIntent, type SearchIntent } from "../search/intent.js";
 import { resetWorkspacePage, useWorkspacePage } from "../components/workspacePages/route.js";
 
 vi.mock("../workbench/history.js", () => ({
   navigateBack: vi.fn(async () => {}),
   navigateForward: vi.fn(async () => {}),
+}));
+vi.mock("../components/closeSession.js", () => ({
+  closeActiveSessionView: vi.fn(async () => true),
 }));
 
 describe("eventToCombo", () => {
@@ -105,7 +109,7 @@ describe("useKeybindings", () => {
   }
 
   it("fires on the bound combo outside a text field", () => {
-    renderHook(() => useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F" }));
+    renderHook(() => useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w" }));
     const button = document.body.appendChild(document.createElement("button"));
 
     press(button, { key: "[", ctrlKey: true });
@@ -122,7 +126,7 @@ describe("useKeybindings", () => {
    * it is used in most - one silent loss of function traded for another.
    */
   it("still fires a modified combo inside a text field", () => {
-    renderHook(() => useKeybindings({ navBack: "Alt+ArrowLeft", navForward: "Alt+ArrowRight", openSearch: "Ctrl+Shift+F" }));
+    renderHook(() => useKeybindings({ navBack: "Alt+ArrowLeft", navForward: "Alt+ArrowRight", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w" }));
     const input = document.body.appendChild(document.createElement("textarea"));
 
     press(input, { key: "ArrowLeft", altKey: true });
@@ -135,7 +139,7 @@ describe("useKeybindings", () => {
 
   it("does not fire while the user is typing", () => {
     // The binding a broken settings pane could leave behind: a bare printable key.
-    renderHook(() => useKeybindings({ navBack: "a", navForward: "b", openSearch: "Ctrl+Shift+F" }));
+    renderHook(() => useKeybindings({ navBack: "a", navForward: "b", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w" }));
     const input = document.body.appendChild(document.createElement("textarea"));
 
     press(input, { key: "a" });
@@ -161,7 +165,7 @@ describe("useKeybindings", () => {
     const seen: SearchIntent[] = [];
     const stop = onSearchIntent((intent) => seen.push(intent));
     renderHook(() =>
-      useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F" }),
+      useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w" }),
     );
     const button = document.body.appendChild(document.createElement("button"));
 
@@ -190,7 +194,7 @@ describe("useKeybindings", () => {
   });
 
   it("still lets an already-handled keystroke through untouched", () => {
-    renderHook(() => useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F" }));
+    renderHook(() => useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w" }));
     const button = document.body.appendChild(document.createElement("button"));
 
     const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "[", ctrlKey: true });
@@ -199,5 +203,115 @@ describe("useKeybindings", () => {
 
     expect(navigateBack).not.toHaveBeenCalled();
     button.remove();
+  });
+});
+
+/**
+ * The close chord (#975): the view of the open chat, from anywhere that is not a text field, a menu
+ * or a dialog. `vscode` stands in for VS Code's own keybinding service, which also answers Ctrl/Cmd+W
+ * on the window and ignores `defaultPrevented` - the reason the chord is claimed in the capture phase.
+ */
+describe("useKeybindings close chord", () => {
+  const bindings = { navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w" };
+  const vscode = vi.fn();
+  beforeEach(() => {
+    vi.mocked(closeActiveSessionView).mockClear();
+    vscode.mockClear();
+    window.addEventListener("keydown", vscode);
+  });
+  afterEach(() => window.removeEventListener("keydown", vscode));
+  const chat = () => true;
+  function press(target: EventTarget, init: KeyboardEventInit): KeyboardEvent {
+    const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+    target.dispatchEvent(event);
+    return event;
+  }
+
+  it("closes the open chat exactly once: claimed before the workbench's own close hears it", () => {
+    renderHook(() => useKeybindings(bindings, chat));
+    const button = document.body.appendChild(document.createElement("button"));
+    const event = press(button, { key: "w", ctrlKey: true });
+    expect(closeActiveSessionView).toHaveBeenCalledTimes(1);
+    expect(event.defaultPrevented).toBe(true);
+    expect(vscode).not.toHaveBeenCalled();
+    button.remove();
+  });
+
+  it("leaves the chord alone when the focused editor is not a chat", () => {
+    renderHook(() => useKeybindings(bindings, () => false));
+    const button = document.body.appendChild(document.createElement("button"));
+    expect(press(button, { key: "w", ctrlKey: true }).defaultPrevented).toBe(false);
+    expect(closeActiveSessionView).not.toHaveBeenCalled();
+    // A file tab is VS Code's to close, so the key still reaches it.
+    expect(vscode).toHaveBeenCalledTimes(1);
+    button.remove();
+  });
+
+  it("does not fire inside a text field, and keeps the workbench's close out of it too", () => {
+    renderHook(() => useKeybindings(bindings, chat));
+    const textarea = document.body.appendChild(document.createElement("textarea"));
+    expect(press(textarea, { key: "w", ctrlKey: true }).defaultPrevented).toBe(false);
+    expect(closeActiveSessionView).not.toHaveBeenCalled();
+    expect(vscode).not.toHaveBeenCalled();
+    textarea.remove();
+  });
+
+  it("keeps a file's own editor as VS Code ships it", () => {
+    renderHook(() => useKeybindings(bindings, chat));
+    const editor = document.body.appendChild(document.createElement("div"));
+    editor.className = "monaco-editor";
+    const textarea = editor.appendChild(document.createElement("textarea"));
+    press(textarea, { key: "w", ctrlKey: true });
+    expect(closeActiveSessionView).not.toHaveBeenCalled();
+    expect(vscode).toHaveBeenCalledTimes(1);
+    editor.remove();
+  });
+
+  it("leaves the key to an open menu or dialog, and so does the workbench", () => {
+    renderHook(() => useKeybindings(bindings, chat));
+    for (const role of ["menu", "dialog", "listbox"]) {
+      const overlay = document.body.appendChild(document.createElement("div"));
+      overlay.setAttribute("role", role);
+      const item = overlay.appendChild(document.createElement("button"));
+      press(item, { key: "w", ctrlKey: true });
+      overlay.remove();
+    }
+    expect(closeActiveSessionView).not.toHaveBeenCalled();
+    expect(vscode).not.toHaveBeenCalled();
+  });
+
+  it("is not turned into another chord by Caps Lock", () => {
+    renderHook(() => useKeybindings(bindings, chat));
+    const button = document.body.appendChild(document.createElement("button"));
+    press(button, { key: "W", ctrlKey: true });
+    expect(closeActiveSessionView).toHaveBeenCalledTimes(1);
+    const textarea = document.body.appendChild(document.createElement("textarea"));
+    press(textarea, { key: "W", ctrlKey: true });
+    expect(vscode).not.toHaveBeenCalled();
+    button.remove();
+    textarea.remove();
+  });
+
+  it("matches a Shift binding whatever Caps Lock does to the letter", () => {
+    renderHook(() => useKeybindings({ ...bindings, closeSession: "Ctrl+Shift+Q" }, chat));
+    const button = document.body.appendChild(document.createElement("button"));
+    press(button, { key: "q", ctrlKey: true, shiftKey: true });
+    expect(closeActiveSessionView).toHaveBeenCalledTimes(1);
+    button.remove();
+  });
+
+  it("follows a rebinding, and still keeps the platform chord out of a text field", () => {
+    renderHook(() => useKeybindings({ ...bindings, closeSession: "Alt+q" }, chat));
+    const button = document.body.appendChild(document.createElement("button"));
+    press(button, { key: "w", ctrlKey: true });
+    expect(closeActiveSessionView).not.toHaveBeenCalled();
+    press(button, { key: "q", altKey: true });
+    expect(closeActiveSessionView).toHaveBeenCalledTimes(1);
+    vscode.mockClear();
+    const textarea = document.body.appendChild(document.createElement("textarea"));
+    press(textarea, { key: "w", metaKey: true });
+    expect(vscode).not.toHaveBeenCalled();
+    button.remove();
+    textarea.remove();
   });
 });
