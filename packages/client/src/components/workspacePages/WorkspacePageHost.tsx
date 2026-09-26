@@ -265,6 +265,25 @@ function titleOf(route: WorkspaceRoute, t: ReturnType<typeof useT>): string {
  * "back to workspace settings" and lands on the chat is worse than either.
  */
 /**
+ * What dismissing a workspace page reveals, from the facts `AppShell` holds.
+ *
+ * A focused file or plugin tab comes first: focusing one leaves `activeSessionId` where it was (it is
+ * what reopens the chat when that tab closes) and clears `sessionEditorActive`, so a remembered
+ * session is not what is on screen. Then a conversation or draft; then any content editor, which
+ * keeps home away (`keepsHomeAway`); and with none of those, home again.
+ */
+export function pageUnderneathOf(facts: {
+  sessionOpen: boolean;
+  draftOpen: boolean;
+  editorOpen: boolean;
+  sessionEditorActive: boolean | undefined;
+}): "conversation" | "editor" | "home" {
+  if (facts.editorOpen && facts.sessionEditorActive === false) return "editor";
+  if (facts.sessionOpen || facts.draftOpen) return "conversation";
+  return facts.editorOpen ? "editor" : "home";
+}
+
+/**
  * What closing a page reveals, for the label to name. With no conversation, draft or content editor
  * open, `AppShell` puts the home page back -- "This machine" in a local workspace, "Start" in a shared
  * one -- so a `<` that said "back to the conversation" there named a conversation that is not open.

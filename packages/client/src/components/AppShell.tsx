@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { WorkspaceRail } from "./WorkspaceRail.js";
 import { MachineSwitcher } from "./MachineSwitcher.js";
 import { WorkspaceNav } from "./WorkspaceNav.js";
-import { WorkspacePageHost } from "./workspacePages/WorkspacePageHost.js";
+import { pageUnderneathOf, WorkspacePageHost } from "./workspacePages/WorkspacePageHost.js";
 import { SettingsModal, type SettingsSection } from "./SettingsModal.js";
 import { WorkbenchPart } from "./WorkbenchPart.js";
 import { RelayAuthRequired } from "./RelayAuthRequired.js";
@@ -265,14 +265,15 @@ export function AppShell() {
     if (workspaceRoute !== undefined && workspaceRoute.page !== "home") return;
     openLocalHome();
   }, [activeContextId, activeContextKind, activeDraftMachineId, activeId, pluginEditors, workbenchStarted, workspaceRoute]);
-  // What dismissing a page reveals, by the same test the effect above uses to keep home away, so the
-  // page's `<` names where it really goes (`WorkspacePageHost`'s `backOf`).
-  const pageUnderneath: "conversation" | "editor" | "home" =
-    activeId !== undefined || activeDraftMachineId !== undefined
-      ? "conversation"
-      : pluginEditors?.contextId === activeContextId && pluginEditors.open
-        ? "editor"
-        : "home";
+  // What dismissing a page reveals, so the page's `<` names where it really goes. See
+  // `pageUnderneathOf` for the order the facts are read in.
+  const sessionEditorActive = useSessionState((s) => s.sessionEditorActive);
+  const pageUnderneath = pageUnderneathOf({
+    sessionOpen: activeId !== undefined,
+    draftOpen: activeDraftMachineId !== undefined,
+    editorOpen: pluginEditors?.contextId === activeContextId && pluginEditors.open,
+    sessionEditorActive,
+  });
 
   /*
     Switching between a local and a shared workspace keeps home open: the page it draws follows the

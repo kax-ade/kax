@@ -13,7 +13,7 @@ import {
   resetWorkspacePage,
   useWorkspacePage,
 } from "./route.js";
-import { WorkspacePageHost } from "./WorkspacePageHost.js";
+import { pageUnderneathOf, WorkspacePageHost } from "./WorkspacePageHost.js";
 
 vi.mock("./SearchPage.js", () => ({ SearchPage: () => <div>search body</div> }));
 vi.mock("./WorkspaceSettingsPage.js", () => ({
@@ -321,5 +321,26 @@ describe("WorkspacePageHost", () => {
 
     expect(page()).toBe("search");
     expect(screen.getByText("search body")).toBeDefined();
+  });
+});
+
+describe("pageUnderneathOf", () => {
+  const facts = { sessionOpen: false, draftOpen: false, editorOpen: false, sessionEditorActive: undefined };
+  // A focused file or plugin tab keeps the remembered session id and clears `sessionEditorActive`:
+  // what dismissing a page shows is that editor, not the conversation behind it.
+  it("names the focused editor over a remembered session", () => {
+    expect(pageUnderneathOf({ ...facts, sessionOpen: true, editorOpen: true, sessionEditorActive: false })).toBe("editor");
+  });
+  it("names the conversation when its editor has focus, even beside another editor", () => {
+    expect(pageUnderneathOf({ ...facts, sessionOpen: true, editorOpen: true, sessionEditorActive: true })).toBe("conversation");
+  });
+  it("names a draft as the conversation", () => {
+    expect(pageUnderneathOf({ ...facts, draftOpen: true })).toBe("conversation");
+  });
+  it("names an editor with no session behind it", () => {
+    expect(pageUnderneathOf({ ...facts, editorOpen: true })).toBe("editor");
+  });
+  it("names home when nothing is open", () => {
+    expect(pageUnderneathOf(facts)).toBe("home");
   });
 });
