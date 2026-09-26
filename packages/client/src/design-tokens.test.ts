@@ -65,6 +65,9 @@ const RESIZED_TITLE = /<DialogTitle\b[^>]*?\bclassName="(?=[^"]*\btext-(?:2xs|xs
 const RESTYLED_LABEL =
   /<(?:DropdownMenuLabel|SelectLabel)\b[^>]*?\bclassName="(?=[^"]*\btext-(?:2xs|xs|sm)\b)(?=[^"]*\bfont-(?:medium|semibold|bold)\b)(?![^"]*\bnormal-case\b)[^"]*"/g;
 
+/** A partial opacity on hover, which fades the text inside the control. */
+const HOVER_FADE = /(?<![\w-])(?:(?:group|peer)-)?hover(?:\/[\w-]+)?:!?opacity-(?:(?!0\b|100\b)\d+\b|\[[^\]]+\])/g;
+
 const report = (hits: Hit[]) => hits.map((hit) => `${hit.file}:${hit.line}  ${hit.text}`).join("\n");
 
 /**
@@ -125,10 +128,27 @@ describe("design tokens are the only source of type size and colour", () => {
     expect(report(scanFiles(RESTYLED_LABEL))).toBe("");
   });
 
+  // Fading a control on hover fades its text with it: a muted count or a destructive "failed" drops
+  // below contrast. Hover is a fill (`hover:bg-accent/60`, as menu rows are) or an underline.
+  // Revealing a hidden control (`hover:opacity-100`) or hiding one (`hover:opacity-0`) is not a fade.
+  it("does not fade a control's text on hover", () => {
+    expect(report(scan(HOVER_FADE))).toBe("");
+  });
+
   // The patterns are the guard; a pattern that matches nothing guards nothing. Each is pinned
   // against the spellings it exists to catch, and against the ones it must leave alone.
   it("recognises what it is meant to catch", () => {
     const all = (pattern: RegExp, text: string) => [...text.matchAll(pattern)].map((m) => m[0]);
+    expect(all(HOVER_FADE, `"hover:opacity-80 group-hover:opacity-50 hover:opacity-100 hover:opacity-0 opacity-80"`)).toEqual([
+      "hover:opacity-80",
+      "group-hover:opacity-50",
+    ]);
+    expect(all(HOVER_FADE, `"hover:!opacity-80 group-hover/row:opacity-70 peer-hover:opacity-60 hover:opacity-[0.8] group-hover/row:opacity-100"`)).toEqual([
+      "hover:!opacity-80",
+      "group-hover/row:opacity-70",
+      "peer-hover:opacity-60",
+      "hover:opacity-[0.8]",
+    ]);
     expect(all(ARBITRARY_FONT_SIZE, `"text-[10px] md:text-[0.8rem] text-[11.5px]"`)).toEqual([
       "text-[10px]",
       "text-[0.8rem]",

@@ -229,8 +229,8 @@ export function ChatList({
           worse than doing it.
         */}
         {shown === 0 && !naming && heldCount > 0 && view.window !== "all" ? (
-          <p className="flex items-center gap-1.5 px-2 py-1.5 text-xs text-muted-foreground">
-            <span className="min-w-0 truncate">
+          <p className="flex flex-wrap items-center gap-x-1.5 px-2 py-1.5 text-xs text-muted-foreground">
+            <span className="min-w-0">
               {t(view.window === "7d" ? "session.chatList.windowEmpty7d" : "session.chatList.windowEmpty1m")}
             </span>
             <button

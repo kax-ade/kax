@@ -704,6 +704,37 @@ describe("the terminal view", () => {
     expect(screen.getByLabelText("terminal pending").textContent).toMatch(/agent is in sdk mode/);
   });
 
+  // The footer offers the switch to a terminal only where one is a route. Beside "has ended" it
+  // would contradict the pane's own message; the transcript link stays.
+  it("does not offer the switch to a terminal beside an ended session", async () => {
+    const h = harness({ status: "ended", mode: "sdk" });
+    render(
+      <AppProvider value={{ store: h.store, controller: h.controller }}>
+        <TerminalView sessionId="s-1" createSink={h.createSink} onOpenChat={() => undefined} />
+      </AppProvider>,
+    );
+    expect(screen.getByRole("button", { name: "open the transcript" })).toBeDefined();
+    expect(document.body.textContent).not.toMatch(/Switching it to a terminal/);
+  });
+
+  function mountWithTranscript(h: Harness) {
+    render(
+      <AppProvider value={{ store: h.store, controller: h.controller }}>
+        <TerminalView sessionId="s-1" createSink={h.createSink} onOpenChat={() => undefined} />
+      </AppProvider>,
+    );
+  }
+
+  it.skipIf(PTY_GATED)("offers the switch where the transcript really has it", async () => {
+    mountWithTranscript(harness({ mode: "sdk" }));
+    expect(document.body.textContent).toMatch(/Switching it to a terminal/);
+  });
+
+  it.skipIf(PTY_GATED)("does not offer an observer a switch the transcript will not give them", async () => {
+    mountWithTranscript(harness({ mode: "sdk" }, undefined, "observer"));
+    expect(document.body.textContent).not.toMatch(/Switching it to a terminal/);
+  });
+
   it("says an ended session has no terminal to attach to", async () => {
     const h = harness({ status: "ended", mode: "sdk" });
     mount(h);
