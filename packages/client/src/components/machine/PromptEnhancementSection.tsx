@@ -165,8 +165,23 @@ export function PromptEnhancementSection({ machineId }: { machineId: string; mac
         screen, so pressing Save again is all it takes. (Raised by an independent review.)
       */
       if (/changed while you were editing/.test(message)) {
+        /*
+          Stay locked until the machine's current settings have been read *and* adopted, so the
+          reader cannot start editing on top of the stale baseline again. (Raised by an independent
+          review.)
+        */
         setDirty(false);
-        void controller.readPromptEnhancement(machineId).catch(() => undefined);
+        try {
+          const current = await controller.readPromptEnhancement(machineId);
+          if (generation.current !== mine) return;
+          setForm(formFor(current, listed));
+          setBaseVersion(current.version);
+        } catch (readErr: unknown) {
+          if (generation.current !== mine) return;
+          setError(t("machine.promptEnhancement.readFailed", {
+            message: readErr instanceof Error ? readErr.message : String(readErr),
+          }));
+        }
       }
     } finally {
       if (generation.current === mine) setBusy(false);
@@ -184,14 +199,14 @@ export function PromptEnhancementSection({ machineId }: { machineId: string; mac
           <p role="status" className="text-xs text-muted-foreground">
             {t("machine.promptEnhancement.checking")}
           </p>
-        ) : readFailure.tooOld ? (
-          <p role="status" className="text-xs text-muted-foreground">
-            {t("machine.promptEnhancement.unsupported")}
-          </p>
         ) : (
           <div className="flex flex-wrap items-center gap-2">
+            {/* A timeout is what an older daemon produces, but also what a slow link produces, so it
+                is worded as a possibility and offers the same Retry. (Raised by an independent review.) */}
             <p role="alert" className="text-xs text-destructive">
-              {t("machine.promptEnhancement.readFailed", { message: readFailure.message })}
+              {readFailure.tooOld
+                ? t("machine.promptEnhancement.unsupported")
+                : t("machine.promptEnhancement.readFailed", { message: readFailure.message })}
             </p>
             <Button type="button" variant="outline" size="sm" onClick={() => setReadNonce((n) => n + 1)}>
               {t("machine.promptEnhancement.retry")}

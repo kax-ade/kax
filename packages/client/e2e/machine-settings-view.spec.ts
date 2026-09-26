@@ -50,11 +50,11 @@ test("the switcher opens machine settings, and View carries the order and horizo
 
   // Landing section is General, not View: opening a machine's settings means "show me this machine",
   // and General carries both its name and its folders (design 2026-09-02). The rail runs General,
-  // Permissions, the three agents under Providers, Node.js, then View -- asserted whole, because the
+  // Permissions, the three agents under Providers, Prompt enhancement, Node.js, then View -- asserted whole, because the
   // order is the design and a spec that only found each entry would pass with them shuffled.
   await expect(settings.getByRole("button", { name: "General", exact: true })).toHaveAttribute("aria-current", "page");
   await expect(settings.getByRole("navigation", { name: "machine settings sections" }).getByRole("button"))
-    .toHaveText(["General", "Permissions", "Claude", "Codex", "Gemini Experimental", "Node.js", "View"]);
+    .toHaveText(["General", "Permissions", "Claude", "Codex", "Gemini Experimental", "Prompt enhancement", "Node.js", "View"]);
   // The folders are on the landing page, with both ways of adding one; the detected list itself is
   // behind the second button (`machine-settings-detected.spec.ts` drives it).
   await expect(settings.getByRole("heading", { name: "Local folders" })).toBeVisible();

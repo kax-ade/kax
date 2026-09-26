@@ -249,6 +249,27 @@ describe("review findings (#1001): never over newer words, never an orphaned Can
     expect(screen.queryByRole("button", { name: "restore the original draft" })).toBeNull();
   });
 
+  it("drops the last run's undo when a new run starts, so a skipped rewrite cannot undo into old words", async () => {
+    const user = userEvent.setup();
+    const pending = deferred();
+    const controller = stubController();
+    const { store, draft } = setup({ controller });
+    store.getState().setMachinePromptEnhancement("m-1", READY);
+    await user.type(message(), "A");
+    await user.click(await screen.findByRole("button", { name: "enhance prompt" }));
+    await screen.findByRole("button", { name: "restore the original draft" });
+    await waitFor(() => expect(draft()).toBe("Rewritten."));
+    // A second run, during which the reader keeps typing (without clearing the field).
+    vi.mocked(controller.enhancePrompt).mockImplementation(pending.enhancePrompt);
+    await user.click(screen.getByRole("button", { name: "enhance prompt" }));
+    // `fireEvent.change` rather than `user.type`: user-event keeps its own copy of the field's value,
+    // which a programmatic write (the rewrite) does not update, so it would type onto the stale "A".
+    fireEvent.change(message(), { target: { value: `${message().value} more` } });
+    await act(async () => pending.finish(result({ text: "Rewrite." })));
+    expect(draft()).toBe("Rewritten. more");
+    expect(screen.queryByRole("button", { name: "restore the original draft" })).toBeNull();
+  });
+
   it("keeps Cancel for a running enhancement when the machine stops being ready", async () => {
     const user = userEvent.setup();
     const pending = deferred();

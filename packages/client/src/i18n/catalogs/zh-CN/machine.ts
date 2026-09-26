@@ -367,7 +367,7 @@ export const machine: Catalog["machine"] = {
     saveAria: "保存提示词增强设置",
     saved: "已保存。",
     checking: "正在检查这台机器…",
-    unsupported: "这台机器上的 CADRE 版本过旧，不支持提示词增强。请先更新。",
+    unsupported: "这台机器没有响应。它的 CADRE 版本可能过旧、不支持提示词增强，也可能暂时无法连接。",
     readFailed: "无法读取这台机器的设置：{{message}}",
     retry: "重试",
     denied: "只有这台机器的所有者可以修改这些设置。",

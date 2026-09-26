@@ -137,6 +137,10 @@ export function EnhancePromptButton({ machineId, draft, context, disabled = fals
     abort.current = controllerForRun;
     setRunning(true);
     setNotice(undefined);
+    // A new run supersedes the last one's undo: that original belongs to a message this run may not
+    // even be about, and restoring it later could replace newer words. (Raised by an independent
+    // review.)
+    setOriginal(undefined);
     try {
       const result = await controller.enhancePrompt(machineId, text, {
         ...(context === undefined ? {} : { context }),

@@ -832,7 +832,7 @@ export const machine = {
     saved: "Saved.",
     checking: "Checking this machine…",
     /** A daemon that predates the feature never answers the read. */
-    unsupported: "This machine's CADRE is too old for prompt enhancement. Update it to use this.",
+    unsupported: "This machine did not answer. Its CADRE may be too old for prompt enhancement, or the machine may be unreachable.",
     readFailed: "Could not read this machine's settings: {{message}}",
     retry: "Retry",
     /** Owner-only, like every other machine setting; names who may. */

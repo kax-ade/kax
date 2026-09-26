@@ -66,7 +66,8 @@ function mount(options: {
     return snapshot;
   };
   const controller = {
-    readPromptEnhancement: vi.fn(options.read ?? (async () => file(options.snapshot ?? OFF))),
+    // An override still files its answer on the row, the way the controller does.
+    readPromptEnhancement: vi.fn(async () => file(options.read ? await options.read() : (options.snapshot ?? OFF))),
     writePromptEnhancement: vi.fn(options.write ?? (async (_m: string, settings: PromptEnhancementSettingsMsg) =>
       file({ settings, version: "v1", ready: settings.enabled && settings.vendor !== undefined })),
     ),
@@ -146,9 +147,10 @@ describe("the prompt enhancement settings page", () => {
     expect((screen.getByRole("button", { name: "save prompt enhancement settings" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("says so when the machine is too old to answer", async () => {
+  it("says a machine that never answers may be too old, and still offers Retry", async () => {
     mount({ read: async () => { throw new Error("machine.promptEnhancement.read m-1 timeout"); } });
-    expect(await screen.findByText("This machine's CADRE is too old for prompt enhancement. Update it to use this.")).toBeTruthy();
+    expect(await screen.findByText(/This machine did not answer. Its CADRE may be too old/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   });
 
   it("saves under the version the form came from, so another window's change is a conflict, not overwritten", async () => {
@@ -184,8 +186,36 @@ describe("the prompt enhancement settings page", () => {
       },
     });
     expect((await screen.findByRole("alert")).textContent).toMatch(/Could not read this machine's settings/);
-    expect(screen.queryByText(/too old/)).toBeNull();
+    expect(screen.queryByText(/may be too old/)).toBeNull();
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(calls).toBe(2));
+  });
+
+  it("after a conflict, stays locked until the machine's settings and their version are adopted", async () => {
+    const user = userEvent.setup();
+    let reads = 0;
+    let release: () => void = () => {};
+    const { controller } = mount({
+      read: async () => {
+        reads += 1;
+        if (reads === 1) return OFF;
+        // The re-read after the conflict is slow.
+        await new Promise<void>((resolve) => { release = resolve; });
+        return { settings: { enabled: true, vendor: "codex" }, version: "v9", ready: true };
+      },
+      write: async () => { throw new Error("this machine's prompt enhancement settings changed while you were editing them"); },
+    });
+    await screen.findByRole("switch", { name: "offer enhance prompt" });
+    await user.type(screen.getByLabelText("custom instruction"), "Mine.");
+    await user.click(screen.getByRole("button", { name: "save prompt enhancement settings" }));
+    await waitFor(() => expect(reads).toBe(2));
+    // Locked while the machine's current settings are on their way: no editing on the stale baseline.
+    expect((screen.getByLabelText("custom instruction") as HTMLTextAreaElement).disabled).toBe(true);
+    await act(async () => release());
+    await waitFor(() => expect(screen.getByRole("switch", { name: "offer enhance prompt" }).getAttribute("aria-checked")).toBe("true"));
+    await user.type(screen.getByLabelText("custom instruction"), "Again.");
+    await user.click(screen.getByRole("button", { name: "save prompt enhancement settings" }));
+    await waitFor(() => expect(vi.mocked(controller.writePromptEnhancement).mock.calls.length).toBe(2));
+    expect(vi.mocked(controller.writePromptEnhancement).mock.calls[1]?.[2]).toBe("v9");
   });
 });
