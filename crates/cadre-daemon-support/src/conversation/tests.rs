@@ -293,6 +293,7 @@ async fn reads_session_meta_back_in_the_order_it_was_written() {
         name: None,
         done: true,
         updated_at: at.into(),
+        kept: false,
     };
     store
         .save(&[row("z", "T1"), row("a", "T2"), row("m", "T1")])
@@ -353,6 +354,7 @@ async fn upgrades_a_database_written_before_session_meta_existed() {
             name: Some("the deploy one".into()),
             done: true,
             updated_at: "T1".into(),
+            kept: false,
         }])
         .await
         .unwrap();

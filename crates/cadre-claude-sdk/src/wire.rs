@@ -902,8 +902,9 @@ pub fn base_args() -> Vec<String> {
 ///
 /// - `CLAUDE_CODE_ENTRYPOINT` tells the binary who is driving it; the vendor sets `sdk-ts`. We set
 ///   `sdk-rs` so a vendor-side telemetry or bug report can tell the two apart — a value the vendor
-///   does not know is strictly better than impersonating a client we are not, and the field is
-///   only set when the caller has not already set it.
+///   does not know is strictly better than impersonating a client we are not. It is also how
+///   discovery recognises CADRE's own transcripts (#977), so it is set **even when the daemon
+///   inherited one** from the shell that started it; only an explicit per-spawn `env` beats it.
 /// - `NODE_OPTIONS` is unset because the vendor unsets it: an inherited `--inspect` or
 ///   `--require` aimed at the *parent* would be applied to the child and can make it fail to
 ///   start.

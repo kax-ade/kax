@@ -1,7 +1,7 @@
 import { sessionPinKey } from "../store/sessionPins.js";
-import { memo, useEffect, useId, useRef, useState } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Archive, ArchiveRestore, Folder, MessageSquarePlus, MonitorSmartphone, MoreHorizontal, Pencil, Pin, PinOff } from "lucide-react";
+import { Archive, ArchiveRestore, Bot, Folder, MessageSquarePlus, MonitorSmartphone, MoreHorizontal, Pencil, Pin, PinOff } from "lucide-react";
 import type { SessionSummary } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
@@ -26,6 +26,9 @@ import { useClock } from "../hooks/useClock.js";
 import { badgeLabel, pendingFor } from "./transcript/mentions.js";
 import { EYEBROW } from "./ui/typography.js";
 import { truncateForTooltip } from "../lib/tooltip.js";
+import { useAutomatedFilter } from "./use-automated-filter.js";
+import { SessionProvenance } from "./SessionProvenance.js";
+import { isAutomatedSession, partitionAutomated } from "../store/automated.js";
 
 const STATUS: Record<string, string> = {
   running: "bg-ok",
@@ -96,6 +99,21 @@ export function ChatList({
    * first-run user to add a project they may well already have.
    */
   const connection = useSessionState((s) => s.connection);
+  /*
+    Sessions scripts and agents started on this machine (#977): how many the list is leaving out, or
+    - once shown - how many it is showing, so the foot can offer the other state. Counted here, per
+    machine, because the list under it is one machine's; the model's own count spans every machine.
+  */
+  const automated = useAutomatedFilter();
+  const allSessions = useSessionState((s) => s.sessions);
+  const showAutomated = useSessionState((s) => s.showAutomatedSessions);
+  const setShowAutomated = useSessionState((s) => s.setShowAutomatedSessions);
+  const automatedCount = useMemo(() => {
+    if (machine === undefined) return 0;
+    const mine = [...allSessions.values()].filter((s) => s.machineId === machine.machineId && s.done !== true);
+    if (!showAutomated) return partitionAutomated(mine, automated).hidden;
+    return mine.filter((s) => s.parentSessionId === undefined && isAutomatedSession(s)).length;
+  }, [allSessions, machine, automated, showAutomated]);
 
   /*
     The editor area shows one thing, so the sidebar highlights one row. When that thing is a draft
@@ -250,7 +268,7 @@ export function ChatList({
         {/* And not with no entry at all, where the hint above has already said there is no project:
             "no sessions in this project" under "no projects yet" names a project that is not there.
             Since #944 that is how every fresh local workspace starts. */}
-        {groups.length === 0 && entries.length > 0 && heldCount === 0 && archivedCount === 0 && !naming && connection === "connected" && machine !== undefined ? (
+        {groups.length === 0 && entries.length > 0 && heldCount === 0 && archivedCount === 0 && automatedCount === 0 && !naming && connection === "connected" && machine !== undefined ? (
           <p className="px-2 py-2 text-xs text-muted-foreground">{t("session.chatList.noSessions")}</p>
         ) : null}
         {/*
@@ -278,6 +296,35 @@ export function ChatList({
               {archivedCount === 1
                 ? t("session.chatList.archivedCount_one", { count: 1 })
                 : t("session.chatList.archivedCount_other", { count: archivedCount })}
+            </span>
+          </button>
+        ) : null}
+        {/*
+          The agents' runs the list is leaving out (#977), in the archive count's own quiet style:
+          without it they would simply not exist as far as the list could say. One click lists them -
+          it is the Settings switch - and the same line then offers to put them away again.
+        */}
+        {automatedCount > 0 ? (
+          <button
+            type="button"
+            data-testid="automated-sessions-toggle"
+            className={cn(
+              "flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground",
+              archivedCount > 0 ? "" : "mt-1",
+              FOCUS_RING,
+            )}
+            aria-pressed={showAutomated}
+            onClick={() => setShowAutomated(!showAutomated)}
+          >
+            <Bot className="h-3 w-3 shrink-0" aria-hidden />
+            <span className="min-w-0 truncate">
+              {showAutomated
+                ? automatedCount === 1
+                  ? t("session.chatList.automatedShown_one", { count: 1 })
+                  : t("session.chatList.automatedShown_other", { count: automatedCount })
+                : automatedCount === 1
+                  ? t("session.chatList.automatedHidden_one", { count: 1 })
+                  : t("session.chatList.automatedHidden_other", { count: automatedCount })}
             </span>
           </button>
         ) : null}
@@ -1088,6 +1135,8 @@ function SessionCard({
             checkouts of one repository read the same. */}
         <span className="min-w-0 break-all font-mono text-xs">{session.cwd}</span>
       </p>
+      {/* What started it, when, and when it last moved (#977). */}
+      <SessionProvenance session={session} />
     </div>
   );
 }

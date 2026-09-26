@@ -3519,6 +3519,28 @@ function AddFolderDialogFor({ entryKey }: { entryKey: string }) {
  * message, untitled, mirrored, errored - across two hosts, plus sessions in a directory nobody
  * registered and one with no cwd at all, so the project switcher has all three kinds of entry.
  */
+/**
+ * Three runs scripts and agents started on the studio machine (#977): two `claude -p` reviews and a
+ * `codex exec` one, discovered from disk (`tracked: false`) and flagged by the daemon.
+ */
+function seedAutomatedRuns(store: StoreApi<SessionState>): void {
+  const run = (id: string, name: string, overrides: Partial<SessionSummary>): SessionSummary =>
+    claudeSession(id, "C:/work/cadre", {
+      machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", name,
+      tracked: false, state: "dead", status: "ended", automated: true, ...overrides,
+    });
+  seedSession(store, run("run-review-sidebar", "Review the sidebar diff", {
+    vendor: "codex", spawnSource: "codex-exec", spawnSourceDetail: "codex_exec · exec",
+    startedAt: minutesAgo(26), modifiedAt: minutesAgo(21),
+  }));
+  seedSession(store, run("run-review-protocol", "Review the protocol change", {
+    spawnSource: "claude-sdk", spawnSourceDetail: "sdk-cli", startedAt: minutesAgo(47), modifiedAt: minutesAgo(44),
+  }));
+  seedSession(store, run("run-check-docs", "Check the doc links", {
+    spawnSource: "claude-sdk", spawnSourceDetail: "sdk-cli", startedAt: minutesAgo(95), modifiedAt: minutesAgo(93),
+  }));
+}
+
 function seedSidebar(store: StoreApi<SessionState>): void {
   seedMachines(store, [MACHINES[0], MACHINES[1]]);
   store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
@@ -13657,6 +13679,68 @@ export const SCENARIOS: Scenario[] = [
         store,
         controller,
         <AutoFocusCard label="open session Fix the transport race">{sidebarFrame()}</AutoFocusCard>,
+      );
+    },
+  },
+  {
+    id: "sidebar-session-card-provenance",
+    title: "Sidebar Session Card Provenance",
+    description: "The session card's provenance lines (#977): what started the conversation, when it began, and when it last moved.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      // Re-announced with the provenance a CADRE spawn carries, through the lifecycle the daemon
+      // sends, so the card reads the same summary a real one would.
+      const race = store.getState().sessions.get("chat-race")!;
+      store.getState().applyEvent({
+        type: "session.lifecycle",
+        sessionId: "chat-race",
+        change: "created",
+        summary: { ...race, spawnSource: "cadre", spawnSourceDetail: "Ann", startedAt: minutesAgo(135), modifiedAt: minutesAgo(2) },
+      });
+      return renderComponent(
+        store,
+        controller,
+        <AutoFocusCard label="open session Fix the transport race">{sidebarFrame()}</AutoFocusCard>,
+      );
+    },
+  },
+  {
+    id: "sidebar-automated-hidden",
+    title: "Sidebar With Agents' Runs Hidden",
+    description: "Three sessions scripts and agents started (claude -p, codex exec) are out of the list by default; the foot says how many.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      seedAutomatedRuns(store);
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-automated-shown",
+    title: "Sidebar With Agents' Runs Shown",
+    description: "The same machine with the setting on: the agents' runs are listed, and the foot offers to hide them again.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      seedAutomatedRuns(store);
+      store.getState().setShowAutomatedSessions(true);
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-automated-card",
+    title: "Sidebar Card On An Agent's Run",
+    description: "The card on a codex exec review, revealed: started from Codex CLI (exec), when, and when it last moved.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      seedAutomatedRuns(store);
+      store.getState().setShowAutomatedSessions(true);
+      return renderComponent(
+        store,
+        controller,
+        <AutoFocusCard label="open session Review the sidebar diff">{sidebarFrame()}</AutoFocusCard>,
       );
     },
   },

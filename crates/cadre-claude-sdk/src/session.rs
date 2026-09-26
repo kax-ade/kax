@@ -678,6 +678,31 @@ fn spawn_failure(options: &ClaudeOptions, source: std::io::Error) -> ClaudeError
     }
 }
 
+/// [`wire::child_env_overrides`], applied to a child about to be spawned.
+///
+/// **Set whatever the daemon inherited**, and that is a fix (#977). This used to leave
+/// `CLAUDE_CODE_ENTRYPOINT` alone when the daemon's own environment already had one — and every
+/// shell a Claude Code session opens exports it (`cli` in the terminal UI, `sdk-cli` under
+/// `claude -p`). A daemon started from one of those stamped CADRE's own transcripts with the
+/// inherited value, so after a restart discovery read CADRE's sessions as a person's terminal
+/// session or, worse, as an agent's `claude -p` run and hid them. The *caller's* explicit
+/// `ClaudeOptions::env` is applied after this and still wins; only the accident of inheritance
+/// is overridden.
+fn apply_child_env_overrides(cmd: &mut tokio::process::Command) {
+    for (key, value) in wire::child_env_overrides() {
+        match value {
+            // `env_remove` rather than setting an empty string: the CLI (and Node, for the shim
+            // builds) test these for presence, and an empty `DEBUG` is still present.
+            None => {
+                cmd.env_remove(key);
+            }
+            Some(v) => {
+                cmd.env(key, v);
+            }
+        }
+    }
+}
+
 impl Session {
     /// Spawn the executable named by `options` and start driving it.
     ///
@@ -704,20 +729,7 @@ impl Session {
         if let Some(cwd) = &options.cwd {
             cmd.current_dir(cwd);
         }
-        for (key, value) in wire::child_env_overrides() {
-            match value {
-                // `env_remove` rather than setting an empty string: the CLI (and Node, for the
-                // shim builds) test these for presence, and an empty `DEBUG` is still present.
-                None => {
-                    cmd.env_remove(key);
-                }
-                Some(v) => {
-                    if std::env::var_os(key).is_none() {
-                        cmd.env(key, v);
-                    }
-                }
-            }
-        }
+        apply_child_env_overrides(&mut cmd);
         // Caller's environment last, so an explicit override beats ours.
         for (key, value) in &options.env {
             cmd.env(key, value);
@@ -2008,4 +2020,46 @@ fn truncate(s: &str, max: usize) -> String {
         .find(|i| s.is_char_boundary(*i))
         .unwrap_or(0);
     format!("{}…", &s[..end])
+}
+
+#[cfg(test)]
+mod child_env_tests {
+    use super::apply_child_env_overrides;
+
+    fn env_of(cmd: &tokio::process::Command, key: &str) -> Option<Option<String>> {
+        cmd.as_std()
+            .get_envs()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+    }
+
+    /// The child is told it is CADRE's whatever the daemon's own environment says - so its
+    /// transcript's `entrypoint` is `sdk-rs` and discovery never mistakes it for an agent's run.
+    /// (Set explicitly, which an inherited value cannot beat; `get_envs` lists only explicit ones.)
+    #[test]
+    fn a_child_is_always_marked_as_cadres() {
+        let mut cmd = tokio::process::Command::new("claude");
+        apply_child_env_overrides(&mut cmd);
+        assert_eq!(
+            env_of(&cmd, "CLAUDE_CODE_ENTRYPOINT"),
+            Some(Some("sdk-rs".to_string()))
+        );
+        assert_eq!(
+            env_of(&cmd, "NODE_OPTIONS"),
+            Some(None),
+            "removed, not emptied"
+        );
+    }
+
+    /// An explicit per-spawn value still wins, because it is applied after.
+    #[test]
+    fn an_explicit_caller_value_is_applied_after_and_wins() {
+        let mut cmd = tokio::process::Command::new("claude");
+        apply_child_env_overrides(&mut cmd);
+        cmd.env("CLAUDE_CODE_ENTRYPOINT", "custom");
+        assert_eq!(
+            env_of(&cmd, "CLAUDE_CODE_ENTRYPOINT"),
+            Some(Some("custom".to_string()))
+        );
+    }
 }

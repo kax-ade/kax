@@ -123,6 +123,24 @@ describe("SessionSummary.state", () => {
     expect(parsed.tracked).toBeUndefined();
   });
 
+  /** #977: what started a session, and whether a script or an agent did. */
+  it("carries the spawn source and the automated flag, keeping a source this build does not know", () => {
+    const base = {
+      sessionId: "s-1", machineId: "m-1", vendor: "claude", cwd: "/x",
+      status: "ended", startedAt: "2026-09-26T10:00:00Z", lastSeq: -1,
+    };
+    const run = SessionSummary.parse({ ...base, spawnSource: "claude-sdk", spawnSourceDetail: "sdk-cli", automated: true });
+    expect(run.spawnSource).toBe("claude-sdk");
+    expect(run.spawnSourceDetail).toBe("sdk-cli");
+    expect(run.automated).toBe(true);
+    // Open: a newer daemon's source parses, rather than failing the whole roster.
+    expect(SessionSummary.parse({ ...base, spawnSource: "gemini-app" }).spawnSource).toBe("gemini-app");
+    // Absent is "not automated" and "nothing said" - never a guess.
+    const bare = SessionSummary.parse(base);
+    expect(bare.automated).toBeUndefined();
+    expect(bare.spawnSource).toBeUndefined();
+  });
+
   it("names the session a subagent was started from, and nothing when it was not", () => {
     const base = {
       sessionId: "s-child", machineId: "m-1", vendor: "codex", cwd: "/x",

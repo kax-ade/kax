@@ -999,9 +999,11 @@ impl SessionManager {
                 summary.parent_tool_call_id = parent.tool_call_id.clone();
             }
             if let Some(origin) = origin {
-                // `automated` is the *transcript's* claim; `publishable` withdraws it on every emit
-                // for a conversation this daemon tracks (spawned here, or taken over), because those
-                // are a person's whatever program first wrote the file.
+                // `automated` is the *transcript's* claim. A conversation somebody took over is
+                // theirs whatever program first wrote the file, so `apply_session_meta` below
+                // withdraws it for one (`SessionMetaRecord::kept`); a CADRE spawn never gets here
+                // with one, because its transcript says `sdk-rs` and it is registered by
+                // `start_managed`, not by discovery.
                 summary.automated = origin.source.is_automated().then_some(true);
                 summary.spawn_source = Some(origin.source);
                 summary.spawn_source_detail = origin.detail;
@@ -2689,12 +2691,20 @@ impl SessionManager {
                 Value::String(plan.resume_id.clone()),
             );
         }
-        self.inner.with_state(|state| {
+        let kept = self.inner.with_state(|state| {
             state
                 .origins
                 .insert(session_id.to_string(), Origin::Spawned);
             state.set_role(session_id, &plan.owner_user_id, Role::Owner);
+            // Remembered, so a restart does not file an agent's run somebody took over back under
+            // "hidden" (#977). Before the resume, like the claim above: what matters is that a person
+            // chose it, not whether the resume then took.
+            let now = state.now();
+            state.session_meta.set_kept(session_id, &now)
         });
+        if kept {
+            self.persist_session_meta(session_id).await;
+        }
         self.start_managed(
             session_id,
             plan.adapter.as_ref(),

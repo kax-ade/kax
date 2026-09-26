@@ -231,7 +231,8 @@ CREATE TABLE IF NOT EXISTS session_meta (
   name TEXT,
   done INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL,
-  parent_session_id TEXT
+  parent_session_id TEXT,
+  kept INTEGER NOT NULL DEFAULT 0
 );
 -- What a transcript said it was about, so a restart inherits it instead of re-deriving from zero.
 -- See [`crate::mirror_title`] for why this is not a column on `session_meta`: that table means a
@@ -323,6 +324,9 @@ const MIGRATIONS: &[&str] = &[
     // `crate::session_meta`'s module doc). Nothing reads or writes it; the migration stays because a
     // database that already has the column must keep matching a database that never did.
     "ALTER TABLE session_meta ADD COLUMN parent_session_id TEXT",
+    // `session_meta.kept` (#977): a conversation somebody took over, so it is never hidden as an
+    // agent's run. `DEFAULT 0` gives every row written before it the answer it always had.
+    "ALTER TABLE session_meta ADD COLUMN kept INTEGER NOT NULL DEFAULT 0",
     // `mirror_entry`'s subagent link and its rules version (`crate::mirror_entry::LOCATE_RULES`).
     // Declared in `SCHEMA` for a database created now, added here for every one written before -
     // and `rules` being NULL on those rows is what makes every cached refusal re-locate once, which
@@ -1006,7 +1010,7 @@ impl crate::session_meta::SessionMetaStore for SqliteConversationStore {
                 // evict it next. The column is kept because it is worth having in the table, not
                 // because anything sorts by it.
                 let mut stmt = db.prepare(
-                    "SELECT session_id, name, done, updated_at FROM session_meta ORDER BY rowid",
+                    "SELECT session_id, name, done, updated_at, kept FROM session_meta ORDER BY rowid",
                 )?;
                 let rows = stmt.query_map([], |row| {
                     Ok(crate::session_meta::SessionMetaRecord {
@@ -1014,6 +1018,7 @@ impl crate::session_meta::SessionMetaStore for SqliteConversationStore {
                         name: row.get(1)?,
                         done: row.get::<_, i64>(2)? != 0,
                         updated_at: row.get(3)?,
+                        kept: row.get::<_, i64>(4)? != 0,
                     })
                 })?;
                 Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -1048,12 +1053,14 @@ fn replace_session_meta(
     db.execute("DELETE FROM session_meta", [])?;
     for record in records {
         db.execute(
-            "INSERT INTO session_meta (session_id, name, done, updated_at) VALUES (?, ?, ?, ?)",
+            "INSERT INTO session_meta (session_id, name, done, updated_at, kept)
+             VALUES (?, ?, ?, ?, ?)",
             params![
                 record.session_id,
                 record.name,
                 i64::from(record.done),
-                record.updated_at
+                record.updated_at,
+                i64::from(record.kept)
             ],
         )?;
     }

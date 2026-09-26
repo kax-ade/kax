@@ -87,6 +87,7 @@ import { keptFolderAdditions } from "../components/keptFolders.js";
 import type { BuddyReferenceMemory } from "../workbench/buddyLayout.js";
 import type { CredentialStore, ResolvedCredentials } from "./credentials.js";
 import { SETTINGS_DOC, type ConfigStore } from "./configStore.js";
+import { isAutomatedSession } from "./automated.js";
 
 export type { ConnectionState } from "./context.js";
 
@@ -685,6 +686,20 @@ export interface SessionState {
    */
   turnLockExperiment: boolean;
   /**
+   * List the sessions scripts and agents started — `claude -p`, Agent SDK jobs, `codex exec` — which
+   * the daemon marks `automated` (#977). **Off by default**: a machine running agent reviews all day
+   * mirrors tens of them, and they bury the conversations people had. Settings › General, and the
+   * "N hidden" line under the list, switch it. Persisted like `turnLockExperiment`.
+   */
+  showAutomatedSessions: boolean;
+  /**
+   * Automated sessions somebody opened anyway — with the setting briefly on, or from a link or a
+   * restored layout — which stay listed after they switch away, so a session does not vanish from under the reader
+   * who chose it. In memory only: a restart forgets the choice, which returns the list to its
+   * default rather than accumulating exceptions nobody can see.
+   */
+  revealedSessions: ReadonlySet<string>;
+  /**
    * The quietest machinery row a transcript will draw — `error` shows least, `trace` shows all.
    *
    * A conversation's transcript carries two kinds of thing: what was said, and the machinery around
@@ -969,6 +984,8 @@ export interface SessionState {
   setAutoInstallUpdates(on: boolean): void;
   /** See {@link SessionState.turnLockExperiment}. Set from Settings › Experiments. */
   setTurnLockExperiment(on: boolean): void;
+  /** See {@link SessionState.showAutomatedSessions}. Set from Settings › General and the list. */
+  setShowAutomatedSessions(on: boolean): void;
   /** See {@link SessionState.logLevel}. Set from Appearance settings. */
   setLogLevel(level: LogLevel): void;
   setLayoutMode(mode: LayoutMode): void;
@@ -1121,6 +1138,7 @@ interface PersistedSettings {
   longContext: boolean;
   autoInstallUpdates: boolean;
   turnLockExperiment: boolean;
+  showAutomatedSessions: boolean;
   logLevel: LogLevel;
   layoutMode: LayoutMode;
   fonts: FontSelection;
@@ -1222,6 +1240,8 @@ function defaultSettings(): PersistedSettings {
     autoInstallUpdates: false,
     // Off out of the box: the alpha ships shared-queue. See {@link SessionState.turnLockExperiment}.
     turnLockExperiment: false,
+    // Hidden out of the box. See {@link SessionState.showAutomatedSessions}.
+    showAutomatedSessions: false,
     // See {@link SessionState.logLevel}: withholds the four noisiest vendor phases and keeps
     // everything that reports something happening to the conversation.
     logLevel: DEFAULT_LOG_LEVEL,
@@ -1642,6 +1662,8 @@ function parseSettings(raw: string | null | undefined): {
       autoInstallUpdates: persistedFields.autoInstallUpdates === true,
       // Same strictness: an experiment is on only when somebody literally switched it on.
       turnLockExperiment: persistedFields.turnLockExperiment === true,
+      // Same strictness: anything but a literal `true` keeps them hidden, the default.
+      showAutomatedSessions: persistedFields.showAutomatedSessions === true,
       // After the spread, for the same reason `lastContextId` is: `persistedFields` carries the raw
       // stored value, and this one has been validated entry by entry and possibly migrated.
       selectionMemory,
@@ -2112,6 +2134,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     logLevel: s.logLevel,
     autoInstallUpdates: s.autoInstallUpdates,
     turnLockExperiment: s.turnLockExperiment,
+    showAutomatedSessions: s.showAutomatedSessions,
     layoutMode: s.layoutMode,
     fonts: s.fonts,
     dockLayout: s.dockLayout,
@@ -2484,6 +2507,8 @@ export function createSessionStore(options: {
     logLevel: initial.logLevel,
     autoInstallUpdates: initial.autoInstallUpdates,
     turnLockExperiment: initial.turnLockExperiment,
+    showAutomatedSessions: initial.showAutomatedSessions,
+    revealedSessions: new Set<string>(),
     layoutMode: initial.layoutMode,
     buddyReferences: new Map<string, BuddyReferenceMemory>(),
     fonts: initial.fonts,
@@ -2781,7 +2806,14 @@ export function createSessionStore(options: {
         && recallSession(s.selectionMemory, s.active, s.activeProjectKey) === sessionId
       ) return;
       const selectionMemory = rememberSession(s.selectionMemory, s.active, s.activeProjectKey, sessionId);
-      set({ activeSessionId: sessionId, selectionMemory });
+      // Opening an automated session is choosing it, so it stays listed (#977).
+      const opened = sessionId === undefined ? undefined : s.sessions.get(sessionId);
+      const reveal = opened !== undefined && isAutomatedSession(opened) && !s.revealedSessions.has(opened.sessionId);
+      set({
+        activeSessionId: sessionId,
+        selectionMemory,
+        ...(reveal ? { revealedSessions: new Set([...s.revealedSessions, opened.sessionId]) } : {}),
+      });
       saveSettings(currentSettings(get));
     },
     deselectSession: (sessionId) => {
@@ -3510,6 +3542,7 @@ export function createSessionStore(options: {
     setLogLevel: (level) => { set({ logLevel: level }); saveSettings(currentSettings(get)); },
     setAutoInstallUpdates: (on) => { set({ autoInstallUpdates: on }); saveSettings(currentSettings(get)); },
     setTurnLockExperiment: (on) => { set({ turnLockExperiment: on }); saveSettings(currentSettings(get)); },
+    setShowAutomatedSessions: (on) => { set({ showAutomatedSessions: on }); saveSettings(currentSettings(get)); },
     setLayoutMode: (mode) => { set({ layoutMode: mode }); saveSettings(currentSettings(get)); },
     rememberBuddyReferences: (sessionId, memory) => set((s) => {
       const buddyReferences = new Map(s.buddyReferences);

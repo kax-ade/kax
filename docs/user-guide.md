@@ -73,6 +73,21 @@ machine → Engine**. It is on by default, and it applies from the next engine s
 A mirrored conversation left quiet for five minutes shows as ended while it is still open; see
 [known limitations](./known-limitations.md#conversations-started-outside-cadre-show-as-ended-after-five-quiet-minutes).
 
+#### Sessions started by scripts and agents
+
+A machine that runs `claude -p`, Agent SDK jobs or `codex exec` (an agent reviewing code, a CI
+script) writes a transcript for every run, and CADRE would mirror each one. So those are **hidden by
+default**: CADRE reads which program started each conversation from the transcript itself, and
+leaves the non-interactive ones out of the session list, search results and the **Import all local
+sessions** count. The foot of the list says how many it left out ("3 from scripts and agents
+hidden"); click it to list them, or switch on **Show sessions started by scripts and agents** under
+**Settings → Appearance**. Sessions CADRE started, sessions you take over, and sessions CADRE cannot
+classify are always shown, and a session you open while they are shown stays listed after you
+switch the setting off again.
+
+Hovering a session in the list shows what started it (for example *Started from: Codex CLI (exec)*
+or *Started in CADRE by Ann*), when it began, and when it was last active.
+
 A mirrored session appears in the list with a line over a disabled composer:
 *"Another program outside CADRE is running this conversation (…) — click to take over."*
 

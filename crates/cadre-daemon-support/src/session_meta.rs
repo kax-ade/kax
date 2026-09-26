@@ -144,6 +144,13 @@ pub struct SessionMetaRecord {
     /// same as the empty string: absent leaves `basename(cwd)` (or the spawn's own name) standing.
     pub name: Option<String>,
     pub done: bool,
+    /// **A person took this conversation over** (#977), so it is theirs whatever program began it.
+    ///
+    /// Here rather than inferred from `tracked` because `tracked` does not survive a restart for a
+    /// conversation that is not running: rediscovered, a taken-over `claude -p` run reads as the
+    /// `sdk-cli` transcript it began as, and would be hidden as an agent's again. Never cleared — a
+    /// take-over is not something a later gesture undoes.
+    pub kept: bool,
     pub updated_at: String,
 }
 
@@ -152,7 +159,7 @@ impl SessionMetaRecord {
     /// never renamed costs a row instead of leaving a `done = 0` tombstone to be read back for ever.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.name.is_none() && !self.done
+        self.name.is_none() && !self.done && !self.kept
     }
 }
 
@@ -302,6 +309,17 @@ impl SessionMetaSet {
         })
     }
 
+    /// Record that a person took this conversation over (#977), and say whether that is news.
+    pub fn set_kept(&mut self, session_id: &str, now: &str) -> bool {
+        self.update(session_id, now, |record| {
+            if record.kept {
+                return false;
+            }
+            record.kept = true;
+            true
+        })
+    }
+
     /// Apply a user-chosen `name`, and say whether anything actually changed.
     ///
     /// Same contract as [`Self::set_done`], and for the same reason: `session.rename` crosses a relay
@@ -391,6 +409,7 @@ impl SessionMetaSet {
                 session_id: session_id.to_string(),
                 name: None,
                 done: false,
+                kept: false,
                 updated_at: now.to_string(),
             },
         };
@@ -522,6 +541,7 @@ pub async fn fold_legacy_done_file(
             // timestamps and sits *earlier* in the queue, which is only consistent because the write
             // order is what the store reads back (see `SessionMetaStore::load`).
             updated_at: now.to_string(),
+            kept: false,
         });
     }
     if carried.is_empty() {
@@ -559,6 +579,7 @@ mod tests {
             name: None,
             done: true,
             updated_at: at.to_string(),
+            kept: false,
         }
     }
 
@@ -817,6 +838,7 @@ mod tests {
                 name: Some("the deploy one".to_string()),
                 done: false,
                 updated_at: T.to_string(),
+                kept: false,
             }])
             .await
             .unwrap();
@@ -868,6 +890,7 @@ mod tests {
                 name: Some("the deploy one".to_string()),
                 done: false,
                 updated_at: T.to_string(),
+                kept: false,
             }])
             .await
             .unwrap();

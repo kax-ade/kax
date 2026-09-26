@@ -481,8 +481,8 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
   spawnSourceDetail: z.string().min(1).max(128).optional(),
   /**
    * **Started by a script or an agent rather than a person at a prompt** — `claude -p`, an Agent SDK
-   * job, `codex exec`. The daemon decides it from {@link spawnSource} and only for a conversation it
-   * does not track: a session CADRE started, or one somebody took over, is never automated.
+   * job, `codex exec`. The daemon decides it from {@link spawnSource}, and never for a session CADRE
+   * started or one somebody took over — the take-over is remembered, so that holds after a restart.
    *
    * A client hides these by default (behind a setting) so a machine running agent reviews all day
    * does not bury the conversations people had. Absent means **not** automated — the same rule as

@@ -62,6 +62,8 @@ import { SearchEmpty } from "./SearchEmpty.js";
 import { SearchFacets } from "./SearchFacets.js";
 import { SearchResults } from "./SearchResults.js";
 import { describeTokenProblem } from "./tokenProblem.js";
+import { useAutomatedFilter } from "../use-automated-filter.js";
+import { hiddenSessionIds } from "../../store/automated.js";
 
 /** Opening a session is a workbench call, injected so a jsdom test of this panel loads no VS Code. */
 export interface SearchOpener {
@@ -289,7 +291,16 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
 
   // Memoised so that "no hits yet" is one array rather than a new one each render, which would
   // re-run the sort below on every render.
-  const hits = useMemo(() => progress?.hits ?? [], [progress?.hits]);
+  //
+  // Hits in a session the list is hiding (#977) are left out with it, so a search does not bring
+  // back the agents' runs the setting put away; a hit in a session the store has never heard of is
+  // kept, because nothing classified it.
+  const automated = useAutomatedFilter();
+  const hidden = useMemo(() => hiddenSessionIds(sessions.values(), automated), [sessions, automated]);
+  const hits = useMemo(
+    () => (progress?.hits ?? []).filter((hit) => !hidden.has(hit.sessionId)),
+    [progress?.hits, hidden],
+  );
   const sorted = useMemo(() => sortHits(hits, sort), [hits, sort]);
   const machineName = useCallback(
     (machineId: string) => machines.get(machineId)?.name ?? machineId,

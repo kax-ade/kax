@@ -171,3 +171,62 @@ async fn a_remembered_location_keeps_its_spawn_source() {
         .expect("located, not refused");
     assert_eq!(cached, located);
 }
+
+/// **The restart**, which `tracked` alone cannot answer: `tracked` is in memory, so a conversation
+/// somebody took over and then left idle comes back from disk as the `sdk-cli` transcript it began
+/// as. The take-over is remembered in `session_meta`, and the rediscovered row is not hidden.
+#[tokio::test]
+async fn a_taken_over_sdk_run_stays_visible_after_a_restart() {
+    use cadre_daemon_support::conversation::{ConversationStore, SqliteConversationStore};
+    use cadre_daemon_support::session_meta::SessionMetaStore;
+    let dir =
+        std::env::temp_dir().join(format!("cadre-spawn-source-restart-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("cadre.db");
+
+    {
+        let store = Arc::new(SqliteConversationStore::new(&path));
+        let h = Harness::build(HarnessOptions {
+            session_meta_store: Some(Arc::clone(&store) as Arc<dyn SessionMetaStore>),
+            ..HarnessOptions::default()
+        });
+        h.manager.hydrate_session_meta().await;
+        register(&h, "agent-run", sdk());
+        h.manager
+            .handle(
+                ClientCommand::SessionInput(SessionInput {
+                    r#type: SessionInput::TYPE.to_string(),
+                    session_id: "agent-run".to_string(),
+                    user_id: "u-1".to_string(),
+                    text: "hello".to_string(),
+                    client_msg_id: "m-1".to_string(),
+                    mentions: vec![],
+                    queue_when_busy: false,
+                }),
+                &quiet_ctx("c-1", Some(("u-1", "Alice"))),
+            )
+            .await;
+        h.settle().await;
+        assert_eq!(row(&h, "agent-run").automated, None);
+        store.close().await.expect("close");
+    }
+
+    let store = Arc::new(SqliteConversationStore::new(&path));
+    let next = Harness::build(HarnessOptions {
+        session_meta_store: Some(Arc::clone(&store) as Arc<dyn SessionMetaStore>),
+        session_ids: vec!["s-2"],
+        ..HarnessOptions::default()
+    });
+    next.manager.hydrate_session_meta().await;
+    register(&next, "agent-run", sdk());
+    let listed = row(&next, "agent-run");
+    assert_eq!(listed.tracked, Some(false), "nothing runs it on this boot");
+    assert_eq!(
+        listed.automated, None,
+        "but somebody took it over, so it is not hidden"
+    );
+    assert_eq!(listed.spawn_source, Some(SessionSpawnSource::ClaudeSdk));
+    store.close().await.expect("close");
+    let _ = std::fs::remove_dir_all(&dir);
+}

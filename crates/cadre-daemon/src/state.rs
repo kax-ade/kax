@@ -1202,13 +1202,6 @@ impl State {
         if state != SessionState::Alive {
             row.mode = None;
         }
-        // **A tracked conversation is never automated** (#977), decided here for `tracked`'s own
-        // reason: the answer changes without the row being rebuilt. A `claude -p` run somebody
-        // enrolled is theirs now — and so is one CADRE itself started, even when its transcript,
-        // rediscovered after a restart, carries an SDK entrypoint.
-        if tracked {
-            row.automated = None;
-        }
         // A subagent's parent, resolved **here and every time** rather than once at registration:
         // the row keeps the native id the transcript named, and this maps it to a session id
         // against the roster as it stands now. So a Codex child adopted before its CADRE-spawned
@@ -1257,6 +1250,11 @@ impl State {
         }
         let record = self.session_meta.get(&summary.session_id);
         summary.done = record.filter(|record| record.done).map(|_| true);
+        // Somebody took it over (#977): theirs, whatever program began it, so never hidden as an
+        // agent's run — on this boot or any later one.
+        if record.is_some_and(|record| record.kept) {
+            summary.automated = None;
+        }
         match record.and_then(|record| record.name.clone()) {
             Some(name) => summary.name = name,
             // Tier 2 of issue #436's chain, beneath a person's name and above the caller's guess —

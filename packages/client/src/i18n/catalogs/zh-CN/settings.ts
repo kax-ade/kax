@@ -21,6 +21,8 @@ export const settings = {
     logLevel: "记录详细程度",
     logLevelAria: "记录详细程度",
     logLevelHint: "越安静的等级会隐藏越多机器动作行。内容不会被删除——调高等级即可重新看到。",
+    showAutomated: "显示由脚本和智能体启动的会话",
+    showAutomatedHint: "例如 claude -p、Agent SDK 任务和 codex exec。关闭时它们不会出现在会话列表、搜索和导入中；你打开或接管的会话始终保留。",
     logLevelErrorHint: "仅失败",
     logLevelWarnHint: "以及警告",
     logLevelInfoHint: "以及对话本身发生的事",
