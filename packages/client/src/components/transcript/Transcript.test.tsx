@@ -583,6 +583,9 @@ describe("transcript rendering", () => {
     expect(screen.getByText("ship it")).toBeDefined();
     expect(turnFor("ship it").className).toContain("items-end");
     expect(bubbleFor("ship it").className).toContain("bg-primary");
+    // The focus ring inside the reader's own bubble is the bubble's text colour: `--ring` is the
+    // primary colour, so a focused link there drew primary on primary.
+    expect(bubbleFor("ship it").className).toContain("[--ring:var(--primary-foreground)]");
     // The person's own name, not "You": a shared session names everybody else that way, and one row
     // spelled differently is the row nobody else's transcript agrees with.
     expect(visibleSpeakers()).toEqual(["Grace"]);

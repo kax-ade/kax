@@ -87,6 +87,23 @@ describe("the verify page", () => {
 });
 
 describe("the device page", () => {
+  // While approving, the region says so in the neutral hint colour; success green is the outcome's.
+  it("says it is approving in a neutral colour, then the outcome in green", async () => {
+    let release: (response: Response) => void = () => undefined;
+    stubFetch(() => new Promise<Response>((resolve) => { release = resolve; }));
+    localStorage.setItem("cadre.relay.token", "session-token");
+    window.history.replaceState(null, "", "/device?user_code=ABCD-1234");
+    render(<Device navigate={vi.fn()} />);
+    const region = screen.getByRole("status");
+
+    await userEvent.setup().click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(region.textContent).toBe("Approving..."));
+    expect(region.className).toBe("hint");
+    release(json({ ok: true }));
+    await waitFor(() => expect(region.textContent).toBe("Device approved. You can return to the app."));
+    expect(region.className).toBe("success");
+  });
+
   it("approves the code and tells the user they can go back", async () => {
     const calls = stubFetch(() => json({ ok: true }));
 
