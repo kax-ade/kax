@@ -4,6 +4,7 @@ import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import type { RoundStub } from "./rounds.js";
 import { FOCUS_RING_ROW } from "../ui/focus.js";
+import { truncateForTooltip } from "../../lib/tooltip.js";
 
 /**
  * A column of dots down the left of the transcript, one per prompt.
@@ -158,8 +159,9 @@ export function RoundNav({
             {...(active ? { "data-round-dot-active": "" } : {})}
             // `title` as well as the accessible name: the name is what a screen reader announces,
             // the title is what a sighted reader gets on hover, and the two carry the same words on
-            // purpose.
-            title={name}
+            // purpose. The title is cut, though: a round's name is its whole prompt, and a native
+            // tooltip draws every line of it (#976).
+            title={truncateForTooltip(name)}
             aria-label={name}
             aria-current={active ? "true" : undefined}
             onClick={() => {

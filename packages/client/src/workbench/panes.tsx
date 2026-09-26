@@ -69,6 +69,7 @@ import {
   sessionEditorMatches,
   type SessionViewKind,
 } from "./sessionEditorInput.js";
+import { truncateForTooltip } from "../lib/tooltip.js";
 
 /**
  * Stable across releases: it is persisted inside the editor-part layout.
@@ -749,6 +750,14 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
 
       override getName(): string {
         return this.composeName();
+      }
+
+      /**
+       * The tab's hover, cut to tooltip length. `SimpleEditorInput.getTitle` falls back to the full
+       * name, and the tab strip's hover shows `getTitle(LONG)` -- a whole pasted prompt (#976).
+       */
+      override getTitle(): string {
+        return truncateForTooltip(this.getName());
       }
 
       /** See {@link sessionEditorIcon}: opts the tab out of the file icon theme. */

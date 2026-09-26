@@ -36,6 +36,7 @@ import { TERMINAL_FOCUS_ATTR } from "../components/terminal/ptyStream.js";
 import { isWorkbenchStarted } from "./host.js";
 import { addPortal, type PortalHandle } from "./portals.js";
 import { DEFAULT_SESSION_VIEW_KIND, type SessionViewKind } from "./sessionEditorInput.js";
+import { truncateForTooltip } from "../lib/tooltip.js";
 
 interface Disposable {
   dispose(): void;
@@ -159,6 +160,14 @@ export function registerSubagentPane(): Promise<SubagentPaneApi> {
 
       override getName(): string {
         return labelSource(this.sessionId) ?? this.sessionId;
+      }
+
+      /**
+       * The tab's hover, cut to tooltip length. `SimpleEditorInput.getTitle` falls back to the full
+       * name, and the tab strip's hover shows `getTitle(LONG)` -- a whole pasted prompt (#976).
+       */
+      override getTitle(): string {
+        return truncateForTooltip(this.getName());
       }
 
       /** A conversation, not a file - opts the tab out of the file icon theme (see `sessionEditorIcon`). */

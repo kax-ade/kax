@@ -3314,6 +3314,12 @@ function AutoClickByLabel({ label, children }: { label: string | string[]; child
  * scenario came to render with the card shut, and the e2e test reading it to report an absent
  * dialog rather than a closed one.
  */
+/** A title the length of a whole pasted first prompt: what issue #976's giant hover was made of. */
+const LONG_SESSION_TITLE = (
+  "Fix the transport race where the relay reconnect drops the first frame after a resume, "
+  + "and while you are there audit every other place the socket can be replaced underneath a pending request. "
+).repeat(10).slice(0, 2000);
+
 /**
  * Open a card that has **no trigger**, by focusing the thing it hangs off.
  *
@@ -13625,6 +13631,28 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedSidebar(store);
+      return renderComponent(
+        store,
+        controller,
+        <AutoFocusCard label="open session Fix the transport race">{sidebarFrame()}</AutoFocusCard>,
+      );
+    },
+  },
+  {
+    id: "sidebar-session-card-long-title",
+    title: "Sidebar Session Card, Very Long Title",
+    description: "A session named with a whole pasted prompt (2,000 characters): the card clamps it to three lines instead of growing a wall of text (#976).",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      // Renamed through the same lifecycle upsert the daemon sends, so the row, the card and every
+      // label derive the title exactly as they would for a real one.
+      store.getState().applyEvent({
+        type: "session.lifecycle",
+        sessionId: "chat-race",
+        change: "created",
+        summary: { ...store.getState().sessions.get("chat-race")!, name: LONG_SESSION_TITLE },
+      });
       return renderComponent(
         store,
         controller,

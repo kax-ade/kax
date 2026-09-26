@@ -25,6 +25,7 @@ import { openWorkspacePage } from "./workspacePages/route.js";
 import { useClock } from "../hooks/useClock.js";
 import { badgeLabel, pendingFor } from "./transcript/mentions.js";
 import { EYEBROW } from "./ui/typography.js";
+import { truncateForTooltip } from "../lib/tooltip.js";
 
 const STATUS: Record<string, string> = {
   running: "bg-ok",
@@ -991,7 +992,8 @@ function RowAction({
     <button
       type="button"
       aria-label={label}
-      title={reason ?? label}
+      /* Truncated: `label` is "Pin <title>", and macOS draws a native tooltip whole (#976). */
+      title={truncateForTooltip(reason ?? label)}
       {...(blocked ? { "aria-disabled": true, "aria-describedby": reasonId } : {})}
       className={cn(
         /*
@@ -1067,8 +1069,10 @@ function SessionCard({
   return (
     <div className="flex min-w-0 flex-col gap-1.5 p-3 text-xs">
       <div className="flex min-w-0 items-center gap-2">
-        {/* Whole, not truncated: the row above already truncated it, and this card is where the rest is read. */}
-        <span className="min-w-0 flex-1 text-sm font-medium [overflow-wrap:anywhere]">{title}</span>
+        {/* More than the row, not all of it: the row truncates to one line, the card shows three.
+            It used to be whole, and a session named with a pasted prompt grew this card taller than
+            the window (#976). The full title is the session header's title field, one click away. */}
+        <span data-session-card-title="" className="line-clamp-3 min-w-0 flex-1 text-sm font-medium [overflow-wrap:anywhere]">{title}</span>
         <span className="shrink-0 self-start tabular-nums text-muted-foreground">{when}</span>
       </div>
       <p className="flex min-w-0 items-center gap-2 text-muted-foreground">

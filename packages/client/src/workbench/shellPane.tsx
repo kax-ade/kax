@@ -16,6 +16,7 @@ import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import { ShellPanel } from "../components/ShellPanel.js";
 import { isWorkbenchStarted } from "./host.js";
 import { addPortal, type PortalHandle } from "./portals.js";
+import { truncateForTooltip } from "../lib/tooltip.js";
 
 interface Disposable {
   dispose(): void;
@@ -148,6 +149,11 @@ export function registerShellPane(): Promise<ShellPaneApi> {
 
       override getName(): string {
         return labelSource(this.ref) ?? this.ref.taskId;
+      }
+
+      /** Cut to tooltip length for the tab's hover, like `SessionEditorInput.getTitle` (#976). */
+      override getTitle(): string {
+        return truncateForTooltip(this.getName());
       }
 
       /** A command's output, not a file - opts the tab out of the file icon theme. */
