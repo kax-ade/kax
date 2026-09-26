@@ -73,6 +73,9 @@ function stubController(over: Partial<Controller> = {}): Controller {
     // The `/` menu asks the machine what it offers. CADRE's six is the honest stand-in for a daemon
     // with nothing of the user's on disk, and keeps these cases about drafts rather than commands.
     listCommands: vi.fn(async () => CADRE_SIX),
+    // Prompt enhancement's read (#1001): switched off, the answer a machine that never opened the
+    // page gives, so the composer's Enhance action stays out of these cases.
+    readPromptEnhancement: vi.fn(async () => ({ settings: { enabled: false }, version: "v0", ready: false, blocked: "disabled" as const })),
     ...over,
   } as unknown as Controller;
 }
