@@ -650,6 +650,28 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         Arc::clone(&mirror_index),
     );
 
+    // Prompt enhancement (#1001): **one** service for the machine, held by the local socket's host
+    // and by every relay binding, so its in-flight cap and its cancel table see every enhancement
+    // here whichever surface started it. The same registry and advertisement a spawn uses, so an
+    // enhancement starts the vendor a spawn would.
+    let prompt_enhancer = Arc::new(
+        crate::prompt_enhance::PromptEnhancer::new(
+            Arc::clone(&registry),
+            {
+                let registry = Arc::clone(&registry);
+                let models = Arc::clone(&models);
+                Arc::new(move || advertisement_with_custom(&registry, &models))
+            },
+            models.state_dir().to_path_buf(),
+        )
+        // A settings write is announced to every window: the local socket's subscribers, and -- through
+        // the forwarder's machine-broadcast gate -- every relay viewer of this machine.
+        .with_broadcast({
+            let manager = manager.clone();
+            Arc::new(move |event| manager.broadcast(event))
+        }),
+    );
+
     let uplinks = options.relay.then(|| {
         Arc::new(crate::bindings::BindingUplinks::new(
             config_dir.clone(),
@@ -691,6 +713,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
                 history: Arc::clone(&history),
                 plugins: Arc::clone(&plugins_shared),
                 default_binding: default_binding.clone(),
+                prompt_enhancer: Some(Arc::clone(&prompt_enhancer)),
             },
         ))
     });
@@ -847,6 +870,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             },
             models.state_dir().to_path_buf(),
         ))
+        // Prompt enhancement (#1001): one service for the machine, shared with every relay binding
+        // through `UplinkDeps`, so its in-flight cap and cancel see every enhancement here.
+        .with_prompt_enhancer(Arc::clone(&prompt_enhancer))
         // The Node the Asset Studio child runs on, read and chosen from Settings over this socket.
         .with_node_runtime(Arc::clone(&node_runtime))
         // And the way to *refill* what that advertisement reads. **Two sources per vendor**, which
@@ -1374,6 +1400,8 @@ pub(crate) fn binding_host(
     search: Arc<crate::search::SearchService>,
     history: Arc<crate::history::HistoryService>,
     plugins: Arc<crate::plugins::PluginsShared>,
+    // The machine's one prompt-enhancement service (#1001); `None` leaves its commands unanswered.
+    prompt_enhancer: Option<Arc<crate::prompt_enhance::PromptEnhancer>>,
 ) -> Arc<dyn cadre_forwarder::ForwarderHost> {
     let advertising_models = Arc::clone(&models);
     let advertising_store = Arc::clone(&models);
@@ -1429,25 +1457,30 @@ pub(crate) fn binding_host(
         Arc::new(move || advertisement_with_custom(&registry, &advertising))
     };
     let state_dir = models.state_dir().to_path_buf();
-    Arc::new(
-        crate::models::RelayModelsHost::new(
-            Arc::new(host),
-            models,
-            Arc::clone(&advertised),
-            crate::projects::machine_role_resolver(manager),
-            cadre_daemon_support::projects::iso_clock(),
-        )
-        // On the same decorator, under the same role rule, and it is also what makes this chain answer
-        // `ForwarderHost::default_machine_name` -- so the hello this binding sends carries the
-        // configured name rather than nothing.
-        .with_machine_name(machine_name)
-        // The same question the local socket answers, from the same registry.
-        .with_provider_executables(provider_executables(&registry))
-        // And the same *verification*, from the same builder — so a machine cannot verify a vendor for
-        // the person at its keyboard and refuse to for its owner over a relay. The role rule is applied
-        // by the host, not here; see `RelayModelsHost::with_provider_probe`.
-        .with_provider_probe(provider_probe(&registry, advertised, state_dir)),
+    let host = crate::models::RelayModelsHost::new(
+        Arc::new(host),
+        models,
+        Arc::clone(&advertised),
+        crate::projects::machine_role_resolver(manager),
+        cadre_daemon_support::projects::iso_clock(),
     )
+    // On the same decorator, under the same role rule, and it is also what makes this chain answer
+    // `ForwarderHost::default_machine_name` -- so the hello this binding sends carries the
+    // configured name rather than nothing.
+    .with_machine_name(machine_name)
+    // The same question the local socket answers, from the same registry.
+    .with_provider_executables(provider_executables(&registry))
+    // And the same *verification*, from the same builder — so a machine cannot verify a vendor for
+    // the person at its keyboard and refuse to for its owner over a relay. The role rule is applied
+    // by the host, not here; see `RelayModelsHost::with_provider_probe`.
+    .with_provider_probe(provider_probe(&registry, advertised, state_dir));
+    let host = match prompt_enhancer {
+        // Under the same decorator's role rule: owner or collaborator may enhance, only the owner
+        // may change the settings. See `RelayModelsHost::with_prompt_enhancer`.
+        Some(enhancer) => host.with_prompt_enhancer(enhancer),
+        None => host,
+    };
+    Arc::new(host)
 }
 
 /// `resolveSpawnTarget`, as the manager's injected resolver.
@@ -1651,6 +1684,7 @@ mod tests {
                 std::env::temp_dir(),
                 manager.clone(),
             )),
+            None,
         );
 
         let heard = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -1719,6 +1753,7 @@ mod tests {
                 std::env::temp_dir(),
                 manager.clone(),
             )),
+            None,
         );
 
         assert_eq!(
@@ -1812,6 +1847,7 @@ mod tests {
                 std::env::temp_dir(),
                 manager.clone(),
             )),
+            None,
         );
 
         let heard = Arc::new(std::sync::Mutex::new(Vec::<

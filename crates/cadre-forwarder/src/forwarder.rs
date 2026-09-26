@@ -3448,6 +3448,11 @@ impl RelayForwarder {
                     }
                 }
             }
+            // A machine-level broadcast names the machine too, and a daemon on two relays is a
+            // different machine id on each: the settings written through one binding must reach
+            // the other's viewers under *its* id, or they would file them against a machine they
+            // have never heard of (#1001).
+            DaemonEvent::MachinePromptEnhancementResult(_) => stamp(value, id),
             _ => {}
         }
     }
@@ -3836,6 +3841,10 @@ fn is_machine_broadcast(event: &DaemonEvent) -> bool {
             | DaemonEvent::ProjectLifecycle(_)
             | DaemonEvent::WorktreeLifecycle(_)
             | DaemonEvent::WorktreeStatusEvent(_)
+            // Prompt enhancement's settings after a write (#1001), uncorrelated: whether a
+            // machine offers the composer's Enhance action is state every viewer renders, and the
+            // settings are any role's to read.
+            | DaemonEvent::MachinePromptEnhancementResult(_)
     )
 }
 

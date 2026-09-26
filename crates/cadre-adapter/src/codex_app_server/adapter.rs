@@ -345,8 +345,41 @@ impl AgentAdapter for CodexAppServerAdapter {
             roster: session_roster,
             session_mcp,
             sink,
+            effort: opts.arg_str("reasoningEffort").map(str::to_string),
         };
-        session.init(&opts).await?;
+        /*
+          **A failed or hung handshake closes the server it started.** The process and its read pump
+          already exist here, and the pump holds the client -- so returning the error without
+          closing left a live `codex app-server` that nothing could reach or stop, one per failed
+          start. And `initialize` / `thread/start` have no deadline of their own, so a server that
+          never answered them held the caller forever. Both were found by an independent review of
+          prompt enhancement (#1001), which starts sessions it cannot afford to leak; the probe and
+          every spawn share the fix.
+
+          The deadline is **the caller's to ask for** (`startupTimeoutMs`), not imposed on every
+          spawn: an ordinary session that took longer than a fixed budget to start used to work,
+          and still does. A one-shot internal run that cannot afford to wait for ever sets it.
+        */
+        let deadline = opts
+            .args
+            .get("startupTimeoutMs")
+            .and_then(Value::as_u64)
+            .map(std::time::Duration::from_millis);
+        let init = match deadline {
+            Some(limit) => tokio::time::timeout(limit, session.init(&opts))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(AdapterError::Other(format!(
+                        "the codex app-server did not finish starting within {}ms",
+                        limit.as_millis()
+                    )))
+                }),
+            None => session.init(&opts).await,
+        };
+        if let Err(err) = init {
+            session.client.close();
+            return Err(err);
+        }
 
         // The model harvest, in a **detached** task and never awaited: a `model/list` is one round
         // trip on a connection that is already open, but it is still a round trip, and nothing about
@@ -575,6 +608,11 @@ pub struct CodexAppServerSession {
     /// The names CADRE itself passed for this session, which is what stamps each row's `origin`.
     session_mcp: Arc<BTreeSet<String>>,
     sink: crate::queue::EventSink,
+    /// `turn/start`'s `effort`, from the internal `reasoningEffort` arg. `None` — every ordinary
+    /// session — sends the byte-identical request that shipped before, so the thread uses the
+    /// user's own `model_reasoning_effort`. Prompt enhancement (#1001) sets it, because a one-shot
+    /// rewrite must not inherit a `high` effort someone configured for real work.
+    effort: Option<String>,
 }
 
 /// The notification codex sends as each MCP server moves through startup.
@@ -819,15 +857,16 @@ impl AgentSession for CodexAppServerSession {
             ));
         };
         let before = self.turns.borrow().clone();
+        let mut params = json!({
+            "threadId": thread_id,
+            "input": [{ "type": "text", "text": text, "text_elements": [] }],
+        });
+        if let Some(effort) = &self.effort {
+            params["effort"] = json!(effort);
+        }
         let response = self
             .client
-            .request(
-                "turn/start",
-                json!({
-                    "threadId": thread_id,
-                    "input": [{ "type": "text", "text": text, "text_elements": [] }],
-                }),
-            )
+            .request("turn/start", params)
             .await
             .map_err(AdapterError::Other)?;
         if let Some(id) = response["turn"]["id"].as_str() {
@@ -1676,6 +1715,28 @@ mod tests {
             assert_eq!(
                 start["params"].get("ephemeral"),
                 (persist == Some(false)).then_some(&json!(true))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_internal_reasoning_effort_reaches_turn_start_and_is_otherwise_omitted() {
+        for effort in [None, Some("low")] {
+            let mut opts = SpawnOptions::new("/repo");
+            if let Some(value) = effort {
+                opts.args.insert("reasoningEffort".into(), json!(value));
+            }
+            let (transport, session, _events) = started(opts, "effort-thread").await;
+            let _ = tokio::time::timeout(std::time::Duration::from_millis(500), session.send("hi"))
+                .await;
+            let sent = transport.sent();
+            let turn = sent
+                .iter()
+                .find(|m| m["method"] == "turn/start")
+                .expect("turn/start was sent");
+            assert_eq!(
+                turn["params"].get("effort"),
+                effort.map(|e| json!(e)).as_ref()
             );
         }
     }
@@ -2681,6 +2742,46 @@ mod tests {
         let event = events.recv().await.unwrap();
         assert_eq!(event.kind, EventKind::AssistantText);
         assert_eq!(event.data["text"], json!("hi"));
+    }
+
+    /// A `thread/start` the server refuses must not leave the server running (#1001 review).
+    #[tokio::test]
+    async fn a_failed_handshake_closes_the_server_it_started() {
+        let transport = ScriptedTransport::new(None);
+        let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport));
+        let feeding = Arc::clone(&transport);
+        let driver = tokio::spawn(async move {
+            assert!(feeding.wrote(1).await, "initialize was never sent");
+            feeding.feed(json!({ "jsonrpc": "2.0", "id": 1, "result": {} }));
+            assert!(feeding.wrote(3).await, "thread/start was never sent");
+            feeding.feed(json!({
+                "jsonrpc": "2.0", "id": 2,
+                "error": { "code": -32600, "message": "model not supported" }
+            }));
+        });
+        let failed = adapter.start(SpawnOptions::new("/repo")).await;
+        driver.await.unwrap();
+        assert!(failed.is_err(), "the refused thread/start fails the start");
+        assert!(
+            transport.was_closed(),
+            "and the server it started is closed"
+        );
+    }
+
+    /// A caller-set start-up deadline closes a server that never answers the handshake.
+    #[tokio::test]
+    async fn a_handshake_past_the_callers_deadline_closes_the_server() {
+        let transport = ScriptedTransport::new(None);
+        let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport));
+        let mut opts = SpawnOptions::new("/repo");
+        opts.args.insert("startupTimeoutMs".into(), json!(50));
+        // Nothing ever answers `initialize`. The outer bound makes a missing deadline a failure
+        // rather than a test that hangs.
+        let failed = tokio::time::timeout(std::time::Duration::from_secs(5), adapter.start(opts))
+            .await
+            .expect("the caller's deadline ended the start");
+        assert!(failed.is_err());
+        assert!(transport.was_closed());
     }
 
     #[tokio::test]

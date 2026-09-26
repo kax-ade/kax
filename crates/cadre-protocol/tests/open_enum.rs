@@ -232,5 +232,8 @@ fn the_two_forward_compatibility_mechanisms_stay_disjoint() {
     // 27 with `SessionSpawnSource` (#977): vendors add entry points faster than the list grows, and
     // a newer daemon's answer is still a word worth showing on the session card. Its reader must
     // never *hide* an unknown one, which `SessionSpawnSource::is_automated` guarantees.
-    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 27);
+    //
+    // 28 with `PromptEnhanceErrorCode` (#1001): a newer daemon's reason for a failed enhancement
+    // must reach an older composer as a word it can show, not fail the whole result frame.
+    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 28);
 }
