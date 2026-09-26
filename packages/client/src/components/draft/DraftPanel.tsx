@@ -21,6 +21,8 @@ import { closeDraftPane } from "../../workbench/openDraft.js";
 import { MAX_DRAFT_TEXT, draftIsDurable, draftTextOverflows } from "../../store/drafts.js";
 import { ATTACH_REASONS, AttachButton, AttachmentChips } from "./DraftAttachments.js";
 import { DraftControls } from "./DraftControls.js";
+import { EnhancePromptButton } from "../EnhancePrompt.js";
+import { VENDOR_LABELS } from "../machine/sections.js";
 import { RecentFolders } from "./RecentFolders.js";
 import { useDraftAttachments, withAttachmentPaths, type AttachBlocker } from "./draftAttach.js";
 import { draftIntent, draftLocalRefusal, useDraftCommands } from "./draftCommands.js";
@@ -622,6 +624,21 @@ export function DraftPanel({ machineId }: { machineId: string }) {
               />
             ) : null}
             <span className="flex-1" />
+            {/*
+              Enhance prompt (#1001), before Send. It runs on **the machine this chat will start on**
+              -- this pane's `machineId` -- and renders nothing unless that machine has it switched
+              on. Frozen with the field while the spawn is in flight, for the field's reason.
+            */}
+            <EnhancePromptButton
+              machineId={machineId}
+              draft={text}
+              disabled={inFlight}
+              context={
+                folder?.path !== undefined
+                  ? `${VENDOR_LABELS[draft?.vendor ?? "claude"]} chat in ${folder.path}`
+                  : `${VENDOR_LABELS[draft?.vendor ?? "claude"]} chat`
+              }
+            />
             <button
               type="button"
               aria-label={t("spawn.draft.sendAria")}

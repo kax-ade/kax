@@ -65,6 +65,9 @@ function setup() {
     // for a machine with no CADRE profile.
     readMachineProviders: vi.fn(async () => undefined),
     listCommands: vi.fn(async () => []),
+    // Prompt enhancement's read (#1001): switched off, the answer a machine that never opened the
+    // page gives, so the composer's Enhance action stays out of these cases.
+    readPromptEnhancement: vi.fn(async () => ({ settings: { enabled: false }, version: "v0", ready: false, blocked: "disabled" as const })),
   } as unknown as Controller;
   render(
     <AppProvider value={{ store, controller }}>

@@ -37,7 +37,7 @@ import type { MessageKey } from "../../i18n/index.js";
  * which is where every caller that used to land on them lands now. Deleted rather than aliased,
  * because the route lives in memory and nothing persisted could still name the old value.
  */
-export type MachineSettingsSection = "general" | "permissions" | "providers" | "node" | "view";
+export type MachineSettingsSection = "general" | "permissions" | "providers" | "promptEnhancement" | "node" | "view";
 
 /** Who stores what a section edits. See the header for why this is what the dialog filters on. */
 export type SettingOwner = "daemon" | "relay" | "gui";
@@ -61,6 +61,8 @@ export const MACHINE_SECTIONS: readonly MachineSectionDef[] = [
   { id: "general", labelKey: "machine.settings.general", owner: "daemon" },
   { id: "permissions", labelKey: "machine.settings.permissions", owner: "relay" },
   { id: "providers", labelKey: "machine.settings.providers", owner: "daemon" },
+  // Beside Providers (#1001): it picks a model this machine's provider sign-in pays for.
+  { id: "promptEnhancement", labelKey: "machine.settings.promptEnhancement", owner: "daemon" },
   { id: "node", labelKey: "machine.settings.node", owner: "daemon" },
   { id: "view", labelKey: "machine.settings.view", owner: "gui" },
 ];

@@ -56,6 +56,37 @@ the picker says **Not usable on this machine**. **Configure providers…** takes
 finds each CLI, and the home checklist's Agent step tells you whether it is installed, signed in,
 and answering a test message.
 
+### Enhancing a prompt before you send it
+
+When a machine has **Prompt enhancement** switched on, the composer shows a sparkle button beside
+Send (shortcut **⌘⇧E** on macOS, **Ctrl+Shift+E** elsewhere). It rewrites your draft into a
+clearer, more complete prompt for the agent. It keeps your intent and your language, and copies
+code, file paths, line references and @-mentions exactly. It does not add requirements; if
+something important is unclear, it adds a line asking the agent to confirm rather than guessing.
+
+The rewrite **replaces the draft for you to review. It is never sent.** Edit it, send it, or press
+the undo button beside the sparkle to get your original back. While it runs, the sparkle turns into
+a spinner; press it again (or the shortcut) to cancel, and your draft stays as it was. Drafts over
+20,000 characters are enhanced from their beginning only, and the composer says so.
+
+It runs **on the machine the chat is on** (a new chat's target machine, or the session's machine),
+with that machine's own provider sign-in, so it spends that machine's provider credits. It leaves
+no chat behind: nothing appears in your session list, and nothing is saved to the provider's own
+history.
+
+To set it up, open the machine's settings and go to **Prompt enhancement**, next to Providers:
+
+- **Offer Enhance prompt in the composer** switches it on for that machine.
+- **Provider** and **Model** choose what rewrites the draft: Claude or Codex, and one of the models
+  that machine offers for new chats (for example `claude-sonnet-5`), the provider's default, or a
+  **Custom model id**.
+- **Custom instruction** is added to the built-in instructions, for example "Always write the
+  prompt in English".
+
+Only the machine's **owner** can change these settings. On a shared machine, the owner and
+**collaborators** can use Enhance prompt (it spends the owner's credits the way starting a session
+does); **observers** cannot, and do not see the button.
+
 ### Two kinds of session
 
 | | |

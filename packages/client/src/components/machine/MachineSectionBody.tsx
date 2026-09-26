@@ -3,6 +3,7 @@ import { NodeRuntimeSettings } from "../settings/NodeRuntimeSettings.js";
 import { GeneralSection } from "./GeneralSection.js";
 import { LocalFoldersSection } from "./LocalFoldersSection.js";
 import { PermissionsSection } from "./PermissionsSection.js";
+import { PromptEnhancementSection } from "./PromptEnhancementSection.js";
 import { ProvidersSection } from "./ProvidersSection.js";
 import type { MachineSettingsSection } from "./sections.js";
 import { ViewSection } from "./ViewSection.js";
@@ -57,6 +58,9 @@ export function MachineSectionBody({
       {section === "view" ? <ViewSection machineId={machineId} machineName={machineName} /> : null}
       {section === "providers" ? (
         <ProvidersSection machineId={machineId} machineName={machineName} vendor={vendor} />
+      ) : null}
+      {section === "promptEnhancement" ? (
+        <PromptEnhancementSection machineId={machineId} machineName={machineName} />
       ) : null}
       {section === "node" ? <NodeRuntimeSettings machineId={machineId} standalone /> : null}
       {section === "permissions" ? (
