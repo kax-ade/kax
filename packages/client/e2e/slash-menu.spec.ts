@@ -73,6 +73,20 @@ test.describe("the / menu", () => {
     expect(await page.locator("[data-turn]").count()).toBe(turnsBefore);
   });
 
+  // A model id is the machine's word, and can be longer than the menu is wide. It has to break
+  // inside the menu rather than run past its edge.
+  test("a long argument wraps inside the menu", async ({ page }) => {
+    await gotoScenario(page, "composer-slash-menu-argument");
+    const menu = page.getByRole("listbox");
+    await expect(menu).toBeVisible();
+    const value = page.getByRole("option").first().locator("span.font-mono");
+    await value.evaluate((el) => { el.textContent = "vendor-model-with-an-extremely-long-identifier-20260926-preview"; });
+    const menuBox = (await menu.boundingBox())!;
+    const valueBox = (await value.boundingBox())!;
+    expect(valueBox.x + valueBox.width).toBeLessThanOrEqual(menuBox.x + menuBox.width + 1);
+    expect(await menu.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  });
+
   /**
    * The draft composer is a controlled React textarea rather than assistant-ui's, so the menu's
    * write-back has to reach React's `onChange` through the prototype setter — a claim about the

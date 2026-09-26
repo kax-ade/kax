@@ -917,7 +917,7 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
             <Input ref={searchBox} type="search" value={query} onChange={(event) => setQuery(event.target.value)}
               placeholder={t("workspace.pluginStore.searchPlaceholder")} aria-label={t("workspace.pluginStore.searchPlaceholder")}
-              className="h-8 rounded-full pl-8 pr-3 text-xs" />
+              className="h-8 rounded-full pl-8 pr-3 text-xs md:text-xs" />
           </div>
         </div>
         <section aria-labelledby="plugin-store-catalog" className="grid gap-3 pt-3">
@@ -993,7 +993,10 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
                         ) : null}
                       </span>
                     </button>
-                    <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-2 pl-[4.25rem]">
+                    {/* Buttons wrap their own label, as in the drawer footer: `flex-wrap` only moves whole
+                        buttons, and a long contribution title in this indented column would
+                        otherwise run past the card. */}
+                    <div className="mt-auto flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 pl-[4.25rem] [&>button]:h-auto [&>button]:min-h-7 [&>button]:max-w-full [&>button]:whitespace-normal">
                       {/* The note above is worth saying about any machine; the button is not. That
                           page reads the runtime over the *ambient* controller, so for a machine
                           only this box's roster knows it would open on a `machine.node.read` the

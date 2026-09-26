@@ -102,6 +102,8 @@ export const STYLES = `
   /* Empty live regions collapse without leaving the accessibility tree. \`display: none\` would
      drop them from it, and a region that re-enters the tree together with its text is commonly
      not announced -- the failure the always-mounted regions in Register.tsx exist to avoid. */
+  /* Visually hidden, still read: the busy announcements beside the submit buttons. */
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
   .hint:empty, .error:empty, .success:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0; }
   /* The two documents are long prose: wider than a form, left-aligned headings, body-size text. */
   .panel.legal { width: min(760px, 100%); }

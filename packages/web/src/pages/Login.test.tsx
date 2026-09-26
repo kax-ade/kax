@@ -79,6 +79,22 @@ describe("logging in", () => {
     expect(localStorage.getItem("cadre.relay.token")).toBe("session-token");
   });
 
+  // The button is disabled while the request is in flight, so its "Logging in..." label has no
+  // focus to be read from. A status region says it, and is silent before and after.
+  it("announces the sign-in while it is in flight", async () => {
+    let release: (response: Response) => void = () => undefined;
+    stubFetch(() => new Promise<Response>((resolve) => { release = resolve; }));
+    const navigate = vi.fn();
+    render(<Login navigate={navigate} />);
+    const announced = () => screen.queryAllByRole("status").some((node) => node.textContent === "Logging in...");
+    expect(announced()).toBe(false);
+    await signIn();
+
+    await waitFor(() => expect(announced()).toBe(true));
+    release(json(SESSION));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith("/"));
+  });
+
   it("sends the trimmed address, so a trailing space does not become a 401", async () => {
     const calls = stubFetch(() => json(SESSION));
     render(<Login navigate={vi.fn()} />);

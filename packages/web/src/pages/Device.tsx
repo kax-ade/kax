@@ -52,7 +52,9 @@ export function Device({ navigate }: { navigate: (path: string) => void }): JSX.
             <p className="code">{userCode}</p>
             {/* Always mounted and filled in, because a status region that arrives together with its
                 text is commonly not announced -- and approval happens with focus on the button. */}
-            <p className="success" role="status">{message ?? ""}</p>
+            {/* One region for the whole exchange: the busy words while approving (the disabled
+                button cannot announce them), then the outcome. */}
+            <p className="success" role="status">{message ?? (busy ? t("device.approving") : "")}</p>
             {error ? <div className="error" role="alert">{error}</div> : null}
             <div className="actions">
               <button type="button" onClick={approve} disabled={busy || message !== null}>

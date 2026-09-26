@@ -178,8 +178,11 @@ export function SlashCommandMenu({
                   onMouseEnter={() => menu.highlight(index)}
                   className={rowClass}
                 >
-                  <span className="flex min-w-0 items-baseline gap-2">
-                    <span className="shrink-0 font-mono">{row.value}</span>
+                  {/* Wraps rather than overflows: a model id can be longer than the menu is wide.
+                      The id breaks inside itself at the menu's edge, and its label drops to the
+                      next line instead of being squeezed to an ellipsis beside it. */}
+                  <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                    <span className="max-w-full font-mono [overflow-wrap:anywhere]">{row.value}</span>
                     {row.label === undefined ? null : (
                       <span className="min-w-0 truncate text-xs text-muted-foreground">{row.label}</span>
                     )}
@@ -220,8 +223,8 @@ export function SlashCommandMenu({
                     {t("session.commands.vendorSection", { vendor: vendorName })}
                   </span>
                 ) : null}
-                <span className="flex min-w-0 items-baseline gap-2">
-                  <span className="shrink-0 font-mono">/{command.name}</span>
+                <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                  <span className="max-w-full font-mono [overflow-wrap:anywhere]">/{command.name}</span>
                   {hint === "" ? null : (
                     <span className="min-w-0 truncate text-xs text-muted-foreground">{hint}</span>
                   )}

@@ -6,6 +6,7 @@ import { useT } from "../i18n.js";
 import { nextPath } from "../next.js";
 import { LegalLinks } from "./LegalLinks.js";
 import { reclaimPath } from "./Reclaim.js";
+import { BusyStatus } from "./BusyStatus.js";
 
 export function Login({ navigate }: { navigate: (path: string) => void }): JSX.Element {
   const t = useT();
@@ -59,6 +60,7 @@ export function Login({ navigate }: { navigate: (path: string) => void }): JSX.E
           </label>
           {error ? <div className="error" role="alert">{error}</div> : null}
           <button type="submit" disabled={busy}>{busy ? t("login.submitting") : t("login.submit")}</button>
+          <BusyStatus busy={busy} text={t("login.submitting")} />
         </form>
         <div className="actions">
           <button className="secondary" type="button" onClick={() => navigate(`/register?next=${encodeURIComponent(nextPath())}`)}>{t("login.createAccount")}</button>

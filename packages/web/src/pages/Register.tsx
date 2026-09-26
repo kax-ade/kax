@@ -7,6 +7,7 @@ import { useT } from "../i18n.js";
 import { nextPath } from "../next.js";
 import { LegalLinks } from "./LegalLinks.js";
 import { reclaimPath } from "./Reclaim.js";
+import { BusyStatus } from "./BusyStatus.js";
 
 /**
  * The relay's own minimum, enforced by `registerRequest.valid()` in `accounts_writes.go`
@@ -320,6 +321,7 @@ export function Register({ navigate }: { navigate: (path: string) => void }): JS
           <button type="submit" disabled={busy || proofPending || proofBroken || !canSubmit}>
             {busy ? t("register.submitting") : t("register.submit")}
           </button>
+          <BusyStatus busy={busy} text={t("register.submitting")} />
         </form>
         <div className="actions">
           <button className="secondary" type="button" onClick={() => navigate(`/login?next=${encodeURIComponent(nextPath())}`)}>
