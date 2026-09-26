@@ -43,6 +43,8 @@
     --radius-sm: calc(var(--radius) - 4px);
     --radius-lg: calc(var(--radius) + 4px);
     --control-h: 2.25rem;
+    /* The widest an editor tab grows to fit its label (#985). In rem, so it follows the type size. */
+    --tab-max-width: 15rem;
     --row-py: 0.45rem;
     /* Flat by default: no border and Tailwind's own "no shadow". A theme with a `surface` block
        (the Zero theme) overrides both at runtime; see `resolveSurface` in theme/resolve.ts. */
@@ -361,6 +363,27 @@
 .monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab {
   border-top-left-radius: var(--radius);
   border-top-right-radius: var(--radius);
+}
+
+/* A tab grows to fit its label, and stops at `--tab-max-width` (#985). VS Code's `sizing-fit` tab
+   is `width: 120px; min-width: fit-content`, so it never shortens a label: a session named with a
+   whole pasted prompt made one tab thousands of pixels wide and pushed every other tab out of the
+   strip. `min-width` beats `max-width`, so the cap has to replace that pair rather than add to it:
+   an auto width is the label's own width, the 120px floor is VS Code's, and the label ellipsizes
+   because `.monaco-icon-label` already clips with `text-overflow: ellipsis` -- it only never had a
+   narrower box to do it in. The full title stays in the DOM, so the tab's accessible name and its
+   hover (`editorTitle`, #979) are untouched. Sticky compact/shrink tabs keep their own fixed
+   widths, which is why they are excluded rather than overridden. */
+.monaco-workbench
+  .part.editor
+  > .content
+  .editor-group-container
+  > .title
+  .tabs-container
+  > .tab.sizing-fit:not(.sticky-compact):not(.sticky-shrink) {
+  width: auto;
+  min-width: 120px;
+  max-width: var(--tab-max-width);
 }
 
 /* Panels. `overflow: hidden` on `.cadre-part-host` (above) is what actually clips
