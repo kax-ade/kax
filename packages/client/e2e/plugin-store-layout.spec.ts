@@ -42,7 +42,7 @@ test("a long action label wraps inside its card at 320px", async ({ page }) => {
   const catalog = page.getByRole("list", { name: "Plugin Store", exact: true });
   const card = catalog.getByRole("listitem").filter({ has: page.getByText(names[0]!, { exact: true }) });
   const action = card.getByRole("button").last();
-  await action.evaluate((el) => { el.textContent = "Open the extremely long contribution title in this chat"; });
+  await action.evaluate((el) => { el.textContent = "Open theextremelylongcontributiontitlewithnospacesorhyphensatall"; });
   const cardBox = (await card.boundingBox())!;
   const actionBox = (await action.boundingBox())!;
   expect(actionBox.x + actionBox.width).toBeLessThanOrEqual(cardBox.x + cardBox.width + 1);

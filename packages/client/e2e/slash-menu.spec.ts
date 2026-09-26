@@ -80,7 +80,7 @@ test.describe("the / menu", () => {
     const menu = page.getByRole("listbox");
     await expect(menu).toBeVisible();
     const value = page.getByRole("option").first().locator("span.font-mono");
-    await value.evaluate((el) => { el.textContent = "vendor-model-with-an-extremely-long-identifier-20260926-preview"; });
+    await value.evaluate((el) => { el.textContent = "vendormodelwithanextremelylongidentifier20260926previewbuildnohyphens"; });
     const menuBox = (await menu.boundingBox())!;
     const valueBox = (await value.boundingBox())!;
     expect(valueBox.x + valueBox.width).toBeLessThanOrEqual(menuBox.x + menuBox.width + 1);

@@ -996,7 +996,7 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
                     {/* Buttons wrap their own label, as in the drawer footer: `flex-wrap` only moves whole
                         buttons, and a long contribution title in this indented column would
                         otherwise run past the card. */}
-                    <div className="mt-auto flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 pl-[4.25rem] [&>button]:h-auto [&>button]:min-h-7 [&>button]:max-w-full [&>button]:whitespace-normal">
+                    <div className="mt-auto flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 pl-[4.25rem] [&>button]:h-auto [&>button]:min-h-7 [&>button]:max-w-full [&>button]:whitespace-normal [&>button]:[overflow-wrap:anywhere]">
                       {/* The note above is worth saying about any machine; the button is not. That
                           page reads the runtime over the *ambient* controller, so for a machine
                           only this box's roster knows it would open on a `machine.node.read` the
