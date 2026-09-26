@@ -252,10 +252,13 @@ describe("LocalHomePage", () => {
     expect(screen.getByRole("button", { name: "Import 2 folders" })).toBe(screen.getByTestId("start-import-local-button"));
     expect(screen.getByText(/If this machine is shared with a workspace/)).toBeDefined();
 
-    // One status region, mounted and silent before the click. It says "Importing…" while the
-    // disabled button cannot, and then carries the visible result.
-    const region = screen.getByTestId("start-import-local").querySelector('[role="status"]')!;
-    expect(region.textContent).toBe("");
+    // One status region, mounted and silent before the click and outside the section the import
+    // swaps: the project it creates turns the checklist into the hub. The same node says
+    // "Importing…" while the disabled button cannot, and then the result.
+    const regions = () => screen.getAllByRole("status").filter((node) => node.textContent === "" || /Import|Added/.test(node.textContent ?? ""));
+    const [region] = regions();
+    expect(region!.textContent).toBe("");
+    expect(screen.getByTestId("start-import-local").contains(region!)).toBe(false);
     await userEvent.setup().click(screen.getByTestId("start-import-local-button"));
     await waitFor(() => expect(region.textContent).toBe("Importing…"));
     release();
@@ -264,9 +267,11 @@ describe("LocalHomePage", () => {
     expect(addDaemonProject.mock.calls.map(([, path]) => path)).toEqual(["C:/work/api", "C:/scratch/notes"]);
     // Both are projects now, so the step is done, and the hub has nothing left to import.
     await waitFor(() => expect(screen.getByText("No local sessions outside a project.")).toBeDefined());
-    // The page becomes the hub once the folders are projects, which remounts the section; the
-    // result is still said in its status region.
-    expect(screen.getByText("Added 2 projects.").getAttribute("role")).toBe("status");
+    // The page is the hub now, and the region that said "Importing…" is the one that says the result.
+    await waitFor(() => expect(region!.textContent).toBe("Added 2 projects."));
+    expect(region!.isConnected).toBe(true);
+    // The visible result beside the button is text, not a second announcement.
+    expect(screen.getAllByText("Added 2 projects.").filter((node) => node.getAttribute("role") === "status")).toEqual([region]);
   });
 
   it("offers the import while an agent is still outstanding, and not while the engine is down", async () => {

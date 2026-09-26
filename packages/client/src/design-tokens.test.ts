@@ -66,7 +66,7 @@ const RESTYLED_LABEL =
   /<(?:DropdownMenuLabel|SelectLabel)\b[^>]*?\bclassName="(?=[^"]*\btext-(?:2xs|xs|sm)\b)(?=[^"]*\bfont-(?:medium|semibold|bold)\b)(?![^"]*\bnormal-case\b)[^"]*"/g;
 
 /** A partial opacity on hover, which fades the text inside the control. */
-const HOVER_FADE = /(?<![\w-])(?:group-)?hover:opacity-(?!0\b|100\b)\d+\b/g;
+const HOVER_FADE = /(?<![\w-])(?:(?:group|peer)-)?hover(?:\/[\w-]+)?:!?opacity-(?:(?!0\b|100\b)\d+\b|\[[^\]]+\])/g;
 
 const report = (hits: Hit[]) => hits.map((hit) => `${hit.file}:${hit.line}  ${hit.text}`).join("\n");
 
@@ -142,6 +142,12 @@ describe("design tokens are the only source of type size and colour", () => {
     expect(all(HOVER_FADE, `"hover:opacity-80 group-hover:opacity-50 hover:opacity-100 hover:opacity-0 opacity-80"`)).toEqual([
       "hover:opacity-80",
       "group-hover:opacity-50",
+    ]);
+    expect(all(HOVER_FADE, `"hover:!opacity-80 group-hover/row:opacity-70 peer-hover:opacity-60 hover:opacity-[0.8] group-hover/row:opacity-100"`)).toEqual([
+      "hover:!opacity-80",
+      "group-hover/row:opacity-70",
+      "peer-hover:opacity-60",
+      "hover:opacity-[0.8]",
     ]);
     expect(all(ARBITRARY_FONT_SIZE, `"text-[10px] md:text-[0.8rem] text-[11.5px]"`)).toEqual([
       "text-[10px]",

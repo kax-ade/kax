@@ -121,7 +121,22 @@ export function useLocalImport(): LocalImport {
  * registering a folder is what lets its conversations be published (`cadred::mirror::publish_scope`),
  * and that is the one effect of the button a reader could not guess from its label.
  */
-export function ImportLocalSessions({ importer, variant = "outline" }: { importer: LocalImport; variant?: "default" | "outline" }) {
+/**
+ * The import's announcement: "Importing…" while the disabled button cannot say it, then the result.
+ *
+ * Always mounted, and mounted **where it survives the import**: a live region that arrives already
+ * holding its words is usually not read. On the local home page the import's own section is swapped
+ * (checklist to hub) by the very project the import creates, so the page renders this once, outside
+ * both, and tells {@link ImportLocalSessions} not to render its own.
+ */
+export function ImportStatus({ importer, className }: { importer: LocalImport; className?: string }) {
+  const t = useT();
+  const { busy, result } = importer;
+  const done = result !== undefined && result.added.length > 0 ? t("workspace.home.importDone", { count: result.added.length }) : "";
+  return <p role="status" className={cn("sr-only", className)}>{busy ? t("workspace.home.importing") : done}</p>;
+}
+
+export function ImportLocalSessions({ importer, variant = "outline", announce = true }: { importer: LocalImport; variant?: "default" | "outline"; announce?: boolean }) {
   const t = useT();
   const { folders, busy, result, run } = importer;
   const done = result !== undefined && result.added.length > 0 ? t("workspace.home.importDone", { count: result.added.length }) : "";
@@ -149,11 +164,17 @@ export function ImportLocalSessions({ importer, variant = "outline" }: { importe
       {/*
         One region, always mounted: a live region that arrives already holding its words is usually
         not read. While importing it says so to a screen reader alone (the disabled button cannot
-        announce its own "Importing…"); afterwards it shows how many folders were added.
+        announce its own "Importing…"); afterwards it shows how many folders were added. With
+        `announce={false}` the page owns the announcement ({@link ImportStatus}) and this is only the
+        visible result.
       */}
-      <p role="status" className={cn("text-xs text-muted-foreground", (busy || done === "") && "sr-only")}>
-        {busy ? t("workspace.home.importing") : done}
-      </p>
+      {announce ? (
+        <p role="status" className={cn("text-xs text-muted-foreground", (busy || done === "") && "sr-only")}>
+          {busy ? t("workspace.home.importing") : done}
+        </p>
+      ) : done !== "" && !busy ? (
+        <p className="text-xs text-muted-foreground">{done}</p>
+      ) : null}
       {result !== undefined && result.failed.length > 0 ? (
         <ul role="alert" className="flex flex-col gap-0.5 text-xs text-destructive">
           {result.failed.map((failure) => (

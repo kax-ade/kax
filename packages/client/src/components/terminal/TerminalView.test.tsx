@@ -717,6 +717,24 @@ describe("the terminal view", () => {
     expect(document.body.textContent).not.toMatch(/Switching it to a terminal/);
   });
 
+  function mountWithTranscript(h: Harness) {
+    render(
+      <AppProvider value={{ store: h.store, controller: h.controller }}>
+        <TerminalView sessionId="s-1" createSink={h.createSink} onOpenChat={() => undefined} />
+      </AppProvider>,
+    );
+  }
+
+  it.skipIf(PTY_GATED)("offers the switch where the transcript really has it", async () => {
+    mountWithTranscript(harness({ mode: "sdk" }));
+    expect(document.body.textContent).toMatch(/Switching it to a terminal/);
+  });
+
+  it.skipIf(PTY_GATED)("does not offer an observer a switch the transcript will not give them", async () => {
+    mountWithTranscript(harness({ mode: "sdk" }, undefined, "observer"));
+    expect(document.body.textContent).not.toMatch(/Switching it to a terminal/);
+  });
+
   it("says an ended session has no terminal to attach to", async () => {
     const h = harness({ status: "ended", mode: "sdk" });
     mount(h);

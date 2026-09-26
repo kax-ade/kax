@@ -64,7 +64,7 @@ import {
   type SetupStepId,
 } from "../home/setupSteps.js";
 import { openMachineSettings, type MachineSettingsSection } from "./route.js";
-import { CreateProjectAction, ImportLocalSessions, useLocalImport } from "./StartActions.js";
+import { CreateProjectAction, ImportLocalSessions, ImportStatus, useLocalImport } from "./StartActions.js";
 import { EXPERIMENTAL_VENDORS } from "../machine/sections.js";
 import { PAGE_TITLE, SECTION_LABEL } from "../ui/typography.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
@@ -812,7 +812,7 @@ export function LocalHomePage({
         */}
         {!ready && connected && (importer.folders.length > 0 || importer.busy || importer.result !== undefined) ? (
           <section className="flex flex-col gap-3 border-t border-divider pt-3">
-            <ImportLocalSessions importer={importer} />
+            <ImportLocalSessions importer={importer} announce={false} />
           </section>
         ) : null}
 
@@ -821,6 +821,10 @@ export function LocalHomePage({
           none is inferred. Create is the switcher's own "Add project…" dialog, and import is shown
           even when there is nothing to import, so the hub always says where the folders went.
         */}
+        {/* The import's announcement, outside both faces: the project an import creates is what
+            swaps the checklist for the hub, and a region remounted with its words is not read. */}
+        <ImportStatus importer={importer} />
+
         {ready ? (
           <section
             aria-label={t("workspace.home.projectsHeading")}
@@ -829,7 +833,7 @@ export function LocalHomePage({
           >
             <p className={SECTION_LABEL}>{t("workspace.home.projectsHeading")}</p>
             <CreateProjectAction variant="outline" ariaLabel={t("workspace.home.createProjectAria")} />
-            <ImportLocalSessions importer={importer} />
+            <ImportLocalSessions importer={importer} announce={false} />
           </section>
         ) : null}
 

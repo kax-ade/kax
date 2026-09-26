@@ -571,11 +571,13 @@ export function TerminalView({
    */
   const noTerminal = known && mode !== "pty";
   /**
-   * Whether a switch to a terminal is a route at all. Not for an ended session or a vendor this
-   * machine will not run in a terminal: the pane's own message says there is none to be had, and
-   * a footer offering the switch beside it would contradict it.
+   * Whether the transcript will really offer a switch to a terminal: `SessionPanel`'s `canEnterPty`
+   * (its `canRebind`, plus a vendor this machine runs in a terminal), restated over what this view
+   * reads. Anything looser would send the reader to a transcript with no such offer on it - an
+   * ended session, an observer, an alive binding that reports no mode.
    */
-  const switchable = !(status !== undefined && status !== "running") && terminal.supported;
+  const switchable =
+    !isObserver && status === "running" && (state === "alive" ? mode !== undefined : state === "dead") && terminal.supported;
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
