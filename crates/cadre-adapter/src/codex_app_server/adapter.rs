@@ -355,20 +355,30 @@ impl AgentAdapter for CodexAppServerAdapter {
           never answered them held the caller forever. Both were found by an independent review of
           prompt enhancement (#1001), which starts sessions it cannot afford to leak; the probe and
           every spawn share the fix.
+
+          The deadline is **the caller's to ask for** (`startupTimeoutMs`), not imposed on every
+          spawn: an ordinary session that took longer than a fixed budget to start used to work,
+          and still does. A one-shot internal run that cannot afford to wait for ever sets it.
         */
-        match tokio::time::timeout(INIT_TIMEOUT, session.init(&opts)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) => {
-                session.client.close();
-                return Err(err);
-            }
-            Err(_) => {
-                session.client.close();
-                return Err(AdapterError::Other(format!(
-                    "the codex app-server did not finish starting within {}s",
-                    INIT_TIMEOUT.as_secs()
-                )));
-            }
+        let deadline = opts
+            .args
+            .get("startupTimeoutMs")
+            .and_then(Value::as_u64)
+            .map(std::time::Duration::from_millis);
+        let init = match deadline {
+            Some(limit) => tokio::time::timeout(limit, session.init(&opts))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(AdapterError::Other(format!(
+                        "the codex app-server did not finish starting within {}ms",
+                        limit.as_millis()
+                    )))
+                }),
+            None => session.init(&opts).await,
+        };
+        if let Err(err) = init {
+            session.client.close();
+            return Err(err);
         }
 
         // The model harvest, in a **detached** task and never awaited: a `model/list` is one round
@@ -604,11 +614,6 @@ pub struct CodexAppServerSession {
     /// rewrite must not inherit a `high` effort someone configured for real work.
     effort: Option<String>,
 }
-
-/// How long the `initialize` + `thread/start` handshake may take before the start is abandoned and
-/// the server closed. Generous: a cold `codex` resolving a version-manager shim and loading its
-/// config is seconds, and a failure here costs a person their spawn.
-const INIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The notification codex sends as each MCP server moves through startup.
 const MCP_STARTUP_STATUS: &str = "mcpServer/startupStatus/updated";
@@ -2761,6 +2766,22 @@ mod tests {
             transport.was_closed(),
             "and the server it started is closed"
         );
+    }
+
+    /// A caller-set start-up deadline closes a server that never answers the handshake.
+    #[tokio::test]
+    async fn a_handshake_past_the_callers_deadline_closes_the_server() {
+        let transport = ScriptedTransport::new(None);
+        let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport));
+        let mut opts = SpawnOptions::new("/repo");
+        opts.args.insert("startupTimeoutMs".into(), json!(50));
+        // Nothing ever answers `initialize`. The outer bound makes a missing deadline a failure
+        // rather than a test that hangs.
+        let failed = tokio::time::timeout(std::time::Duration::from_secs(5), adapter.start(opts))
+            .await
+            .expect("the caller's deadline ended the start");
+        assert!(failed.is_err());
+        assert!(transport.was_closed());
     }
 
     #[tokio::test]

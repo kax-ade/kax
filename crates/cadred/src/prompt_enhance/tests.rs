@@ -474,8 +474,8 @@ async fn an_enhancement_returns_the_rewritten_prompt_and_leaves_nothing_behind()
     let cwd = Path::new(&opts.cwd);
     let name = cwd.file_name().unwrap().to_str().unwrap();
     assert!(name.starts_with(SCRATCH_PREFIX), "{name}");
-    assert!(!cwd.exists(), "the scratch directory was removed");
     settled(&enhancer).await;
+    assert!(!cwd.exists(), "the scratch directory was removed");
     assert!(
         adapter.stopped.load(Ordering::SeqCst),
         "the vendor process was stopped"

@@ -2197,7 +2197,8 @@ async fn a_prompt_enhancement_settings_change_is_broadcast_to_the_machine() {
         .on_daemon_event(&DaemonEvent::MachinePromptEnhancementResult(
             cadre_protocol::generated::MachinePromptEnhancementResult {
                 r#type: cadre_protocol::generated::MachinePromptEnhancementResult::TYPE.to_owned(),
-                machine_id: "m-pe".to_owned(),
+                // The id of whichever surface the write came through, not necessarily this one's.
+                machine_id: "the-other-binding".to_owned(),
                 request_id: None,
                 settings: cadre_protocol::generated::PromptEnhancementSettings {
                     enabled: true,
@@ -2221,6 +2222,10 @@ async fn a_prompt_enhancement_settings_change_is_broadcast_to_the_machine() {
     let opened = open_frame(frame, &key);
     assert_eq!(opened["type"], "machine.promptEnhancement.result");
     assert_eq!(opened["ready"], true);
+    assert_eq!(
+        opened["machineId"], "m-pe",
+        "restamped with the id this binding's viewers know the machine by"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -404,6 +404,35 @@ enum Stopped {
     Failed(PromptEnhanceErrorCode, String),
 }
 
+/// What is left once an answer exists: stop the vendor, tidy its scratch, release the slot.
+struct Cleanup {
+    session: Arc<dyn dm::AgentSession>,
+    scratch: tempfile::TempDir,
+    vendor: Vendor,
+    slot: InFlightSlot,
+}
+
+impl Cleanup {
+    /// On every path, including cancel and the timeout: an enhancement must not leave a vendor
+    /// process running that nobody can see. The slot is released last, with the vendor stopped.
+    async fn run(self) {
+        let Self {
+            session,
+            scratch,
+            vendor,
+            slot,
+        } = self;
+        let _ = session.stop().await;
+        if vendor == Vendor::Claude {
+            if let Some(name) = scratch.path().file_name().and_then(|n| n.to_str()) {
+                remove_empty_project_dirs(&crate::mirror::claude_projects_root(), name);
+            }
+        }
+        drop(scratch);
+        drop(slot);
+    }
+}
+
 /// Everything the worker needs, owned, so it can outlive the reply.
 struct Job {
     vendor: Vendor,
@@ -717,11 +746,13 @@ impl PromptEnhancer {
         Box::pin(async move {
             let (done_tx, done_rx) = tokio::sync::oneshot::channel();
             tokio::spawn(async move {
-                let outcome = this.work(job).await;
-                let _ = done_tx.send(outcome);
+                let _ = done_tx.send(this.work(job).await);
             });
             let mut cancelled = cancel_rx;
             let outcome = tokio::select! {
+                // Biased, result first: an answer that is ready is never reported as a timeout or
+                // as a cancel that lost the race to it. (Raised by an independent review.)
+                biased;
                 outcome = done_rx => outcome.unwrap_or_else(|_| {
                     Err(failed_with(
                         PromptEnhanceErrorCode::Failed,
@@ -790,6 +821,12 @@ impl PromptEnhancer {
                 "reasoningEffort".to_string(),
                 serde_json::json!(CODEX_EFFORT),
             );
+            // Bound the handshake, so a server that never answers is closed rather than holding
+            // this enhancement's slot for ever. Half the whole budget: the turn needs the rest.
+            args.insert(
+                "startupTimeoutMs".to_string(),
+                serde_json::json!(u64::try_from(self.timeout.as_millis() / 2).unwrap_or(u64::MAX)),
+            );
         }
         let started = adapter
             .start(dm::SpawnOptions {
@@ -828,17 +865,18 @@ impl PromptEnhancer {
                 Ok(_) = cancel.wait_for(|c| *c) => Err(Stopped::Cancelled),
             }
         };
-        // On every path, including cancel and the timeout: an enhancement must not leave a vendor
-        // process running that nobody can see.
-        let _ = session.stop().await;
-        if vendor == Vendor::Claude {
-            if let Some(name) = scratch.path().file_name().and_then(|n| n.to_str()) {
-                remove_empty_project_dirs(&crate::mirror::claude_projects_root(), name);
+        // The answer is returned now, and the vendor is stopped **after** it by a task that keeps
+        // the slot until it has -- so a slow stop cannot turn a finished rewrite into a timeout,
+        // and the cap still counts a process until it is gone. (Raised by an independent review.)
+        tokio::spawn(
+            Cleanup {
+                session,
+                scratch,
+                vendor,
+                slot,
             }
-        }
-        drop(scratch);
-        // Released only now, with the vendor stopped.
-        drop(slot);
+            .run(),
+        );
         outcome.and_then(|reply| {
             extract_enhanced(&reply)
                 .map(|text| (text, truncated))
