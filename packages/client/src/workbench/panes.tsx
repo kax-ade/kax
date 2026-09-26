@@ -69,7 +69,7 @@ import {
   sessionEditorMatches,
   type SessionViewKind,
 } from "./sessionEditorInput.js";
-import { truncateForTooltip } from "../lib/tooltip.js";
+import { editorTitle } from "../lib/tooltip.js";
 
 /**
  * Stable across releases: it is persisted inside the editor-part layout.
@@ -753,11 +753,16 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
       }
 
       /**
-       * The tab's hover, cut to tooltip length. `SimpleEditorInput.getTitle` falls back to the full
-       * name, and the tab strip's hover shows `getTitle(LONG)` -- a whole pasted prompt (#976).
+       * The tab's hover, cut to tooltip length at `LONG` only. `SimpleEditorInput` falls both of
+       * these back to the full name, and the tab strip's hover and the editor picker's description
+       * hover draw it whole -- a pasted prompt as a wall of text (#976). See `editorTitle`.
        */
-      override getTitle(): string {
-        return truncateForTooltip(this.getName());
+      override getTitle(verbosity?: number): string {
+        return editorTitle(this.getName(), verbosity);
+      }
+
+      override getDescription(verbosity?: number): string {
+        return editorTitle(this.getName(), verbosity);
       }
 
       /** See {@link sessionEditorIcon}: opts the tab out of the file icon theme. */

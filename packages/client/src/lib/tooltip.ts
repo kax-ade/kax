@@ -20,8 +20,31 @@ export const TOOLTIP_MAX_CHARS = 200;
  * surrogate that renders as a replacement box.
  */
 export function truncateForTooltip(text: string, max: number = TOOLTIP_MAX_CHARS): string {
+  // Below one there is no room for even the ellipsis, and `slice(0, max - 1)` would count from the end.
+  max = Math.max(1, Math.floor(max));
   const flat = text.length > max || /\s{2,}|[\n\r\t]/.test(text) ? text.replace(/\s+/g, " ").trim() : text;
   const points = Array.from(flat);
   if (points.length <= max) return flat;
   return `${points.slice(0, max - 1).join("").trimEnd()}…`;
+}
+
+/**
+ * `Verbosity.LONG` from `vs/workbench/common/editor`, as a literal.
+ *
+ * Importing the enum would pull the workbench module into every caller of this file, which is why the
+ * editor inputs load `@codingame/monaco-vscode-api` lazily in the first place. The test pins the
+ * number to the enum so the two cannot drift apart.
+ */
+export const VERBOSITY_LONG = 2;
+
+/**
+ * What an editor input's `getTitle`/`getDescription` should answer for a session-derived `full` text.
+ *
+ * Only `LONG` is cut: that is what the tab strip's hover reads (`getHoverTitle` asks for
+ * `getTitle(Verbosity.LONG)`), and it is the one drawn as a tooltip. `SHORT` feeds the tab's
+ * accessible name and `MEDIUM` the window title, and truncating those would take the name away from
+ * a screen reader to fix a problem only a pointer has.
+ */
+export function editorTitle(full: string, verbosity: number | undefined): string {
+  return verbosity === VERBOSITY_LONG ? truncateForTooltip(full) : full;
 }
