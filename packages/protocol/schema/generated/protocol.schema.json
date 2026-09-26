@@ -9043,6 +9043,20 @@
       ],
       "additionalProperties": true
     },
+    "SessionSpawnSource": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "cadre",
+        "claude-cli",
+        "claude-desktop",
+        "claude-sdk",
+        "codex-cli",
+        "codex-desktop",
+        "codex-exec",
+        "other"
+      ]
+    },
     "SessionState": {
       "type": "string",
       "enum": [
@@ -9143,6 +9157,17 @@
         "parentToolCallId": {
           "type": "string",
           "minLength": 1
+        },
+        "spawnSource": {
+          "$ref": "#/$defs/SessionSpawnSource"
+        },
+        "spawnSourceDetail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "automated": {
+          "type": "boolean"
         }
       },
       "required": [

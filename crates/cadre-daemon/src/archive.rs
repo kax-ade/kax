@@ -752,6 +752,7 @@ impl SessionManager {
                 // `collaborator` default an unknown user gets (issue #875).
                 owner_user_id: Some(requester),
                 parent_session_id: Some(event.parent_session_id.clone()),
+                attribution: crate::ops::SpawnAttribution::Fresh,
             },
         )
         .await;

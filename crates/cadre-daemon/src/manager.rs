@@ -1278,6 +1278,13 @@ impl SessionManager {
                                 cwd: cwd.clone(),
                                 parent_session_id: record.parent_session_id.clone(),
                                 parent_tool_call_id: record.parent_tool_call_id.clone(),
+                                // Stored in the protocol's own spelling; an unrecognised word
+                                // round-trips through the open enum's catch-all.
+                                spawn_source: record
+                                    .spawn_source
+                                    .clone()
+                                    .map(cadre_protocol::generated::SessionSpawnSource::from),
+                                spawn_source_detail: record.spawn_source_detail.clone(),
                             }))
                         }
                         // A refusal carries no parent either: a row that names one while naming no

@@ -134,6 +134,8 @@ impl MirrorManager<TestTail> for RecordingManager {
                             cwd: cwd.clone(),
                             parent_session_id: record.parent_session_id.clone(),
                             parent_tool_call_id: record.parent_tool_call_id.clone(),
+                            spawn_source: None,
+                            spawn_source_detail: None,
                         })
                     }
                     _ => CachedLocate::Refused,
@@ -167,6 +169,8 @@ impl MirrorManager<TestTail> for RecordingManager {
                 parent_session_id: located.and_then(|l| l.parent_session_id.clone()),
                 parent_tool_call_id: located.and_then(|l| l.parent_tool_call_id.clone()),
                 rules: Some(crate::mirror_entry::LOCATE_RULES),
+                spawn_source: None,
+                spawn_source_detail: None,
             });
     }
 
@@ -244,6 +248,8 @@ impl MirrorLocator for TestLocator {
             cwd,
             parent_session_id: None,
             parent_tool_call_id: None,
+            spawn_source: None,
+            spawn_source_detail: None,
         })
     }
 }
@@ -337,6 +343,8 @@ async fn provider_probes_are_excluded_from_cold_and_cached_discovery() {
                             cwd,
                             parent_session_id: None,
                             parent_tool_call_id: None,
+                            spawn_source: None,
+                            spawn_source_detail: None,
                         }),
                     )
                     .await;

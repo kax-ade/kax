@@ -1202,6 +1202,13 @@ impl State {
         if state != SessionState::Alive {
             row.mode = None;
         }
+        // **A tracked conversation is never automated** (#977), decided here for `tracked`'s own
+        // reason: the answer changes without the row being rebuilt. A `claude -p` run somebody
+        // enrolled is theirs now — and so is one CADRE itself started, even when its transcript,
+        // rediscovered after a restart, carries an SDK entrypoint.
+        if tracked {
+            row.automated = None;
+        }
         // A subagent's parent, resolved **here and every time** rather than once at registration:
         // the row keeps the native id the transcript named, and this maps it to a session id
         // against the roster as it stands now. So a Codex child adopted before its CADRE-spawned
@@ -3368,6 +3375,11 @@ pub(crate) fn discovered_summary(
         done: None,
         parent_session_id: None,
         parent_tool_call_id: None,
+        // Stamped by `register_deferred_mirror_with_origin` from the transcript's metadata, before
+        // the row is first emitted. Absent here means "nothing said", which is never hidden.
+        spawn_source: None,
+        spawn_source_detail: None,
+        automated: None,
     }
 }
 
@@ -3424,6 +3436,10 @@ pub(crate) fn spawned_summary(
         done: None,
         parent_session_id: None,
         parent_tool_call_id: None,
+        // `start_managed` stamps what started it right after this, from the spawn's attribution.
+        spawn_source: None,
+        spawn_source_detail: None,
+        automated: None,
     }
 }
 

@@ -284,7 +284,9 @@ CREATE TABLE IF NOT EXISTS mirror_entry (
   updated_at TEXT NOT NULL,
   parent_session_id TEXT,
   parent_tool_call_id TEXT,
-  rules INTEGER
+  rules INTEGER,
+  spawn_source TEXT,
+  spawn_source_detail TEXT
 );
 -- One-time migrations that have already run, so they do not run again. The only key so far is
 -- `done.json`, the file `session_meta` replaced: the fold has to be idempotent across restarts even
@@ -328,6 +330,10 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE mirror_entry ADD COLUMN parent_session_id TEXT",
     "ALTER TABLE mirror_entry ADD COLUMN parent_tool_call_id TEXT",
     "ALTER TABLE mirror_entry ADD COLUMN rules INTEGER",
+    // What started the conversation (#977). NULL on every older row, which is harmless: those rows
+    // were written under `LOCATE_RULES` 2, so `matches` refuses them and they are located again.
+    "ALTER TABLE mirror_entry ADD COLUMN spawn_source TEXT",
+    "ALTER TABLE mirror_entry ADD COLUMN spawn_source_detail TEXT",
 ];
 
 /// SQLite's own wording for a column that is already there — the one failure a rerun may ignore.
@@ -1183,7 +1189,8 @@ impl crate::mirror_entry::MirrorEntryStore for SqliteConversationStore {
         self.with_db(move |db| {
             let mut stmt = db.prepare(
                 "SELECT path, vendor, session_id, resume_id, cwd, size, modified_ms, updated_at,
-                        parent_session_id, parent_tool_call_id, rules
+                        parent_session_id, parent_tool_call_id, rules, spawn_source,
+                        spawn_source_detail
                  FROM mirror_entry",
             )?;
             let rows = stmt.query_map([], |row| {
@@ -1208,6 +1215,8 @@ impl crate::mirror_entry::MirrorEntryStore for SqliteConversationStore {
                     rules: row
                         .get::<_, Option<i64>>(10)?
                         .and_then(|rules| u32::try_from(rules).ok()),
+                    spawn_source: row.get(11)?,
+                    spawn_source_detail: row.get(12)?,
                 })
             })?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -1225,14 +1234,17 @@ impl crate::mirror_entry::MirrorEntryStore for SqliteConversationStore {
         self.with_db(move |db| {
             db.execute(
                 "INSERT INTO mirror_entry (path, vendor, session_id, resume_id, cwd, size,
-                     modified_ms, updated_at, parent_session_id, parent_tool_call_id, rules)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     modified_ms, updated_at, parent_session_id, parent_tool_call_id, rules,
+                     spawn_source, spawn_source_detail)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(path) DO UPDATE SET vendor = excluded.vendor,
                      session_id = excluded.session_id, resume_id = excluded.resume_id,
                      cwd = excluded.cwd, size = excluded.size,
                      modified_ms = excluded.modified_ms, updated_at = excluded.updated_at,
                      parent_session_id = excluded.parent_session_id,
-                     parent_tool_call_id = excluded.parent_tool_call_id, rules = excluded.rules",
+                     parent_tool_call_id = excluded.parent_tool_call_id, rules = excluded.rules,
+                     spawn_source = excluded.spawn_source,
+                     spawn_source_detail = excluded.spawn_source_detail",
                 params![
                     record.path,
                     record.vendor,
@@ -1244,7 +1256,9 @@ impl crate::mirror_entry::MirrorEntryStore for SqliteConversationStore {
                     record.updated_at,
                     record.parent_session_id,
                     record.parent_tool_call_id,
-                    record.rules.map(i64::from)
+                    record.rules.map(i64::from),
+                    record.spawn_source,
+                    record.spawn_source_detail
                 ],
             )?;
             // Pruned on write for `mirror_title::put`'s reason, and with the same deliberate

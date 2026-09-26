@@ -232,6 +232,41 @@ function withDerivedState(value: unknown): unknown {
   };
 }
 
+/**
+ * What started a session: the program a person (or a script) used to begin the conversation.
+ *
+ * Derived from the vendor's own transcript metadata, never guessed from the path:
+ *
+ * | value | Claude Code (`entrypoint`) | Codex (`session_meta`) |
+ * |---|---|---|
+ * | `cadre` | `sdk-rs` — CADRE's own SDK host | `originator: "cadre"` |
+ * | `claude-cli` | `cli` — the interactive terminal UI | — |
+ * | `claude-desktop` | `claude-desktop`, `claude-vscode`, … — an app or IDE host | — |
+ * | `claude-sdk` | `sdk-cli` (`claude -p`, stream-json hosts), `sdk-ts`, `sdk-py` | — |
+ * | `codex-cli` | — | `source: "cli"` (the TUI) |
+ * | `codex-desktop` | — | `source: "vscode"` (app-server: the desktop app and IDEs) |
+ * | `codex-exec` | — | `source: "exec"` / `"mcp"` (`codex exec`, Codex as an MCP server) |
+ * | `other` | a value not listed above | a value not listed above |
+ *
+ * No metadata at all is **no field**, not `other`: `other` says "it said something this daemon does
+ * not recognise" and carries the word in `spawnSourceDetail`. (Not spelled `unknown`, because the
+ * generated Rust reserves that name for the open enum's own catch-all arm.)
+ *
+ * A session CADRE itself started is `cadre` from the moment it is spawned. Open, because vendors add
+ * entry points faster than this list grows, and a newer daemon's answer is still worth rendering.
+ */
+export const SessionSpawnSource = openEnum([
+  "cadre",
+  "claude-cli",
+  "claude-desktop",
+  "claude-sdk",
+  "codex-cli",
+  "codex-desktop",
+  "codex-exec",
+  "other",
+]);
+export type SessionSpawnSource = z.infer<typeof SessionSpawnSource>;
+
 export const SessionSummary = z.preprocess(withDerivedState, z.object({
   sessionId: SessionId,
   machineId: MachineId,
@@ -434,6 +469,27 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
    * Codex has no such record; its `spawn_agent` output names the child and that suffices.
    */
   parentToolCallId: z.string().min(1).optional(),
+  /**
+   * What started this session — see {@link SessionSpawnSource}. Absent from a daemon older than the
+   * field, and from any row it could not classify; a client renders nothing rather than a guess.
+   */
+  spawnSource: SessionSpawnSource.optional(),
+  /**
+   * The raw vendor value {@link spawnSource} was derived from (`sdk-cli`, `codex_exec`, …), for the
+   * reader who wants the exact word. Informational only: nothing may branch on it.
+   */
+  spawnSourceDetail: z.string().min(1).max(128).optional(),
+  /**
+   * **Started by a script or an agent rather than a person at a prompt** — `claude -p`, an Agent SDK
+   * job, `codex exec`. The daemon decides it from {@link spawnSource} and only for a conversation it
+   * does not track: a session CADRE started, or one somebody took over, is never automated.
+   *
+   * A client hides these by default (behind a setting) so a machine running agent reviews all day
+   * does not bury the conversations people had. Absent means **not** automated — the same rule as
+   * `done`, and for the same reason: there is no harmful default, and a session nobody could
+   * classify is shown rather than hidden. Omitted rather than sent as `false`.
+   */
+  automated: z.boolean().optional(),
 }));
 export type SessionSummary = z.infer<typeof SessionSummary>;
 
