@@ -28,3 +28,13 @@ func TestOnlyAnUnverifiedPublicDeploymentWarnsAtBoot(t *testing.T) {
 		}
 	}
 }
+
+// The boot line says whether device-key proof is enforced, and "required" only when it is.
+func TestTheBootLineSaysWhetherKeyProofIsRequired(t *testing.T) {
+	if got := describeKeyProof(&config.Config{RequireKeyProof: true}); got != "required" {
+		t.Errorf("key proof required: described as %q", got)
+	}
+	if got := describeKeyProof(&config.Config{}); !strings.HasPrefix(got, "optional") {
+		t.Errorf("key proof off: described as %q", got)
+	}
+}
