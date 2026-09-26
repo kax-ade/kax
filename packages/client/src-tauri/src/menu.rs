@@ -239,18 +239,21 @@ fn close_key_window() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use muda::accelerator::{Accelerator, Code, Modifiers};
+    use muda::accelerator::{Accelerator, Code, Modifiers, CMD_OR_CTRL};
     use std::str::FromStr;
 
+    // `CMD_OR_CTRL`, not `Modifiers::SUPER`: `CmdOrCtrl` parses to Ctrl off macOS, and CI runs these
+    // tests on Windows, where a Super-based expectation would make `no_menu_item_claims_cmd_w` pass
+    // vacuously.
     fn cmd(code: Code) -> Accelerator {
-        Accelerator::new(Some(Modifiers::SUPER), code)
+        Accelerator::new(Some(CMD_OR_CTRL), code)
     }
 
     fn cmd_shift(code: Code) -> Accelerator {
-        Accelerator::new(Some(Modifiers::SUPER | Modifiers::SHIFT), code)
+        Accelerator::new(Some(CMD_OR_CTRL | Modifiers::SHIFT), code)
     }
 
-    /// muda 0.19's macOS shortcuts for the predefined items this menu uses (`PredefinedMenuItemType
+    /// muda 0.19's macOS shortcuts for the predefined items this menu uses, in `CmdOrCtrl` terms (`PredefinedMenuItemType
     /// ::accelerator` in `src/items/predefined.rs`, which muda keeps `pub(crate)`). Written out so
     /// the whole bar's shortcuts can be checked together; a muda upgrade that moves one only makes
     /// this table stale, never the menu wrong.
@@ -258,7 +261,7 @@ mod tests {
         match item {
             Item::Hide => Some(cmd(Code::KeyH)),
             Item::HideOthers => Some(Accelerator::new(
-                Some(Modifiers::SUPER | Modifiers::ALT),
+                Some(CMD_OR_CTRL | Modifiers::ALT),
                 Code::KeyH,
             )),
             Item::Quit => Some(cmd(Code::KeyQ)),
@@ -269,7 +272,7 @@ mod tests {
             Item::Paste => Some(cmd(Code::KeyV)),
             Item::SelectAll => Some(cmd(Code::KeyA)),
             Item::Fullscreen => Some(Accelerator::new(
-                Some(Modifiers::SUPER | Modifiers::CONTROL),
+                Some(CMD_OR_CTRL | Modifiers::CONTROL),
                 Code::KeyF,
             )),
             Item::Minimize => Some(cmd(Code::KeyM)),
