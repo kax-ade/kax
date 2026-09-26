@@ -596,6 +596,8 @@ export function LocalHomePage({
   const agent = byId.get("agent")!;
   const folder = byId.get("folder")!;
   const ready = isSetUp(steps);
+  /** Whether the import section is on the page; the setup lead mentions it only then. */
+  const showImport = !ready && connected && (importer.folders.length > 0 || importer.busy || importer.result !== undefined);
 
   const daemonState = daemon.status?.state ?? null;
   const starting = daemon.busy === "start" || daemon.busy === "restart" || daemonState === "starting";
@@ -621,7 +623,9 @@ export function LocalHomePage({
             {t(ready ? "workspace.home.readyTitle" : "workspace.home.setupTitle")}
           </h2>
           <p className="text-xs text-muted-foreground">
-            {t(ready ? "workspace.home.readyLead" : "workspace.home.setupLead")}
+            {/* The import clause only where the import is on the page: it is shown only when there is
+                something to import (see the section below). */}
+            {t(ready ? "workspace.home.readyLead" : showImport ? "workspace.home.setupLeadWithImport" : "workspace.home.setupLead")}
           </p>
         </div>
 
@@ -810,7 +814,7 @@ export function LocalHomePage({
           agent step, and the checklist keeps its one live control (§D5). Offered only when there is
           something to import, and kept while an import's result is worth reading.
         */}
-        {!ready && connected && (importer.folders.length > 0 || importer.busy || importer.result !== undefined) ? (
+        {showImport ? (
           <section className="flex flex-col gap-3 border-t border-divider pt-3">
             <ImportLocalSessions importer={importer} announce={false} />
           </section>

@@ -217,6 +217,9 @@ describe("LocalHomePage", () => {
 
     await waitFor(() => expect(offered()).toBe("folder"));
     expect(stepButtons()).toEqual(["Choose a folder"]);
+    // Nothing to import, so no import section -- and the lead does not promise one.
+    expect(screen.getByText("Three things, in order, for new chats.")).toBeDefined();
+    expect(screen.queryByText(/Importing sessions below/)).toBeNull();
   });
 
   /**
@@ -251,6 +254,8 @@ describe("LocalHomePage", () => {
     // Named by what it says: the count is part of the name a screen reader hears.
     expect(screen.getByRole("button", { name: "Import 2 folders" })).toBe(screen.getByTestId("start-import-local-button"));
     expect(screen.getByText(/If this machine is shared with a workspace/)).toBeDefined();
+    // The import section is on the page, so the lead says it does not wait for the steps.
+    expect(screen.getByText(/Importing sessions below does not have to wait/)).toBeDefined();
 
     // One status region, mounted and silent before the click and outside the section the import
     // swaps: the project it creates turns the checklist into the hub. The same node says

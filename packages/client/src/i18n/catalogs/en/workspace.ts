@@ -87,7 +87,9 @@ export const workspace = {
     /** An experimental agent's name inside the agent rows' sentences (#752): Claude and Codex are the alpha's agents. */
     experimentalVendor: "{{vendor}} (experimental)",
     setupTitle: "Set up this machine",
-    setupLead: "Three things, in order, for new chats. Importing sessions below does not have to wait.",
+    setupLead: "Three things, in order, for new chats.",
+    /** The same, when the import section below is on the page: it does not wait for the steps. */
+    setupLeadWithImport: "Three things, in order, for new chats. Importing sessions below does not have to wait.",
     readyTitle: "This machine",
     readyLead: "Everything is set up. Start a chat, or change how this machine is configured.",
 
