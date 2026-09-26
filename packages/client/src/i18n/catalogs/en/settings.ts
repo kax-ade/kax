@@ -194,6 +194,7 @@ export const settings = {
     nodePathPlaceholder: "Path to a node executable",
     nodePathSave: "Save",
     nodePathSaveAria: "save node path",
+    nodeManageDenied: "Only the machine's owner and this workspace's admins can change its Node runtime.",
     nodeSaved: "Saved.",
     nodeErrorAria: "node runtime error",
     nodeDownload: "Download Node v{{version}} (about 30 MB)",

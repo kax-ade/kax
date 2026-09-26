@@ -174,6 +174,10 @@ describe("WorktreeHeader", () => {
     expect(screen.getByText(/branch/i)).toBeDefined();
     expect(screen.getByText(/cadre/)).toBeDefined();
     expect(screen.getByText(/5/)).toBeDefined();
+    // The badge never shrinks: the branch name beside it truncates, so "dirty 5" stays one line.
+    const badge = screen.getByText(/5/).closest("span")!;
+    expect(badge.className).toContain("shrink-0");
+    expect(badge.className).toContain("whitespace-nowrap");
   });
 
   it("falls back to folder/path display when there is no worktree", () => {

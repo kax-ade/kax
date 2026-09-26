@@ -127,6 +127,9 @@ export function AgentBoard({
                   <span aria-hidden className="shrink-0 text-muted-foreground">
                     [{PLAN_MARK[entry.status] ?? "?"}]
                   </span>
+                  {/* The mark is drawn, the strike-through is styling: neither reaches a screen reader,
+                      so each task says its state in words too. */}
+                  <span className="sr-only">{planStatusWord(entry.status, t)}</span>
                   <span className={cn("min-w-0 flex-1 [overflow-wrap:anywhere]", entry.status === "completed" && "text-muted-foreground line-through")}>
                     {entry.content}
                   </span>
@@ -229,4 +232,14 @@ function ShellLine({
       </button>
     </li>
   );
+}
+
+/** A plan task's state in words, for the reader who gets neither the mark nor the strike-through. */
+function planStatusWord(status: string, t: ReturnType<typeof useT>): string {
+  if (status === "completed") return t("session.agent.planTaskDone");
+  if (status === "in_progress") return t("session.agent.planTaskRunning");
+  if (status === "pending") return t("session.agent.planTaskPending");
+  // An open enum on the wire: a status this build does not know is drawn `[?]`, and said as unknown
+  // rather than guessed at.
+  return t("session.agent.planTaskUnknown");
 }
