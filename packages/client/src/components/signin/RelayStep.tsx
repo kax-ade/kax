@@ -90,6 +90,14 @@ export function RelayStep({
             ? t("signin.relayStep.differentAddress")
             : t("signin.relayStep.submitCta")}
       </Button>
+      {/* The busy label, announced: the focused button goes disabled, so its new words are not
+          read. Not while the insecure warning is up - that notice is `role="alert"`, assertive and
+          atomic, so its own button's change is read there and this would say it twice. */}
+      {/* Always mounted, and silent while the warning is up: a region that appears already holding
+          its text is usually not read, which is the route out of the warning via a new address. */}
+      <span className="sr-only" role="status" aria-live="polite">
+        {checking && insecure === null ? t("signin.relayStep.checking") : ""}
+      </span>
     </form>
   );
 }

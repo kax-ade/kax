@@ -217,10 +217,13 @@ describe("confirming the password on the register tab", () => {
     renderStep({ fetchImpl });
     fireEvent.change(screen.getByLabelText("email"), { target: { value: "ada@example.com" } });
     fireEvent.change(screen.getByLabelText("password"), { target: { value: "correct-horse" } });
+    expect(screen.queryAllByRole("status").some((node) => node.textContent === "Working...")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
     await waitFor(() => expect(screen.getByRole("tab", { name: "Create account" })).toHaveProperty("disabled", true));
     expect(screen.getByRole("tab", { name: "Sign in" })).toHaveProperty("disabled", false);
+    // The disabled submit's busy words are announced, since a disabled button's change is not read.
+    expect(screen.getAllByRole("status").some((node) => node.textContent === "Working...")).toBe(true);
     finish({ ok: false, status: 401, url: "https://relay.test/auth/login", json: async () => ({}), text: async () => "{}" } as unknown as Response);
     await waitFor(() => expect(screen.getByRole("tab", { name: "Create account" })).toHaveProperty("disabled", false));
   });

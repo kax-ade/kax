@@ -165,3 +165,19 @@ describe("RelayStep over http", () => {
     expect(screen.queryByText("This connection is not encrypted")).toBeNull();
   });
 });
+
+// The focused button goes disabled while the relay is checked, so its busy label is announced too.
+describe("RelayStep progress", () => {
+  it("announces that it is checking while the request is in flight", async () => {
+    let release!: () => void;
+    const fetchImpl = vi.fn(() => new Promise<Response>((resolve) => {
+      release = () => resolve(new Response(JSON.stringify(CADRE), { status: 200, headers: { "content-type": "application/json" } }));
+    })) as unknown as typeof fetch;
+    const onResolved = vi.fn();
+    render(<RelayStep fetchImpl={fetchImpl} onResolved={onResolved} />);
+    typeAndContinue("https://relay.example");
+    await waitFor(() => expect(screen.getAllByRole("status").some((node) => node.textContent === "Checking...")).toBe(true));
+    release();
+    await waitFor(() => expect(onResolved).toHaveBeenCalled());
+  });
+});

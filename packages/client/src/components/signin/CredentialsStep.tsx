@@ -522,6 +522,8 @@ export function CredentialsStep({
               ? t("signin.credentialsStep.signInCta")
               : t("signin.credentialsStep.registerCta")}
         </Button>
+        {/* The busy label, announced: the focused button goes disabled, so its new words are not read. */}
+        <span className="sr-only" role="status" aria-live="polite">{busy ? t("signin.credentialsStep.busyCta") : ""}</span>
       </form>
 
       {mode === "signin" ? <LegalLinks urls={legalUrls} variant="footer" /> : null}
