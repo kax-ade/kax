@@ -292,6 +292,14 @@ describe("useKeybindings close chord", () => {
     textarea.remove();
   });
 
+  it("matches a Shift binding whatever Caps Lock does to the letter", () => {
+    renderHook(() => useKeybindings({ ...bindings, closeSession: "Ctrl+Shift+Q" }, chat));
+    const button = document.body.appendChild(document.createElement("button"));
+    press(button, { key: "q", ctrlKey: true, shiftKey: true });
+    expect(closeActiveSessionView).toHaveBeenCalledTimes(1);
+    button.remove();
+  });
+
   it("follows a rebinding, and still keeps the platform chord out of a text field", () => {
     renderHook(() => useKeybindings({ ...bindings, closeSession: "Alt+q" }, chat));
     const button = document.body.appendChild(document.createElement("button"));

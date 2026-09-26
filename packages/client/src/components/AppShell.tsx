@@ -182,7 +182,9 @@ export function AppShell() {
   const workbenchStarted = useWorkbenchStarted();
   /*
     Whether the close chord has a chat to close (#975), read synchronously at the keystroke. Not a
-    draft: closing one discards what was typed, which is a gesture for its own tab, not for a chord.
+    draft: CADRE's handler leaves an unsent chat alone, since closing one discards what was typed.
+    VS Code's own Ctrl/Cmd+W still closes a draft's tab from outside a text field, exactly as it did
+    before #975 - that is the stock close-tab gesture, not something this chord adds.
   */
   const chatEditorActive = useCallback(() => {
     const s = store.getState();

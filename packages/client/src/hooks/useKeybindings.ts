@@ -74,14 +74,14 @@ export function isTypingTarget(target: EventTarget | null): boolean {
 let closeChord: string | undefined;
 
 /**
- * Does this keystroke press `chord`? Letter case is ignored unless Shift is held, so Caps Lock turns
- * neither `Ctrl+w` into something else nor the shield below off.
+ * Does this keystroke press `chord`? Letter case is ignored - Shift is its own part of the combo - so
+ * Caps Lock turns neither `Ctrl+w` nor `Ctrl+Shift+Q` into something else, nor the shield below off.
  */
 export function matchesChord(e: KeyboardEvent, chord: string | undefined): boolean {
   if (chord === undefined) return false;
   const combo = eventToCombo(e);
   if (combo === chord) return true;
-  return !e.shiftKey && e.key.length === 1 && combo.toLowerCase() === chord.toLowerCase();
+  return e.key.length === 1 && combo.toLowerCase() === chord.toLowerCase();
 }
 
 /**
