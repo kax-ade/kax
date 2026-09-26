@@ -36,6 +36,7 @@ import {
   initSessionPanes,
   openSessionEditor,
   refreshSessionLabels,
+  sessionEditorOpen,
   refreshSessionTitleBars,
   setSessionLabelSource,
 } from "../workbench/panes.js";
@@ -179,7 +180,15 @@ export function AppShell() {
    * `WorkbenchPart`) the sidebar and editor parts themselves. See `useWorkbenchStarted`.
    */
   const workbenchStarted = useWorkbenchStarted();
-  useKeybindings(keybindings);
+  /*
+    Whether the close chord has a chat to close (#975), read synchronously at the keystroke. Not a
+    draft: closing one discards what was typed, which is a gesture for its own tab, not for a chord.
+  */
+  const chatEditorActive = useCallback(() => {
+    const s = store.getState();
+    return s.sessionEditorActive === true && s.activeDraftMachineId === undefined && s.activeSessionId !== undefined;
+  }, [store]);
+  useKeybindings(keybindings, chatEditorActive);
   /*
     Puts the reader back in the chat the newly-entered workspace's project was last left on, once
     that workspace's roster has landed. Mounted here rather than beside the chat list because it is
@@ -404,7 +413,12 @@ export function AppShell() {
               active-editor mirror above selects it again.
             */
             const s = store.getState();
-            if (s.activeSessionId === sessionId && s.activeDraftMachineId === undefined) {
+            if (
+              s.activeSessionId === sessionId
+              && s.activeDraftMachineId === undefined
+              // A copy in another group (a restored split) still shows it: still selected.
+              && !sessionEditorOpen(sessionId)
+            ) {
               s.deselectSession(sessionId);
             }
             return;

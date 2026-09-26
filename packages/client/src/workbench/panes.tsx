@@ -252,6 +252,19 @@ const openInputs = new Set<SessionInputLike>();
  */
 const closeListeners = new Set<(sessionId: string) => void>();
 
+/**
+ * Whether any tab still shows this session (#975).
+ *
+ * A session restored into two groups has an input per group, and an input is disposed alone - so
+ * "a tab of this session closed" is not "this session's tabs are gone". `track` drops the disposed
+ * input from {@link openInputs} before the close listeners run, which is what makes this answer the
+ * question after the close rather than before it.
+ */
+export function sessionEditorOpen(sessionId: string): boolean {
+  for (const input of openInputs) if (input.sessionId === sessionId) return true;
+  return false;
+}
+
 /** Test/inspection seam: which sessions are mounted, and how many times each. */
 export function mountedSessionPanes(): string[] {
   return [...panes.values()].map((entry) => entry.sessionId);

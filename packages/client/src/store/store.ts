@@ -2786,8 +2786,19 @@ export function createSessionStore(options: {
     },
     deselectSession: (sessionId) => {
       const s = get();
-      const selectionMemory = forgetSession(s.selectionMemory, sessionId);
       const deselect = s.activeSessionId === sessionId;
+      let selectionMemory = forgetSession(s.selectionMemory, sessionId);
+      if (deselect) {
+        /*
+          And the slots the start page is recalled through. Closing the chat clears the derived
+          project, so `useRememberedSession` next reads this scope's *no project* slot - which may
+          still hold an older chat chosen before any project was derived, and would reopen it over
+          the page the reader just asked for. The current project's slot goes for the same reason.
+          Other projects keep theirs: choosing one later should still land on its last chat.
+        */
+        selectionMemory = rememberSession(selectionMemory, s.active, undefined, undefined);
+        selectionMemory = rememberSession(selectionMemory, s.active, s.activeProjectKey, undefined);
+      }
       if (!deselect && selectionMemory === s.selectionMemory) return;
       set({ ...(deselect ? { activeSessionId: undefined } : {}), selectionMemory });
       saveSettings(currentSettings(get));

@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./_fixtures.js";
-import { gotoScenario } from "./_ready";
+import { gotoScenario, reloadWorkbenchForRestore } from "./_ready";
 
 /**
  * #975 in a real browser: an open chat can be closed, and closing it only closes the view.
@@ -133,17 +133,70 @@ test("a closed chat is forgotten by both stores a reload restores from", async (
   await gotoScenario(page, "session-close-local");
   await expect(pane(page, "session-editor")).toBeVisible();
   const remembered = () => page.evaluate(() => localStorage.getItem("cadre.settings") ?? "");
-  // The positive half, so the negative below is not vacuous: an open chat is remembered.
+  const memento = async () => {
+    await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+    await page.evaluate(() => window.__cadreWorkbench!.flush());
+    return page.evaluate(() => window.__cadreWorkbench!.editorMemento());
+  };
+  // The positive halves, so the negatives below are not vacuous: an open chat is in both.
   await expect.poll(async () => (await remembered()).includes("session-editor")).toBe(true);
+  expect(await memento()).toContain("session-editor");
 
   await closeButton(page).click();
   await expect(home(page)).toBeVisible();
 
   // The selection memory `useRememberedSession` restores from no longer names it...
   await expect.poll(async () => (await remembered()).includes("session-editor")).toBe(false);
-  // ...and the editor part's persisted layout, which restores tabs, holds no chat tab.
-  await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
-  await page.evaluate(() => window.__cadreWorkbench!.flush());
-  const memento = await page.evaluate(() => window.__cadreWorkbench!.editorMemento());
-  expect(memento ?? "").not.toContain("session-editor");
+  // ...and the editor part's persisted layout, which restores tabs, holds no chat tab. An empty
+  // layout may be dropped altogether, which restores nothing either.
+  expect((await memento()) ?? "").not.toContain("session-editor");
+});
+
+test("a rebound close chord closes exactly one of two chat tabs", async ({ page }) => {
+  await gotoScenario(page, "session-close-tabs");
+  await expect(page.locator(".tabs-container .tab")).toHaveCount(2);
+
+  // Rebind through the real settings pane, so the chord is one only CADRE answers.
+  await page.getByRole("button", { name: "open settings" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Keybindings" }).click();
+  await dialog.getByRole("button", { name: /^rebind Close the open chat/ }).click();
+  await page.keyboard.press("Alt+q");
+  await expect(dialog.getByRole("button", { name: /^rebind Close the open chat, currently Alt\+q/ })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  const active = await page.evaluate(() => window.__cadreWorkbench!.activeSessionId());
+  await pane(page, active!).getByRole("log").first().click();
+  await page.keyboard.press("Alt+q");
+  await expect(page.locator(".tabs-container .tab")).toHaveCount(1);
+  await expect(pane(page, active!)).toHaveCount(0);
+  // One close, not two: the other chat is still open and selected.
+  await page.waitForTimeout(500);
+  await expect(page.locator(".tabs-container .tab")).toHaveCount(1);
+  await expect(home(page)).toHaveCount(0);
+});
+
+test("closing one copy of a chat restored into two groups keeps it selected", async ({ page }) => {
+  // The workbench layout: buddy mode holds a chat to one group, so a split is not a state it has.
+  await gotoScenario(page, "session-close-tabs");
+  // One chat only, so the group that loses its copy has nothing else to show in its place.
+  await page.evaluate(() => window.__cadreWorkbench!.panes.closeSession("session-second"));
+  await expect(page.locator(".tabs-container .tab")).toHaveCount(1);
+  // Two groups showing it, then a reload: the restore gives each group its own input.
+  await page.evaluate(() => window.__cadreWorkbench!.runCommand("workbench.action.splitEditor"));
+  await reloadWorkbenchForRestore(page);
+  const id = (await page.evaluate(() => window.__cadreWorkbench!.activeSessionId()))!;
+  expect(id).toBeDefined();
+  const tabsOf = page.locator(".tabs-container .tab", { hasText: new RegExp(`^${id}$`) });
+  await expect(tabsOf).toHaveCount(2);
+  expect(await page.evaluate(() => window.__cadreWorkbench!.panes.activeSessionId())).toBe(id);
+
+  await page.evaluate(() => window.__cadreWorkbench!.closeActiveEditor());
+  await expect(tabsOf).toHaveCount(1);
+  await page.waitForTimeout(500);
+  // The other group's copy still shows it, so it is still the selected chat.
+  expect(await page.evaluate(() => window.__cadreWorkbench!.activeSessionId())).toBe(id);
+  await expect(chats(page).locator("[aria-current='page']")).toHaveCount(1);
+  await expect(home(page)).toHaveCount(0);
 });
