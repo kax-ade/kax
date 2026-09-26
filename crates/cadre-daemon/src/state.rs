@@ -3205,10 +3205,19 @@ pub(crate) fn basename(path: &str) -> String {
 /// self-asserted there by design) and it never applies over the relay, where **the relay stamps
 /// `ctx.identity` over anything the sender claimed** — which is what makes a role check enforceable
 /// rather than advisory. Deliberately not offered to `role.grant`, whose `userId` names the grantee.
+///
+/// **Never over a relay** (#1005). A relay connection with no `ctx.identity` is one whose frame the
+/// relay did not stamp; the forwarder refuses to believe that client's `client.hello`, and this must
+/// not believe the same claim when it is repeated in a command body. Such a caller is anonymous.
 pub(crate) fn identity_of(ctx: &ReplyContext, asserted_user_id: Option<&str>) -> Viewer {
     if let Some(identity) = &ctx.identity {
         return identity.clone();
     }
+    let asserted_user_id = if crate::manager::is_relay_connection(&ctx.connection_id) {
+        None
+    } else {
+        asserted_user_id
+    };
     if let Some(user_id) = asserted_user_id.filter(|id| !id.is_empty()) {
         return Viewer {
             user_id: user_id.to_string(),
@@ -3645,5 +3654,36 @@ mod repo_root_tests {
         assert!(loose
             .repo_root
             .is_none_or(|root| !root.starts_with(&temp.path().display().to_string())));
+    }
+}
+
+#[cfg(test)]
+mod identity_of_tests {
+    use super::*;
+
+    fn ctx(connection_id: &str) -> ReplyContext {
+        ReplyContext {
+            connection_id: connection_id.to_string(),
+            identity: None,
+            binding_id: None,
+            local: false,
+            reply: std::sync::Arc::new(|_| {}),
+        }
+    }
+
+    /// #1005: a relay connection with no stamped identity is anonymous. The `userId` a command
+    /// declares for itself is not believed over a relay, just as the forwarder does not believe the
+    /// same claim in `client.hello` — otherwise the claim would only have moved into the body.
+    #[test]
+    fn a_relay_caller_without_a_stamped_identity_cannot_assert_one_in_a_command() {
+        let who = identity_of(&ctx("relay:m1"), Some("u-owner"));
+        assert_ne!(who.user_id, "u-owner");
+        assert!(who.user_id.starts_with("anon-"), "{who:?}");
+    }
+
+    /// The loopback behaviour is unchanged: there the asserted id is as good as the hello's.
+    #[test]
+    fn a_local_caller_without_a_hello_is_still_named_by_its_command() {
+        assert_eq!(identity_of(&ctx("c-1"), Some("u-owner")).user_id, "u-owner");
     }
 }

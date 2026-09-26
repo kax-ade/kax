@@ -1625,6 +1625,14 @@ export const DaemonBindingInfo = z.object({
    * working, and from a daemon that predates it.
    */
   relayRefreshError: z.string().min(1).optional(),
+  /**
+   * Set when this binding's relay forwarded a frame without stamping who sent it (#1005), one
+   * sentence telling the owner to upgrade the relay. Such a relay predates relay-stamped sender
+   * identity, so the daemon cannot tell who issued a remote command and does not serve any frame
+   * it forwards unstamped; without this the owner would see only a machine ignoring its remote
+   * clients. Absent while every frame has been stamped, and from a daemon that predates it.
+   */
+  relaySenderWarning: z.string().min(1).optional(),
 });
 export type DaemonBindingInfoMsg = z.infer<typeof DaemonBindingInfo>;
 
