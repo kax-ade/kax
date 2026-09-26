@@ -577,6 +577,7 @@ pub fn configured_binding_infos(bindings: &[cadred::paths::Binding]) -> Vec<Daem
             // Configured, not carried: only a running uplink has refused anything.
             trust_alerts: None,
             relay_refresh_error: None,
+            relay_sender_warning: None,
         })
         .collect()
 }

@@ -1205,3 +1205,275 @@ async fn over_a_relay_a_caller_with_no_role_is_answered_with_a_refusal_for_setti
     };
     assert_eq!(refusal.request_id.as_deref(), Some("r-stranger"));
 }
+
+// ── #1005: an unstamped relay caller holds no role, whatever it claims ─────────────────────────
+
+/// A relay uplink that is never started: only its caller resolution is exercised, which is what
+/// every inbound frame passes through before any gate sees it.
+fn unstarted_forwarder(
+    host: Arc<dyn cadre_forwarder::ForwarderHost>,
+) -> cadre_forwarder::RelayForwarder {
+    struct NoHttp;
+    #[async_trait::async_trait]
+    impl cadre_archive::HttpTransport for NoHttp {
+        async fn send(
+            &self,
+            _: cadre_archive::HttpRequest,
+        ) -> Result<cadre_archive::HttpResponse, cadre_archive::ArchiveError> {
+            Err(cadre_archive::ArchiveError::Transport(
+                "no relay in this test".into(),
+            ))
+        }
+    }
+    // Never started, so the keypair is never used to sign or open anything.
+    cadre_forwarder::RelayForwarder::new(cadre_forwarder::RelayForwarderOptions::new(
+        "ws://relay.invalid",
+        "b1",
+        cadre_forwarder::MachineIdentity {
+            machine_id: "m1".into(),
+            public_key: "unused".into(),
+            secret_key: "unused".into(),
+        },
+        host,
+        Arc::new(NoHttp),
+        Arc::new(cadre_archive::SessionKeyStore::new()),
+    ))
+}
+
+/// **#1005.** A relay frame the relay did not stamp, whose `client.hello` names the machine's
+/// owner, is refused by every owner- or spawn-level gate on the relay path: the provider settings
+/// write, the provider probe, a prompt enhancement and the enhancement settings write. The same
+/// commands from the **stamped** owner still work.
+///
+/// Unlike the role tests above, nothing here is a stand-in for the production identity path: the
+/// caller is resolved by `cadre_forwarder::RelayForwarder` exactly as an inbound frame's is, and the
+/// role comes from the real `crate::projects::machine_role_resolver` over a manager that knows who
+/// owns the machine. Before the fix the unstamped hello's `userId` became the caller's identity, the
+/// resolver answered `owner`, and every one of these was admitted.
+#[tokio::test]
+async fn an_unstamped_relay_caller_claiming_the_owner_is_refused_and_the_stamped_owner_is_not() {
+    use cadre_forwarder::ForwarderHost as _;
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = FakeAdapter::new(Vendor::Claude, Script::Reply("Add a retry.".into()));
+    let mut registry = dm::AdapterRegistry::new();
+    registry.register(adapter.clone());
+    let registry = Arc::new(registry);
+    let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(Arc::clone(&registry)));
+    manager.set_machine_owner("u-owner");
+    let advertised: crate::models::AdvertisedModels =
+        Arc::new(|| dm::registry::AdapterAdvertisement {
+            capabilities: vec![Vendor::Claude],
+            ..Default::default()
+        });
+    let enhancer = Arc::new(PromptEnhancer::new(
+        Arc::clone(&registry),
+        Arc::clone(&advertised),
+        dir.path().to_path_buf(),
+    ));
+    // The probe is the one hook here, and it records rather than spending a turn: whether the host
+    // reached it, and with which permit — the permit `answer_probe` refuses on.
+    let probed: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let probe: crate::provider_probe::ProbeProviders = {
+        let probed = Arc::clone(&probed);
+        Arc::new(move |_command, may_write| {
+            probed.lock().unwrap().push(may_write);
+            Box::pin(async { None })
+        })
+    };
+    let host = Arc::new(
+        crate::models::RelayModelsHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+            Arc::new(crate::models::ModelsStore::new(dir.path().to_path_buf())),
+            advertised,
+            crate::projects::machine_role_resolver(&manager),
+            Arc::new(now),
+        )
+        .with_provider_probe(probe)
+        .with_prompt_enhancer(enhancer),
+    );
+    write_settings(
+        dir.path(),
+        settings(Vendor::Claude, "claude-sonnet-5"),
+        None,
+    )
+    .unwrap();
+    let forwarder =
+        unstarted_forwarder(Arc::clone(&host) as Arc<dyn cadre_forwarder::ForwarderHost>);
+
+    // The impostor's claim, made the only way an unstamped client can make one.
+    let claim = cadre_protocol::generated::ClientHello {
+        r#type: cadre_protocol::generated::ClientHello::TYPE.into(),
+        user_id: "u-owner".into(),
+        name: "Owner".into(),
+        protocol_version: None,
+        token: None,
+    };
+    forwarder.observe_client_hello(&claim, None);
+    let impostor = forwarder.caller_for_relay_sender(None);
+    assert!(
+        impostor.identity().is_none(),
+        "an unstamped caller has no identity"
+    );
+    assert_eq!(
+        forwarder.unstamped_sender_warning().as_deref(),
+        Some(cadre_forwarder::UNSTAMPED_SENDER_WARNING)
+    );
+
+    // Each caller's answers are read from its own wire.
+    let answers = |caller: &cadre_forwarder::Caller| caller.connection_id().to_owned();
+    let events: Arc<Mutex<Vec<(String, DaemonEvent)>>> = Arc::default();
+    let wire = |caller: cadre_forwarder::Caller| {
+        let events = Arc::clone(&events);
+        let id = answers(&caller);
+        let ctx = caller.ctx().clone();
+        cadre_forwarder::Caller::new(
+            cadre_daemon::ReplyContext {
+                reply: Arc::new(move |event| events.lock().unwrap().push((id.clone(), event))),
+                ..ctx
+            },
+            Arc::new(|_: &cadre_protocol::generated::BinaryFrameHeader, _: &[u8]| {}),
+        )
+    };
+    let impostor = wire(impostor);
+    let provider_write = ClientCommand::MachineProvidersWriteCmd(
+        cadre_protocol::generated::MachineProvidersWriteCmd {
+            r#type: cadre_protocol::generated::MachineProvidersWriteCmd::TYPE.into(),
+            machine_id: "m1".into(),
+            vendor: Vendor::Claude,
+            mode: cadre_protocol::generated::ProviderAuthMode::Profile,
+            active_profile_id: Some("p1".into()),
+            profiles: Vec::new(),
+            expected_version: None,
+            request_id: Some("pw".into()),
+        },
+    );
+    let probe_cmd = ClientCommand::MachineProvidersProbeCmd(
+        cadre_protocol::generated::MachineProvidersProbeCmd {
+            r#type: cadre_protocol::generated::MachineProvidersProbeCmd::TYPE.into(),
+            machine_id: "m1".into(),
+            vendors: None,
+            force: None,
+            request_id: Some("pp".into()),
+        },
+    );
+    let settings_write = ClientCommand::MachinePromptEnhancementWriteCmd(
+        cadre_protocol::generated::MachinePromptEnhancementWriteCmd {
+            r#type: cadre_protocol::generated::MachinePromptEnhancementWriteCmd::TYPE.into(),
+            machine_id: "m1".into(),
+            settings: PromptEnhancementSettings {
+                instruction: Some("from the impostor".into()),
+                ..settings(Vendor::Claude, "claude-sonnet-5")
+            },
+            expected_version: None,
+            request_id: Some("sw".into()),
+        },
+    );
+    let providers = crate::providers::ProvidersStore::new(dir.path());
+    let providers_before = providers.version(Vendor::Claude);
+
+    host.handle(provider_write.clone(), &impostor).await;
+    host.handle(probe_cmd.clone(), &impostor).await;
+    host.handle(settings_write.clone(), &impostor).await;
+    host.handle(enhance_command("impostor"), &impostor).await;
+    let enhanced = wire_next(&events, "relay:m1", is_enhance_result).await;
+    let result = result_of(enhanced);
+    assert_eq!(result.outcome, PromptEnhanceResultOutcome::Error);
+    assert_eq!(result.error.unwrap().code, PromptEnhanceErrorCode::Refused);
+    assert_eq!(
+        adapter.starts.load(Ordering::SeqCst),
+        0,
+        "the impostor spent no turn"
+    );
+    assert!(
+        probed.lock().unwrap().is_empty(),
+        "the impostor never reached the probe"
+    );
+    assert_eq!(
+        providers.version(Vendor::Claude),
+        providers_before,
+        "the impostor changed no provider setting"
+    );
+    assert_eq!(
+        read_settings(dir.path()).instruction,
+        None,
+        "the impostor changed no enhancement setting"
+    );
+    let impostor_answers: Vec<DaemonEvent> = events
+        .lock()
+        .unwrap()
+        .drain(..)
+        .filter(|(id, _)| id == "relay:m1")
+        .map(|(_, event)| event)
+        .collect();
+    assert!(
+        !impostor_answers
+            .iter()
+            .any(|event| matches!(event, DaemonEvent::MachinePromptEnhancementResult(_))),
+        "the settings write was refused, not applied: {impostor_answers:?}"
+    );
+
+    // The stamped owner, through the same resolution and the same gates.
+    forwarder.observe_client_hello(&claim, Some("u-owner"));
+    let owner = forwarder.caller_for_relay_sender(Some("u-owner"));
+    assert_eq!(
+        owner.identity().map(|id| id.user_id.as_str()),
+        Some("u-owner")
+    );
+    let owner = wire(owner);
+    host.handle(provider_write, &owner).await;
+    assert_ne!(
+        providers.version(Vendor::Claude),
+        providers_before,
+        "the owner's provider write is applied"
+    );
+    host.handle(probe_cmd, &owner).await;
+    host.handle(settings_write, &owner).await;
+    wire_next(&events, "relay:m1:u-owner", |event| {
+        matches!(event, DaemonEvent::MachinePromptEnhancementResult(_))
+    })
+    .await;
+    assert_eq!(
+        read_settings(dir.path()).instruction.as_deref(),
+        Some("from the impostor"),
+        "the owner's own write is applied"
+    );
+    host.handle(enhance_command("owner"), &owner).await;
+    let result = result_of(wire_next(&events, "relay:m1:u-owner", is_enhance_result).await);
+    assert_eq!(result.text.as_deref(), Some("Add a retry."), "{result:?}");
+    for _ in 0..200 {
+        if !probed.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        *probed.lock().unwrap(),
+        vec![true],
+        "the owner reaches the probe, permitted"
+    );
+}
+
+/// Wait for the next answer addressed to `connection_id` that `pick` accepts, and take it.
+async fn wire_next(
+    events: &Arc<Mutex<Vec<(String, DaemonEvent)>>>,
+    connection_id: &str,
+    pick: fn(&DaemonEvent) -> bool,
+) -> DaemonEvent {
+    for _ in 0..200 {
+        {
+            let mut events = events.lock().unwrap();
+            if let Some(at) = events
+                .iter()
+                .position(|(id, event)| id == connection_id && pick(event))
+            {
+                return events.remove(at).1;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("no answer arrived for {connection_id}")
+}
+
+fn is_enhance_result(event: &DaemonEvent) -> bool {
+    matches!(event, DaemonEvent::PromptEnhanceResult(_))
+}

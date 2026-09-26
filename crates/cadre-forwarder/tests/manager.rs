@@ -23,6 +23,7 @@
 //! |---|---|---|
 //! | `a_lifecycle_change_is_upserted_from_inside_the_managers_own_broadcast` | `Inner::with_state` in **`cadre-daemon`** delivers while still holding the state lock | the test binary hangs — killed at 120 s. The deadlock is real, and this is the test that meets it |
 //! | `two_bindings_over_one_manager_advertise_only_their_own_sessions` | `ManagerHost::list_sessions` uses `list_session_summaries()` instead of the per-binding one | the second binding's hello carries the first binding's session |
+//! | `an_unstamped_spawn_claiming_the_owner_is_refused_and_stamped_roles_are_unchanged` | the pre-#1005 code: unstamped frames dispatched **and** `caller_for(None)` answering with the hello's declared identity | the impostor's `/unstamped` session is spawned |
 
 mod common;
 
@@ -34,7 +35,7 @@ use cadre_forwarder::host::ForwarderHost;
 use cadre_forwarder::ManagerHost;
 use cadre_protocol::generated::{ClientCommand, SessionSpawn, SpawnArgs, Vendor};
 
-use common::{deliver, harness, machine_key};
+use common::{deliver, harness, harness_with_rest, machine_key};
 
 /// A manager with one `fake` adapter and deterministic session ids.
 fn manager(session_ids: &[&'static str]) -> SessionManager {
@@ -244,6 +245,89 @@ async fn two_bindings_over_one_manager_advertise_only_their_own_sessions() {
         "the manager agrees about who owns what"
     );
     assert_eq!(manager.list_session_summaries_for("binding-2").len(), 1);
+
+    manager.stop_all().await;
+}
+
+/// **#1005, against the real spawn gate.** An unstamped frame whose `client.hello` claims the
+/// machine owner's id may not spawn; stamped callers keep exactly their share role.
+///
+/// The frames are dispatched strictly in order (`dispatch_frame` is awaited per frame), so once the
+/// owner's spawn — delivered last — has been upserted, every earlier spawn has been answered too,
+/// and the set of sessions that exist is the whole verdict.
+#[tokio::test]
+async fn an_unstamped_spawn_claiming_the_owner_is_refused_and_stamped_roles_are_unchanged() {
+    use cadre_protocol::generated::ShareRole;
+
+    let manager = manager(&["s-1", "s-2", "s-3", "s-4"]);
+    let host = Arc::new(ManagerHost::new(manager.clone(), "binding-1"));
+    let viewer = cadre_crypto::generate_signing_key_pair();
+    let mate = cadre_crypto::generate_signing_key_pair();
+    let h = harness_with_rest(
+        "m-stamp",
+        vec![],
+        |rest| {
+            rest.share(
+                "u-viewer",
+                &viewer.public_key,
+                "m-stamp",
+                ShareRole::Observer,
+            );
+            rest.share(
+                "u-mate",
+                &mate.public_key,
+                "m-stamp",
+                ShareRole::Collaborator,
+            );
+        },
+        |options| {
+            options.host = Arc::clone(&host) as Arc<dyn ForwarderHost>;
+        },
+    )
+    .await;
+    let recorded = h.relay.wait_for("hello", |r| r.hello().is_some()).await;
+    // Shares mean several machine-scope grants; any one the owner can open is the machine key.
+    let key = recorded
+        .grants()
+        .into_iter()
+        .filter(|grant| grant.scope == cadre_protocol::generated::FrameScope::Machine)
+        .find_map(|grant| common::open_grant(&grant, &h.rest.owner.secret_key))
+        .expect("the owner can open a machine grant");
+    let owner = h.rest.owner_user_id.clone();
+    assert_eq!(
+        manager.machine_role_for(&owner),
+        Some(cadre_protocol::generated::Role::Owner),
+        "the relay named the owner before any frame arrived"
+    );
+
+    let hello = |user: &str| serde_json::json!({"type":"client.hello","userId":user,"name":user});
+    // The impostor: no relay stamp, and a hello naming the owner.
+    deliver(&h, "m-stamp", &key, hello(&owner), None);
+    deliver(&h, "m-stamp", &key, spawn("/unstamped"), None);
+    // Stamped callers, one per role.
+    deliver(&h, "m-stamp", &key, hello("u-viewer"), Some("u-viewer"));
+    deliver(&h, "m-stamp", &key, spawn("/viewer"), Some("u-viewer"));
+    deliver(&h, "m-stamp", &key, hello("u-mate"), Some("u-mate"));
+    deliver(&h, "m-stamp", &key, spawn("/mate"), Some("u-mate"));
+    deliver(&h, "m-stamp", &key, hello(&owner), Some(&owner));
+    deliver(&h, "m-stamp", &key, spawn("/owner"), Some(&owner));
+
+    h.relay
+        .wait_for("the owner's spawn to be upserted", |r| {
+            r.uplinks("uplink.session.upsert").len() >= 2
+        })
+        .await;
+    let mut cwds: Vec<String> = manager
+        .list_session_summaries_for("binding-1")
+        .into_iter()
+        .map(|summary| summary.cwd)
+        .collect();
+    cwds.sort();
+    assert_eq!(
+        cwds,
+        vec!["/mate".to_owned(), "/owner".to_owned()],
+        "only the stamped collaborator and the stamped owner may spawn"
+    );
 
     manager.stop_all().await;
 }
