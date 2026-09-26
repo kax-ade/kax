@@ -382,10 +382,33 @@ export function AppShell() {
           controller.openSession(sessionId);
         });
         closed = api.onDidCloseSession((sessionId) => {
-          // Only drafts. A closed session tab leaves the session alone by design - that is what
-          // makes a tab a view of it rather than the thing itself.
+          // A closed session tab leaves the session alone by design - that is what makes a tab a
+          // view of it rather than the thing itself. It is never stopped, ended or deleted here.
           const draftMachineId = draftPaneMachineId(sessionId);
-          if (draftMachineId === undefined) return;
+          if (draftMachineId === undefined) {
+            /*
+              **But the chat on screen is deselected with it (#975).** Before this, closing the
+              session's tab left `activeSessionId` behind: the sidebar went on highlighting the row,
+              the start page could not come back (its condition is "no session open"), and the
+              editor area sat blank with nothing to take the reader anywhere.
+
+              Only the *selected* session, and only when no draft is taking its place. Buddy mode
+              closes the outgoing session's tab when another conversation or a new chat arrives: by
+              then `activeSessionId` already names the newcomer, or `activeDraftMachineId` is set and
+              the draft-close branch below relies on the old id to put the chat back. An input is
+              disposed only once no group still shows it, so a session open in a split that loses one
+              of its two tabs is still selected.
+
+              `deselectSession` forgets it in every remembered slot too, so neither the remembered-
+              session hook nor a reload reopens what the reader just closed. If another session tab takes focus next, the
+              active-editor mirror above selects it again.
+            */
+            const s = store.getState();
+            if (s.activeSessionId === sessionId && s.activeDraftMachineId === undefined) {
+              s.deselectSession(sessionId);
+            }
+            return;
+          }
           store.getState().closeDraft(draftMachineId);
           /*
             Closing the new chat puts you back on the chat you were on. Not politeness: buddy mode's

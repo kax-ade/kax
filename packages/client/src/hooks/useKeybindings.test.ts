@@ -2,12 +2,16 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderHook } from "@testing-library/react";
 import { eventToCombo, isBindableCombo, isTypingTarget, useKeybindings } from "./useKeybindings.js";
 import { navigateBack, navigateForward } from "../workbench/history.js";
+import { closeActiveSessionView } from "../components/closeSession.js";
 import { onSearchIntent, resetSearchIntent, type SearchIntent } from "../search/intent.js";
 import { resetWorkspacePage, useWorkspacePage } from "../components/workspacePages/route.js";
 
 vi.mock("../workbench/history.js", () => ({
   navigateBack: vi.fn(async () => {}),
   navigateForward: vi.fn(async () => {}),
+}));
+vi.mock("../components/closeSession.js", () => ({
+  closeActiveSessionView: vi.fn(async () => true),
 }));
 
 describe("eventToCombo", () => {
@@ -105,7 +109,7 @@ describe("useKeybindings", () => {
   }
 
   it("fires on the bound combo outside a text field", () => {
-    renderHook(() => useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F" }));
+    renderHook(() => useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w" }));
     const button = document.body.appendChild(document.createElement("button"));
 
     press(button, { key: "[", ctrlKey: true });
@@ -122,7 +126,7 @@ describe("useKeybindings", () => {
    * it is used in most - one silent loss of function traded for another.
    */
   it("still fires a modified combo inside a text field", () => {
-    renderHook(() => useKeybindings({ navBack: "Alt+ArrowLeft", navForward: "Alt+ArrowRight", openSearch: "Ctrl+Shift+F" }));
+    renderHook(() => useKeybindings({ navBack: "Alt+ArrowLeft", navForward: "Alt+ArrowRight", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w" }));
     const input = document.body.appendChild(document.createElement("textarea"));
 
     press(input, { key: "ArrowLeft", altKey: true });
@@ -135,7 +139,7 @@ describe("useKeybindings", () => {
 
   it("does not fire while the user is typing", () => {
     // The binding a broken settings pane could leave behind: a bare printable key.
-    renderHook(() => useKeybindings({ navBack: "a", navForward: "b", openSearch: "Ctrl+Shift+F" }));
+    renderHook(() => useKeybindings({ navBack: "a", navForward: "b", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w" }));
     const input = document.body.appendChild(document.createElement("textarea"));
 
     press(input, { key: "a" });
@@ -161,7 +165,7 @@ describe("useKeybindings", () => {
     const seen: SearchIntent[] = [];
     const stop = onSearchIntent((intent) => seen.push(intent));
     renderHook(() =>
-      useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F" }),
+      useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w" }),
     );
     const button = document.body.appendChild(document.createElement("button"));
 
@@ -190,7 +194,7 @@ describe("useKeybindings", () => {
   });
 
   it("still lets an already-handled keystroke through untouched", () => {
-    renderHook(() => useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F" }));
+    renderHook(() => useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w" }));
     const button = document.body.appendChild(document.createElement("button"));
 
     const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "[", ctrlKey: true });
@@ -198,6 +202,62 @@ describe("useKeybindings", () => {
     button.dispatchEvent(event);
 
     expect(navigateBack).not.toHaveBeenCalled();
+    button.remove();
+  });
+});
+
+/**
+ * The close chord (#975): the view of the open chat, from anywhere that is not a text field, a menu
+ * or a dialog. Stricter than the other chords on purpose - see `useKeybindings`.
+ */
+describe("useKeybindings close chord", () => {
+  beforeEach(() => vi.mocked(closeActiveSessionView).mockClear());
+  const bindings = { navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w" };
+  function press(target: EventTarget, init: KeyboardEventInit): KeyboardEvent {
+    const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+    target.dispatchEvent(event);
+    return event;
+  }
+
+  it("closes the open chat from outside a text field, and claims the key", () => {
+    renderHook(() => useKeybindings(bindings));
+    const button = document.body.appendChild(document.createElement("button"));
+    const event = press(button, { key: "w", ctrlKey: true });
+    expect(closeActiveSessionView).toHaveBeenCalledTimes(1);
+    expect(event.defaultPrevented).toBe(true);
+    button.remove();
+  });
+
+  it("does not fire inside a text field, even though the chord types nothing", () => {
+    renderHook(() => useKeybindings(bindings));
+    const textarea = document.body.appendChild(document.createElement("textarea"));
+    const input = document.body.appendChild(document.createElement("input"));
+    expect(press(textarea, { key: "w", ctrlKey: true }).defaultPrevented).toBe(false);
+    press(input, { key: "w", ctrlKey: true });
+    expect(closeActiveSessionView).not.toHaveBeenCalled();
+    textarea.remove();
+    input.remove();
+  });
+
+  it("leaves the key to an open menu or dialog", () => {
+    renderHook(() => useKeybindings(bindings));
+    for (const role of ["menu", "dialog", "listbox"]) {
+      const overlay = document.body.appendChild(document.createElement("div"));
+      overlay.setAttribute("role", role);
+      const item = overlay.appendChild(document.createElement("button"));
+      press(item, { key: "w", ctrlKey: true });
+      overlay.remove();
+    }
+    expect(closeActiveSessionView).not.toHaveBeenCalled();
+  });
+
+  it("follows a rebinding and ignores the old chord", () => {
+    renderHook(() => useKeybindings({ ...bindings, closeSession: "Alt+q" }));
+    const button = document.body.appendChild(document.createElement("button"));
+    press(button, { key: "w", ctrlKey: true });
+    expect(closeActiveSessionView).not.toHaveBeenCalled();
+    press(button, { key: "q", altKey: true });
+    expect(closeActiveSessionView).toHaveBeenCalledTimes(1);
     button.remove();
   });
 });

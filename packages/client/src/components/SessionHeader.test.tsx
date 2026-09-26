@@ -689,3 +689,48 @@ describe("SessionHeader - plugins menu", () => {
     expect(screen.queryByRole("button", { name: "Plugins" })).toBeNull();
   });
 });
+
+/**
+ * The Close button (#975). It closes the *view*: the header only reports the press, and it is the
+ * pane that owns the tab. Nothing here may reach the controller's session verbs.
+ */
+describe("SessionHeader close", () => {
+  const session: SessionSummary = {
+    sessionId: "s-close",
+    machineId: "local",
+    vendor: "claude",
+    cwd: "/repo",
+    name: "Keep running",
+    status: "running",
+    startedAt: "2026-06-09T10:00:00Z",
+    lastSeq: 0,
+    state: "alive",
+  };
+
+  it("offers Close only where there is a tab to close", () => {
+    const store = createSessionStore();
+    const { unmount } = render(
+      <AppProvider value={{ store, controller: makeController() }}><SessionHeader session={session} /></AppProvider>,
+    );
+    expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+    unmount();
+  });
+
+  it("reports the press, names the chord, and leaves the session alone", async () => {
+    const store = createSessionStore();
+    store.getState().setKeybindings({ ...store.getState().keybindings, closeSession: "Ctrl+w" });
+    const controller = makeController();
+    const onClose = vi.fn();
+    render(
+      <AppProvider value={{ store, controller }}><SessionHeader session={session} onClose={onClose} /></AppProvider>,
+    );
+    const close = screen.getByRole("button", { name: "Close" });
+    expect(close.getAttribute("title")).toBe("Close (Ctrl+W). The chat keeps running and stays in the sidebar.");
+    // The 24px target the design system asks of an icon-only control.
+    expect(close.className.split(/\s+/)).toEqual(expect.arrayContaining(["h-6", "w-6"]));
+    await userEvent.click(close);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(controller.setSessionDone).not.toHaveBeenCalled();
+    expect(controller.detach).not.toHaveBeenCalled();
+  });
+});

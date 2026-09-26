@@ -55,6 +55,8 @@ import { draftPaneMachineId } from "./draftPane.js";
 import { COMPOSER_FOCUS_ATTR } from "../components/transcript/Transcript.js";
 import { TERMINAL_FOCUS_ATTR } from "../components/terminal/ptyStream.js";
 import { isWorkbenchStarted } from "./host.js";
+import { reportWorkbenchProblem } from "./problems.js";
+import { keepCloseChordInTextField } from "../hooks/useKeybindings.js";
 import { registerMarkdownEditor } from "./markdownPane.js";
 import { registerMcpPane } from "./mcpPane.js";
 import { registerPreviewPane } from "./previewPane.js";
@@ -289,7 +291,28 @@ function body(
    */
   const draftMachineId = draftPaneMachineId(sessionId);
   if (draftMachineId !== undefined) return <DraftPanel machineId={draftMachineId} />;
-  return <SessionPanel sessionId={sessionId} kind={kind} onOpenView={onOpenView} headerSlot={headerSlot} />;
+  return (
+    <SessionPanel
+      sessionId={sessionId}
+      kind={kind}
+      onOpenView={onOpenView}
+      headerSlot={headerSlot}
+      onClose={() => closeFromHeader(sessionId)}
+    />
+  );
+}
+
+/**
+ * The header's Close button (#975): every tab of this session, in every group, and nothing else.
+ *
+ * Every group rather than this pane's, because the button reads as "close this chat", and a copy left
+ * open in a split would keep it selected under a sidebar that says otherwise. The deselection that
+ * follows is `AppShell`'s close listener, the same one the workbench's own tab close reaches.
+ */
+function closeFromHeader(sessionId: string): void {
+  void closeSessionEditor(sessionId).catch((error: unknown) => {
+    reportWorkbenchProblem("Could not close the chat", error);
+  });
 }
 
 /** The class on the node `panes.tsx` lends the editor group's title bar. */
@@ -350,6 +373,8 @@ export const DRAFT_PANE_ATTR = "data-cadre-draft";
 function newTitleSlot(): HTMLElement {
   const slot = document.createElement("div");
   slot.addEventListener("mousedown", (event) => event.stopPropagation());
+  // The rename field lives here in buddy mode, so the close chord must stay in it (#975).
+  slot.addEventListener("keydown", keepCloseChordInTextField);
   return slot;
 }
 
@@ -854,6 +879,8 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
         host.style.width = "100%";
         host.style.overflow = "hidden";
         host.setAttribute("data-cadre-session-pane", "");
+        // Ctrl/Cmd+W typed in the composer stays there instead of closing the chat (#975).
+        host.addEventListener("keydown", keepCloseChordInTextField);
         parent.appendChild(host);
         this.host = host;
       }

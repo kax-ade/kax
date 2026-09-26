@@ -57,6 +57,7 @@ import {
   recallMachine,
   recallProject,
   recallSession,
+  forgetSession,
   rememberMachine,
   rememberProject,
   rememberSession,
@@ -97,7 +98,7 @@ export type { ConnectionState } from "./context.js";
  * member would arrive as `undefined`, typed as a `string`, and `useKeybindings` would then compare
  * every keypress against it.
  */
-export interface KeyBindings { navBack: string; navForward: string; openSearch: string }
+export interface KeyBindings { navBack: string; navForward: string; openSearch: string; closeSession: string }
 
 /**
  * A command of this session's that did not take effect.
@@ -159,6 +160,12 @@ export const DEFAULT_KEYBINDINGS: KeyBindings = {
   // Discord's and VS Code's chord for the same idea - search across everything rather than within
   // what is open. Taken deliberately: a user who reaches for it here means the thing it means there.
   openSearch: "Ctrl+Shift+F",
+  /*
+    The platform's own close-tab chord (#975): Cmd+W on macOS, Ctrl+W elsewhere. `w` in lower case
+    because `eventToCombo` records `KeyboardEvent.key`, which is `w` unless Shift is held. It only
+    ever closes the *view* of a chat: the session keeps running and stays in the sidebar.
+  */
+  closeSession: typeof navigator !== "undefined" && /Mac/i.test(navigator.platform) ? "Meta+w" : "Ctrl+w",
 };
 
 /** How many past queries the recent list keeps. Long enough to be useful, short enough to scan. */
@@ -765,6 +772,12 @@ export interface SessionState {
   markMachineReached(contextId: ContextId, machineId: string, name?: string): void;
   setTransportMode(info?: TransportInfo, contextId?: ContextId): void;
   setActiveSession(sessionId: string | undefined): void;
+  /**
+   * The reader closed this chat's view (#975): deselect it if it is the one on screen, and forget it
+   * in every remembered slot so neither `useRememberedSession` nor a reload puts it back. The session
+   * itself is untouched - it keeps running and stays listed.
+   */
+  deselectSession(sessionId: string): void;
   /** Report whether a session editor holds focus. See {@link SessionState.sessionEditorActive}. */
   setSessionEditorActive(active: boolean): void;
   /**
@@ -1269,7 +1282,7 @@ function loadKeybindings(value: unknown, fallback: KeyBindings): KeyBindings {
   const stored = value as Record<string, unknown>;
   const pick = (key: keyof KeyBindings): string =>
     typeof stored[key] === "string" && stored[key].length > 0 ? (stored[key] as string) : fallback[key];
-  return { navBack: pick("navBack"), navForward: pick("navForward"), openSearch: pick("openSearch") };
+  return { navBack: pick("navBack"), navForward: pick("navForward"), openSearch: pick("openSearch"), closeSession: pick("closeSession") };
 }
 
 /**
@@ -2769,6 +2782,14 @@ export function createSessionStore(options: {
       ) return;
       const selectionMemory = rememberSession(s.selectionMemory, s.active, s.activeProjectKey, sessionId);
       set({ activeSessionId: sessionId, selectionMemory });
+      saveSettings(currentSettings(get));
+    },
+    deselectSession: (sessionId) => {
+      const s = get();
+      const selectionMemory = forgetSession(s.selectionMemory, sessionId);
+      const deselect = s.activeSessionId === sessionId;
+      if (!deselect && selectionMemory === s.selectionMemory) return;
+      set({ ...(deselect ? { activeSessionId: undefined } : {}), selectionMemory });
       saveSettings(currentSettings(get));
     },
     setSendFailure: (sessionId, failure) => set((s) => {

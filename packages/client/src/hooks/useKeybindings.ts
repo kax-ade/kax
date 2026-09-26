@@ -3,6 +3,7 @@ import type { KeyBindings } from "../store/store.js";
 import { navigateBack, navigateForward } from "../workbench/history.js";
 import { requestSearch } from "../search/intent.js";
 import { openWorkspacePage } from "../components/workspacePages/route.js";
+import { closeActiveSessionView } from "../components/closeSession.js";
 
 /** Serialize a keyboard event to a combo string, e.g. "Ctrl+Shift+K". */
 export function eventToCombo(e: KeyboardEvent): string {
@@ -69,6 +70,36 @@ export function isTypingTarget(target: EventTarget | null): boolean {
   return role === "textbox" || role === "searchbox" || role === "spinbutton";
 }
 
+/** The close chord as last configured, for {@link keepCloseChordInTextField}. */
+let closeChord: string | undefined;
+
+/**
+ * Keep the close chord (#975) inside the text field it was pressed in.
+ *
+ * VS Code's own keybinding service maps Ctrl/Cmd+W to "close the active editor", and it listens on
+ * the workbench, an *ancestor* of every session pane - so without this the chord closed the chat
+ * from inside the composer, before `useKeybindings`' own typing guard was ever asked. Installed as a
+ * bubbling listener on the pane's own nodes (`panes.tsx`): the field itself, the composer or a
+ * terminal's Ctrl+W delete-word, has already had the key by then, and only the workbench above
+ * stops hearing it. A file's Monaco editor is not inside a session pane, so closing a file tab with
+ * the chord is left exactly as VS Code ships it.
+ */
+export function keepCloseChordInTextField(e: KeyboardEvent): void {
+  if (closeChord === undefined || !isTypingTarget(e.target)) return;
+  if (eventToCombo(e) === closeChord) e.stopPropagation();
+}
+
+/**
+ * Is the keystroke aimed at a surface that owns its own keys - a menu, a listbox or a dialog?
+ *
+ * Closing the chat underneath an open menu or dialog would pull the ground out from under the thing
+ * the reader is looking at, so the close chord (#975) yields to them the way it yields to typing.
+ */
+function isOverlayTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  return target.closest("[role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox']") !== null;
+}
+
 /**
  * Dispatch the configured nav shortcuts to `IHistoryService`.
  *
@@ -78,6 +109,9 @@ export function isTypingTarget(target: EventTarget | null): boolean {
  * itself, which the dock's own cursor never saw.
  */
 export function useKeybindings(bindings: KeyBindings): void {
+  useEffect(() => {
+    closeChord = bindings.closeSession;
+  }, [bindings.closeSession]);
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       // A Monaco action that already claimed this keystroke wins. Deliberately
@@ -119,9 +153,22 @@ export function useKeybindings(bindings: KeyBindings): void {
          */
         openWorkspacePage("search");
         requestSearch({ query: "", run: false });
+      } else if (combo === bindings.closeSession) {
+        /*
+         * Close the chat on screen (#975) - the view only, the session keeps running.
+         *
+         * Stricter than the chords above, deliberately: it does not fire while the reader is typing,
+         * even though Ctrl/Cmd+W types nothing. Closing the pane that holds the field you are writing
+         * in is the one shortcut here that takes the field away, so the keystroke has to come from
+         * somewhere that is not a text field. A menu or a dialog keeps it for the same reason.
+         */
+        if (isTypingTarget(e.target) || isOverlayTarget(e.target)) return;
+        // Claimed before the lazy import resolves: the browser acts on the default synchronously.
+        e.preventDefault();
+        void closeActiveSessionView();
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [bindings.navBack, bindings.navForward, bindings.openSearch]);
+  }, [bindings.navBack, bindings.navForward, bindings.openSearch, bindings.closeSession]);
 }
