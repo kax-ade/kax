@@ -142,10 +142,12 @@ In this order. Each step depends on the one before it.
    `git tag -a v0.3.0 <sha> -m "CADRE 0.3.0 — Alpha" && git push origin v0.3.0`. For a dispatch it
    is a scratch branch, `git push origin <sha>:refs/heads/release-candidate`, which you delete
    afterwards. `gh workflow run` needs a branch or tag, not a SHA.
-5. **Run the manual gates on that ref.** Each is `workflow_dispatch`-only:
-   - `gh workflow run ci.yml --ref <ref>` — the only run that includes
-     `rust (daemon crates, windows)`;
-   - `gh workflow run installer.yml --ref <ref>` — packaging on all platforms;
+5. **Run the manual gates on that ref.** Each can be dispatched:
+   - `gh workflow run ci.yml --ref <ref>` — the Linux gate, run against the ref itself;
+   - `gh workflow run nightly.yml --ref <ref>` — the only run that includes
+     `rust (daemon crates, windows)` and the macOS suites (it moved out of `ci.yml`);
+   - `gh workflow run installer.yml --ref <ref>` — the Windows installer, built, installed and
+     measured;
    - `gh workflow run vendor-drift.yml --ref <ref>` — live checks against the real
      `claude` / `codex` CLIs.
 6. **Smoke-test a packaged build** of that commit: install it, sign in, and start a session. This
