@@ -28,3 +28,14 @@ it("chooses another machine folder and cancels a pending selection on context ch
   act(() => store.setState(s => ({ active: { ...s.active, contextId: "another-context" } })));
   expect(await selected).toBeUndefined();
 });
+
+// A target's title is plugin-supplied. An unbroken one breaks inside its row instead of running
+// past the dialog: the row may shrink (`min-w-0`) and the title may break anywhere.
+it("lets a long unbroken target title wrap inside its row", async () => {
+  render(<AppProvider value={{ store: createSessionStore(), controller: {} as Controller }}><PluginTargetDialog /></AppProvider>);
+  const title = "an-unbroken-target-title-that-is-longer-than-the-dialog-is-wide-by-far";
+  act(() => { void choosePluginTarget({ link: "project", pluginTitle: "Gear Zero Sync", options: [{ key: "k", title }], contextId: "local" }); });
+  const span = await screen.findByText(title);
+  expect(span.className).toContain("[overflow-wrap:anywhere]");
+  expect(span.closest("button")!.className).toContain("min-w-0");
+});

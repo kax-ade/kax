@@ -79,12 +79,14 @@ export function QueueStrip({
       aria-label={t("session.queue.aria", { count: entries.length })}
       className="mx-2 mb-1 rounded-md border border-border bg-accent px-3 py-2"
     >
-      <div className="flex items-baseline justify-between gap-2">
+      {/* Wraps, so a narrow pane or a longer translation drops the actions under the heading
+          instead of pushing them out of the strip. */}
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
         <p className="text-xs font-medium text-foreground">
           {t("session.queue.heading", { count: entries.length })}
         </p>
         {writable && mine ? (
-          <div className="flex shrink-0 gap-2">
+          <div className="ml-auto flex max-w-full flex-wrap justify-end gap-2">
             <Button type="button" size="xs" variant="outline" onClick={onFlush}>
               {busy ? t("session.queue.sendNow") : t("session.queue.sendNowIdle")}
             </Button>

@@ -570,6 +570,14 @@ export function TerminalView({
    * *has* described, in a mode that is not `pty`, is a definite no.
    */
   const noTerminal = known && mode !== "pty";
+  /**
+   * Whether the transcript will really offer a switch to a terminal: `SessionPanel`'s `canEnterPty`
+   * (its `canRebind`, plus a vendor this machine runs in a terminal), restated over what this view
+   * reads. Anything looser would send the reader to a transcript with no such offer on it - an
+   * ended session, an observer, an alive binding that reports no mode.
+   */
+  const switchable =
+    !isObserver && status === "running" && (state === "alive" ? mode !== undefined : state === "dead") && terminal.supported;
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -681,7 +689,9 @@ export function TerminalView({
       {ready ? <TerminalFocusHint id={hintId} tabMovesFocus={tabMovesFocus} /> : null}
       {noTerminal && onOpenChat ? (
         <p className="px-3 py-1.5 text-xs text-muted-foreground">
-          Switching it to a terminal restarts the agent, and is offered on the transcript, or{" "}
+          {switchable
+            ? "Switching it to a terminal restarts the agent, and is offered on the transcript, or "
+            : "The conversation is still there to read - "}
           <button type="button" className={`rounded-sm underline hover:text-foreground ${FOCUS_RING}`} onClick={onOpenChat}>
             open the transcript
           </button>

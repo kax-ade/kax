@@ -1371,7 +1371,11 @@ describe("chat list horizon", () => {
     seedAges(store, [session("s-stale", { name: "Bump the bundle budget", startedAt: OLD, modifiedAt: OLD })]);
     renderSidebar(store);
 
-    expect(screen.getByText("No sessions in the last 7 days")).toBeDefined();
+    const why = screen.getByText("No sessions in the last 7 days");
+    // The explanation is the point of the line, so it wraps beside its action rather than being
+    // cut to an ellipsis in a narrow sidebar.
+    expect(why.className).not.toContain("truncate");
+    expect(why.parentElement!.className).toContain("flex-wrap");
 
     await user.click(screen.getByRole("button", { name: "Show all" }));
 

@@ -61,3 +61,11 @@ it("explains that a chat must be created when this checkout has no candidates", 
   await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(await selected).toBeUndefined();
 });
+// The forwarded text is a plugin's, and a path or URL in it has no spaces for `pre-wrap` to break
+// at. It wraps inside the preview instead of scrolling it sideways.
+it("wraps an unbroken forwarded path inside the preview", () => {
+  mount();
+  const text = "/game/assets/sprites/a-very-long-unbroken-path-with-no-spaces/and/more/segments.png";
+  act(() => { void choosePluginAgentTarget(identity, text); });
+  expect(screen.getByText(text).className).toContain("[overflow-wrap:anywhere]");
+});
