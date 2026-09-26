@@ -243,6 +243,9 @@ export const machine = {
     // click does something else and "Click to…" would be a false promise.
     stateShared: "Shared with your workspace",
     statePrivate: "Private — only you can see this machine",
+    // A refused write, reported through the workbench problems strip: a sidebar row has no room to
+    // say it, and the mark snapping back on its own reads as a click that did not register.
+    changeFailed: "Could not change sharing for this machine",
 
     heading: "Sharing",
     // Says what "off" means in terms of *people* rather than of permissions, because that is the

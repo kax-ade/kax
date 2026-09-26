@@ -33,3 +33,18 @@ for (const width of [320, 720, 1280]) {
     expect(new Set(glyphs).size).toBe(names.length);
   });
 }
+
+// A contribution title is plugin-authored and can be long. `flex-wrap` only moves whole buttons,
+// so a button that cannot wrap its own label runs past the indented card at a narrow width.
+test("a long action label wraps inside its card at 320px", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 1000 });
+  await gotoScenario(page, "plugin-store-installed");
+  const catalog = page.getByRole("list", { name: "Plugin Store", exact: true });
+  const card = catalog.getByRole("listitem").filter({ has: page.getByText(names[0]!, { exact: true }) });
+  const action = card.getByRole("button").last();
+  await action.evaluate((el) => { el.textContent = "Open theextremelylongcontributiontitlewithnospacesorhyphensatall"; });
+  const cardBox = (await card.boundingBox())!;
+  const actionBox = (await action.boundingBox())!;
+  expect(actionBox.x + actionBox.width).toBeLessThanOrEqual(cardBox.x + cardBox.width + 1);
+  expect(await action.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+});

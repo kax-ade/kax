@@ -3,6 +3,7 @@ import { deleteAccount, getToken, setToken, tokenExpired, type BlockingWorkspace
 import { ApiError } from "../api.js";
 import { describeFailure } from "../api-errors.js";
 import { useT } from "../i18n.js";
+import { BusyStatus } from "./BusyStatus.js";
 
 /**
  * Delete the signed-in account (#747): the web half of self-service deletion, beside the desktop
@@ -97,6 +98,7 @@ export function Account({ navigate }: { navigate: (path: string) => void }): JSX
               autoComplete="current-password"
               value={password}
               onChange={(event) => setPassword(event.target.value)}
+              required
             />
           </label>
           {error ? <div className="error" role="alert">{error}</div> : null}
@@ -119,6 +121,7 @@ export function Account({ navigate }: { navigate: (path: string) => void }): JSX
             <button className="destructive" type="submit" disabled={busy || password === ""}>
               {busy ? t("account.deleting") : t("account.submit")}
             </button>
+            <BusyStatus busy={busy} text={t("account.deleting")} />
             <button className="secondary" type="button" disabled={busy} onClick={() => navigate("/")}>
               {t("account.cancel")}
             </button>

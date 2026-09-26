@@ -3,7 +3,8 @@ import { Lock, Users } from "lucide-react";
 import { useController, useSessionState } from "../react/context.js";
 import { selectActiveServer } from "../store/context.js";
 import { writeMachineSharing } from "../relay/permissions.js";
-import { useT } from "../i18n/index.js";
+import { t as translate, useT } from "../i18n/index.js";
+import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { cn } from "../lib/utils.js";
 import { MachinePermissionIcon } from "./MachinePermissionIcon.js";
 import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "./relayOffline.js";
@@ -107,10 +108,15 @@ export function MachineSharingToggle({ machineId, className }: { machineId: stri
         The refresh runs whether the write succeeded or not, and that is the point: on success it
         publishes the new state, and on failure it publishes the state that is actually stored, so a
         refused click leaves the mark where the relay says it belongs rather than where the click
-        implied. Both paths swallow their own error -- `refreshMachineAccess` already logs through
-        `onKeyAccessLog`, and a row has nowhere to say a second thing.
+        implied. A refused write is reported through the workbench problems strip -- a row has no
+        room for the words, and a mark that silently snaps back reads as a click that did not
+        register. The refresh swallows its own error: `refreshMachineAccess` already logs through
+        `onKeyAccessLog`.
       */
-      .catch(() => undefined)
+      .catch((error: unknown) => {
+        // `translate`, not the hook's `t`: this lands after render, in the language current then.
+        reportWorkbenchProblem(translate("machine.sharing.changeFailed"), error);
+      })
       .then(() => controller.refreshMachineAccess())
       .catch(() => undefined)
       .finally(() => { setBusy(false); });
