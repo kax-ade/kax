@@ -142,10 +142,12 @@ In this order. Each step depends on the one before it.
    `git tag -a v0.3.0 <sha> -m "CADRE 0.3.0 — Alpha" && git push origin v0.3.0`. For a dispatch it
    is a scratch branch, `git push origin <sha>:refs/heads/release-candidate`, which you delete
    afterwards. `gh workflow run` needs a branch or tag, not a SHA.
-5. **Run the manual gates on that ref.** Each is `workflow_dispatch`-only:
-   - `gh workflow run ci.yml --ref <ref>` — the only run that includes
-     `rust (daemon crates, windows)`;
-   - `gh workflow run installer.yml --ref <ref>` — packaging on all platforms;
+5. **Run the manual gates on that ref.** Each can be dispatched:
+   - `gh workflow run ci.yml --ref <ref>` — the Linux gate, run against the ref itself;
+   - `gh workflow run nightly.yml --ref <ref>` — the only run that includes
+     `rust (daemon crates, windows)` and the macOS suites (it moved out of `ci.yml`);
+   - `gh workflow run installer.yml --ref <ref>` — the Windows installer, built, installed and
+     measured;
    - `gh workflow run vendor-drift.yml --ref <ref>` — live checks against the real
      `claude` / `codex` CLIs.
 6. **Smoke-test a packaged build** of that commit: install it, sign in, and start a session. This
@@ -265,27 +267,11 @@ older builds at sign-in.
 Raises that are decided but wait for a release. The release agent does them in after-step 5 of
 the checklist.
 
-**0.2.18: device-key proof (#871, #903).** #903 lets a client prove it holds a device key when it
-binds that key to an account. `CADRE_API_REQUIRE_KEY_PROOF=true` makes the proof mandatory. It
-is off by default, because 0.2.17 and older send no proof: 0.2.17 was cut before #903 merged, so
-0.2.18 is the first release with it. The switch and the floor move **together**, never the
-switch alone. Otherwise older desktop builds get a failed sign-in instead of an "update" message.
-
-Once 0.2.18 is published and both feeds serve it:
-
-1. **In-tree, as one PR:**
-   - In `services/api/internal/server/version.go`, set `MinClientVersion = "0.2.18"` and add a
-     history line: "0.2.18: the first build that sends device-key proof (#871, #903)".
-   - In `version_test.go`, raise the pinned `floor` to `"0.2.18"` and update the comment.
-   - Update the `CHANGELOG.md` "Breaking" line that names the floor.
-   - Leave the `CADRE_API_REQUIRE_KEY_PROOF` default at `false`. Self-hosted relays opt in.
-2. **Hosted relay, in one deploy:** rebuild from a tree that has step 1, and add
-   `CADRE_API_REQUIRE_KEY_PROOF=true` to its `.env` in the same deploy. Then check that
-   `GET /version` reports `minClientVersion` `0.2.18`. The #748 hosted-deploy checklist carries
-   the same step.
-3. **Tell self-hosters** in the release notes that they can turn on the switch once their relay
-   reports the new floor. See `deploy/README.md`, "Device-key proof".
-4. Delete this entry.
+None pending. The last one, 0.2.18 for device-key proof (#871, #903), moved in-tree after the
+0.2.18 release, and the hosted relay is redeployed from that tree with
+`CADRE_API_REQUIRE_KEY_PROOF=true` in the same deploy (recorded on #748). The switch and the floor move together,
+never the switch alone. Otherwise older desktop builds get a failed sign-in instead of an
+"update" message.
 
 ## Rollback
 

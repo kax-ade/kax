@@ -172,6 +172,15 @@ func unverifiedPublicWarning(cfg *config.Config) string {
 		"EMAIL_TRANSPORT=smtp with SMTP_URL, EMAIL_FROM and CADRE_API_REQUIRE_EMAIL_VERIFICATION=true to turn it on"
 }
 
+// describeKeyProof is the startup line's device-key proof posture (#871), so an operator reads
+// from the log whether CADRE_API_REQUIRE_KEY_PROOF took, rather than from a refused sign-in.
+func describeKeyProof(cfg *config.Config) string {
+	if cfg.RequireKeyProof {
+		return "required"
+	}
+	return "optional (a device key bound without proof is accepted)"
+}
+
 // describeArchive says whether a workspace may turn archiving on at all, because the alternative to
 // saying it here is an operator discovering it from a 409 on one route.
 func describeArchive(cfg *config.Config) string {
@@ -484,7 +493,8 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 
 	logger.Printf("listening on %s (iss=%q aud=%q/%q kid=%q ttl=%s refresh-ttl=%s schema=%q "+
 		"migration=%d deployment=%s register=%q bootstrap-admin=%s "+
-		"rate-limit=%d/%s auth-rate-limit=%d/%s rate-limit-store=%s trust-proxy=%s org-bus=%s archive=%s)",
+		"rate-limit=%d/%s auth-rate-limit=%d/%s rate-limit-store=%s trust-proxy=%s org-bus=%s archive=%s "+
+		"key-proof=%s)",
 		cfg.Addr, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience, signer.Kid(), cfg.AccessTokenTTL,
 		cfg.RefreshTokenTTL, cfg.DatabaseSchema, migrationVersion,
 		// deployment= decides whether an unguarded register route is a deployment or a boot
@@ -496,7 +506,7 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 		// running with no carrier is invisible from every other angle, and the whole point of
 		// this seam is that its absence is a privilege leak rather than a missing convenience.
 		// The prefix is public -- it is on every message -- and the DSN is not, so it is not here.
-		describeOrgBus(cfg), describeArchive(cfg))
+		describeOrgBus(cfg), describeArchive(cfg), describeKeyProof(cfg))
 
 	// A public deployment with no mail server runs with verification off (owner decision,
 	// 2026-09-26). Said on every boot, at WARN, so it cannot pass for the guarded shape.
