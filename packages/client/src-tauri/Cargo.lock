@@ -374,6 +374,7 @@ dependencies = [
  "cadre-protocol",
  "cadre-transport",
  "cc",
+ "muda",
  "serde",
  "serde_json",
  "tauri",

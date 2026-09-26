@@ -52,6 +52,11 @@ cadre-transport = { path = "../../../crates/cadre-transport" }
 cadre-protocol = { path = "../../../crates/cadre-protocol" }
 tokio = { version = "1", features = ["full"] }
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# `menu.rs`'s tests parse accelerators with the same `FromStr` tauri uses, and compare them as values.
+# Already in the tree as tauri's menu backend; no features of its own.
+muda = { version = "0.19", default-features = false }
+
 [dev-dependencies]
 # The bundler's own `bundle.resources` resolver, so `paths.rs` can prove where the packaged engine
 # lands without running a full `tauri build`. Already in the tree as a `tauri` dependency; the
