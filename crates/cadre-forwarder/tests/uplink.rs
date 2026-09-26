@@ -2182,6 +2182,52 @@ async fn a_project_lifecycle_is_broadcast_even_though_it_names_no_session() {
     );
 }
 
+/// Prompt enhancement's settings, after a write, reach every relay viewer of the machine (#1001), so
+/// a composer on another device shows or hides its Enhance action without re-reading.
+#[tokio::test]
+async fn a_prompt_enhancement_settings_change_is_broadcast_to_the_machine() {
+    let h = harness("m-pe", vec![summary("s-1")], |_| {}).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    h.forwarder
+        .on_daemon_event(&DaemonEvent::MachinePromptEnhancementResult(
+            cadre_protocol::generated::MachinePromptEnhancementResult {
+                r#type: cadre_protocol::generated::MachinePromptEnhancementResult::TYPE.to_owned(),
+                // The id of whichever surface the write came through, not necessarily this one's.
+                machine_id: "the-other-binding".to_owned(),
+                request_id: None,
+                settings: cadre_protocol::generated::PromptEnhancementSettings {
+                    enabled: true,
+                    instruction: None,
+                    model: Some("claude-sonnet-5".to_owned()),
+                    vendor: Some(cadre_protocol::generated::Vendor::Claude),
+                },
+                version: "v1".to_owned(),
+                ready: true,
+                blocked: None,
+            },
+        ));
+
+    let recorded = h
+        .relay
+        .wait_for("the settings broadcast", |r| !r.frames().is_empty())
+        .await;
+    let frame = &recorded.frames()[0];
+    assert_eq!(frame.scope, FrameScope::Machine);
+    assert_eq!(frame.target_user_id, None);
+    let opened = open_frame(frame, &key);
+    assert_eq!(opened["type"], "machine.promptEnhancement.result");
+    assert_eq!(opened["ready"], true);
+    assert_eq!(
+        opened["machineId"], "m-pe",
+        "restamped with the id this binding's viewers know the machine by"
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // Per-uplink attribution
 // ---------------------------------------------------------------------------------------------

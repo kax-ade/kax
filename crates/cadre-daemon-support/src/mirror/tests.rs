@@ -390,7 +390,13 @@ fn provider_probes_match_only_scratch_directories_and_accept_temp_root_aliases()
             .display()
             .to_string()
     ));
+    // Prompt enhancement's scratch directories (#1001) are the same kind of internal run.
+    assert!(is_provider_probe_cwd(
+        &temp.join("cadre-enhance-Zy98Xw").display().to_string()
+    ));
     for path in [
+        temp.join("cadre-enhance-my-project"),
+        PathBuf::from("/workspace/cadre-enhance-Zy98Xw"),
         temp.join("cadre-probe-my-project"),
         temp.join("cadre-probe-"),
         temp.join("cadre-probe-Ab12Cd/src"),

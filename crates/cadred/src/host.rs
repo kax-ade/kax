@@ -182,6 +182,10 @@ pub struct DaemonHost {
     ///
     /// A closure for the reason `provider_executables` is one: the registry lives in `daemon.rs`.
     provider_probe: Option<crate::provider_probe::ProbeProviders>,
+    /// Answers `machine.promptEnhancement.*`, `prompt.enhance` and `prompt.enhance.cancel` (#1001).
+    /// The **same instance** every relay binding holds, so the in-flight cap counts every
+    /// enhancement on the machine. Absent means those commands are unanswered.
+    prompt_enhancer: Option<Arc<crate::prompt_enhance::PromptEnhancer>>,
     /// Answers `session.search` when set. Optional like `projects` and for the same reason, and the
     /// same instance the relay chain holds -- see [`crate::search`], whose header records why one
     /// service serves both surfaces.
@@ -271,6 +275,7 @@ impl DaemonHost {
             refresh_models: None,
             provider_executables: None,
             provider_probe: None,
+            prompt_enhancer: None,
         }
     }
 
@@ -389,6 +394,17 @@ impl DaemonHost {
     #[must_use]
     pub fn with_provider_probe(mut self, probe: crate::provider_probe::ProbeProviders) -> Self {
         self.provider_probe = Some(probe);
+        self
+    }
+
+    /// Answer prompt enhancement's commands from this service — see
+    /// [`crate::prompt_enhance::PromptEnhancer`].
+    #[must_use]
+    pub fn with_prompt_enhancer(
+        mut self,
+        enhancer: Arc<crate::prompt_enhance::PromptEnhancer>,
+    ) -> Self {
+        self.prompt_enhancer = Some(enhancer);
         self
     }
 
@@ -972,6 +988,45 @@ impl SessionHost for DaemonHost {
                             ctx.reply(&event);
                         }
                     });
+                    return;
+                }
+            }
+            /*
+              Prompt enhancement (#1001). The local socket is the person at the keyboard, so both
+              permits are `true` here -- the settings write and the enhancement itself -- and the
+              relay path applies the machine share role instead (`RelayModelsHost`).
+
+              The settings pair is answered inline (a sub-kilobyte file); a write is also broadcast
+              uncorrelated, so every open window's composer shows or hides its action together.
+            */
+            ClientCommand::MachinePromptEnhancementReadCmd(_)
+            | ClientCommand::MachinePromptEnhancementWriteCmd(_) => {
+                if let Some(enhancer) = &self.prompt_enhancer {
+                    // A write that lands is also broadcast by the enhancer itself, so every window
+                    // on every surface hears it -- see `PromptEnhancer::with_broadcast`.
+                    if let Some(event) = enhancer.answer_settings(true, &*self.now, &command) {
+                        ctx.reply(&event);
+                        return;
+                    }
+                }
+            }
+            // **Admitted here, synchronously, and only the answer is spawned** -- so a cancel queued
+            // right behind this command finds it registered. The answer is spawned because a vendor
+            // turn takes seconds to minutes, and this connection's other commands must not wait.
+            ClientCommand::PromptEnhanceCmd(cmd) => {
+                if let Some(enhancer) = &self.prompt_enhancer {
+                    let answer = enhancer.begin(ctx.connection_id(), cmd, true);
+                    let ctx = Arc::clone(ctx);
+                    tokio::spawn(async move {
+                        ctx.reply(&answer.await);
+                    });
+                    return;
+                }
+            }
+            // No reply of its own: the cancelled enhancement answers its own request.
+            ClientCommand::PromptEnhanceCancelCmd(cmd) => {
+                if let Some(enhancer) = &self.prompt_enhancer {
+                    enhancer.cancel(ctx.connection_id(), cmd);
                     return;
                 }
             }
