@@ -25,17 +25,32 @@ type Workspace struct {
 	ArchiveRetentionDays int
 	RecoveryMode         string
 	OrgRecoveryPublicKey sql.NullString
+	// TrustMode is who the workspace trusts with its sessions. Always TrustModeTrusted today: the
+	// column's constraint (migration 00021) admits nothing else until private mode ships.
+	TrustMode TrustMode
 }
+
+// TrustMode is `WorkspaceTrustMode` (`packages/protocol/src/relay.ts`).
+type TrustMode string
+
+const (
+	// TrustModeTrusted trusts the relay operator: TLS in transit, the relay's authorization between
+	// members. Every workspace is one.
+	TrustModeTrusted TrustMode = "trusted"
+	// TrustModePrivate is the zero-trust mode -- the relay sees only ciphertext. A future feature:
+	// nothing may create one yet, and the database refuses it.
+	TrustModePrivate TrustMode = "private"
+)
 
 // workspaceColumns is the projection scanWorkspace reads, in Workspace's field order, so the two
 // cannot disagree about what a workspace row is.
 const workspaceColumns = `"id", "name", "createdAt", "archiveEnabled", "archiveRetentionDays", ` +
-	`"recoveryMode", "orgRecoveryPublicKey"`
+	`"recoveryMode", "orgRecoveryPublicKey", "trustMode"`
 
 func scanWorkspace(row interface{ Scan(...any) error }) (Workspace, error) {
 	var w Workspace
 	err := row.Scan(&w.ID, &w.Name, &w.CreatedAt, &w.ArchiveEnabled, &w.ArchiveRetentionDays,
-		&w.RecoveryMode, &w.OrgRecoveryPublicKey)
+		&w.RecoveryMode, &w.OrgRecoveryPublicKey, &w.TrustMode)
 	return w, err
 }
 
@@ -133,7 +148,8 @@ func (r *Repository) ListWorkspacesForUser(ctx context.Context, userID string) (
 		if err := rows.Scan(&membership.Workspace.ID, &membership.Workspace.Name,
 			&membership.Workspace.CreatedAt, &membership.Workspace.ArchiveEnabled,
 			&membership.Workspace.ArchiveRetentionDays, &membership.Workspace.RecoveryMode,
-			&membership.Workspace.OrgRecoveryPublicKey, &membership.Role); err != nil {
+			&membership.Workspace.OrgRecoveryPublicKey, &membership.Workspace.TrustMode,
+			&membership.Role); err != nil {
 			_ = rows.Close()
 			return nil, fmt.Errorf("org: reading a workspace membership: %w", err)
 		}

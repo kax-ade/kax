@@ -263,7 +263,8 @@ type workspaceInfoResponse struct {
 	Name        string `json:"name"`
 	CreatedAt   string `json:"createdAt"`
 	// Role is **the caller's** effective role, not a property of the workspace.
-	Role string `json:"role"`
+	Role      string `json:"role"`
+	TrustMode string `json:"trustMode"`
 }
 
 func toWorkspaceInfo(workspace org.Workspace, role org.Role) workspaceInfoResponse {
@@ -272,6 +273,7 @@ func toWorkspaceInfo(workspace org.Workspace, role org.Role) workspaceInfoRespon
 		Name:        workspace.Name,
 		CreatedAt:   isoTimestamp(workspace.CreatedAt),
 		Role:        string(role),
+		TrustMode:   string(workspace.TrustMode),
 	}
 }
 
@@ -399,6 +401,7 @@ type orgWorkspaceNode struct {
 	Name        string           `json:"name"`
 	Role        string           `json:"role"`
 	CreatedAt   string           `json:"createdAt"`
+	TrustMode   string           `json:"trustMode"`
 	Projects    []orgProjectNode `json:"projects"`
 }
 
@@ -466,6 +469,7 @@ func (h *orgHandlers) orgTree(w http.ResponseWriter, r *http.Request) {
 			Name:        membership.Workspace.Name,
 			Role:        string(membership.Role),
 			CreatedAt:   isoTimestamp(membership.Workspace.CreatedAt),
+			TrustMode:   string(membership.Workspace.TrustMode),
 			Projects:    nodes,
 		})
 	}

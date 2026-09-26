@@ -414,3 +414,32 @@ describe("WorkspaceDialog join secrets", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 });
+
+/**
+ * Every workspace is a trusted-relay one, and private (end-to-end encrypted) is a future feature the
+ * relay refuses to create. The dialog shows both, with private disabled, and never sends a
+ * `trustMode` - so there is no path from here to the relay's "not available yet" 400.
+ */
+describe("WorkspaceDialog trust mode", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("offers trusted relay and shows private as not yet available", async () => {
+    const user = userEvent.setup();
+    const { store, controller, createWorkspace } = seed([]);
+    mount(store, controller);
+
+    const trusted = screen.getByRole("radio", { name: /Trusted relay/ }) as HTMLInputElement;
+    const privateMode = screen.getByRole("radio", { name: /Private \(end-to-end encrypted\)/ }) as HTMLInputElement;
+    expect(trusted.checked).toBe(true);
+    expect(privateMode.disabled).toBe(true);
+    expect(privateMode.checked).toBe(false);
+    expect(screen.getByText("Coming in a later release.")).not.toBeNull();
+
+    await user.click(privateMode);
+    expect(privateMode.checked).toBe(false);
+
+    await user.type(screen.getByLabelText("new workspace name"), "Alpha Team");
+    await user.click(createButton());
+    await waitFor(() => expect(createWorkspace).toHaveBeenCalledWith("Alpha Team"));
+  });
+});
