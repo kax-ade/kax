@@ -84,6 +84,9 @@ The rules:
   dense rows and menus, and `h-3 w-3` beside `2xs` text.
 - **Hit targets:** an icon-only control must be at least 24px. Use `HIT_TARGET_24` when the glyph
   is smaller.
+- **Tab width:** an editor tab grows to fit its label up to `--tab-max-width` (15rem, `max-w-tab`)
+  and ellipsizes past it, so one long session title cannot push the other tabs out of the strip.
+  The full title stays in the tab's accessible name and hover. Themes do not change it.
 
 ## Components
 

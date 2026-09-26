@@ -2807,6 +2807,12 @@ function workbenchScenario(
      */
     longChatTitle?: boolean;
     /**
+     * Name the seeded session with a whole pasted prompt (`LONG_SESSION_TITLE`, 2,000 characters),
+     * so its editor tab is photographed under the condition that made it push every other tab out
+     * of the strip (#985). Wins over `longChatTitle` when both are set.
+     */
+    pastedPromptTitle?: boolean;
+    /**
      * Put other people in the primary session, so the header's faces have somebody to draw.
      *
      * Opt-in for the same reason `dirtyFiles` is: every existing workbench screenshot is of a solo
@@ -2981,6 +2987,7 @@ function workbenchScenario(
       ...(options.longChatTitle
         ? { name: "Investigate why the relay reconnect handshake drops the first frame after a TURN credential refresh" }
         : {}),
+      ...(options.pastedPromptTitle ? { name: LONG_SESSION_TITLE } : {}),
     }),
     { active: true },
   );
@@ -12633,6 +12640,21 @@ export const SCENARIOS: Scenario[] = [
       + "a file are three tabs in one group and nothing rearranges them.",
     render() {
       return workbenchScenario({ themeMode: "light", openFile: true, secondSession: true });
+    },
+  },
+  {
+    /**
+     * The same three tabs as `workbench-mode-tabs`, with the session named by a 2,000-character
+     * pasted prompt. The tab stops at `--tab-max-width` and ellipsizes, so the second session and
+     * the file stay in the strip and the long tab keeps its close button (#985).
+     */
+    id: "workbench-long-tab-title",
+    title: "Workbench - a session tab with a very long title",
+    description:
+      "A session named with a whole pasted prompt, beside a second session and a file: its tab is "
+      + "capped at the tab maximum width with an ellipsis instead of pushing the other tabs out of view.",
+    render() {
+      return workbenchScenario({ themeMode: "light", openFile: true, secondSession: true, pastedPromptTitle: true });
     },
   },
   {
