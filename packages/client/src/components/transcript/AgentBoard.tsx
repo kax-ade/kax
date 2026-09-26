@@ -238,5 +238,8 @@ function ShellLine({
 function planStatusWord(status: string, t: ReturnType<typeof useT>): string {
   if (status === "completed") return t("session.agent.planTaskDone");
   if (status === "in_progress") return t("session.agent.planTaskRunning");
-  return t("session.agent.planTaskPending");
+  if (status === "pending") return t("session.agent.planTaskPending");
+  // An open enum on the wire: a status this build does not know is drawn `[?]`, and said as unknown
+  // rather than guessed at.
+  return t("session.agent.planTaskUnknown");
 }

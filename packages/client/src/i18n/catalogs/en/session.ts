@@ -870,6 +870,7 @@ export const session = {
     planTaskDone: "done:",
     planTaskRunning: "in progress:",
     planTaskPending: "to do:",
+    planTaskUnknown: "status unknown:",
     boardNoPlan: "No plan",
     boardAgentsRunning_one: "{{count}} agent running",
     boardAgentsRunning_other: "{{count}} agents running",

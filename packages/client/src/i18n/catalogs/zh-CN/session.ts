@@ -389,6 +389,7 @@ export const session = {
     planTaskDone: "已完成：",
     planTaskRunning: "进行中：",
     planTaskPending: "待办：",
+    planTaskUnknown: "状态未知：",
     boardNoPlan: "暂无计划",
     boardAgentsRunning_one: "{{count}} 个子代理运行中",
     boardAgentsRunning_other: "{{count}} 个子代理运行中",

@@ -137,6 +137,7 @@ describe("AgentBoard plan", () => {
       { content: "Read the spec", status: "completed" },
       { content: "Write the fix", status: "in_progress" },
       { content: "Open the PR", status: "pending" },
+      { content: "Something new", status: "blocked" },
     ] });
     render(
       <AppProvider value={{ store, controller }}>
@@ -145,6 +146,7 @@ describe("AgentBoard plan", () => {
     );
     fireEvent.click(screen.getByTestId("agent-board").querySelector("button")!);
     const words = [...screen.getByTestId("agent-board").querySelectorAll("li .sr-only")].map((node) => node.textContent);
-    expect(words).toEqual(["done:", "in progress:", "to do:"]);
+    // A status this build does not know is drawn `[?]` and said as unknown, not guessed as "to do".
+    expect(words).toEqual(["done:", "in progress:", "to do:", "status unknown:"]);
   });
 });
