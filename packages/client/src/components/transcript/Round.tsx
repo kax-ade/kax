@@ -365,8 +365,9 @@ function RoundHeader({
       colour-blind readers are not served by a span they cannot see, and the dot beside it is the
       only other thing saying so.
     */
-    running ? undefined : outcomeWord(tr, locale, round, running, settled),
   ].filter((piece): piece is string => piece !== undefined);
+  // Apart from the rest, so a narrow pane truncates the duration and count and never the outcome.
+  const outcome = running ? undefined : outcomeWord(tr, locale, round, running, settled);
 
   const body = (
     <>
@@ -385,9 +386,15 @@ function RoundHeader({
       {/* Commas, not the `·` the tool rows use. The row is one sentence about one round — "cooked
           for 5m 34s, 16 tool uses, done 14:32" — and a middot separates *items*, which is what the
           run header below it really is a list of. */}
-      <span className={cn("truncate", broken ? "text-destructive" : undefined)}>
+      <span className={cn("min-w-0 truncate", broken ? "text-destructive" : undefined)}>
         {summary.join(", ")}
+        {outcome !== undefined && summary.length > 0 ? "," : ""}
       </span>
+      {outcome !== undefined ? (
+        <span data-round-outcome className={cn("-ml-0.5 shrink-0", broken ? "text-destructive" : undefined)}>
+          {outcome}
+        </span>
+      ) : null}
       {round.hasIntermediate ? (
         <span aria-hidden className="shrink-0 opacity-60">
           {expanded ? "▾" : "▸"}

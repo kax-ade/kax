@@ -252,3 +252,15 @@ describe("ProvidersSection - asking an endpoint what it serves", () => {
     expect(controller.discoverProviderModels).not.toHaveBeenCalled();
   });
 });
+
+describe("ProvidersSection - the probe line", () => {
+  // The probe's result interpolates a raw error -- a path, an endpoint, a token -- into a flex row.
+  // A flex item's min-content is what overflows, so the line takes `min-w-0` and breaks anywhere.
+  it("lets a long unbroken probe result wrap inside the settings column", async () => {
+    mount(stubController());
+    const row = await screen.findByTestId("provider-probe-claude");
+    const line = row.querySelector('[role="status"]')!;
+    expect(line.className).toContain("min-w-0");
+    expect(line.className).toContain("[overflow-wrap:anywhere]");
+  });
+});

@@ -124,6 +124,12 @@
      filename, a path, a daemon's raw refusal. None of those has to contain a space, so an alert
      breaks inside a word rather than running past a narrow pane. */
   [role="alert"] { overflow-wrap: anywhere; }
+  /* Everywhere else, a word longer than its line breaks rather than overflowing -- a hostname, a
+     path, a token in a sentence. `break-word`, not `anywhere`: it changes no box's min-content
+     size, so no flex or grid track is resized by it, and it does nothing under `nowrap`
+     (truncate) or `pre` (the editor, the terminal). A flex item still needs its own
+     min-w-0 plus overflow-wrap:anywhere, because its min-content is what overflows. */
+  body { overflow-wrap: break-word; }
 
   /* **There is deliberately no `select` rule here any more.**
      The app ships no native `<select>`: every picker is `ui/select.tsx`, whose menu is ordinary DOM
@@ -310,10 +316,11 @@
 }
 /* (4) The same restoration for our own controls in the other panes the vendor rule reaches: the
    markdown mode switch (which carries `FOCUS_RING_ALWAYS`) and the preview pane's actions (which
-   carry `FOCUS_RING` / `FOCUS_RING_ROW`). The vendor's `button:focus` outranks both and drew its
-   thin inset line in their place. */
+   carry `FOCUS_RING` / `FOCUS_RING_ROW`), and a plugin tab's placeholder actions. The vendor's
+   `button:focus` outranks all of them and drew its thin inset line in their place. */
 .monaco-workbench-part [data-markdown-mode-button]:focus,
-.monaco-workbench-part [data-cadre-preview-empty] button:focus-visible:not([data-testid="preview-subagent-row"]) {
+.monaco-workbench-part [data-cadre-preview-empty] button:focus-visible:not([data-testid="preview-subagent-row"]),
+.monaco-workbench-part [data-cadre-plugin-placeholder] button:focus-visible {
   outline: 2px var(--ring-style, solid) var(--ring, currentColor);
   outline-offset: 2px;
 }

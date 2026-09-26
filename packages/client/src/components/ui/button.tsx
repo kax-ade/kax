@@ -30,7 +30,9 @@ const buttonVariants = cva(
         // as well as a ring did. `bg-accent` rather than `bg-background` because the latter is
         // invisible on a white dialog, which is where most of these sit.
         outline:
-          "surface-pop bg-accent shadow-sm hover:bg-[color-mix(in_srgb,var(--foreground)_14%,transparent)] hover:text-accent-foreground",
+          // Its own text colour, not an inherited one: inside a muted container (a placeholder, a
+          // note) an inherited `muted-foreground` on `bg-accent` fell below 4.5:1.
+          "surface-pop bg-accent text-foreground shadow-sm hover:bg-[color-mix(in_srgb,var(--foreground)_14%,transparent)] hover:text-accent-foreground",
         secondary:
           "surface-pop bg-secondary text-secondary-foreground shadow-sm hover:bg-secondary/80",
         ghost: "hover:bg-accent hover:text-accent-foreground",

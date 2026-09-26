@@ -225,7 +225,7 @@ function RowBody({
       return (
         <div className="grid gap-1">
           <p className="text-xs text-muted-foreground">Recovery code: could not be checked</p>
-          <p className="text-xs text-destructive">{state.detail}</p>
+          <p role="alert" className="text-xs text-destructive">{state.detail}</p>
         </div>
       );
     case "unprovisioned":
@@ -455,7 +455,7 @@ function AvatarControl({ server, injected }: { server: JoinedServer; injected: A
               : "Shown to everyone who shares a session with you."}
           </p>
         ) : (
-          <p className="text-xs text-destructive">{error}</p>
+          <p role="alert" className="text-xs text-destructive">{error}</p>
         )}
       </div>
     </div>

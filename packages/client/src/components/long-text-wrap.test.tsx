@@ -64,3 +64,18 @@ describe("the activity line's stop control", () => {
     for (const cls of FOCUS_RING.split(" ")) expect(stop.className).toContain(cls);
   });
 });
+
+describe("the app-wide text defaults", () => {
+  const css = () => readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
+
+  // A word longer than its line breaks everywhere, not only in alerts: a hostname in a sentence, a
+  // path in a status line. `break-word`, which resizes no flex or grid track.
+  it("breaks an over-long word in any block of text", () => {
+    expect(css()).toMatch(/\n\s*body\s*\{\s*overflow-wrap:\s*break-word;\s*\}/);
+  });
+
+  // The vendor's `button:focus` outranks a plugin placeholder's own ring inside the workbench.
+  it("restores the shared ring on a plugin placeholder's actions inside the workbench", () => {
+    expect(css()).toContain(".monaco-workbench-part [data-cadre-plugin-placeholder] button:focus-visible");
+  });
+});
