@@ -11,6 +11,11 @@ import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 
 const TITLE_START = "Fix the transport race where the relay reconnect drops the first frame";
+/** The scenario's `LONG_SESSION_TITLE`, rebuilt here so the accessible name can be compared whole. */
+const FULL_TITLE = (
+  "Fix the transport race where the relay reconnect drops the first frame after a resume, "
+  + "and while you are there audit every other place the socket can be replaced underneath a pending request. "
+).repeat(10).slice(0, 2000);
 const tabs = (page: Page) => page.locator(".tabs-container > .tab");
 const longTab = (page: Page) => tabs(page).filter({ hasText: TITLE_START });
 
@@ -18,7 +23,9 @@ const longTab = (page: Page) => tabs(page).filter({ hasText: TITLE_START });
 async function tabMaxWidth(page: Page): Promise<number> {
   return page.evaluate(() => {
     const probe = document.createElement("div");
-    probe.style.width = "var(--tab-max-width)";
+    // The fallback matters: an undefined variable would leave `width` at auto, which measures the
+    // whole body and passes any lower bound.
+    probe.style.width = "var(--tab-max-width, 0px)";
     document.body.append(probe);
     const width = probe.getBoundingClientRect().width;
     probe.remove();
@@ -26,7 +33,7 @@ async function tabMaxWidth(page: Page): Promise<number> {
   });
 }
 
-test("a 2,000-character session title is capped at the tab maximum width, with an ellipsis", async ({ page }) => {
+test("a pasted-prompt session title (1,920 characters) is capped at the tab maximum width, with an ellipsis", async ({ page }) => {
   await gotoScenario(page, "workbench-long-tab-title");
   await expect(tabs(page)).toHaveCount(3);
 
@@ -53,9 +60,8 @@ test("a 2,000-character session title is capped at the tab maximum width, with a
   }
 
   // Screen readers still get the whole title: only the box is cut, not the text.
-  const aria = await longTab(page).getAttribute("aria-label");
-  expect(aria ?? "").toContain("audit every other place the socket can be replaced");
-  expect((aria ?? "").length).toBeGreaterThan(1000);
+  expect(FULL_TITLE.length).toBeGreaterThan(1900);
+  expect(await longTab(page).getAttribute("aria-label")).toContain(FULL_TITLE.trim());
 });
 
 test("the long tab's close button stays inside the tab and closes it", async ({ page }) => {

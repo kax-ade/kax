@@ -120,7 +120,8 @@ on a hex colour written anywhere outside the `:root` token block. The pages are 
 
 ## Adding a token
 
-1. Declare it in both blocks of `styles.css`.
+1. Declare it in `styles.css`: a colour in both blocks (`:root` and `.dark`), a size or any other
+   value that does not change with the palette once, in `:root` (like `--control-h`).
 2. Give it a value in `theme/resolve.ts` if a theme should be able to change it.
 3. Map it in `tailwind.config.js`.
 4. Document it on this page.

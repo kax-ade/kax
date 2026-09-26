@@ -2807,7 +2807,7 @@ function workbenchScenario(
      */
     longChatTitle?: boolean;
     /**
-     * Name the seeded session with a whole pasted prompt (`LONG_SESSION_TITLE`, 2,000 characters),
+     * Name the seeded session with a whole pasted prompt (`LONG_SESSION_TITLE`, 1,920 characters),
      * so its editor tab is photographed under the condition that made it push every other tab out
      * of the strip (#985). Wins over `longChatTitle` when both are set.
      */
@@ -12644,7 +12644,7 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
-     * The same three tabs as `workbench-mode-tabs`, with the session named by a 2,000-character
+     * The same three tabs as `workbench-mode-tabs`, with the session named by a 1,920-character
      * pasted prompt. The tab stops at `--tab-max-width` and ellipsizes, so the second session and
      * the file stay in the strip and the long tab keeps its close button (#985).
      */
