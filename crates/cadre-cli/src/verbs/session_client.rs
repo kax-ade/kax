@@ -1331,6 +1331,9 @@ mod tests {
             tracked: None,
             vendor: Vendor::Claude,
             worktree_id: None,
+            automated: None,
+            spawn_source: None,
+            spawn_source_detail: None,
         }
     }
 

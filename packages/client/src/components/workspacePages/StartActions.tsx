@@ -6,6 +6,7 @@ import { useController, useSessionState } from "../../react/context.js";
 import { AddProjectDialog, useAddProjectTarget } from "../AddProjectDialog.js";
 import { importLocalFolders, type ImportLocalResult } from "../localFolders.js";
 import { buildChatListModel, type DiscoveredFolder } from "../session-list.js";
+import { useAutomatedFilter } from "../use-automated-filter.js";
 import { Button } from "../ui/button.js";
 import { cn } from "../../lib/utils.js";
 
@@ -34,11 +35,14 @@ export function useDiscoveredLocalFolders(): DiscoveredFolder[] {
   const projects = useSessionState(useShallow((s) => [...s.projects.values()]));
   const worktrees = useSessionState((s) => s.worktrees);
   const local = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind === "local");
+  // The list's own filter, so the import never counts — or imports a folder for — sessions the list
+  // is hiding (#977). A folder that only agents ever ran in is not offered at all.
+  const automated = useAutomatedFilter();
   return useMemo(
     () => (local
-      ? buildChatListModel({ machines, sessions, projects, worktrees, transcripts: NO_TRANSCRIPTS, contextKind: "local" }).discovered
+      ? buildChatListModel({ machines, sessions, projects, worktrees, transcripts: NO_TRANSCRIPTS, contextKind: "local", automated }).discovered
       : []),
-    [local, machines, sessions, projects, worktrees],
+    [local, machines, sessions, projects, worktrees, automated],
   );
 }
 

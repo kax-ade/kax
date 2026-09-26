@@ -277,7 +277,10 @@ impl SearchService {
         // "past it" — recomputing the rings for page two would hand back the same live messages
         // again on every page, and the newest-first ranking would put them at the top each time.
         // Page one carries them; later pages are the file sweep alone.
-        let covered: HashSet<String> = targets.iter().map(|t| t.session_id.clone()).collect();
+        let mut covered: HashSet<String> = targets.iter().map(|t| t.session_id.clone()).collect();
+        // An excluded session counts as covered, so the rings do not bring back what the file scan
+        // was told to leave out (#977).
+        covered.extend(excluded_automated(cmd, &roster));
         let mut seed = if cmd.cursor.is_none() {
             self.ring_hits(cmd, &roster, &covered, now_ms, answering)
         } else {
@@ -320,7 +323,8 @@ impl SearchService {
             .collect();
 
         let mut targets = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
+        // Seeded with what the caller asked to leave out (#977), so neither pass below adds it.
+        let mut seen: HashSet<String> = excluded_automated(cmd, roster);
 
         // (1) The mirror's index. A tracked transcript whose session is not on the roster yet is
         // still searched: discovery tracks the file before it registers the session, and "adopted a
@@ -781,6 +785,19 @@ impl ForwarderHost for RelaySearchHost {
     }
 }
 
+/// The sessions a search asked to `excludeAutomated` leaves out: every roster row the daemon marks
+/// automated (#977). Empty unless asked, so a caller that predates the field searches everything.
+fn excluded_automated(cmd: &SessionSearchCmd, roster: &[SearchRosterEntry]) -> HashSet<String> {
+    if cmd.exclude_automated != Some(true) {
+        return HashSet::new();
+    }
+    roster
+        .iter()
+        .filter(|entry| entry.automated)
+        .map(|entry| entry.session_id.clone())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -852,6 +869,7 @@ mod tests {
             session_ids: None,
             terms: vec![term.to_owned()],
             r#type: SessionSearchCmd::TYPE.to_owned(),
+            exclude_automated: None,
         }
     }
 
@@ -1565,6 +1583,67 @@ mod tests {
         );
         assert_eq!(result.hits[0].session_id, "s-second");
         assert!(!result.truncated, "nothing was left out: {result:?}");
+    }
+
+    /// #977: `excludeAutomated` leaves an agent's run out **before** the limit, so the reader's own
+    /// conversations are not crowded off the page - and out of the rings too. Without the flag the
+    /// same run is searched, so a client that predates it loses nothing.
+    #[tokio::test]
+    async fn exclude_automated_leaves_agents_runs_out_before_the_limit() {
+        let dir = tempdir("exclude-automated");
+        let manager = live_manager_with("nothing to match here", &["s-person"]).await;
+        manager.register_deferred_mirror_with_origin(
+            "agent-run",
+            "m1",
+            Vendor::Claude,
+            "/x",
+            Arc::new(|_offset| {
+                Box::pin(async { Err(cadre_daemon::AgentError::new("not attached in this test")) })
+            }),
+            None,
+            None,
+            None,
+            None,
+            None,
+            cadre_protocol::generated::SessionStatus::Ended,
+            Some(cadre_daemon::MirrorSpawnOrigin {
+                source: cadre_protocol::generated::SessionSpawnSource::ClaudeSdk,
+                detail: None,
+            }),
+        );
+        let locate = Arc::new(CountingLocate {
+            asked: Mutex::new(Vec::new()),
+            path: claude_transcript(&dir, "the deploy is wedged"),
+        });
+        let service = Arc::new(SearchService::unshared(
+            manager.clone(),
+            Arc::clone(&locate) as Arc<dyn LocateTranscript>,
+            MirrorIndex::new(),
+        ));
+
+        let mut hide = cmd("deploy");
+        hide.exclude_automated = Some(true);
+        hide.limit = Some(1);
+        let hidden = service.search(&hide, "m1").await;
+        let ids: Vec<&str> = hidden.hits.iter().map(|h| h.session_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["s-person"],
+            "the one slot goes to the person's session: {hidden:?}"
+        );
+
+        let everything = service.search(&cmd("deploy"), "m1").await;
+        let mut ids: Vec<&str> = everything
+            .hits
+            .iter()
+            .map(|h| h.session_id.as_str())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(
+            ids,
+            ["agent-run", "s-person"],
+            "unasked, nothing is left out"
+        );
     }
 
     /* -------------------------------------------------------------- *

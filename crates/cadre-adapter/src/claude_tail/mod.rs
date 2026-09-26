@@ -51,7 +51,7 @@ pub async fn locate_claude(path: &std::path::Path) -> Option<MirrorLocation> {
     // `HEAD_BUDGET` for every candidate. Same answer as scanning the whole head; see
     // `mirror::head_lines_until` for why the difference matters now that discovery has no freshness
     // window and the candidate set is the whole corpus.
-    let mut decided: Option<(String, Option<String>)> = None;
+    let mut decided: Option<(String, Option<String>, Option<crate::mirror::SpawnOrigin>)> = None;
     crate::mirror::head_lines_until(path, HEAD_BUDGET, |line| {
         let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
             return false;
@@ -86,12 +86,17 @@ pub async fn locate_claude(path: &std::path::Path) -> Option<MirrorLocation> {
             .flatten()
             .filter(|id| !id.is_empty())
             .map(str::to_owned);
-        decided = Some((found.to_owned(), parent));
+        // What started it (#977). Every record carries `entrypoint`, so the one supplying `cwd` is as
+        // good as any and costs no further read.
+        let origin = crate::mirror::claude_spawn_origin(
+            record.get("entrypoint").and_then(serde_json::Value::as_str),
+        );
+        decided = Some((found.to_owned(), parent, origin));
         true
     })
     .await;
     // `None` means no record in the budget carried a `cwd`: not locatable yet, retried by discovery.
-    let (cwd, parent_session_id) = decided?;
+    let (cwd, parent_session_id, origin) = decided?;
     // The parent's tool call, from the sidecar Claude Code writes beside a child. Read only for a
     // child, so a main transcript costs no extra stat.
     let parent_tool_call_id = match parent_session_id {
@@ -107,6 +112,8 @@ pub async fn locate_claude(path: &std::path::Path) -> Option<MirrorLocation> {
         cwd,
         parent_session_id,
         parent_tool_call_id,
+        spawn_source: origin.as_ref().map(|o| o.source.clone()),
+        spawn_source_detail: origin.and_then(|o| o.detail),
     })
 }
 
@@ -848,6 +855,50 @@ mod tests {
         assert_eq!(found.resume_id, "abc-123");
         assert_eq!(found.cwd, "/repo");
         assert_eq!(found.vendor, Vendor::Claude);
+    }
+
+    /// #977, one synthetic fixture per entrypoint. The real shape: `claude -p` opens with a
+    /// `queue-operation` record (no `cwd`, no `entrypoint`) and stamps `entrypoint` on the first
+    /// `user` record, which is the one that supplies the `cwd`.
+    #[tokio::test]
+    async fn the_entrypoint_names_what_started_the_conversation() {
+        use cadre_protocol::generated::SessionSpawnSource as S;
+        let dir = tempfile::tempdir().unwrap();
+        for (i, (entry, want, automated)) in [
+            (Some("cli"), Some(S::ClaudeCli), false),
+            (Some("sdk-cli"), Some(S::ClaudeSdk), true),
+            (Some("sdk-ts"), Some(S::ClaudeSdk), true),
+            (Some("sdk-py"), Some(S::ClaudeSdk), true),
+            // CADRE's own host. An `sdk-` prefix rule would have hidden it.
+            (Some("sdk-rs"), Some(S::Cadre), false),
+            (Some("claude-desktop"), Some(S::ClaudeDesktop), false),
+            (Some("a-future-host"), Some(S::Other), false),
+            // Nothing said: shown, never guessed.
+            (None, None, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = dir.path().join(format!("s-{i}.jsonl"));
+            let entry_field = entry.map_or(String::new(), |e| format!(",\"entrypoint\":\"{e}\""));
+            std::fs::write(
+                &path,
+                format!(
+                    "{{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"sessionId\":\"s-{i}\"}}\n\
+                     {{\"type\":\"user\",\"cwd\":\"/repo\",\"sessionId\":\"s-{i}\"{entry_field}}}\n"
+                ),
+            )
+            .unwrap();
+            let found = locate_claude(&path).await.expect("located");
+            assert_eq!(found.spawn_source, want, "{entry:?}");
+            assert_eq!(found.is_automated(), automated, "{entry:?}");
+            let want_detail = entry.filter(|e| *e != "sdk-rs");
+            assert_eq!(
+                found.spawn_source_detail.as_deref(),
+                want_detail,
+                "{entry:?}"
+            );
+        }
     }
 
     #[tokio::test]

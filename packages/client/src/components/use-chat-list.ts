@@ -3,6 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useSessionState } from "../react/context.js";
 import { buildChatListModel, type ChatListModel } from "./session-list.js";
 import { inferredFoldersFor } from "./localFolders.js";
+import { useAutomatedFilter } from "./use-automated-filter.js";
 
 /**
  * The one model both the project switcher and the chat list read, so the dropdown can never offer
@@ -60,6 +61,8 @@ export function useChatListModel(): ChatListModel {
     unit test of the model would still pass, because they call `buildChatListModel` directly.
   */
   const inferredFolders = inferredFoldersFor(useSessionState((s) => s.localKeptFolders));
+  // Sessions scripts and agents started, hidden unless the setting says otherwise (#977).
+  const automated = useAutomatedFilter();
   return useMemo(
     () => buildChatListModel({
       machines,
@@ -75,7 +78,8 @@ export function useChatListModel(): ChatListModel {
       workspaceId,
       contextKind,
       inferredFolders,
+      automated,
     }),
-    [machines, machineNames, seededMachines, sessions, projects, worktrees, transcripts, liveEventAt, activeKey, org, workspaceId, contextKind, inferredFolders],
+    [machines, machineNames, seededMachines, sessions, projects, worktrees, transcripts, liveEventAt, activeKey, org, workspaceId, contextKind, inferredFolders, automated],
   );
 }

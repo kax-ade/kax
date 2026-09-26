@@ -1250,6 +1250,11 @@ impl State {
         }
         let record = self.session_meta.get(&summary.session_id);
         summary.done = record.filter(|record| record.done).map(|_| true);
+        // Somebody took it over (#977): theirs, whatever program began it, so never hidden as an
+        // agent's run — on this boot or any later one.
+        if record.is_some_and(|record| record.kept) {
+            summary.automated = None;
+        }
         match record.and_then(|record| record.name.clone()) {
             Some(name) => summary.name = name,
             // Tier 2 of issue #436's chain, beneath a person's name and above the caller's guess —
@@ -3368,6 +3373,11 @@ pub(crate) fn discovered_summary(
         done: None,
         parent_session_id: None,
         parent_tool_call_id: None,
+        // Stamped by `register_deferred_mirror_with_origin` from the transcript's metadata, before
+        // the row is first emitted. Absent here means "nothing said", which is never hidden.
+        spawn_source: None,
+        spawn_source_detail: None,
+        automated: None,
     }
 }
 
@@ -3424,6 +3434,10 @@ pub(crate) fn spawned_summary(
         done: None,
         parent_session_id: None,
         parent_tool_call_id: None,
+        // `start_managed` stamps what started it right after this, from the spawn's attribution.
+        spawn_source: None,
+        spawn_source_detail: None,
+        automated: None,
     }
 }
 

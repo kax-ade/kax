@@ -74,6 +74,7 @@ pub mod legacy;
 pub mod lifecycle;
 pub mod plugin_anchors;
 pub mod serde_support;
+pub mod spawn_source;
 
 use std::path::{Path, PathBuf};
 

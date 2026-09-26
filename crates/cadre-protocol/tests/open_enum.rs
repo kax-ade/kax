@@ -228,5 +228,9 @@ fn the_two_forward_compatibility_mechanisms_stay_disjoint() {
     // section up the same page: a closed enum meeting a newer daemon's method or verdict would fail
     // the whole providers frame, so an older client could not even see the setting it was meant to
     // fix. Open, an unknown method renders as its own word and an unknown verdict hides nothing.
-    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 26);
+    //
+    // 27 with `SessionSpawnSource` (#977): vendors add entry points faster than the list grows, and
+    // a newer daemon's answer is still a word worth showing on the session card. Its reader must
+    // never *hide* an unknown one, which `SessionSpawnSource::is_automated` guarantees.
+    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 27);
 }

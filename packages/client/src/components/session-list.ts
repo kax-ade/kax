@@ -20,6 +20,7 @@ import {
 } from "./machine-overview.js";
 import { machineSessionWindowSpan, type MachineSessionView } from "../store/machineSessionView.js";
 import { topLevelSessions } from "../store/subagents.js";
+import { partitionAutomated, type AutomatedFilter } from "../store/automated.js";
 import { t } from "../i18n/index.js";
 
 /**
@@ -272,6 +273,11 @@ export interface ChatListModel {
    */
   discovered: DiscoveredFolder[];
   /**
+   * How many top-level sessions {@link ChatListInput.automated} left out — what the list's "N hidden"
+   * line offers to reveal. `0` when nothing was hidden, including when nothing was asked.
+   */
+  hiddenAutomated: number;
+  /**
    * The active entry's sessions, by host - and the hosts it could be started on, which is not the
    * same set. A machine is listed when it holds sessions in this project, when it holds a path the
    * project could be started in, or when the project is a relay one and the machine is in the
@@ -385,6 +391,13 @@ export interface ChatListInput {
    * existed; the app passes the store's answer.
    */
   inferredFolders?: "all" | ReadonlySet<string>;
+  /**
+   * What to do with sessions scripts and agents started (#977). Applied **before** anything else
+   * reads the roster, so the list, the project groupings, the discovered folders the import offers
+   * and every count agree about what exists. Absent shows everything, for the same reason
+   * `inferredFolders` defaults to `"all"`: a caller that says nothing gets what it got before.
+   */
+  automated?: AutomatedFilter;
 }
 
 /**
@@ -873,14 +886,15 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
   const {
     machines, machineNames = {}, projects, transcripts, liveEventAt, activeKey, org, workspaceId,
     contextKind = "local", seededMachines = new Set<string>(), worktrees = new Map<string, WorktreeInfo[]>(),
-    inferredFolders = "all",
+    inferredFolders = "all", automated,
   } = input;
   /** Whether an inferred entry is one this context lists. See {@link ChatListInput.inferredFolders}. */
   const listsInferred = (entry: ProjectEntry): boolean =>
     contextKind !== "relay" && (inferredFolders === "all" || inferredFolders.has(entry.key));
   // A subagent is listed under the chat that started it (`SubagentStrip`, the previewer's empty
   // page), not beside it - see `topLevelSessions` for the one case that still lists a child here.
-  const sessions = topLevelSessions(input.sessions);
+  const { visible: listed, hidden: hiddenAutomated } = partitionAutomated(input.sessions, automated);
+  const sessions = topLevelSessions(listed);
   /**
    * The local workspace's rules (#914): sessions grouped by repository, and folders filed under a
    * project listed as that project's. Neither applies in a shared workspace, whose grouping is its
@@ -1306,7 +1320,8 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
       hosts: buildChatListModel({ ...input, activeKey: active.key }).hosts,
       buckets: collected,
       rosterHosts,
+      hiddenAutomated,
     };
   }
-  return { entries, active, discovered: found, hosts, buckets: collected, rosterHosts };
+  return { entries, active, discovered: found, hosts, buckets: collected, rosterHosts, hiddenAutomated };
 }

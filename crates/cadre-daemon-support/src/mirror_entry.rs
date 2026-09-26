@@ -91,6 +91,13 @@ pub struct MirrorEntryRecord {
     /// The parent's tool call that started this child, when the vendor records one. See
     /// `cadre_adapter::mirror::MirrorLocation::parent_tool_call_id`.
     pub parent_tool_call_id: Option<String>,
+    /// What started the conversation, in the protocol's own spelling (`claude-sdk`, `codex-exec`, …),
+    /// when `locate` could tell. Cached for `parent_session_id`'s reason: a hit rebuilds the location
+    /// from this row alone, and a hit that forgot this would list an agent's `claude -p` run as if a
+    /// person had started it, on every boot after the first. Issue #977.
+    pub spawn_source: Option<String>,
+    /// The raw vendor word behind `spawn_source`; display only.
+    pub spawn_source_detail: Option<String>,
     /// Which [`LOCATE_RULES`] produced this verdict.
     ///
     /// The cache remembers **refusals**, keyed by size and mtime - and a refused file that never
@@ -107,7 +114,10 @@ pub struct MirrorEntryRecord {
 /// seen. **2** (2026-09-03): subagent transcripts, refused since the cache existed, are adopted as
 /// children of their parent - so every cached refusal has to be re-asked once. The cost is one cold
 /// walk of the refused set, which is the boot a fresh install pays anyway.
-pub const LOCATE_RULES: u32 = 2;
+///
+/// **3** (2026-09-26, #977): `codex exec` / `mcp` rollouts, refused until now, are adopted and
+/// classified as automated, and every located row gains a spawn source it was cached without.
+pub const LOCATE_RULES: u32 = 3;
 
 impl MirrorEntryRecord {
     /// Whether this row still describes the file on disk **under the rules this build applies**.
@@ -321,6 +331,8 @@ mod tests {
             parent_session_id: None,
             parent_tool_call_id: None,
             rules: Some(LOCATE_RULES),
+            spawn_source: None,
+            spawn_source_detail: None,
         }
     }
 

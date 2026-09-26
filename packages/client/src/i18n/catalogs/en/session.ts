@@ -518,6 +518,34 @@ export const session = {
      */
     archivedCount_one: "1 archived",
     archivedCount_other: "{{count}} archived",
+    /**
+     * The foot of the list when sessions scripts and agents started are hidden (#977) — the only
+     * thing on screen saying they exist. A button: clicking it lists them (the Settings switch).
+     */
+    automatedHidden_one: "1 from scripts and agents hidden",
+    automatedHidden_other: "{{count}} from scripts and agents hidden",
+    /** The same line once they are shown, offering to put them away again. */
+    automatedShown_one: "Hide 1 from scripts and agents",
+    automatedShown_other: "Hide {{count}} from scripts and agents",
+    /**
+     * The session card's provenance lines (#977): what started the conversation, when it began, and
+     * when it last moved. `relative` is "3 hours ago"; `absolute` the local date and time.
+     */
+    cardStartedFrom: "Started from: {{source}}",
+    cardStartedInCadre: "Started in CADRE",
+    cardStartedInCadreBy: "Started in CADRE by {{name}}",
+    cardStarted: "Started {{relative}} · {{absolute}}",
+    cardLastActive: "Last active {{relative}} · {{absolute}}",
+    /** What started a session, by `SessionSummary.spawnSource`. */
+    spawnSourceClaudeCli: "Claude Code CLI",
+    spawnSourceClaudeDesktop: "Claude app or IDE",
+    spawnSourceClaudeSdk: "Claude Code (claude -p / SDK)",
+    spawnSourceCodexCli: "Codex CLI",
+    spawnSourceCodexDesktop: "Codex app or IDE",
+    spawnSourceCodexExec: "Codex CLI (exec)",
+    /** A program the daemon saw but does not recognise; `detail` is the vendor's own word for it. */
+    spawnSourceOther: "another program ({{detail}})",
+    spawnSourceOtherBare: "another program",
     archiveSessionAria: "archive session {{title}}",
     unarchiveSessionAria: "unarchive session {{title}}",
     /**

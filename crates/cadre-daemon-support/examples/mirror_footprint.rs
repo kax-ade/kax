@@ -96,6 +96,8 @@ impl MirrorLocator for FirstLineLocator {
             cwd,
             parent_session_id: None,
             parent_tool_call_id: None,
+            spawn_source: None,
+            spawn_source_detail: None,
         })
     }
 }
