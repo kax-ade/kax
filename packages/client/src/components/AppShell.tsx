@@ -265,6 +265,14 @@ export function AppShell() {
     if (workspaceRoute !== undefined && workspaceRoute.page !== "home") return;
     openLocalHome();
   }, [activeContextId, activeContextKind, activeDraftMachineId, activeId, pluginEditors, workbenchStarted, workspaceRoute]);
+  // What dismissing a page reveals, by the same test the effect above uses to keep home away, so the
+  // page's `<` names where it really goes (`WorkspacePageHost`'s `backOf`).
+  const pageUnderneath: "conversation" | "editor" | "home" =
+    activeId !== undefined || activeDraftMachineId !== undefined
+      ? "conversation"
+      : pluginEditors?.contextId === activeContextId && pluginEditors.open
+        ? "editor"
+        : "home";
 
   /*
     Switching between a local and a shared workspace keeps home open: the page it draws follows the
@@ -753,7 +761,7 @@ export function AppShell() {
           <WorkbenchPart name="editor" ariaLabel="editor" className="h-full w-full" />
           {/* Before the two notices below, deliberately: a settings page you cannot use because
               the relay is unreachable must not cover the notice that says so. */}
-          <WorkspacePageHost onOpenSettings={openSettings} />
+          <WorkspacePageHost onOpenSettings={openSettings} underneath={pageUnderneath} />
           {showRelayAuthRequired ? (
             <div className="absolute inset-0 z-10 bg-background/95">
               <RelayAuthRequired relayUrl={activeRelayUrl} />

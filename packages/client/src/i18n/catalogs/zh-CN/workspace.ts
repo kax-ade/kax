@@ -140,6 +140,7 @@ export const workspace = {
     backAria: "返回对话",
     backToHomeAria: "返回本机页面",
     backToStartAria: "返回开始页",
+    backToEditorAria: "返回编辑器",
     backToSettingsAria: "返回工作区设置",
   },
   pluginStore: {

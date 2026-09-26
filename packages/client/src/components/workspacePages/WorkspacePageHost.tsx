@@ -69,8 +69,15 @@ const TITLES: Record<PlainWorkspacePageId | "home", MessageKey> = {
 export function WorkspacePageHost({
   fetchImpl,
   onOpenSettings,
+  underneath: underneathProp,
 }: {
   fetchImpl?: typeof fetch;
+  /**
+   * What closing a page will reveal, from `AppShell`, which is what decides it: a conversation or a
+   * draft, a content editor (a file, a plugin tab), or -- with none of those -- home again. Without
+   * it the host infers from the store alone, which cannot see editors.
+   */
+  underneath?: "conversation" | "editor" | "home";
   /**
    * Open the app's own settings at a section. Passed through to the local home page, whose setup
    * checklist links to the daemon URL when no engine can be reached. The machine page and the plugin
@@ -157,8 +164,9 @@ export function WorkspacePageHost({
 
   if (!route) return null;
   const title = route.page === "home" && !local ? t("workspace.page.startTitle") : titleOf(route, t);
-  const underneath: Underneath =
-    activeSessionId !== undefined || activeDraftMachineId !== undefined ? "conversation" : local ? "home" : "start";
+  const revealed =
+    underneathProp ?? (activeSessionId !== undefined || activeDraftMachineId !== undefined ? "conversation" : "home");
+  const underneath: Underneath = revealed === "home" ? (local ? "home" : "start") : revealed;
   const back = backOf(route, underneath);
 
   return (
@@ -257,11 +265,11 @@ function titleOf(route: WorkspaceRoute, t: ReturnType<typeof useT>): string {
  * "back to workspace settings" and lands on the chat is worse than either.
  */
 /**
- * What closing a page reveals, for the label to name. With no conversation and no draft open,
- * `AppShell` puts the home page back -- "This machine" in a local workspace, "Start" in a shared
+ * What closing a page reveals, for the label to name. With no conversation, draft or content editor
+ * open, `AppShell` puts the home page back -- "This machine" in a local workspace, "Start" in a shared
  * one -- so a `<` that said "back to the conversation" there named a conversation that is not open.
  */
-type Underneath = "conversation" | "home" | "start";
+type Underneath = "conversation" | "editor" | "home" | "start";
 
 function backOf(route: WorkspaceRoute, underneath: Underneath = "conversation"): { labelKey: MessageKey; go: () => void } | null {
   // Home has nowhere to go back *to*: it is the empty editor for a local workspace, so closing it
@@ -276,7 +284,13 @@ function backOf(route: WorkspaceRoute, underneath: Underneath = "conversation"):
     };
   }
   const labelKey: MessageKey =
-    underneath === "home" ? "workspace.page.backToHomeAria" : underneath === "start" ? "workspace.page.backToStartAria" : "workspace.page.backAria";
+    underneath === "home"
+      ? "workspace.page.backToHomeAria"
+      : underneath === "start"
+        ? "workspace.page.backToStartAria"
+        : underneath === "editor"
+          ? "workspace.page.backToEditorAria"
+          : "workspace.page.backAria";
   return { labelKey, go: () => closeWorkspacePage() };
 }
 

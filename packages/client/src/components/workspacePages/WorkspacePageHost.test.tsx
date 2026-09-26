@@ -4,6 +4,7 @@ import { StrictMode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
+import { emptyContext } from "../../store/context.js";
 import { createSessionStore } from "../../store/store.js";
 import {
   getWorkspaceRoute,
@@ -34,8 +35,15 @@ function Probe() {
 
 const page = () => screen.getByTestId("page").textContent;
 
-function mount({ strict = false }: { strict?: boolean } = {}) {
+function mount({ strict = false, underneath, shared = false }: { strict?: boolean; underneath?: "conversation" | "editor" | "home"; shared?: boolean } = {}) {
   const store = createSessionStore();
+  if (shared) {
+    const context = emptyContext("relay", "srv-1");
+    context.relayUrl = "wss://relay.test";
+    store.getState().addServer({ serverId: "srv-1", relayUrl: "wss://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Me" });
+    store.getState().upsertContext(context);
+    store.getState().setActiveScope({ contextId: "srv-1", workspaceId: "w-1" });
+  }
   const tree = (
     <AppProvider
       value={{
@@ -45,7 +53,7 @@ function mount({ strict = false }: { strict?: boolean } = {}) {
         controller: { readMachineName: async () => ({ name: null, hostname: "studio-host", version: "v1" }) } as unknown as Controller,
       }}
     >
-      <WorkspacePageHost />
+      <WorkspacePageHost {...(underneath === undefined ? {} : { underneath })} />
       <Probe />
     </AppProvider>
   );
@@ -112,14 +120,37 @@ describe("WorkspacePageHost", () => {
     -- "This machine" in a local workspace, "Start" in a shared one -- rather than a conversation that
     is not there. Opening Search from the Start page is the ordinary way to arrive here.
   */
-  it("names the home page as the destination when no conversation is open", async () => {
-    const store = mount();
-    const local = store.getState().contexts.get(store.getState().active.contextId)?.kind === "local";
+  it("names this machine's page when nothing is open in a local workspace", async () => {
+    mount();
     act(() => openWorkspacePage("search"));
 
-    await userEvent.setup().click(screen.getByLabelText(local ? "back to this machine's page" : "back to Start"));
+    await userEvent.setup().click(screen.getByLabelText("back to this machine's page"));
     expect(page()).toBe("none");
-    expect(screen.queryByLabelText("back to the conversation")).toBeNull();
+  });
+
+  it("names Start when nothing is open in a shared workspace", () => {
+    mount({ shared: true });
+    act(() => openWorkspacePage("search"));
+
+    expect(screen.getByLabelText("back to Start")).toBeDefined();
+  });
+
+  // A draft keeps home away just as a conversation does (`AppShell`), so the `<` names it.
+  it("names the conversation while only a draft is open", () => {
+    const store = mount();
+    act(() => store.getState().setActiveDraft("m-1"));
+    expect(store.getState().activeDraftMachineId).toBe("m-1");
+    act(() => openWorkspacePage("search"));
+
+    expect(screen.getByLabelText("back to the conversation")).toBeDefined();
+  });
+
+  // A file or plugin tab keeps home away too, which only `AppShell` can see; it says so.
+  it("names the editor when AppShell reports one underneath", () => {
+    mount({ underneath: "editor" });
+    act(() => openWorkspacePage("search"));
+
+    expect(screen.getByLabelText("back to the editor")).toBeDefined();
   });
 
   /*

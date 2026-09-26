@@ -235,6 +235,7 @@ export const workspace = {
     /** The same `<` when no conversation or draft is open, so closing the page shows home again. */
     backToHomeAria: "back to this machine's page",
     backToStartAria: "back to Start",
+    backToEditorAria: "back to the editor",
     /** The one page reachable from another page goes up to it instead. */
     backToSettingsAria: "back to workspace settings",
   },
