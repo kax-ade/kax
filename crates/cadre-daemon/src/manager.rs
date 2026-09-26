@@ -49,6 +49,9 @@ pub struct SearchRosterEntry {
     /// `session_id`. `None` means "ask the vendor's own layout", which is what `LocateTranscript`
     /// does with it.
     pub vendor_session_id: Option<String>,
+    /// The published row says a script or an agent started it (`SessionSummary.automated`), which
+    /// a search asked to `excludeAutomated` leaves out (#977).
+    pub automated: bool,
 }
 
 /// Cancels a scheduled callback. Must be idempotent: a lease is re-armed on every keystroke and the
@@ -1363,6 +1366,7 @@ impl SessionManager {
                         })
                         .or_else(|| state.sessions.get(&id).and_then(Session::vendor_session_id));
                     SearchRosterEntry {
+                        automated: summary.automated == Some(true),
                         cwd: summary.cwd,
                         name: summary.name,
                         session_id: id,

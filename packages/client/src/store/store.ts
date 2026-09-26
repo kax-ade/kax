@@ -87,7 +87,6 @@ import { keptFolderAdditions } from "../components/keptFolders.js";
 import type { BuddyReferenceMemory } from "../workbench/buddyLayout.js";
 import type { CredentialStore, ResolvedCredentials } from "./credentials.js";
 import { SETTINGS_DOC, type ConfigStore } from "./configStore.js";
-import { isAutomatedSession } from "./automated.js";
 
 export type { ConnectionState } from "./context.js";
 
@@ -2806,13 +2805,15 @@ export function createSessionStore(options: {
         && recallSession(s.selectionMemory, s.active, s.activeProjectKey) === sessionId
       ) return;
       const selectionMemory = rememberSession(s.selectionMemory, s.active, s.activeProjectKey, sessionId);
-      // Opening an automated session is choosing it, so it stays listed (#977).
-      const opened = sessionId === undefined ? undefined : s.sessions.get(sessionId);
-      const reveal = opened !== undefined && isAutomatedSession(opened) && !s.revealedSessions.has(opened.sessionId);
+      // Opening a session is choosing it, so an automated one stays listed after the reader moves on
+      // (#977). Recorded whether or not the roster has classified it yet: a restored layout opens a
+      // session before its summary arrives, and a reveal keyed on the summary would miss exactly
+      // that one. (Raised by an independent review.) Only ids the filter reads, never sent.
+      const reveal = sessionId !== undefined && !s.revealedSessions.has(sessionId);
       set({
         activeSessionId: sessionId,
         selectionMemory,
-        ...(reveal ? { revealedSessions: new Set([...s.revealedSessions, opened.sessionId]) } : {}),
+        ...(reveal ? { revealedSessions: new Set([...s.revealedSessions, sessionId]) } : {}),
       });
       saveSettings(currentSettings(get));
     },

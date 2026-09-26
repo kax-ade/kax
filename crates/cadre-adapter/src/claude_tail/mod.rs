@@ -892,7 +892,12 @@ mod tests {
             let found = locate_claude(&path).await.expect("located");
             assert_eq!(found.spawn_source, want, "{entry:?}");
             assert_eq!(found.is_automated(), automated, "{entry:?}");
-            assert_eq!(found.spawn_source_detail.as_deref(), entry, "{entry:?}");
+            let want_detail = entry.filter(|e| *e != "sdk-rs");
+            assert_eq!(
+                found.spawn_source_detail.as_deref(),
+                want_detail,
+                "{entry:?}"
+            );
         }
     }
 

@@ -123,6 +123,19 @@ describe("automated sessions in the list", () => {
     expect(screen.queryByTestId("automated-sessions-toggle")).toBeNull();
   });
 
+  /** A restored layout opens a session before its summary arrives; that choice must still count. */
+  it("keeps a session opened before the roster classified it", () => {
+    const store = seeded();
+    act(() => store.getState().setActiveSession("s-late"));
+    act(() => store.getState().setActiveSession("s-person"));
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [session("s-late", "Restored agent run", { spawnSource: "codex-exec", automated: true })],
+    });
+    renderWith(store, <ChatList onOpenSession={vi.fn()} />);
+    expect(screen.getByText("Restored agent run")).toBeDefined();
+  });
+
   it("never hides a session CADRE tracks, even with an automated transcript", () => {
     const store = seeded();
     store.getState().applyEvent({

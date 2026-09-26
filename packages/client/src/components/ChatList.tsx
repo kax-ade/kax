@@ -28,7 +28,7 @@ import { EYEBROW } from "./ui/typography.js";
 import { truncateForTooltip } from "../lib/tooltip.js";
 import { useAutomatedFilter } from "./use-automated-filter.js";
 import { SessionProvenance } from "./SessionProvenance.js";
-import { isAutomatedSession, partitionAutomated } from "../store/automated.js";
+import { isAutomatedSession, isListedRow, partitionAutomated } from "../store/automated.js";
 
 const STATUS: Record<string, string> = {
   running: "bg-ok",
@@ -112,7 +112,8 @@ export function ChatList({
     if (machine === undefined) return 0;
     const mine = [...allSessions.values()].filter((s) => s.machineId === machine.machineId && s.done !== true);
     if (!showAutomated) return partitionAutomated(mine, automated).hidden;
-    return mine.filter((s) => s.parentSessionId === undefined && isAutomatedSession(s)).length;
+    const byId = new Map(mine.map((s) => [s.sessionId, s]));
+    return mine.filter((s) => isListedRow(s, byId) && isAutomatedSession(s)).length;
   }, [allSessions, machine, automated, showAutomated]);
 
   /*

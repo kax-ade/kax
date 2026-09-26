@@ -1755,6 +1755,7 @@ mod tests {
             session_ids: None,
             terms: terms.iter().map(|t| (*t).to_owned()).collect(),
             r#type: SessionSearchCmd::TYPE.to_owned(),
+            exclude_automated: None,
         }
     }
 

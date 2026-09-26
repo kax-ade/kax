@@ -8782,6 +8782,9 @@
             "$ref": "#/$defs/SessionId"
           }
         },
+        "excludeAutomated": {
+          "type": "boolean"
+        },
         "authors": {
           "type": "array",
           "items": {

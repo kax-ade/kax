@@ -40,18 +40,15 @@ impl SpawnOrigin {
 }
 
 /// The detail is display text off a file anyone can write; keep it one short line.
+///
+/// Sanitised **before** the emptiness check, and that order is load-bearing: the wire refuses an
+/// empty `spawnSourceDetail` (`min(1)`), and a client that meets one rejects the whole
+/// `session.list.result` it arrived in — so a transcript whose entrypoint was nothing but control
+/// characters must yield no detail, not `Some("")`. (Raised by an independent review.)
 fn detail(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    Some(
-        trimmed
-            .chars()
-            .take(64)
-            .filter(|c| !c.is_control())
-            .collect(),
-    )
+    let clean: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let clean: String = clean.trim().chars().take(64).collect();
+    (!clean.is_empty()).then_some(clean)
 }
 
 /// Claude Code's `entrypoint`. `None` when the record carries none.
@@ -72,8 +69,12 @@ pub fn claude_spawn_origin(entrypoint: Option<&str>) -> Option<SpawnOrigin> {
         _ => SessionSpawnSource::Other,
     };
     Some(SpawnOrigin {
+        // CADRE's own host says `sdk-rs`, which names no person; a client renders a `cadre` detail
+        // as "Started in CADRE by <detail>", so the vendor word must not travel as one.
+        detail: (source != SessionSpawnSource::Cadre)
+            .then(|| detail(raw))
+            .flatten(),
         source,
-        detail: detail(raw),
     })
 }
 
@@ -92,9 +93,11 @@ pub fn codex_spawn_origin(
     // CADRE's app-server client names itself `cadre` (`codex_app_server::adapter`), and that wins
     // over the transport: a CADRE session is CADRE's whatever `source` the server stamped.
     if originator == Some("cadre") {
+        // No detail: a `cadre` detail is read as *who* started it, and the transport word
+        // (`vscode`) is not a person. Only a fresh spawn knows the owner.
         return Some(SpawnOrigin {
             source: SessionSpawnSource::Cadre,
-            detail: source_word.and_then(detail),
+            detail: None,
         });
     }
     let by_source = source_word.map(|word| match word {
@@ -118,10 +121,12 @@ pub fn codex_spawn_origin(
         (None, Some(o)) => o,
         (None, None) => return None,
     };
-    let raw = match (originator, source_word) {
+    // Each word sanitised on its own before they are joined, so two words that are nothing but
+    // control characters leave no detail rather than a lone separator.
+    let raw = match (originator.and_then(detail), source_word.and_then(detail)) {
         (Some(o), Some(s)) => format!("{o} · {s}"),
-        (Some(o), None) => o.to_owned(),
-        (None, Some(s)) => s.to_owned(),
+        (Some(o), None) => o,
+        (None, Some(s)) => s,
         (None, None) => String::new(),
     };
     Some(SpawnOrigin {
@@ -227,5 +232,23 @@ mod tests {
         assert_eq!(found.detail.unwrap().len(), 64);
         let found = claude_spawn_origin(Some("a\u{7}b")).unwrap();
         assert_eq!(found.detail.as_deref(), Some("ab"));
+        // Nothing left once sanitised is no detail at all - never the empty string the wire refuses.
+        let found = claude_spawn_origin(Some("\u{7}\u{1b}")).unwrap();
+        assert_eq!(found.detail, None);
+        let found = codex_spawn_origin(Some("\u{7}"), Some(&json!("\u{1b}"))).unwrap();
+        assert_eq!(found.detail, None);
+    }
+
+    /// A `cadre` detail is rendered as *who* started it, so discovery - which never knows - sends
+    /// none rather than a vendor word ("Started in CADRE by sdk-rs").
+    #[test]
+    fn a_discovered_cadre_session_carries_no_detail() {
+        assert_eq!(claude_spawn_origin(Some("sdk-rs")).unwrap().detail, None);
+        assert_eq!(
+            codex_spawn_origin(Some("cadre"), Some(&json!("vscode")))
+                .unwrap()
+                .detail,
+            None
+        );
     }
 }

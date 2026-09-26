@@ -14,6 +14,18 @@ export function isAutomatedSession(session: Pick<SessionSummary, "automated" | "
   return session.automated === true && session.tracked !== true;
 }
 
+/**
+ * Whether a session is drawn as a row of its own: a conversation, or a subagent whose parent the
+ * roster does not hold (`topLevelSessions` promotes those). What the "N hidden" count counts, so a
+ * hidden orphan is not a row that vanished without being counted. (Raised by an independent review.)
+ */
+export function isListedRow<S extends Pick<SessionSummary, "parentSessionId">>(
+  session: S,
+  byId: ReadonlyMap<string, unknown>,
+): boolean {
+  return session.parentSessionId === undefined || !byId.has(session.parentSessionId);
+}
+
 /** What the list is asked to do with automated sessions. See {@link partitionAutomated}. */
 export interface AutomatedFilter {
   /** Settings › "Show sessions started by scripts and agents". */
@@ -47,16 +59,16 @@ export function partitionAutomated<S extends Pick<SessionSummary, "sessionId" | 
 ): PartitionedSessions<S> {
   if (filter === undefined || filter.show) return { visible: [...sessions], hidden: 0 };
   const keep = filter.keep;
+  const byId = new Map(sessions.map((s) => [s.sessionId, s]));
   const hiddenIds = new Set<string>();
   let hidden = 0;
   for (const session of sessions) {
     if (!isAutomatedSession(session) || keep?.has(session.sessionId) === true) continue;
     hiddenIds.add(session.sessionId);
-    if (session.parentSessionId === undefined) hidden += 1;
+    if (isListedRow(session, byId)) hidden += 1;
   }
   if (hiddenIds.size === 0) return { visible: [...sessions], hidden: 0 };
   // Children follow their parents out, to a fixed point: the roster is not ordered parent-first.
-  const byId = new Map(sessions.map((s) => [s.sessionId, s]));
   const hiddenByAncestry = (session: S): boolean => {
     const seen = new Set<string>();
     let parent = session.parentSessionId;

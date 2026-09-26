@@ -132,6 +132,10 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
    * fan-outs would be racing to call `setProgress` and the loser could land last.
    */
   const inflight = useRef<AbortController | undefined>(undefined);
+  // Read by `run` without rebuilding it: whether the list is hiding agents' runs (#977).
+  const automated = useAutomatedFilter();
+  const automatedRef = useRef(automated);
+  automatedRef.current = automated;
 
   /**
    * What a name in the query is resolved against: the live roster, plus the conversations the
@@ -239,7 +243,11 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
       setSearched(text);
       rememberSearch(text);
       try {
-        const final = await controller.searchSessions(targets, plan.command, {
+        // The daemon leaves hidden sessions out *before* its limit (#977), so the reader's own
+        // conversations are not crowded off the page by agents' runs; the hit filter below still
+        // applies for a daemon older than the field.
+        const command = automatedRef.current.show ? plan.command : { ...plan.command, excludeAutomated: true };
+        const final = await controller.searchSessions(targets, command, {
           signal: abort.signal,
           // Rendered as they land, so one asleep build box does not hold up the laptop's answer.
           onProgress: (snapshot) => {
@@ -295,7 +303,6 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
   // Hits in a session the list is hiding (#977) are left out with it, so a search does not bring
   // back the agents' runs the setting put away; a hit in a session the store has never heard of is
   // kept, because nothing classified it.
-  const automated = useAutomatedFilter();
   const hidden = useMemo(() => hiddenSessionIds(sessions.values(), automated), [sessions, automated]);
   const hits = useMemo(
     () => (progress?.hits ?? []).filter((hit) => !hidden.has(hit.sessionId)),

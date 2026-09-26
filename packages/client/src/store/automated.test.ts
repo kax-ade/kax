@@ -43,6 +43,13 @@ describe("partitionAutomated", () => {
     expect(partitionAutomated(roster, undefined).hidden).toBe(0);
   });
 
+  /** A child whose parent the roster lacks is drawn as a row, so hiding it must be counted. */
+  it("counts a hidden subagent whose parent is not in the roster, since it would have been a row", () => {
+    const { visible, hidden } = partitionAutomated([s("person"), s("orphan", { automated: true, parentSessionId: "gone" })], { show: false });
+    expect(ids(visible)).toEqual(["person"]);
+    expect(hidden).toBe(1);
+  });
+
   it("keeps a session the reader opened, even though it is automated", () => {
     const { visible, hidden } = partitionAutomated(roster, { show: false, keep: new Set(["agent-run"]) });
     expect(ids(visible)).toContain("agent-run");
