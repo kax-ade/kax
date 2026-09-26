@@ -86,7 +86,11 @@ test("closing one of two chat tabs shows the other, not the start page", async (
   expect(active).toBeDefined();
   const other = active === "session-editor" ? "session-second" : "session-editor";
 
-  await pane(page, active!).getByTestId("session-close").click();
+  // The workbench layout shows the tabs, so the header offers no second close: the tab's is it.
+  await expect(closeButton(page)).toHaveCount(0);
+  const tab = page.locator(".tabs-container .tab.active");
+  await tab.hover();
+  await tab.locator(".tab-actions .codicon-close, .tab-actions [aria-label^='Close']").first().click();
 
   await expect(pane(page, other)).toBeVisible();
   await expect(page.locator(".tabs-container .tab")).toHaveCount(1);

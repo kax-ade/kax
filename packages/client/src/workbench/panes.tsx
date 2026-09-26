@@ -297,13 +297,18 @@ function body(
       kind={kind}
       onOpenView={onOpenView}
       headerSlot={headerSlot}
-      onClose={() => closeFromHeader(sessionId)}
+      {...(headerSlot === undefined ? {} : { onClose: () => closeFromHeader(sessionId) })}
     />
   );
 }
 
 /**
  * The header's Close button (#975): every tab of this session, in every group, and nothing else.
+ *
+ * **Only where the header has taken the tab's place** - buddy mode, where `titleBarSlot` hoists it
+ * into the strip whose tabs are hidden, and with them the only close button a chat had. In the
+ * workbench layout the tab is on screen with its own close, directly above the header; a second one
+ * there would say the same thing twice, so the header offers none and the tab's does the job.
  *
  * Every group rather than this pane's, because the button reads as "close this chat", and a copy left
  * open in a split would keep it selected under a sidebar that says otherwise. The deselection that

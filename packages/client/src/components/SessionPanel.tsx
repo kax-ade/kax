@@ -337,9 +337,9 @@ export function SessionPanel({
    */
   headerSlot?: HTMLElement | undefined;
   /**
-   * Close this chat's tab (#975), shown as the header's Close button. Only a pane in the editor area
-   * has a tab to close, so only `panes.tsx` passes it: a subagent's pane has its own tab, and a panel
-   * rendered outside a workbench has nothing to go back to.
+   * Close this chat's tab (#975), shown as the header's Close button. Only `panes.tsx` passes it,
+   * and only while the header stands in for a hidden tab (buddy mode): a visible tab has its own
+   * close, a subagent's pane has its own tab, and a panel outside a workbench has nothing to close.
    */
   onClose?: (() => void) | undefined;
 }) {
