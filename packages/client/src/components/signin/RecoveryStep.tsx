@@ -259,6 +259,8 @@ export function RecoverWithCode({
             <Button type="submit" disabled={busy || !(mode === "code" ? code : keyText).trim()}>
               {busy ? t("signin.recoveryStep.recoveringCta") : t("signin.recoveryStep.recoverCta")}
             </Button>
+            {/* The busy label, announced: the focused button goes disabled, so its new words are not read. */}
+            <span className="sr-only" role="status" aria-live="polite">{busy ? t("signin.recoveryStep.recoveringCta") : ""}</span>
             {/* Disabled while a recovery is in flight. Skipping mid-request completes the
                 sign-in without the material, and then the request lands and completes it
                 again with it: two completions, and which one wins is a matter of timing. The

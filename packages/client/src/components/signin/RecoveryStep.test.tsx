@@ -139,3 +139,33 @@ describe("RecoverWithCode, with an exported key", () => {
     expect(screen.getByLabelText("recovery code")).toBeDefined();
   });
 });
+
+
+// The disabled Recover's busy words are announced, and the region is silent until something runs.
+describe("RecoverWithCode progress", () => {
+  it("announces recovering while the request is in flight, and nothing before", async () => {
+    let release!: () => void;
+    const fetchImpl = vi.fn(() => new Promise<Response>((resolve) => { release = () => resolve(new Response("{}", { status: 503 })); }));
+    render(
+      <RecoverWithCode
+        server={server()}
+        token="tok"
+        status={STATUS}
+        onRecovered={vi.fn()}
+        onSkipped={() => undefined}
+        fetchImpl={fetchImpl as unknown as typeof fetch}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Use a recovery key instead" }));
+    expect(screen.queryAllByRole("status").some((node) => node.textContent === "Recovering...")).toBe(false);
+    fireEvent.change(screen.getByLabelText("recovery key"), {
+      target: { value: `CADRE account recovery key\n\nRecovery key:         ${ROOT.secretKey}\n` },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Recover" }));
+    await waitFor(() => expect(screen.getAllByRole("status").some((node) => node.textContent === "Recovering...")).toBe(true));
+    expect(fetchImpl).toHaveBeenCalled();
+    release();
+    // Settled before the test ends: the refusal lands and the busy words go.
+    await waitFor(() => expect(screen.queryAllByRole("status").some((node) => node.textContent === "Recovering...")).toBe(false));
+  });
+});
