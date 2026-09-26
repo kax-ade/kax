@@ -47,7 +47,8 @@ export const workspace = {
   },
   home: {
     setupTitle: "设置这台机器",
-    setupLead: "为新对话按顺序完成三个步骤。下方导入会话无需等待。",
+    setupLead: "为新对话按顺序完成三个步骤。",
+    setupLeadWithImport: "为新对话按顺序完成三个步骤。下方导入会话无需等待。",
     readyTitle: "这台机器",
     readyLead: "全部就绪。开始一个对话，或调整这台机器的配置。",
 
