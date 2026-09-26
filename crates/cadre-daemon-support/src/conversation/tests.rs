@@ -293,6 +293,7 @@ async fn reads_session_meta_back_in_the_order_it_was_written() {
         name: None,
         done: true,
         updated_at: at.into(),
+        kept: false,
     };
     store
         .save(&[row("z", "T1"), row("a", "T2"), row("m", "T1")])
@@ -353,6 +354,7 @@ async fn upgrades_a_database_written_before_session_meta_existed() {
             name: Some("the deploy one".into()),
             done: true,
             updated_at: "T1".into(),
+            kept: false,
         }])
         .await
         .unwrap();
@@ -1445,6 +1447,8 @@ async fn upgrades_a_mirror_entry_table_written_before_the_subagent_columns() {
                 parent_session_id: Some("s-parent".into()),
                 parent_tool_call_id: Some("toolu_1".into()),
                 rules: Some(LOCATE_RULES),
+                spawn_source: Some("claude-sdk".into()),
+                spawn_source_detail: Some("sdk-cli".into()),
             },
             100,
         )
@@ -1452,6 +1456,9 @@ async fn upgrades_a_mirror_entry_table_written_before_the_subagent_columns() {
         .unwrap();
     let rows = store.load().await.unwrap();
     assert_eq!(rows.len(), 1);
+    // #977's two columns, added to a database written before them.
+    assert_eq!(rows[0].spawn_source.as_deref(), Some("claude-sdk"));
+    assert_eq!(rows[0].spawn_source_detail.as_deref(), Some("sdk-cli"));
     assert_eq!(rows[0].parent_session_id.as_deref(), Some("s-parent"));
     assert_eq!(rows[0].parent_tool_call_id.as_deref(), Some("toolu_1"));
     assert_eq!(rows[0].rules, Some(LOCATE_RULES));

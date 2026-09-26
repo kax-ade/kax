@@ -253,6 +253,11 @@ pub struct MirrorLocation {
     pub parent_session_id: Option<String>,
     /// The parent's tool call that started this child, when the vendor records one.
     pub parent_tool_call_id: Option<String>,
+    /// What started it, from the transcript's own metadata. See the adapter's field of the same name
+    /// and `SessionSummary.spawnSource`. Issue #977.
+    pub spawn_source: Option<cadre_protocol::generated::SessionSpawnSource>,
+    /// The raw vendor word behind [`Self::spawn_source`]; display only.
+    pub spawn_source_detail: Option<String>,
 }
 
 /// A remembered `locate` result — see [`crate::mirror_entry`] for what it saves.
@@ -382,6 +387,11 @@ pub struct DeferredMirror<Tail> {
     pub parent_session_id: Option<String>,
     /// The parent's tool call that started it, when the vendor records one.
     pub parent_tool_call_id: Option<String>,
+    /// What started it - see [`MirrorLocation::spawn_source`]. The manager decides from it whether
+    /// the row is automated.
+    pub spawn_source: Option<cadre_protocol::generated::SessionSpawnSource>,
+    /// The raw vendor word behind `spawn_source`.
+    pub spawn_source_detail: Option<String>,
 }
 
 /// The six methods `MirrorDiscovery` calls on `SessionManager`, and nothing else.
@@ -1672,6 +1682,8 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             started_at: created_ms.map(|created| iso_8601(created.min(modified_ms))),
             parent_session_id: loc.parent_session_id.clone(),
             parent_tool_call_id: loc.parent_tool_call_id.clone(),
+            spawn_source: loc.spawn_source.clone(),
+            spawn_source_detail: loc.spawn_source_detail.clone(),
         });
     }
 

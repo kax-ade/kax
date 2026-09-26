@@ -138,6 +138,9 @@ export const OPEN_ENUM_EXPORTS = [
   "SearchAuthor",
   "SearchHas",
   "SessionActivityState",
+  // What started a session. A vendor ships new entry points (a new IDE, a new app) faster than
+  // this list grows, and the answer is worth *showing* even when this build cannot name it.
+  "SessionSpawnSource",
   "SlashCommandRefusal",
   "StopReason",
   "ToolCallStatus",

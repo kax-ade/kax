@@ -2,6 +2,7 @@
 //! input table, and the vocabulary for a record neither normalizer could classify.
 
 pub mod human_input;
+pub mod spawn_source;
 pub mod tail;
 pub mod task_notification;
 pub mod title;
@@ -10,6 +11,7 @@ pub mod transcript;
 pub use human_input::{
     extract_claude_human_input, extract_codex_human_input, HumanInput, InjectedSpan, InjectionKind,
 };
+pub use spawn_source::{claude_spawn_origin, codex_spawn_origin, SpawnOrigin};
 pub use tail::{start, FileTailer, FileTailerOptions, TailerHandle};
 pub use transcript::{human_turn, report_unknown, unclassified_record, TranscriptNormalizeOptions};
 
@@ -38,6 +40,22 @@ pub struct MirrorLocation {
     /// name the child, so the child names the call instead. Codex has no sidecar and joins through
     /// `spawn_agent`'s output alone.
     pub parent_tool_call_id: Option<String>,
+    /// What started this conversation, from the vendor's own metadata ([`spawn_source`]). `None`
+    /// when the transcript names nothing — never a guess. Issue #977.
+    pub spawn_source: Option<cadre_protocol::generated::SessionSpawnSource>,
+    /// The raw vendor word behind [`Self::spawn_source`], for display only.
+    pub spawn_source_detail: Option<String>,
+}
+
+impl MirrorLocation {
+    /// Started by a script or an agent (`claude -p`, an SDK job, `codex exec`). The daemon still
+    /// clears this for a conversation it tracks; see `discovered_summary`.
+    #[must_use]
+    pub fn is_automated(&self) -> bool {
+        self.spawn_source
+            .as_ref()
+            .is_some_and(cadre_protocol::generated::SessionSpawnSource::is_automated)
+    }
 }
 
 /// Read the first newline-delimited line of a file (bounded to 64 KiB), or `None` if the file is

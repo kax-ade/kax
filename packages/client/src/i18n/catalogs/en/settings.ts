@@ -48,6 +48,9 @@ export const settings = {
      * — which is the one real cost of dropping the rows rather than collapsing them into a count.
      */
     logLevelHint: "Quieter levels hide machinery rows. Nothing is deleted — raise the level to see them again.",
+    /** #977: the switch for sessions `claude -p`, Agent SDK jobs and `codex exec` started. */
+    showAutomated: "Show sessions started by scripts and agents",
+    showAutomatedHint: "Runs like claude -p, Agent SDK jobs and codex exec. Off keeps them out of the session list, search and imports; a session you open or take over always stays.",
     logLevelErrorHint: "failures only",
     logLevelWarnHint: "and warnings",
     logLevelInfoHint: "and what happened to the conversation",

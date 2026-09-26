@@ -176,7 +176,7 @@ mod rebind;
 mod session;
 mod state;
 
-pub use ops::MirrorParent;
+pub use ops::{MirrorParent, MirrorSpawnOrigin};
 pub use state::{fs_write_root_refusal, MirrorFactory, FS_WRITES_DISABLED_PHASE};
 
 pub use adapter::{

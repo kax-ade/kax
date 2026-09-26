@@ -145,7 +145,13 @@ impl MirrorManager<Tail> for ManagerMirrors {
 
     fn register_deferred_mirror(&self, mirror: DeferredMirror<Tail>) {
         let factory = mirror.factory;
-        self.0.register_deferred_mirror(
+        let origin = mirror
+            .spawn_source
+            .map(|source| cadre_daemon::MirrorSpawnOrigin {
+                source,
+                detail: mirror.spawn_source_detail,
+            });
+        self.0.register_deferred_mirror_with_origin(
             &mirror.session_id,
             &mirror.machine_id,
             mirror.vendor,
@@ -178,6 +184,7 @@ impl MirrorManager<Tail> for ManagerMirrors {
                 MirrorStatus::Running => SessionStatus::Running,
                 MirrorStatus::Ended => SessionStatus::Ended,
             },
+            origin,
         );
     }
 
@@ -222,6 +229,8 @@ impl MirrorLocator for VendorLocator {
             cwd: found.cwd,
             parent_session_id: found.parent_session_id,
             parent_tool_call_id: found.parent_tool_call_id,
+            spawn_source: found.spawn_source,
+            spawn_source_detail: found.spawn_source_detail,
         })
     }
 
@@ -379,6 +388,7 @@ fn within(root: &str, cwd: &str) -> bool {
 mod tests {
     use super::*;
     use cadre_daemon_support::mirror::MirrorTuning;
+    use cadre_protocol::generated::SessionSpawnSource;
 
     /// Poll a captured event log until `done`, or give up after ten seconds.
     ///
@@ -1076,9 +1086,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_non_interactive_rollout_beside_an_interactive_one_does_not_reach_the_roster() {
+    async fn a_non_interactive_rollout_beside_an_interactive_one_is_listed_as_automated() {
         // Through the real `locate_codex`. `codex resume` hides the exec one without
-        // --include-non-interactive; the roster should agree.
+        // --include-non-interactive; the roster agrees by *marking* it (#977), so a client hides it
+        // by default and a setting can still reveal it. It used to be refused outright.
         let dir = std::env::temp_dir().join(format!("cadred-mirror-cx-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let day = dir.join("sessions").join("2026").join("08").join("17");
@@ -1110,12 +1121,23 @@ mod tests {
         }));
         discovery.scan_once().await;
 
-        let ids: Vec<String> = manager
+        let mut rows: Vec<(String, Option<bool>, Option<SessionSpawnSource>)> = manager
             .list_session_summaries()
             .into_iter()
-            .map(|s| s.session_id)
+            .map(|s| (s.session_id, s.automated, s.spawn_source))
             .collect();
-        assert_eq!(ids, vec![kept.to_string()]);
+        rows.sort();
+        assert_eq!(
+            rows,
+            vec![
+                (kept.to_string(), None, Some(SessionSpawnSource::CodexCli)),
+                (
+                    hidden.to_string(),
+                    Some(true),
+                    Some(SessionSpawnSource::CodexExec)
+                ),
+            ]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

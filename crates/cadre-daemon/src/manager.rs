@@ -49,6 +49,9 @@ pub struct SearchRosterEntry {
     /// `session_id`. `None` means "ask the vendor's own layout", which is what `LocateTranscript`
     /// does with it.
     pub vendor_session_id: Option<String>,
+    /// The published row says a script or an agent started it (`SessionSummary.automated`), which
+    /// a search asked to `excludeAutomated` leaves out (#977).
+    pub automated: bool,
 }
 
 /// Cancels a scheduled callback. Must be idempotent: a lease is re-armed on every keystroke and the
@@ -1278,6 +1281,13 @@ impl SessionManager {
                                 cwd: cwd.clone(),
                                 parent_session_id: record.parent_session_id.clone(),
                                 parent_tool_call_id: record.parent_tool_call_id.clone(),
+                                // Stored in the protocol's own spelling; an unrecognised word
+                                // round-trips through the open enum's catch-all.
+                                spawn_source: record
+                                    .spawn_source
+                                    .clone()
+                                    .map(cadre_protocol::generated::SessionSpawnSource::from),
+                                spawn_source_detail: record.spawn_source_detail.clone(),
                             }))
                         }
                         // A refusal carries no parent either: a row that names one while naming no
@@ -1356,6 +1366,7 @@ impl SessionManager {
                         })
                         .or_else(|| state.sessions.get(&id).and_then(Session::vendor_session_id));
                     SearchRosterEntry {
+                        automated: summary.automated == Some(true),
                         cwd: summary.cwd,
                         name: summary.name,
                         session_id: id,

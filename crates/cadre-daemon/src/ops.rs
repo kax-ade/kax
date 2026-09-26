@@ -173,6 +173,28 @@ pub(crate) struct StartParams {
     pub owner_local: bool,
     /// Set only by a fork, and only so the archive it creates records what it was branched from.
     pub parent_session_id: Option<String>,
+    /// What the row says started this conversation (#977).
+    pub attribution: SpawnAttribution,
+}
+
+/// Whose conversation a started session is, for `SessionSummary.spawnSource`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SpawnAttribution {
+    /// CADRE began it just now — a spawn or a fork — so it is `cadre`, by the owner.
+    Fresh,
+    /// CADRE resumed a conversation something else began (an awakening / take-over). What began it
+    /// has not changed, so the row keeps what discovery read, **including** "nothing": relabelling a
+    /// taken-over `claude -p` run as CADRE's would be a claim about its history that is false.
+    Resumed(Option<MirrorSpawnOrigin>),
+}
+
+/// What started a discovered mirror, as its transcript says (#977).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MirrorSpawnOrigin {
+    /// What started the conversation, from the transcript's own metadata.
+    pub source: cadre_protocol::generated::SessionSpawnSource,
+    /// The raw vendor word behind it; display only.
+    pub detail: Option<String>,
 }
 
 /// The session a discovered mirror is a **subagent** of, as the transcript names it.
@@ -631,6 +653,7 @@ impl SessionManager {
                 owner_name: Some(who.name.clone()),
                 owner_local: ctx.local,
                 parent_session_id: None,
+                attribution: SpawnAttribution::Fresh,
             },
         )
         .await;
@@ -722,6 +745,25 @@ impl SessionManager {
             );
             summary.project_id = p.project_id.clone();
             summary.worktree_id = p.worktree_id.clone();
+            // What started it (#977). Never `automated`: this daemon executes it, so it is tracked,
+            // and a tracked conversation is a person's whatever program first wrote the file.
+            match &p.attribution {
+                SpawnAttribution::Fresh => {
+                    summary.spawn_source =
+                        Some(cadre_protocol::generated::SessionSpawnSource::Cadre);
+                    // Who started it, when the command said: "Started in CADRE by <name>".
+                    summary.spawn_source_detail = p
+                        .owner_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .map(|name| name.chars().take(64).collect());
+                }
+                SpawnAttribution::Resumed(origin) => {
+                    summary.spawn_source = origin.as_ref().map(|o| o.source.clone());
+                    summary.spawn_source_detail = origin.as_ref().and_then(|o| o.detail.clone());
+                }
+            }
             // Rehydration, and it runs **after** `spawned_summary` deliberately: a spawn *can* land
             // on an id somebody has already named or filed — `session.fork` and an awakening both
             // reuse one — and a stored name has to beat the one this spawn supplied, because it is
@@ -887,6 +929,44 @@ impl SessionManager {
         parent: Option<MirrorParent>,
         status: SessionStatus,
     ) {
+        self.register_deferred_mirror_with_origin(
+            session_id,
+            machine_id,
+            vendor,
+            cwd,
+            factory,
+            resume_id,
+            binding_id,
+            modified_at,
+            started_at,
+            parent,
+            status,
+            None,
+        );
+    }
+
+    /// [`Self::register_deferred_mirror`], naming what started the conversation (#977).
+    ///
+    /// A separate entry point rather than a twelfth argument on the first, so the thirty-odd callers
+    /// that have nothing to say about it do not all learn to say `None`. The origin is applied
+    /// **before** the row is first emitted: set afterwards, an agent's `claude -p` run would flash
+    /// into every client's list for one frame and then vanish.
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_deferred_mirror_with_origin(
+        &self,
+        session_id: &str,
+        machine_id: &str,
+        vendor: Vendor,
+        cwd: &str,
+        factory: MirrorFactory,
+        resume_id: Option<String>,
+        binding_id: Option<String>,
+        modified_at: Option<String>,
+        started_at: Option<String>,
+        parent: Option<MirrorParent>,
+        status: SessionStatus,
+        origin: Option<MirrorSpawnOrigin>,
+    ) {
         let now = (self.inner.deps.now)();
         self.inner.with_state(|state| {
             if state.sessions.contains_key(session_id)
@@ -917,6 +997,16 @@ impl SessionManager {
                 // id on every emit, so the answer follows the roster rather than this moment's.
                 summary.parent_session_id = Some(parent.native_id.clone());
                 summary.parent_tool_call_id = parent.tool_call_id.clone();
+            }
+            if let Some(origin) = origin {
+                // `automated` is the *transcript's* claim. A conversation somebody took over is
+                // theirs whatever program first wrote the file, so `apply_session_meta` below
+                // withdraws it for one (`SessionMetaRecord::kept`); a CADRE spawn never gets here
+                // with one, because its transcript says `sdk-rs` and it is registered by
+                // `start_managed`, not by discovery.
+                summary.automated = origin.source.is_automated().then_some(true);
+                summary.spawn_source = Some(origin.source);
+                summary.spawn_source_detail = origin.detail;
             }
             // **The rehydration that matters.** A mirrored session's id is derived from its
             // transcript and is therefore stable across restarts, so this is the path on which a name
@@ -2601,12 +2691,20 @@ impl SessionManager {
                 Value::String(plan.resume_id.clone()),
             );
         }
-        self.inner.with_state(|state| {
+        let kept = self.inner.with_state(|state| {
             state
                 .origins
                 .insert(session_id.to_string(), Origin::Spawned);
             state.set_role(session_id, &plan.owner_user_id, Role::Owner);
+            // Remembered, so a restart does not file an agent's run somebody took over back under
+            // "hidden" (#977). Before the resume, like the claim above: what matters is that a person
+            // chose it, not whether the resume then took.
+            let now = state.now();
+            state.session_meta.set_kept(session_id, &now)
         });
+        if kept {
+            self.persist_session_meta(session_id).await;
+        }
         self.start_managed(
             session_id,
             plan.adapter.as_ref(),
@@ -2624,6 +2722,12 @@ impl SessionManager {
                 owner_name: Some(plan.owner_name.clone()),
                 owner_local: plan.owner_local,
                 parent_session_id: None,
+                attribution: SpawnAttribution::Resumed(plan.summary.spawn_source.clone().map(
+                    |source| MirrorSpawnOrigin {
+                        source,
+                        detail: plan.summary.spawn_source_detail.clone(),
+                    },
+                )),
             },
         )
         .await;
@@ -3014,6 +3118,10 @@ impl SessionManager {
             // Stamped with the rules that produced it, so a later build with different rules can
             // tell this verdict is not its own. See `LOCATE_RULES`.
             rules: Some(cadre_daemon_support::mirror_entry::LOCATE_RULES),
+            spawn_source: located
+                .and_then(|loc| loc.spawn_source.as_ref())
+                .map(|source| source.as_str().to_owned()),
+            spawn_source_detail: located.and_then(|loc| loc.spawn_source_detail.clone()),
         };
         self.inner
             .with_state(|state| state.mirror_entries.insert(record.clone()));

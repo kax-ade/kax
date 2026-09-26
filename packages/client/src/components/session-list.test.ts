@@ -1817,3 +1817,39 @@ describe("repository grouping is the local workspace's rule (#914)", () => {
     expect(byEntry).toEqual({ "p-mono": ["own"], "cwd:c:/work/api": ["in-mono", "main"] });
   });
 });
+
+/**
+ * #977: sessions scripts and agents started leave the list, the groupings and the import's count
+ * together, because they are filtered before any of those is built.
+ */
+describe("buildChatListModel automated sessions", () => {
+  const input = {
+    machines: [machine("m-1", "Studio")],
+    projects: [],
+    transcripts: new Map(),
+    contextKind: "local" as const,
+  };
+  const sessions = [
+    session("s-person", { cwd: "D:/work/cadre" }),
+    session("s-agent-1", { cwd: "D:/work/cadre", automated: true }),
+    // A folder only agents ever ran in: not offered for import at all while they are hidden.
+    session("s-agent-2", { cwd: "D:/scratch/review", automated: true }),
+  ];
+
+  it("excludes them from the discovered folders the import counts, and says how many it hid", () => {
+    const model = buildChatListModel({ ...input, sessions, automated: { show: false } });
+    expect(model.discovered.map((folder) => [folder.path, folder.sessionCount])).toEqual([["D:/work/cadre", 1]]);
+    expect(model.hiddenAutomated).toBe(2);
+    const listed = model.buckets.flatMap((bucket) => bucket.sessions.map((row) => row.sessionId));
+    expect(listed).toEqual(["s-person"]);
+  });
+
+  it("lists them once the setting is on", () => {
+    const model = buildChatListModel({ ...input, sessions, automated: { show: true } });
+    expect(model.discovered.map((folder) => [folder.path, folder.sessionCount])).toEqual([
+      ["D:/work/cadre", 2],
+      ["D:/scratch/review", 1],
+    ]);
+    expect(model.hiddenAutomated).toBe(0);
+  });
+});

@@ -62,23 +62,17 @@ pub async fn locate_codex(path: &std::path::Path) -> Option<MirrorLocation> {
                 .map(str::to_owned)
         })
         .flatten();
-    // CADRE's own sessions are never hidden. `codex app-server` takes `originator` from the
-    // `clientInfo.name` of the initialize request and the app-server adapter sends "cadre", so
-    // this already holds; it is stated so the property survives an adapter that moves to an
-    // exec-shaped transport, where the rule below would otherwise swallow it.
-    if payload.get("originator").and_then(|v| v.as_str()) != Some("cadre") {
-        // Not a human at a prompt: `codex resume` hides these unless asked with
-        // --include-non-interactive. A **reject**-list rather than an accept-list, so a
-        // rollout whose `source` is unrecognised or absent stays visible — files written
-        // before the field existed keep working, and a future mode is not silently dropped.
-        // `cli` is the TUI and `vscode` is app-server; both are kept.
-        if matches!(
-            payload.get("source").and_then(|v| v.as_str()),
-            Some("exec" | "mcp")
-        ) {
-            return None;
-        }
-    }
+    // What started it (#977). `exec` and `mcp` rollouts used to be **refused** here, which hid them
+    // with no way back; they are adopted now and classified, so the daemon marks them automated and a
+    // client hides them by default behind a setting that can reveal them. `codex resume` hides the
+    // same two unless asked with --include-non-interactive, so the default agrees with the vendor.
+    // CADRE's own sessions (`originator: "cadre"`, the app-server adapter's `clientInfo.name`) are
+    // classified `cadre` whatever transport they used, and are never automated. An unrecognised or
+    // absent `source` is never automated either.
+    let origin = crate::mirror::codex_spawn_origin(
+        payload.get("originator").and_then(|v| v.as_str()),
+        payload.get("source"),
+    );
     let cwd = payload
         .get("cwd")?
         .as_str()
@@ -93,6 +87,8 @@ pub async fn locate_codex(path: &std::path::Path) -> Option<MirrorLocation> {
         // No sidecar names the parent's call; the join runs the other way, through `spawn_agent`'s
         // `{"agent_id": …}` output, which is this rollout's id.
         parent_tool_call_id: None,
+        spawn_source: origin.as_ref().map(|o| o.source.clone()),
+        spawn_source_detail: origin.and_then(|o| o.detail),
     })
 }
 
@@ -309,6 +305,7 @@ impl AgentAdapter for CodexTailAdapter {
 mod tests {
     use super::*;
     use cadre_protocol::generated::EventKind;
+    use cadre_protocol::generated::SessionSpawnSource;
     use serde_json::json;
 
     #[tokio::test]
@@ -576,17 +573,70 @@ mod tests {
         locate_codex(&path).await
     }
 
+    /// #977: they used to be refused outright, which hid them with no way back. Adopted now, and
+    /// marked automated so a client hides them by default. (`codex resume` hides both unless asked
+    /// with --include-non-interactive, which is the default this agrees with.)
     #[tokio::test]
-    async fn non_interactive_rollouts_are_not_sessions() {
-        // `codex resume` hides both unless asked with --include-non-interactive.
-        assert!(located("\"originator\":\"codex_exec\",\"source\":\"exec\"")
+    async fn non_interactive_rollouts_are_adopted_as_automated() {
+        let exec = located("\"originator\":\"codex_exec\",\"source\":\"exec\"")
             .await
-            .is_none());
-        assert!(
-            located("\"originator\":\"codex_cli_rs\",\"source\":\"mcp\"")
-                .await
-                .is_none()
+            .expect("an exec rollout is a session now");
+        assert_eq!(exec.spawn_source, Some(SessionSpawnSource::CodexExec));
+        assert_eq!(
+            exec.spawn_source_detail.as_deref(),
+            Some("codex_exec · exec")
         );
+        assert!(exec.is_automated());
+        let mcp = located("\"originator\":\"codex_cli_rs\",\"source\":\"mcp\"")
+            .await
+            .expect("an mcp rollout is a session now");
+        assert_eq!(mcp.spawn_source, Some(SessionSpawnSource::CodexExec));
+        assert!(mcp.is_automated());
+    }
+
+    /// One fixture per value the Codex side can produce.
+    #[tokio::test]
+    async fn every_codex_spawn_source_is_read_from_the_session_meta() {
+        for (meta, want, automated) in [
+            (
+                "\"originator\":\"codex-tui\",\"source\":\"cli\"",
+                SessionSpawnSource::CodexCli,
+                false,
+            ),
+            (
+                "\"originator\":\"codex_vscode\",\"source\":\"vscode\"",
+                SessionSpawnSource::CodexDesktop,
+                false,
+            ),
+            (
+                "\"originator\":\"codex_exec\",\"source\":\"exec\"",
+                SessionSpawnSource::CodexExec,
+                true,
+            ),
+            (
+                "\"originator\":\"cadre\",\"source\":\"vscode\"",
+                SessionSpawnSource::Cadre,
+                false,
+            ),
+            (
+                "\"originator\":\"someone-new\",\"source\":\"brand-new\"",
+                SessionSpawnSource::Other,
+                false,
+            ),
+        ] {
+            let found = located(meta).await.expect(meta);
+            assert_eq!(found.spawn_source, Some(want), "{meta}");
+            assert_eq!(found.is_automated(), automated, "{meta}");
+        }
+    }
+
+    /// Never hide what cannot be classified: a rollout from before these fields existed names no
+    /// source, and is shown.
+    #[tokio::test]
+    async fn a_rollout_naming_no_source_is_unclassified_and_not_automated() {
+        let found = located("\"id\":\"x\"").await.expect("located");
+        assert_eq!(found.spawn_source, None);
+        assert!(!found.is_automated());
     }
 
     /// A `spawn_agent` child is a session of its own, **linked to the thread that spawned it**. It
@@ -645,9 +695,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_cadre_spawned_rollout_survives_the_non_interactive_rule() {
-        assert!(located("\"originator\":\"cadre\",\"source\":\"exec\"")
+        let found = located("\"originator\":\"cadre\",\"source\":\"exec\"")
             .await
-            .is_some());
+            .expect("located");
+        assert_eq!(found.spawn_source, Some(SessionSpawnSource::Cadre));
+        assert!(
+            !found.is_automated(),
+            "CADRE's own sessions are never hidden"
+        );
     }
 
     /// The originator exception covers the transport, not the thread kind: a subagent inherits its

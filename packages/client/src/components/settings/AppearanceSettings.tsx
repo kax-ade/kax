@@ -9,6 +9,7 @@ import { LOCALES, LOCALE_LABELS, type LocaleSetting } from "../../i18n/locale.js
 import { LOG_LEVELS, type LogLevel } from "../transcript/levels.js";
 import { Button } from "../ui/button.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
+import { Switch } from "../ui/switch.js";
 
 const MODES: ThemeMode[] = ["light", "dark", "system"];
 
@@ -73,6 +74,8 @@ export function AppearanceSettings() {
   const setLocale = useSessionState((s) => s.setLocale);
   const logLevel = useSessionState((s) => s.logLevel);
   const setLogLevel = useSessionState((s) => s.setLogLevel);
+  const showAutomated = useSessionState((s) => s.showAutomatedSessions);
+  const setShowAutomated = useSessionState((s) => s.setShowAutomatedSessions);
   // What the page is painting, which is not always `themeId`: a plugin theme whose plugin was
   // disabled leaves the id dangling and the bootstrap on the first built-in. The Select shows that
   // one rather than an empty trigger, and Export exports what is on screen.
@@ -162,6 +165,26 @@ export function AppearanceSettings() {
         {/* Said once, under the control: rows below the level are simply absent from the
             transcript, and a reader who does not know that has no way to find out. */}
         <div className="mt-1 text-xs text-muted-foreground">{t("settings.appearance.logLevelHint")}</div>
+      </div>
+
+      {/* What the session list shows, beside what a transcript shows (#977). A machine running
+          agent reviews mirrors every `claude -p` and `codex exec` run; off keeps them out of the
+          list, search and the import count, and the list's own foot says how many it left out. */}
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <label htmlFor="settings-show-automated" className="text-sm font-medium">
+            {t("settings.appearance.showAutomated")}
+          </label>
+          <div id="settings-show-automated-hint" className="mt-1 text-xs text-muted-foreground">
+            {t("settings.appearance.showAutomatedHint")}
+          </div>
+        </div>
+        <Switch
+          id="settings-show-automated"
+          aria-describedby="settings-show-automated-hint"
+          checked={showAutomated}
+          onCheckedChange={setShowAutomated}
+        />
       </div>
 
       <div>

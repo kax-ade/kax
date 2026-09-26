@@ -92,10 +92,17 @@ pub const DEFAULT_PTY_ROWS: u16 = 24;
 /// false here — a daemon-owned interactive CLI is not a subprocess turn of another session — and
 /// overriding the consequence would also override a user who set the force flag off deliberately.
 ///
+/// `CLAUDE_CODE_ENTRYPOINT` joined it with evidence (#977): every shell a Claude Code session opens
+/// exports it (`cli` from the terminal UI, `sdk-cli` under `claude -p`), the CLI stamps it on every
+/// transcript record as `entrypoint`, and discovery reads that to tell a person's session from an
+/// agent's. Inherited, a CADRE-wrapped interactive CLI started by a daemon that an agent launched
+/// would write `sdk-cli` — and after a restart be hidden as an agent's run. Removed, the TUI writes
+/// its own `cli`, which is the truth.
+///
 /// Deliberately *not* stripped: `CLAUDE_CODE_SESSION_ID`, which names the launching session. It is
 /// equally untrue for the child, but nothing observed depends on it, and a list of "variables that
 /// look wrong" is a list that grows without evidence.
-pub const STRIPPED_CHILD_ENV: &[&str] = &["CLAUDE_CODE_CHILD_SESSION"];
+pub const STRIPPED_CHILD_ENV: &[&str] = &["CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT"];
 
 /// The child's environment: the daemon's, minus the markers above, plus the binding's overrides.
 #[must_use]
@@ -1453,6 +1460,22 @@ mod tests {
             .keys()
             .any(|k| k.eq_ignore_ascii_case("CLAUDE_CODE_CHILD_SESSION")));
         assert_eq!(env.get("PATH").map(String::as_str), Some("/usr/bin"));
+    }
+
+    /// #977: an inherited entrypoint would make CADRE's own interactive session read as whatever
+    /// launched the daemon - `sdk-cli`, and hidden as an agent's run - so the child writes its own.
+    #[test]
+    fn an_inherited_entrypoint_is_not_handed_to_the_interactive_cli() {
+        let base: std::collections::BTreeMap<String, String> = [
+            ("PATH".to_string(), "/usr/bin".to_string()),
+            ("CLAUDE_CODE_ENTRYPOINT".to_string(), "sdk-cli".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        let env = pty_child_env(&base, &std::collections::BTreeMap::new());
+        assert!(!env
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case("CLAUDE_CODE_ENTRYPOINT")));
     }
 
     #[test]

@@ -134,6 +134,39 @@ describe("SearchPanel", () => {
     expect(query.authors).toEqual(["user"]);
   });
 
+  /**
+   * #977: the list hides agents' runs, so search asks the daemon to leave them out *before* its
+   * limit, and drops any hit in a session the list is hiding (for a daemon older than the field).
+   */
+  it("leaves out sessions scripts and agents started, unless the setting shows them", async () => {
+    const answer = progress({
+      hits: [
+        hit({ sessionId: "s-person", excerpt: "the deploy went out", sessionName: "Rollout by hand" }),
+        hit({ sessionId: "s-agent", excerpt: "the deploy review", sessionName: "Agent review run" }),
+      ],
+    });
+    const { store, searchSessions, user } = setup(answer);
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [
+        { sessionId: "s-person", machineId: "m-studio", vendor: "claude", cwd: "/w", name: "Rollout by hand", status: "ended", startedAt: "2026-08-20T09:00:00.000Z", lastSeq: -1, state: "dead" },
+        { sessionId: "s-agent", machineId: "m-studio", vendor: "claude", cwd: "/w", name: "Agent review run", status: "ended", startedAt: "2026-08-20T09:00:00.000Z", lastSeq: -1, state: "dead", automated: true },
+      ],
+    });
+
+    await ask(user, "deploy");
+    await waitFor(() => expect(searchSessions).toHaveBeenCalledTimes(1));
+    expect(searchSessions.mock.calls[0]![1].excludeAutomated).toBe(true);
+    await waitFor(() => expect(screen.getAllByText("Rollout by hand").length).toBeGreaterThan(0));
+    expect(screen.queryAllByText("Agent review run")).toHaveLength(0);
+
+    act(() => store.getState().setShowAutomatedSessions(true));
+    await ask(user, " ");
+    await waitFor(() => expect(searchSessions).toHaveBeenCalledTimes(2));
+    expect(searchSessions.mock.calls[1]![1].excludeAutomated).toBeUndefined();
+    await waitFor(() => expect(screen.getAllByText("Agent review run").length).toBeGreaterThan(0));
+  });
+
   it("searches every machine that is awake when none is named", async () => {
     const { searchSessions, user } = setup();
 
