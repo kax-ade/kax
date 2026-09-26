@@ -14,6 +14,8 @@ import type {
   PluginScopeLevelMsg,
   NodeRuntimeResolutionMsg,
   MachineProvider,
+  PromptEnhancementSettingsMsg,
+  PromptEnhanceResultMsg,
   MentionRef,
   MachineProviderVersion,
   OrgCheckoutInfo,
@@ -100,6 +102,7 @@ import {
   selectRelayOffline,
   type ActiveScope,
   type ContextId,
+  type PromptEnhancementSnapshot,
 } from "./context.js";
 import {
   addWorkspaceMember as addRelayWorkspaceMember,
@@ -681,6 +684,33 @@ export interface Controller {
    */
   installMachineNode(machineId: string): Promise<MachineNodeSnapshot>;
   /**
+   * Read one machine's prompt-enhancement settings (#1001) and whether it can run one now. Also
+   * records the answer on the machine row, which is what the composer's Enhance action reads.
+   */
+  readPromptEnhancement(machineId: string): Promise<PromptEnhancementSnapshot>;
+  /**
+   * Replace one machine's prompt-enhancement settings. Owner only: the daemon refuses anyone else,
+   * and the refusal rejects this promise. `expectedVersion` as {@link writeMachineName}.
+   */
+  writePromptEnhancement(
+    machineId: string,
+    settings: PromptEnhancementSettingsMsg,
+    expectedVersion?: string,
+  ): Promise<PromptEnhancementSnapshot>;
+  /**
+   * Ask a machine to rewrite `draft` into a better prompt, on its own vendor CLI. Resolves with the
+   * daemon's `prompt.enhance.result` -- an `error` outcome included, which is an answer rather than a
+   * failure -- and rejects only when nothing answered.
+   *
+   * Aborting `signal` sends `prompt.enhance.cancel` and resolves at once with a `cancelled` outcome;
+   * the daemon stops the vendor turn, and a late answer is ignored.
+   */
+  enhancePrompt(
+    machineId: string,
+    draft: string,
+    options?: { context?: string; signal?: AbortSignal },
+  ): Promise<PromptEnhanceResultMsg>;
+  /**
    * Ask a machine to harvest its vendors' model lists again, **starting a vendor process to do it**,
    * and return the state afterwards.
    *
@@ -1030,6 +1060,11 @@ export interface ControllerOptions {
    */
   installTimeoutMs?: number;
   /**
+   * How long a `prompt.enhance` may take before the client gives up. Past the daemon's own 120s
+   * deadline, so the daemon's timeout is what a reader sees rather than a silent local one.
+   */
+  enhanceTimeoutMs?: number;
+  /**
    * The deadline on {@link Controller.refreshMachineModels}. Defaults to 40s.
    *
    * Its own knob and the longest of the three, for {@link discoveryTimeoutMs}'s reason applied to a
@@ -1284,6 +1319,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   // handed. See {@link ControllerOptions.providerProbeTimeoutMs}.
   const providerProbeTimeoutMs = options.providerProbeTimeoutMs ?? 120_000;
   const installTimeoutMs = options.installTimeoutMs ?? 15 * 60_000;
+  const enhanceTimeoutMs = options.enhanceTimeoutMs ?? 150_000;
   const modelRefreshTimeoutMs = options.modelRefreshTimeoutMs ?? 40_000;
   const discoveryTimeoutMs = options.discoveryTimeoutMs ?? 20_000;
   // Where the loopback capability token comes from (#746). Injected rather than imported so the
@@ -2970,6 +3006,64 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     });
   }
 
+  /** The `machine.promptEnhancement` reads and writes in flight, by `requestId`. */
+  const pendingPromptSettings = new Map<string, Pending<PromptEnhancementSnapshot>>();
+  /** The `prompt.enhance` requests in flight, by `requestId`. */
+  const pendingEnhance = new Map<string, Pending<PromptEnhanceResultMsg>>();
+
+  /**
+   * Every `machine.promptEnhancement.result`, correlated or not, updates the machine row the
+   * composer reads; a correlated one also settles its caller. The broadcast after another window's
+   * write is what makes every composer show or hide its Enhance action together.
+   */
+  function settlePromptSettings(machineId: string, requestId: string | undefined, snapshot: PromptEnhancementSnapshot) {
+    store.getState().setMachinePromptEnhancement(machineId, snapshot);
+    if (requestId === undefined) return;
+    const entry = pendingPromptSettings.get(requestId);
+    if (!entry) return;
+    pendingPromptSettings.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.resolve(snapshot);
+  }
+
+  /** A refused `machine.promptEnhancement` command. See {@link failName}. */
+  function failPromptSettings(requestId: string, reason: string): boolean {
+    const entry = pendingPromptSettings.get(requestId);
+    if (!entry) return false;
+    pendingPromptSettings.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.reject(new Error(reason));
+    return true;
+  }
+
+  function askPromptSettings(
+    machineId: string,
+    what: string,
+    command: (requestId: string) => ClientCommandMsg,
+  ): Promise<PromptEnhancementSnapshot> {
+    return new Promise<PromptEnhancementSnapshot>((resolve, reject) => {
+      const requestId = nextRequestId();
+      const timer = setTimeout(() => {
+        pendingPromptSettings.delete(requestId);
+        reject(new Error(`${what} timeout`));
+      }, fsTimeoutMs);
+      pendingPromptSettings.set(requestId, { resolve, reject, timer, machineId });
+      if (!engine.send(command(requestId))) {
+        pendingPromptSettings.delete(requestId);
+        clearTimeout(timer);
+        reject(new Error(`${what} was not sent: no connection to this machine`));
+      }
+    });
+  }
+
+  function settleEnhance(result: PromptEnhanceResultMsg) {
+    const entry = pendingEnhance.get(result.requestId);
+    if (!entry) return;
+    pendingEnhance.delete(result.requestId);
+    clearTimeout(entry.timer);
+    entry.resolve(result);
+  }
+
   function askProviders(
     machineId: string,
     what: string,
@@ -3547,6 +3641,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingModels,
         pendingName,
         pendingNode,
+        pendingPromptSettings,
+        pendingEnhance,
         pendingProviders,
         pendingPlugins,
         pendingPluginConfig,
@@ -3736,6 +3832,17 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         version: event.version,
       });
     }
+    if (event.type === "machine.promptEnhancement.result") {
+      settlePromptSettings(event.machineId, event.requestId, {
+        settings: event.settings,
+        version: event.version,
+        ready: event.ready,
+        ...(event.blocked === undefined ? {} : { blocked: event.blocked }),
+      });
+    }
+    if (event.type === "prompt.enhance.result") {
+      settleEnhance(event);
+    }
     if (event.type === "machine.node.result") {
       settleNode(event.machineId, event.requestId, {
         resolution: event.resolution,
@@ -3839,6 +3946,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           // The Node runtime triple rides the same sentinel too (`crates/cadred/src/node_runtime.rs`
           // and a failed install both answer through `models::refusal`).
           || failNode(event.requestId, reason)
+          // Prompt enhancement's settings pair answers a refused write through `models::refusal`
+          // too (`crates/cadred/src/prompt_enhance.rs`), on the same sentinel.
+          || failPromptSettings(event.requestId, reason)
           // And the discovery command, which rides the same sentinel and needs the same claim:
           // every way an endpoint can decline arrives here, and unclaimed it would be filed as a
           // version-control failure and take every pending folder registration down with it.
@@ -5229,6 +5339,63 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         // serialises as `null`, which the daemon's `.min(1).optional()` refuses.
         ...(expectedVersion === undefined ? {} : { expectedVersion }),
       }));
+    },
+    readPromptEnhancement(machineId) {
+      return askPromptSettings(machineId, `machine.promptEnhancement.read ${machineId}`, (requestId) => ({
+        type: "machine.promptEnhancement.read",
+        machineId,
+        requestId,
+      }));
+    },
+    writePromptEnhancement(machineId, settings, expectedVersion) {
+      return askPromptSettings(machineId, `machine.promptEnhancement.write ${machineId}`, (requestId) => ({
+        type: "machine.promptEnhancement.write",
+        machineId,
+        settings,
+        requestId,
+        // Spread for the reason `writeMachineName` spreads its own: an explicit `undefined`
+        // serialises as `null`, which the daemon's `.min(1).optional()` refuses.
+        ...(expectedVersion === undefined ? {} : { expectedVersion }),
+      }));
+    },
+    enhancePrompt(machineId, draft, options = {}) {
+      return new Promise<PromptEnhanceResultMsg>((resolve, reject) => {
+        const requestId = nextRequestId();
+        const timer = setTimeout(() => {
+          pendingEnhance.delete(requestId);
+          reject(new Error("prompt.enhance timeout"));
+        }, enhanceTimeoutMs);
+        pendingEnhance.set(requestId, { resolve, reject, timer, machineId });
+        const sent = engine.send({
+          type: "prompt.enhance",
+          machineId,
+          requestId,
+          draft,
+          ...(options.context === undefined ? {} : { context: options.context }),
+        });
+        if (!sent) {
+          pendingEnhance.delete(requestId);
+          clearTimeout(timer);
+          reject(new Error("prompt.enhance was not sent: no connection to this machine"));
+          return;
+        }
+        /*
+          **Cancel answers at once.** The daemon also answers `cancelled`, but only after its reply
+          crosses back; the reader pressed Cancel and is owed the draft back now. The entry is
+          removed first, so the daemon's own `cancelled` -- or an answer that crossed the cancel on
+          the wire -- finds nothing and is dropped rather than overwriting the restored draft.
+        */
+        options.signal?.addEventListener(
+          "abort",
+          () => {
+            if (!pendingEnhance.delete(requestId)) return;
+            clearTimeout(timer);
+            engine.send({ type: "prompt.enhance.cancel", machineId, requestId });
+            resolve({ type: "prompt.enhance.result", machineId, requestId, outcome: "cancelled" });
+          },
+          { once: true },
+        );
+      });
     },
     installMachineNode(machineId) {
       return askNode(machineId, `machine.node.install ${machineId}`, installTimeoutMs, (requestId) => ({ type: "machine.node.install", machineId, requestId }));

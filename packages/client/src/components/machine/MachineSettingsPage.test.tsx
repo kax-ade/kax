@@ -351,13 +351,13 @@ async function openDetected() {
 }
 
 describe("MachineSettingsPage - the rail", () => {
-  it("lists General, Permissions, Providers, Node.js and View in that order, and lands on General", () => {
+  it("lists General, Permissions, Providers, Prompt enhancement, Node.js and View in that order, and lands on General", () => {
     renderModal(seed(), stubController());
     const rail = screen.getByLabelText("machine settings sections");
     // Providers is a heading over three agent buttons, not a button, so the button list skips it and
     // the heading is asserted by position among the text nodes instead.
     expect(within(rail).getAllByRole("button").map((b) => b.textContent)).toEqual([
-      "General", "Permissions", "Claude", "Codex", "Gemini Experimental", "Node.js", "View",
+      "General", "Permissions", "Claude", "Codex", "Gemini Experimental", "Prompt enhancement", "Node.js", "View",
     ]);
     expect(within(rail).getByText("Providers").tagName).not.toBe("BUTTON");
     expect(within(rail).getByRole("button", { name: "General" }).getAttribute("aria-current")).toBe("page");

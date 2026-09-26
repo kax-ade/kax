@@ -1,0 +1,261 @@
+/**
+ * The composer's **Enhance prompt** action (#1001).
+ *
+ * A sparkle button beside the model picker -- where the reference UX in #114 puts it -- that sends
+ * the draft to the chat's machine (`prompt.enhance`) and puts the rewritten prompt back **in the
+ * composer, for review**. Nothing is ever sent by this: the reader edits or sends it themselves, and
+ * one click on the undo button beside it restores the draft as it was.
+ *
+ * - **Where it runs** is the machine the chat is on (a session's machine, or the machine a new chat
+ *   will start on), with that machine's own provider and credits. That is why it appears only where
+ *   the machine says it is ready *and* the reader may run agents there: an observer sees nothing.
+ * - **While it runs** the sparkle becomes a spinner that cancels on click, and the shortcut does the
+ *   same. The draft is left alone until an answer arrives.
+ * - **The composer is found from the button**, never as "the first composer on the page": a split
+ *   editor has several, and the answer belongs to this one. Both composers mark their card
+ *   `data-cadre-composer-root` and their field `data-cadre-composer`, so one component serves both.
+ */
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useAuiState } from "@assistant-ui/react";
+import { Loader2, Sparkles, Undo2 } from "lucide-react";
+import type { PromptEnhanceResultMsg, Vendor } from "@cadre/protocol";
+import { useController } from "../react/context.js";
+import { useT } from "../i18n/index.js";
+import { cn } from "../lib/utils.js";
+import { COMPOSER_ICON_BUTTON } from "./composer-chrome.js";
+import { useMachineWritable } from "./MachinePermissionIcon.js";
+import { usePromptEnhancement } from "./usePromptEnhancement.js";
+import { COMPOSER_FOCUS_ATTR } from "./transcript/Transcript.js";
+
+/** The daemon's `DRAFT_MAX_CHARS`, for the truncation notice. */
+const DRAFT_MAX_CHARS = 20000;
+
+/** Product names, spelled the same in every language, for the provider-specific errors. */
+const PROVIDER_NAMES: Record<Vendor, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
+
+function isMacPlatform(): boolean {
+  return typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+}
+
+/** The shortcut as this platform writes it. The binding itself accepts either modifier. */
+export function enhanceShortcutLabel(): string {
+  return isMacPlatform() ? "⌘⇧E" : "Ctrl+Shift+E";
+}
+
+/** Whether a keydown is the Enhance shortcut: Cmd/Ctrl + Shift + E. */
+export function isEnhanceShortcut(event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey">): boolean {
+  return (event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === "e";
+}
+
+/**
+ * Put `text` in the composer the way a keystroke would -- the same route `appendToComposer` takes, and
+ * for its reason: the prototype's setter bypasses React's instrumented one, and the dispatched `input`
+ * is what reaches the controlled field's own `onChange` (the store for a new chat, assistant-ui for a
+ * session), so neither keeps its old string and puts it back on the next render.
+ */
+function replaceComposerText(field: HTMLTextAreaElement, text: string, caret: "start" | "end"): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+  if (setter === undefined) return;
+  setter.call(field, text);
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  field.focus();
+  const at = caret === "start" ? 0 : text.length;
+  field.setSelectionRange(at, at);
+  // A rewrite is there to be read from its first line; parking the caret at the end would open a
+  // long one scrolled to its bottom with the beginning out of sight.
+  if (caret === "start") field.scrollTop = 0;
+}
+
+type Notice = { kind: "status" | "alert"; text: string };
+
+export interface EnhancePromptButtonProps {
+  /** The machine the enhancement runs on. */
+  machineId: string;
+  /** The draft as the composer holds it now; watched so the undo is dropped once the draft is sent. */
+  draft: string;
+  /** Where the prompt is going, e.g. "Claude Code session in ~/src/app". Background for the model. */
+  context?: string;
+  /** Off while the composer cannot send at all (a running turn, a read-only pane). */
+  disabled?: boolean;
+}
+
+export function EnhancePromptButton({ machineId, draft, context, disabled = false }: EnhancePromptButtonProps) {
+  const t = useT();
+  const controller = useController();
+  const snapshot = usePromptEnhancement(machineId);
+  const writable = useMachineWritable(machineId);
+  const anchor = useRef<HTMLSpanElement>(null);
+  const [running, setRunning] = useState(false);
+  /** The draft before the last enhancement, while undo is on offer. */
+  const [original, setOriginal] = useState<string | undefined>(undefined);
+  const [notice, setNotice] = useState<Notice | undefined>(undefined);
+  const abort = useRef<AbortController | undefined>(undefined);
+
+  const field = useCallback((): HTMLTextAreaElement | null => {
+    const root = anchor.current?.closest("[data-cadre-composer-root]") ?? null;
+    return root?.querySelector<HTMLTextAreaElement>(`textarea[${COMPOSER_FOCUS_ATTR}]`) ?? null;
+  }, []);
+
+  /** What the reader should read about a failed enhancement. The draft is untouched in every case. */
+  const explain = useCallback(
+    (result: PromptEnhanceResultMsg): string => {
+      const provider = result.vendor === undefined ? "" : PROVIDER_NAMES[result.vendor];
+      const message = result.error?.message ?? "";
+      switch (result.error?.code) {
+        case "refused": return t("session.enhance.refused");
+        case "disabled": return t("session.enhance.disabled");
+        case "no-model": return t("session.enhance.noModel");
+        case "provider-missing": return t("session.enhance.providerMissing");
+        case "not-signed-in": return t("session.enhance.notSignedIn", { provider, message });
+        case "model-unavailable": return t("session.enhance.modelUnavailable", { provider, message });
+        case "timeout": return t("session.enhance.timeout");
+        case "busy": return t("session.enhance.busy");
+        case "empty": return t("session.enhance.empty");
+        default: return t("session.enhance.failed", { message });
+      }
+    },
+    [t],
+  );
+
+  const run = useCallback(async () => {
+    const node = field();
+    const text = node?.value ?? draft;
+    if (text.trim() === "" || running) return;
+    const controllerForRun = new AbortController();
+    abort.current = controllerForRun;
+    setRunning(true);
+    setNotice(undefined);
+    try {
+      const result = await controller.enhancePrompt(machineId, text, {
+        ...(context === undefined ? {} : { context }),
+        signal: controllerForRun.signal,
+      });
+      if (result.outcome === "ok" && result.text !== undefined) {
+        const target = field();
+        // The draft as it stands *now*, which is what undo must give back -- a reader who kept typing
+        // while the rewrite ran gets their latest words back, not the ones that were sent.
+        setOriginal(target?.value ?? text);
+        if (target !== null) replaceComposerText(target, result.text, "start");
+        setNotice(
+          result.truncated === true
+            ? { kind: "status", text: t("session.enhance.truncated", { count: DRAFT_MAX_CHARS }) }
+            : { kind: "status", text: t("session.enhance.done") },
+        );
+      } else if (result.outcome === "error") {
+        setNotice({ kind: "alert", text: explain(result) });
+      }
+      // `cancelled`: the reader asked for nothing to change, and nothing did.
+    } catch (err: unknown) {
+      setNotice({
+        kind: "alert",
+        text: t("session.enhance.unreachable", { message: err instanceof Error ? err.message : String(err) }),
+      });
+    } finally {
+      if (abort.current === controllerForRun) abort.current = undefined;
+      setRunning(false);
+    }
+  }, [context, controller, draft, explain, field, machineId, running, t]);
+
+  const cancel = useCallback(() => abort.current?.abort(), []);
+
+  const undo = useCallback(() => {
+    const node = field();
+    if (node !== null && original !== undefined) replaceComposerText(node, original, "end");
+    setOriginal(undefined);
+    setNotice(undefined);
+  }, [field, original]);
+
+  // Once the draft is sent (the composer empties), there is nothing left to undo.
+  useEffect(() => {
+    if (draft.trim() !== "" || running) return;
+    setOriginal(undefined);
+    setNotice((current) => (current?.kind === "status" ? undefined : current));
+  }, [draft, running]);
+
+  // A pane that unmounts mid-run cancels its turn rather than leaving it to bill for nothing.
+  useEffect(() => () => abort.current?.abort(), []);
+
+  const offered = snapshot?.ready === true && writable;
+
+  // The shortcut, scoped to this composer's card so a split editor's other pane does not answer it.
+  useEffect(() => {
+    if (!offered) return;
+    const root = anchor.current?.closest("[data-cadre-composer-root]");
+    if (!(root instanceof HTMLElement)) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (!isEnhanceShortcut(event)) return;
+      event.preventDefault();
+      if (running) cancel();
+      else if (!disabled) void run();
+    };
+    root.addEventListener("keydown", onKey);
+    return () => root.removeEventListener("keydown", onKey);
+  }, [cancel, disabled, offered, run, running]);
+
+  if (!offered) return null;
+
+  const empty = draft.trim() === "";
+  const label = running ? t("session.enhance.cancel") : t("session.enhance.action", { shortcut: enhanceShortcutLabel() });
+  let noticeNode: ReactNode = null;
+  if (notice !== undefined) {
+    noticeNode = (
+      <span
+        role={notice.kind}
+        title={notice.text}
+        data-testid="enhance-notice"
+        className={cn(
+          "min-w-0 max-w-[18rem] truncate text-xs",
+          notice.kind === "alert" ? "text-destructive" : "text-muted-foreground",
+        )}
+      >
+        {notice.text}
+      </span>
+    );
+  }
+  return (
+    <span ref={anchor} className="flex min-w-0 items-center gap-1" data-testid="enhance-prompt">
+      {noticeNode}
+      {running ? (
+        <span role="status" className="sr-only">
+          {t("session.enhance.running")}
+        </span>
+      ) : null}
+      {original !== undefined && !running ? (
+        <button
+          type="button"
+          className={COMPOSER_ICON_BUTTON}
+          aria-label={t("session.enhance.undoAria")}
+          title={t("session.enhance.undo")}
+          onClick={undo}
+        >
+          <Undo2 className="h-3.5 w-3.5" aria-hidden />
+        </button>
+      ) : null}
+      <button
+        type="button"
+        className={COMPOSER_ICON_BUTTON}
+        aria-label={running ? t("session.enhance.cancelAria") : t("session.enhance.actionAria")}
+        aria-busy={running}
+        aria-keyshortcuts="Meta+Shift+E Control+Shift+E"
+        title={label}
+        disabled={!running && (disabled || empty)}
+        onClick={() => (running ? cancel() : void run())}
+      >
+        {running ? (
+          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+        ) : (
+          <Sparkles className="h-3.5 w-3.5" aria-hidden />
+        )}
+      </button>
+    </span>
+  );
+}
+
+/**
+ * The action in a **session's** composer, which reads its draft from assistant-ui's composer state
+ * (the field is the library's, not the store's). Must render inside that composer.
+ */
+export function SessionEnhancePrompt(props: Omit<EnhancePromptButtonProps, "draft">) {
+  const draft = useAuiState((s) => s.composer.text);
+  return <EnhancePromptButton {...props} draft={draft} />;
+}

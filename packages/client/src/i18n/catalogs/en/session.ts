@@ -1521,4 +1521,33 @@ export const session = {
      */
     explain: "These are sent together when the agent finishes its turn.",
   },
+  /**
+   * The composer's **Enhance prompt** action (#1001). It rewrites the draft on the chat's machine and
+   * puts the result in the composer for review: never sent, and undoable in one step.
+   */
+  enhance: {
+    /** The button's name and tooltip; `{{shortcut}}` is the platform's chord. */
+    action: "Enhance prompt ({{shortcut}})",
+    actionAria: "enhance prompt",
+    cancel: "Cancel enhancement",
+    cancelAria: "cancel enhancement",
+    running: "Enhancing…",
+    undo: "Restore the original draft",
+    undoAria: "restore the original draft",
+    /** Said once the rewrite is in the composer, so nobody mistakes it for sent. */
+    done: "Enhanced — review it, then send.",
+    truncated: "Only the first {{count}} characters were enhanced; restore the original to keep the rest.",
+    refused: "You can look at this machine but not run its models, so you cannot enhance prompts here.",
+    disabled: "Prompt enhancement is switched off on this machine.",
+    noModel: "No model is chosen for prompt enhancement on this machine.",
+    providerMissing: "The provider chosen for prompt enhancement is not available on this machine.",
+    notSignedIn: "{{provider}} is not signed in on this machine: {{message}}",
+    modelUnavailable: "{{provider}} does not offer that model here: {{message}}",
+    timeout: "The enhancement took too long and was stopped.",
+    busy: "Too many enhancements are running on this machine. Try again in a moment.",
+    empty: "The model answered without a rewritten prompt. Your draft is unchanged.",
+    failed: "The enhancement failed: {{message}}",
+    /** The request never reached the machine, or nothing answered. */
+    unreachable: "The enhancement could not reach this machine: {{message}}",
+  },
 };

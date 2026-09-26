@@ -76,12 +76,12 @@ describe("SettingsModal", () => {
     */
     const rail = [...document.querySelectorAll("[aria-label='settings sections'] button")].map((b) => b.textContent);
     // Gemini carries its Experimental chip inside the row (#752), so the row's text includes it.
-    expect(rail).toEqual(["Engine", "General", "Claude", "Codex", "Gemini Experimental", "Node.js", "Appearance", "Keybindings", "Account", "Experiments", "About"]);
+    expect(rail).toEqual(["Engine", "General", "Claude", "Codex", "Gemini Experimental", "Prompt enhancement", "Node.js", "Appearance", "Keybindings", "Account", "Experiments", "About"]);
     expect(screen.getByText("This machine").tagName).not.toBe("BUTTON");
     expect(screen.getByText("Providers").tagName).not.toBe("BUTTON");
     // And the grouped pages are announced as a group, so the nesting is not only visual.
     const group = document.querySelector("[aria-label='settings sections'] [role='group']");
-    expect([...(group?.querySelectorAll("button") ?? [])].map((b) => b.textContent)).toEqual(["Engine", "General", "Claude", "Codex", "Gemini Experimental", "Node.js"]);
+    expect([...(group?.querySelectorAll("button") ?? [])].map((b) => b.textContent)).toEqual(["Engine", "General", "Claude", "Codex", "Gemini Experimental", "Prompt enhancement", "Node.js"]);
 
     fireEvent.click(screen.getByRole("button", { name: "Appearance" }));
     expect(screen.getByLabelText("theme")).toBeDefined();
