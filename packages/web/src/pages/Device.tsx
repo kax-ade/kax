@@ -54,7 +54,8 @@ export function Device({ navigate }: { navigate: (path: string) => void }): JSX.
                 text is commonly not announced -- and approval happens with focus on the button. */}
             {/* One region for the whole exchange: the busy words while approving (the disabled
                 button cannot announce them), then the outcome. */}
-            <p className="success" role="status">{message ?? (busy ? t("device.approving") : "")}</p>
+            {/* Neutral while approving: success green is the outcome's colour, not the wait's. */}
+            <p className={message ? "success" : "hint"} role="status">{message ?? (busy ? t("device.approving") : "")}</p>
             {error ? <div className="error" role="alert">{error}</div> : null}
             <div className="actions">
               <button type="button" onClick={approve} disabled={busy || message !== null}>

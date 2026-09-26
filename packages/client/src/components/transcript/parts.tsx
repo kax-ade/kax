@@ -591,7 +591,10 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text }) => {
       className={cn(
         BUBBLE,
         "rounded-tr-sm",
-        mine ? "bg-primary text-primary-foreground" : "bg-primary/25 text-foreground",
+        // `--ring` is the primary colour in every built-in theme, so a focus ring on a link inside
+        // this bubble drew primary on primary: none. Inside it the ring is the bubble's own text
+        // colour, which the theme already measures against the fill.
+        mine ? "bg-primary text-primary-foreground [--ring:var(--primary-foreground)]" : "bg-primary/25 text-foreground",
       )}
     >
       {/*
