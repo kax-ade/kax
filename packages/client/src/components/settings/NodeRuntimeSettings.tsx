@@ -11,7 +11,7 @@
  * window has none.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { NodeRuntimeSource } from "@cadre/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { useLocalDaemonControls } from "../../daemon/context.js";
@@ -67,6 +67,7 @@ export function NodeRuntimeSettings({
   standalone = false,
 }: { machineId?: string; standalone?: boolean } = {}) {
   const t = useT();
+  const deniedId = useId();
   const controller = useController();
   const daemon = useLocalDaemonControls();
   const localMachineId = useLocalMachineId();
@@ -263,6 +264,13 @@ export function NodeRuntimeSettings({
         <span className="text-xs font-medium text-muted-foreground">{t("settings.connection.node")}</span>
         <span className="text-xs text-muted-foreground">{t("settings.connection.nodeHint")}</span>
       </div>
+      {/* Why every control below is disabled, for a reader who may look at this machine but not
+          manage it -- the same sentence the machine's other owner-only settings give. */}
+      {!mayChange ? (
+        <p id={deniedId} className="text-xs text-muted-foreground">
+          {t("settings.connection.nodeManageDenied")}
+        </p>
+      ) : null}
 
       {/*
         **What a service would actually run on**, kept above the picker and separate from it.
@@ -291,6 +299,7 @@ export function NodeRuntimeSettings({
       <div
         role="radiogroup"
         aria-label={t("settings.connection.nodeSourceAria")}
+        aria-describedby={mayChange ? undefined : deniedId}
         className="flex flex-col gap-2"
       >
         {states.map((state) => {
