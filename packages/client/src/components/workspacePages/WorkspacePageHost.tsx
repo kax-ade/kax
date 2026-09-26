@@ -86,6 +86,7 @@ export function WorkspacePageHost({
   const t = useT();
   const route = useWorkspaceRoute();
   const activeSessionId = useSessionState((s) => s.activeSessionId);
+  const activeDraftMachineId = useSessionState((s) => s.activeDraftMachineId);
   /** Home is the local machine's page in the local workspace and the start page elsewhere (#944). */
   const local = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind === "local");
 
@@ -156,7 +157,9 @@ export function WorkspacePageHost({
 
   if (!route) return null;
   const title = route.page === "home" && !local ? t("workspace.page.startTitle") : titleOf(route, t);
-  const back = backOf(route);
+  const underneath: Underneath =
+    activeSessionId !== undefined || activeDraftMachineId !== undefined ? "conversation" : local ? "home" : "start";
+  const back = backOf(route, underneath);
 
   return (
     <div
@@ -253,7 +256,14 @@ function titleOf(route: WorkspaceRoute, t: ReturnType<typeof useT>): string {
  * A pair rather than two functions, so the label and the action cannot disagree: a `<` that says
  * "back to workspace settings" and lands on the chat is worse than either.
  */
-function backOf(route: WorkspaceRoute): { labelKey: MessageKey; go: () => void } | null {
+/**
+ * What closing a page reveals, for the label to name. With no conversation and no draft open,
+ * `AppShell` puts the home page back -- "This machine" in a local workspace, "Start" in a shared
+ * one -- so a `<` that said "back to the conversation" there named a conversation that is not open.
+ */
+type Underneath = "conversation" | "home" | "start";
+
+function backOf(route: WorkspaceRoute, underneath: Underneath = "conversation"): { labelKey: MessageKey; go: () => void } | null {
   // Home has nowhere to go back *to*: it is the empty editor for a local workspace, so closing it
   // reveals nothing and `AppShell` reopens it on the next render. `null` rather than a no-op handler,
   // so the header can leave the control out entirely instead of drawing a dead one.
@@ -265,7 +275,9 @@ function backOf(route: WorkspaceRoute): { labelKey: MessageKey; go: () => void }
       go: () => openWorkspacePage("settings", returnTo),
     };
   }
-  return { labelKey: "workspace.page.backAria", go: () => closeWorkspacePage() };
+  const labelKey: MessageKey =
+    underneath === "home" ? "workspace.page.backToHomeAria" : underneath === "start" ? "workspace.page.backToStartAria" : "workspace.page.backAria";
+  return { labelKey, go: () => closeWorkspacePage() };
 }
 
 /** The back gesture itself, for the keyboard route in. A page with no back ignores Escape. */

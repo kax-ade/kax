@@ -47,7 +47,7 @@ export const workspace = {
   },
   home: {
     setupTitle: "设置这台机器",
-    setupLead: "三个步骤，按顺序进行。当前只有下一步可用。",
+    setupLead: "为新对话按顺序完成三个步骤。下方导入会话无需等待。",
     readyTitle: "这台机器",
     readyLead: "全部就绪。开始一个对话，或调整这台机器的配置。",
 
@@ -138,6 +138,8 @@ export const workspace = {
     membersTitle: "成员",
     archivedTitle: "已归档",
     backAria: "返回对话",
+    backToHomeAria: "返回本机页面",
+    backToStartAria: "返回开始页",
     backToSettingsAria: "返回工作区设置",
   },
   pluginStore: {

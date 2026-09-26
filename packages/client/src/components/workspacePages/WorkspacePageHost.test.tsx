@@ -97,13 +97,29 @@ describe("WorkspacePageHost", () => {
     half alone and leave the affordance this replaced still on screen.
   */
   it("goes back to the conversation, and offers no close", async () => {
-    mount();
+    const store = mount();
+    act(() => store.getState().setActiveSession("s-1"));
     act(() => openWorkspacePage("members"));
 
     expect(screen.queryByLabelText("close Members")).toBeNull();
     await userEvent.setup().click(screen.getByLabelText("back to the conversation"));
 
     expect(page()).toBe("none");
+  });
+
+  /*
+    With no conversation and no draft open, closing a page shows home again, so the `<` names home
+    -- "This machine" in a local workspace, "Start" in a shared one -- rather than a conversation that
+    is not there. Opening Search from the Start page is the ordinary way to arrive here.
+  */
+  it("names the home page as the destination when no conversation is open", async () => {
+    const store = mount();
+    const local = store.getState().contexts.get(store.getState().active.contextId)?.kind === "local";
+    act(() => openWorkspacePage("search"));
+
+    await userEvent.setup().click(screen.getByLabelText(local ? "back to this machine's page" : "back to Start"));
+    expect(page()).toBe("none");
+    expect(screen.queryByLabelText("back to the conversation")).toBeNull();
   });
 
   /*
@@ -130,7 +146,8 @@ describe("WorkspacePageHost", () => {
 
   /** And a machine page nobody arrived at from Settings has the chat underneath, like the other three. */
   it("goes back to the conversation from a machine page that names no return", async () => {
-    mount();
+    const store = mount();
+    act(() => store.getState().setActiveSession("s-1"));
     act(() =>
       openMachineSettings({ machineId: "m-1", machineName: "Studio", section: "general" }),
     );

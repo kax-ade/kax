@@ -87,7 +87,7 @@ export const workspace = {
     /** An experimental agent's name inside the agent rows' sentences (#752): Claude and Codex are the alpha's agents. */
     experimentalVendor: "{{vendor}} (experimental)",
     setupTitle: "Set up this machine",
-    setupLead: "Three things, in order. Only the next one is available.",
+    setupLead: "Three things, in order, for new chats. Importing sessions below does not have to wait.",
     readyTitle: "This machine",
     readyLead: "Everything is set up. Start a chat, or change how this machine is configured.",
 
@@ -232,6 +232,9 @@ export const workspace = {
      * different places - see `WorkspacePageHost`'s `backOf`.
      */
     backAria: "back to the conversation",
+    /** The same `<` when no conversation or draft is open, so closing the page shows home again. */
+    backToHomeAria: "back to this machine's page",
+    backToStartAria: "back to Start",
     /** The one page reachable from another page goes up to it instead. */
     backToSettingsAria: "back to workspace settings",
   },
