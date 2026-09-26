@@ -10,7 +10,10 @@ mod exec;
 mod godot_play;
 mod godot_play_bridge;
 mod loopback_token;
-#[cfg(target_os = "macos")]
+// Installed on macOS only, but compiled into every test build: CI runs this crate's tests on
+// Windows, and `menu.rs`'s tests check data, not AppKit.
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod menu;
 mod paths;
 mod recovery;

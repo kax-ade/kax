@@ -77,7 +77,8 @@ pub struct SubmenuSpec {
     pub items: &'static [Item],
 }
 
-/// Tauri 2.11's macOS `Menu::default`, with Close Window swapped for [`Item::CloseWindow`].
+/// Tauri 2.11's macOS `Menu::default` (checked against 2.11.2 and 2.11.5), with Close Window
+/// swapped for [`Item::CloseWindow`].
 pub const SPEC: &[SubmenuSpec] = &[
     SubmenuSpec {
         id: None,
@@ -198,13 +199,20 @@ fn build_item<R: Runtime>(
     })
 }
 
-/// Close the focused window when our Close Window item fires — what muda's predefined item did
-/// through AppKit's `performClose:`. `close()` goes through `CloseRequested` like the red button,
-/// so `on_window_event`'s cleanup still runs.
+/// Close the key window when our Close Window item fires, the way muda's predefined item did: by
+/// sending it AppKit's `performClose:`. That reaches windows tauri does not own, such as the About
+/// panel, and it is what the red button does, so a webview window still goes through
+/// `CloseRequested` and `on_window_event`'s cleanup.
 pub fn on_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
     if event.id() != CLOSE_WINDOW_ID {
         return;
     }
+    #[cfg(target_os = "macos")]
+    if close_key_window() {
+        return;
+    }
+    // Not on AppKit's main thread (tauri delivers menu events there, so this should not happen):
+    // fall back to the focused webview window.
     let focused = app
         .webview_windows()
         .into_values()
@@ -212,6 +220,20 @@ pub fn on_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
     if let Some(window) = focused {
         let _ = window.close();
     }
+}
+
+/// `true` when this ran on the main thread, whether or not there was a key window to close.
+#[cfg(target_os = "macos")]
+fn close_key_window() -> bool {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    if let Some(window) = NSApplication::sharedApplication(mtm).keyWindow() {
+        window.performClose(None);
+    }
+    true
 }
 
 #[cfg(test)]
