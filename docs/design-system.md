@@ -84,6 +84,9 @@ The rules:
   dense rows and menus, and `h-3 w-3` beside `2xs` text.
 - **Hit targets:** an icon-only control must be at least 24px. Use `HIT_TARGET_24` when the glyph
   is smaller.
+- **Tab width:** an editor tab grows to fit its label up to `--tab-max-width` (15rem, `max-w-tab`)
+  and ellipsizes past it, so one long session title cannot push the other tabs out of the strip.
+  The full title stays in the tab's accessible name and hover. Themes do not change it.
 
 ## Components
 
@@ -117,7 +120,8 @@ on a hex colour written anywhere outside the `:root` token block. The pages are 
 
 ## Adding a token
 
-1. Declare it in both blocks of `styles.css`.
+1. Declare it in `styles.css`: a colour in both blocks (`:root` and `.dark`), a size or any other
+   value that does not change with the palette once, in `:root` (like `--control-h`).
 2. Give it a value in `theme/resolve.ts` if a theme should be able to change it.
 3. Map it in `tailwind.config.js`.
 4. Document it on this page.
