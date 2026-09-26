@@ -154,7 +154,7 @@ export function ToolRun({
           {...(open ? { "aria-controls": bodyId } : {})}
           ref={anchor.ref}
           onClick={() => anchor.hold(toggle)}
-          className={`flex w-full items-start gap-1.5 rounded-sm text-left hover:opacity-80 ${FOCUS_RING_ROW}`}
+          className={`flex w-full items-start gap-1.5 rounded-sm text-left hover:bg-accent/60 ${FOCUS_RING_ROW}`}
         >
           {/* The dot is the run's status, drawn the way `TranscriptToolCall` draws a call's, and
               `aria-hidden` for the same reason: colour alone is the cue a reader who cannot see it

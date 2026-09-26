@@ -234,7 +234,10 @@ describe("LocalHomePage", () => {
         { sessionId: "c", machineId: "local", vendor: "claude", cwd: "C:/scratch/notes", name: "", status: "running", startedAt: "2026-09-25T09:00:00.000Z", lastSeq: -1, state: "dead" },
       ],
     });
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
     const addDaemonProject = vi.fn(async (machineId: string, path: string) => {
+      await gate;
       const project = { projectId: `p-${path}`, machineId, name: path, path, vcs: "git", createdAt: "2026-09-25T09:00:00.000Z" };
       store.getState().applyEvent({ type: "project.lifecycle", change: "added", project } as never);
       return { projectId: project.projectId, path };
@@ -249,13 +252,21 @@ describe("LocalHomePage", () => {
     expect(screen.getByRole("button", { name: "Import 2 folders" })).toBe(screen.getByTestId("start-import-local-button"));
     expect(screen.getByText(/If this machine is shared with a workspace/)).toBeDefined();
 
+    // One status region, mounted and silent before the click. It says "Importing…" while the
+    // disabled button cannot, and then carries the visible result.
+    const region = screen.getByTestId("start-import-local").querySelector('[role="status"]')!;
+    expect(region.textContent).toBe("");
     await userEvent.setup().click(screen.getByTestId("start-import-local-button"));
+    await waitFor(() => expect(region.textContent).toBe("Importing…"));
+    release();
     await waitFor(() => expect(addDaemonProject).toHaveBeenCalledTimes(2));
     // The worktree's session is in its repository's folder, so the repository is imported once.
     expect(addDaemonProject.mock.calls.map(([, path]) => path)).toEqual(["C:/work/api", "C:/scratch/notes"]);
     // Both are projects now, so the step is done, and the hub has nothing left to import.
     await waitFor(() => expect(screen.getByText("No local sessions outside a project.")).toBeDefined());
-    expect(screen.getByText("Added 2 projects.")).toBeDefined();
+    // The page becomes the hub once the folders are projects, which remounts the section; the
+    // result is still said in its status region.
+    expect(screen.getByText("Added 2 projects.").getAttribute("role")).toBe("status");
   });
 
   it("offers the import while an agent is still outstanding, and not while the engine is down", async () => {

@@ -570,6 +570,12 @@ export function TerminalView({
    * *has* described, in a mode that is not `pty`, is a definite no.
    */
   const noTerminal = known && mode !== "pty";
+  /**
+   * Whether a switch to a terminal is a route at all. Not for an ended session or a vendor this
+   * machine will not run in a terminal: the pane's own message says there is none to be had, and
+   * a footer offering the switch beside it would contradict it.
+   */
+  const switchable = !(status !== undefined && status !== "running") && terminal.supported;
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -681,7 +687,9 @@ export function TerminalView({
       {ready ? <TerminalFocusHint id={hintId} tabMovesFocus={tabMovesFocus} /> : null}
       {noTerminal && onOpenChat ? (
         <p className="px-3 py-1.5 text-xs text-muted-foreground">
-          Switching it to a terminal restarts the agent, and is offered on the transcript, or{" "}
+          {switchable
+            ? "Switching it to a terminal restarts the agent, and is offered on the transcript, or "
+            : "The conversation is still there to read - "}
           <button type="button" className={`rounded-sm underline hover:text-foreground ${FOCUS_RING}`} onClick={onOpenChat}>
             open the transcript
           </button>

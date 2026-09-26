@@ -27,8 +27,8 @@ export function PluginTargetDialog() {
         <DialogDescription>{request?.pluginTitle}</DialogDescription>
       </DialogHeader>
       {request?.options.map((option) => <Button key={option.key} type="button" variant="ghost"
-        className="h-auto w-full flex-col items-start gap-0.5 whitespace-normal px-3 py-2 text-left" onClick={() => request.finish(option.key)}>
-        <span className="block text-sm font-medium">{option.title}</span>
+        className="h-auto w-full min-w-0 flex-col items-start gap-0.5 whitespace-normal px-3 py-2 text-left" onClick={() => request.finish(option.key)}>
+        <span className="block max-w-full text-sm font-medium [overflow-wrap:anywhere]">{option.title}</span>
         {option.subtitle && <span className="block break-all text-xs font-normal text-muted-foreground">{option.subtitle}</span>}
       </Button>)}
     </DialogContent>

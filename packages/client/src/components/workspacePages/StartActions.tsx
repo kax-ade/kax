@@ -7,6 +7,7 @@ import { AddProjectDialog, useAddProjectTarget } from "../AddProjectDialog.js";
 import { importLocalFolders, type ImportLocalResult } from "../localFolders.js";
 import { buildChatListModel, type DiscoveredFolder } from "../session-list.js";
 import { Button } from "../ui/button.js";
+import { cn } from "../../lib/utils.js";
 
 /**
  * The two project actions a start page offers when nothing is open (#944): **Create project**, in
@@ -123,6 +124,7 @@ export function useLocalImport(): LocalImport {
 export function ImportLocalSessions({ importer, variant = "outline" }: { importer: LocalImport; variant?: "default" | "outline" }) {
   const t = useT();
   const { folders, busy, result, run } = importer;
+  const done = result !== undefined && result.added.length > 0 ? t("workspace.home.importDone", { count: result.added.length }) : "";
   return (
     <section data-testid="start-import-local" className="flex flex-col items-start gap-2">
       <h3 className="text-sm font-medium">{t("workspace.home.importTitle")}</h3>
@@ -144,11 +146,14 @@ export function ImportLocalSessions({ importer, variant = "outline" }: { importe
           {busy ? t("workspace.home.importing") : t("workspace.home.importCta", { count: folders.length })}
         </Button>
       )}
-      {result !== undefined && result.added.length > 0 ? (
-        <p role="status" className="text-xs text-muted-foreground">
-          {t("workspace.home.importDone", { count: result.added.length })}
-        </p>
-      ) : null}
+      {/*
+        One region, always mounted: a live region that arrives already holding its words is usually
+        not read. While importing it says so to a screen reader alone (the disabled button cannot
+        announce its own "Importing…"); afterwards it shows how many folders were added.
+      */}
+      <p role="status" className={cn("text-xs text-muted-foreground", (busy || done === "") && "sr-only")}>
+        {busy ? t("workspace.home.importing") : done}
+      </p>
       {result !== undefined && result.failed.length > 0 ? (
         <ul role="alert" className="flex flex-col gap-0.5 text-xs text-destructive">
           {result.failed.map((failure) => (
