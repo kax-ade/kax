@@ -38,15 +38,17 @@ _Written by hand when 0.3.0 is cut._
 new minimum version for the hosted relay: older desktop builds are asked to update at sign-in.
 
 - **Device-key proof.** When the app or the `cadre` CLI registers a device key with an account, it
-  now proves that it holds that key (#903). A relay can require the proof: see "Self-hosted relays"
-  below.
-- **Key sharing.** Session keys are shared only with devices certified by an account root this
-  machine has pinned (#924). The app and the CLI pin each machine's key the first time they see
-  it, and refuse and report a later change of key (#929). Who may write key grants is narrower.
+  now proves that it holds that key (#903). A relay can require the proof: see "Self-hosted
+  relays" below.
+- **Key sharing.** Stronger device-certificate checks and account-root pinning before a machine
+  shares session keys (#924); see `docs/known-limitations.md`, "Account keys are trusted on first
+  use". The app and the CLI pin each machine's key the first time they see it, and refuse and
+  report a later change of key (#929). Who may write key grants is narrower.
 - **Archives.** Archive session keys are sealed only to recovery keys the machine trusts (#904).
 - **Machine sharing.** A daemon that has been connected for a while keeps refreshing who a machine
-  is shared with, so revoking a share and the key pins above keep taking effect (#962). A session started in an
-  over-broad folder, such as a disk root or the home folder, gets no write root (#935).
+  is shared with, so revoking a share and the key pins above keep taking effect (#962). A session
+  started in an over-broad folder, such as a disk root or the home folder, gets no write root
+  (#935).
 
 Features:
 
@@ -54,21 +56,21 @@ Features:
   local sessions" (#948).
 - desktop: sessions started in a git worktree are grouped under their repository, and a local
   project can take more folders with "Add folder…" (#933).
-- desktop: a consistency pass over the whole UI. Every control has a visible focus ring and a
-  target big enough to hit, text wraps rather than overflowing its pane, dialogs and popovers stay
-  on screen, settings read and behave alike, and progress and failures are announced to screen
-  readers.
+- desktop: a consistency pass across the UI: better focus rings and target sizes, long text that
+  wraps instead of overflowing, dialogs and popovers that stay on screen, settings that read and
+  behave alike, and progress and failures announced to screen readers.
 
 Relay-side changes are in the source too, and apply to a relay once it is rebuilt from this
 release's source and redeployed. They include stateless sign-in challenges, reclaiming an address
 from an unconfirmed sign-up, and a public mode that runs without email verification when no mail
 server is configured.
 
-**Self-hosted relays.** A relay rebuilt from this source reports `minClientVersion` 0.2.18. Once
-it does, and once your users are on 0.2.18, you can set `CADRE_API_REQUIRE_KEY_PROOF=true` to
-refuse device keys registered without proof. Older desktop builds are then asked to update at
-sign-in. An older `cadre` CLI fails `cadre login` with `key proof required`, and the fix is to
-update it. See `deploy/README.md`, "Device-key proof".
+**Self-hosted relays.** The `v0.2.18` source still reports `minClientVersion` 0.2.17: the floor
+moved to 0.2.18 on `main` right after this release. Once your relay is rebuilt from a tree whose
+`GET /version` reports 0.2.18, and your users are on 0.2.18, you can set
+`CADRE_API_REQUIRE_KEY_PROOF=true` to refuse device keys registered without proof. Older desktop
+builds are then asked to update at sign-in. An older `cadre` CLI fails `cadre login` with
+`key proof required`, and the fix is to update it. See `deploy/README.md`, "Device-key proof".
 
 ## [0.2.17] — 2026-09-25
 
