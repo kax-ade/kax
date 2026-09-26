@@ -601,6 +601,12 @@ describe("PluginStorePage", () => {
       { apiKey: "sk-live-1" },
     ));
     await waitFor(() => expect(within(dialog).getByRole("status").textContent).toContain("Settings saved."));
+    // The status beside Save carries a plugin's or daemon's words on failure: a flex item that may
+    // shrink and break anywhere, beside a Save that does not.
+    const saveStatus = within(dialog).getByRole("status");
+    expect(saveStatus.className).toContain("min-w-0");
+    expect(saveStatus.className).toContain("[overflow-wrap:anywhere]");
+    expect(within(dialog).getByRole("button", { name: "Save settings" }).className).toContain("shrink-0");
     // After the write the secret is reported as set, and the box is blank again -- never the value.
     expect(within(dialog).getByText("Set. Leave blank to keep it.")).toBeDefined();
     expect((within(dialog).getByLabelText("API key") as HTMLInputElement).value).toBe("");

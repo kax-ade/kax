@@ -126,3 +126,27 @@ describe("AgentBoard", () => {
     expect(onOpenShell).toHaveBeenCalledWith("s-parent", "bn0zrmlgx");
   });
 });
+
+// The drawn [x] / [~] / [ ] mark is aria-hidden and the strike-through is styling, so each task
+// says its state in words to a screen reader.
+describe("AgentBoard plan", () => {
+  it("says each task's state in words beside the drawn mark", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "session.list.result", sessions: [summary("s-parent")] });
+    const plan = evt(1, "plan", { entries: [
+      { content: "Read the spec", status: "completed" },
+      { content: "Write the fix", status: "in_progress" },
+      { content: "Open the PR", status: "pending" },
+      { content: "Something new", status: "blocked" },
+    ] });
+    render(
+      <AppProvider value={{ store, controller }}>
+        <AgentBoard sessionId="s-parent" events={[plan]} onOpen={vi.fn()} />
+      </AppProvider>,
+    );
+    fireEvent.click(screen.getByTestId("agent-board").querySelector("button")!);
+    const words = [...screen.getByTestId("agent-board").querySelectorAll("li .sr-only")].map((node) => node.textContent);
+    // A status this build does not know is drawn `[?]` and said as unknown, not guessed as "to do".
+    expect(words).toEqual(["done:", "in progress:", "to do:", "status unknown:"]);
+  });
+});

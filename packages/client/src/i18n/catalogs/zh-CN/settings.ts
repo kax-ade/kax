@@ -89,6 +89,7 @@ export const settings = {
     nodePathPlaceholder: "node 可执行文件的路径",
     nodePathSave: "保存",
     nodePathSaveAria: "保存 node 路径",
+    nodeManageDenied: "只有机器的所有者和本工作区的管理员可以更改它的 Node 运行时。",
     nodeSaved: "已保存。",
     nodeErrorAria: "node 运行时错误",
     nodeDownload: "下载 Node v{{version}}（约 30 MB）",

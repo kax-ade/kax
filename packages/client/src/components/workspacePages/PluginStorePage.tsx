@@ -304,10 +304,11 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
         {fields.map(control)}
         {!writable ? <p className="text-xs text-muted-foreground">{t("workspace.pluginStore.settingsReadOnly")}</p> : null}
         <div className="flex items-center gap-3">
-          <Button type="submit" size="sm" disabled={disabled}>
+          <Button type="submit" size="sm" disabled={disabled} className="shrink-0">
             {phase === "saving" ? t("workspace.pluginStore.settingsSaving") : t("workspace.pluginStore.settingsSave")}
           </Button>
-          <span role="status" className={cn("text-xs", phase === "saveFailed" || phase === "readFailed" ? "text-destructive" : "text-muted-foreground")}>
+          {/* A flex item carrying a plugin's or daemon's words: it may shrink and break anywhere. */}
+          <span role="status" className={cn("min-w-0 flex-1 text-xs [overflow-wrap:anywhere]", phase === "saveFailed" || phase === "readFailed" ? "text-destructive" : "text-muted-foreground")}>
             {phase === "loading" ? t("workspace.pluginStore.settingsLoading") : null}
             {phase === "saved" ? t("workspace.pluginStore.settingsSaved") : null}
             {phase === "readFailed" ? t("workspace.pluginStore.settingsReadFailed", { message: message ?? "" }) : null}

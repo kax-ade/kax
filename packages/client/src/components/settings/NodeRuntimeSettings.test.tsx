@@ -113,6 +113,26 @@ const radio = (source: "system" | "custom" | "bundled") =>
   document.querySelector(`[data-node-source="${source}"] input[type=radio]`) as HTMLInputElement;
 
 describe("the Node runtime section", () => {
+  // A remote machine this reader may see but not manage: every control is disabled, and a sentence
+  // says why -- attached to the radiogroup, so a screen reader hears it with the choice.
+  it("says why the controls are disabled on a machine the reader cannot manage", async () => {
+    const store = createSessionStore();
+    store.getState().setMachines([
+      { machineId: "local", name: "This machine", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" },
+      { machineId: "remote", name: "Studio", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" },
+    ], "local");
+    const controller = { readMachineNode: vi.fn(async () => snapshot(SYSTEM)) } as unknown as Controller;
+    render(
+      <AppProvider value={{ store, controller }}>
+        <LocalDaemonProvider daemon={daemonStub()} onRunning={() => {}}>
+          <NodeRuntimeSettings machineId="remote" />
+        </LocalDaemonProvider>
+      </AppProvider>,
+    );
+    const note = await screen.findByText("Only the machine's owner and this workspace's admins can change its Node runtime.");
+    expect(screen.getByRole("radiogroup").getAttribute("aria-describedby")).toBe(note.id);
+  });
+
   it("says which Node is in use and where it came from", async () => {
     await mount();
     expect((await status()).textContent).toBe("Using the system Node v22.12.0 at /opt/homebrew/bin/node");

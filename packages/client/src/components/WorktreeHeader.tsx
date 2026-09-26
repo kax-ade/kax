@@ -36,7 +36,8 @@ export function WorktreeHeader({ session }: { session: SessionSummary }) {
         {showStatus ? (
           <span
             className={cn(
-              "ml-auto rounded px-1 text-2xs",
+              // Never squeezed: the branch name beside it truncates instead, so "dirty 12" stays one line.
+              "ml-auto shrink-0 whitespace-nowrap rounded px-1 text-2xs",
               status.state === "dirty" && "bg-warn/15 text-foreground",
               status.state === "conflict" && "bg-destructive/10 text-destructive",
               // `text-foreground`, not `text-muted-foreground`: #513 moved `--muted` a measured step

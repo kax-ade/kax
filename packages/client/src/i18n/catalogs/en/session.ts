@@ -866,6 +866,11 @@ export const session = {
     boardCollapse: "Hide the plan and sub-agents",
     boardPlan: "Plan {{done}}/{{total}}",
     boardPlanCleared: "Plan cleared",
+    // A plan task's state, said to a screen reader beside the drawn [x] / [~] / [ ] mark.
+    planTaskDone: "done:",
+    planTaskRunning: "in progress:",
+    planTaskPending: "to do:",
+    planTaskUnknown: "status unknown:",
     boardNoPlan: "No plan",
     boardAgentsRunning_one: "{{count}} agent running",
     boardAgentsRunning_other: "{{count}} agents running",

@@ -110,8 +110,10 @@ export function ConnectionSection() {
             Connect
           </Button>
         )}
-        {error ? <span className="text-xs text-destructive">{error}</span> : null}
       </div>
+      {/* Under the row, not in it: an error carries a URL or a daemon's words, which the Connect
+          button beside it left no room for. An alert, so it is heard and breaks whole. */}
+      {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
     </div>
   );
 }
