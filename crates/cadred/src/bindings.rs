@@ -259,6 +259,9 @@ impl BindingUplinks {
                 // The same owner-only channel, for the same reason: a relay that keeps refusing
                 // this machine's owner and share reads is one the owner must hear about from here.
                 relay_refresh_error: entry.forwarder.relay_refresh_error(),
+                // A relay that forwards frames without stamping their sender (#1005): the owner is
+                // told here why every remote command on this binding is being refused.
+                relay_sender_warning: entry.forwarder.unstamped_sender_warning(),
             })
             .collect();
         // A `HashMap` has no order and `daemon.info` is compared by clients; sorted by id, which is
