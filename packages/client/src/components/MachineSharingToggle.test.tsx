@@ -6,6 +6,7 @@ import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { MachineAccessMark, MachineSharingToggle } from "./MachineSharingToggle.js";
+import { resetWorkbenchProblems, workbenchProblems } from "../workbench/problems.js";
 
 /**
  * The sharing toggle on your own machine's row, and the rule that decides when it appears at all.
@@ -239,6 +240,25 @@ describe("MachineAccessMark", () => {
     await userEvent.click(screen.getByRole("button", { name: SHARE_LABEL }));
 
     await waitFor(() => expect(refreshMachineAccess).toHaveBeenCalled());
+    vi.unstubAllGlobals();
+  });
+
+  // The re-read corrects the mark, but a mark that snaps back unexplained reads as a click that
+  // did not register. The refusal gets words in the workbench problems strip.
+  it("says why when the write is refused", async () => {
+    resetWorkbenchProblems();
+    const { fetchImpl } = relay({ writeStatus: 401 });
+    vi.stubGlobal("fetch", fetchImpl);
+    const refreshMachineAccess = vi.fn(async () => undefined);
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    mount([{ machineId: "m-1", permission: "write", shared: false }], { refreshMachineAccess });
+    await userEvent.click(screen.getByRole("button", { name: SHARE_LABEL }));
+
+    await waitFor(() => expect(refreshMachineAccess).toHaveBeenCalled());
+    expect(workbenchProblems().map((problem) => problem.what)).toEqual(["Could not change sharing for this machine"]);
+    quiet.mockRestore();
+    resetWorkbenchProblems();
     vi.unstubAllGlobals();
   });
 });

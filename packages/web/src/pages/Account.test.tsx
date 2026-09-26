@@ -48,6 +48,8 @@ describe("the account page", () => {
     render(<Account navigate={navigate} />);
 
     expect(screen.getByRole("button", { name: "Delete account permanently" }).className).toContain("destructive");
+    // Deletion needs the password; the field says so, as the login and register fields do.
+    expect((screen.getByLabelText("Your password") as HTMLInputElement).required).toBe(true);
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
     expect(navigate).toHaveBeenCalledWith("/");

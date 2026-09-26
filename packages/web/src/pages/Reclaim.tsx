@@ -3,6 +3,7 @@ import { confirmReclaim, requestReclaim } from "../api.js";
 import { describeFailure } from "../api-errors.js";
 import { useEmailVerification } from "../auth-config.js";
 import { useT } from "../i18n.js";
+import { BusyStatus } from "./BusyStatus.js";
 
 /** Where the register and sign-in pages send a person, with the address they already typed. */
 export function reclaimPath(email: string): string {
@@ -123,6 +124,7 @@ function ReclaimRequest({ navigate }: { navigate: (path: string) => void }): JSX
               <button type="submit" disabled={busy || email.trim() === ""}>
                 {busy ? t("reclaim.sending") : t("reclaim.send")}
               </button>
+              <BusyStatus busy={busy} text={t("reclaim.sending")} />
             </form>
           </>
         )}
@@ -245,6 +247,7 @@ function ReclaimConfirm({ token, navigate }: { token: string; navigate: (path: s
           <button type="submit" disabled={busy || !canSubmit}>
             {busy ? t("reclaim.submitting") : t("reclaim.submit")}
           </button>
+          <BusyStatus busy={busy} text={t("reclaim.submitting")} />
         </form>
       </section>
     </main>
