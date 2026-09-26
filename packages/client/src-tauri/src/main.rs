@@ -10,6 +10,11 @@ mod exec;
 mod godot_play;
 mod godot_play_bridge;
 mod loopback_token;
+// Installed on macOS only, but compiled into every test build: CI runs this crate's tests on
+// Windows, and `menu.rs`'s tests check data, not AppKit.
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod menu;
 mod paths;
 mod recovery;
 mod reveal;
@@ -331,7 +336,13 @@ fn cadre_export_recovery_key(
 }
 
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Our own menu rather than Tauri's default, whose Close Window owns Cmd+W and so took the chord
+    // from the page, where it closes the open chat (#975). See `menu.rs`. Only macOS has a menu bar
+    // to replace: elsewhere Tauri installs none, and Ctrl+W already reaches the page.
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(menu::build).on_menu_event(menu::on_menu_event);
+    builder
         // `tauri_plugin_fs` used to be registered here, for the theme files. It is gone: themes are
         // config documents now (`config.rs`), so the page has no filesystem plugin and the
         // capability grants no `fs:` permission at all.
