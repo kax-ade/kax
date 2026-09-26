@@ -479,6 +479,69 @@ describe("machine switcher", () => {
   });
 });
 
+describe("a very long session title (#976)", () => {
+  const LONG = `Fix the transport race ${"and audit every place the socket is replaced ".repeat(50)}`.slice(0, 2000);
+
+  function seedTitle(store: ReturnType<typeof createSessionStore>, name: string): void {
+    seed(store);
+    store.getState().applyEvent({
+      type: "session.lifecycle",
+      sessionId: "s-1",
+      change: "created",
+      summary: { ...store.getState().sessions.get("s-1")!, name },
+    });
+  }
+
+  /** Focus the row, which is the keyboard half of the card's hover contract, and wait out its delay. */
+  async function openCard(): Promise<HTMLElement> {
+    act(() => { screen.getByLabelText(/^open session Fix the transport race/).focus(); });
+    return await screen.findByLabelText(/^details for Fix the transport race/, undefined, { timeout: 2000 });
+  }
+
+  it("clamps the title on the session card to three lines", async () => {
+    const store = createSessionStore();
+    seedTitle(store, LONG);
+    renderSidebar(store);
+
+    const title = (await openCard()).querySelector<HTMLElement>("[data-session-card-title]")!;
+    expect(title.className).toContain("line-clamp-3");
+    // Clamped, not cut: the whole text is still in the DOM for selection and assistive tech.
+    expect(title.textContent).toBe(LONG);
+  });
+
+  it("renders a short title on the card whole", async () => {
+    const store = createSessionStore();
+    seed(store);
+    renderSidebar(store);
+
+    const title = (await openCard()).querySelector<HTMLElement>("[data-session-card-title]")!;
+    expect(title.textContent).toBe("Fix the transport race");
+  });
+
+  it("cuts the native tooltip on the row's Pin and Archive", () => {
+    const store = createSessionStore();
+    seedTitle(store, LONG);
+    renderSidebar(store);
+
+    const pin = screen.getByLabelText(/^pin session Fix the transport race/).getAttribute("title")!;
+    expect(Array.from(pin).length).toBeLessThanOrEqual(200);
+    expect(pin.startsWith("pin session Fix the transport race")).toBe(true);
+    expect(pin.endsWith("…")).toBe(true);
+    // Archive on a running session carries its refusal instead of the label; short either way.
+    const archive = screen.getByLabelText(/^archive session Fix the transport race/).getAttribute("title")!;
+    expect(Array.from(archive).length).toBeLessThanOrEqual(200);
+  });
+
+  it("keeps a short title's native tooltip byte-identical", () => {
+    const store = createSessionStore();
+    seed(store);
+    renderSidebar(store);
+
+    const pin = screen.getByLabelText(/^pin session Fix the transport race/);
+    expect(pin.getAttribute("title")).toBe(pin.getAttribute("aria-label"));
+  });
+});
+
 describe("chat list rows", () => {
   it("groups by project, and draws no vendor icon on a session row", () => {
     const store = createSessionStore();
