@@ -920,16 +920,13 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
                                     | cadre_protocol::generated::Role::Collaborator
                             )
                         );
-                        // Spawned, for the probe's reason: a vendor turn must not stall this relay
-                        // connection's other commands, the cancel among them.
-                        let enhancer = Arc::clone(enhancer);
+                        // Admitted synchronously, so a cancel queued behind it finds it; only the
+                        // answer is spawned, for the probe's reason: a vendor turn must not stall
+                        // this relay connection's other commands, the cancel among them.
+                        let answer = enhancer.begin(caller.connection_id(), cmd, may_enhance);
                         let caller = caller.clone();
-                        let cmd = cmd.clone();
                         tokio::spawn(async move {
-                            let event = enhancer
-                                .enhance(caller.connection_id(), &cmd, may_enhance)
-                                .await;
-                            caller.reply(event);
+                            caller.reply(answer.await);
                         });
                         return;
                     }
@@ -939,9 +936,26 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
                         return;
                     }
                     ClientCommand::MachinePromptEnhancementReadCmd(_)
-                    | ClientCommand::MachinePromptEnhancementWriteCmd(_)
-                        if role.is_some() =>
-                    {
+                    | ClientCommand::MachinePromptEnhancementWriteCmd(_) => {
+                        // A caller with no role on this machine is answered with a refusal rather
+                        // than left to its own deadline. (Raised by an independent review.)
+                        if role.is_none() {
+                            let request_id = match &command {
+                                ClientCommand::MachinePromptEnhancementReadCmd(c) => {
+                                    c.request_id.clone()
+                                }
+                                ClientCommand::MachinePromptEnhancementWriteCmd(c) => {
+                                    c.request_id.clone()
+                                }
+                                _ => None,
+                            };
+                            caller.reply(refusal(
+                                "this machine is not shared with you",
+                                request_id,
+                                &*self.now,
+                            ));
+                            return;
+                        }
                         if let Some(event) =
                             enhancer.answer_settings(may_write, &*self.now, &command)
                         {

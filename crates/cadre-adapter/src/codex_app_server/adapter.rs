@@ -347,7 +347,29 @@ impl AgentAdapter for CodexAppServerAdapter {
             sink,
             effort: opts.arg_str("reasoningEffort").map(str::to_string),
         };
-        session.init(&opts).await?;
+        /*
+          **A failed or hung handshake closes the server it started.** The process and its read pump
+          already exist here, and the pump holds the client -- so returning the error without
+          closing left a live `codex app-server` that nothing could reach or stop, one per failed
+          start. And `initialize` / `thread/start` have no deadline of their own, so a server that
+          never answered them held the caller forever. Both were found by an independent review of
+          prompt enhancement (#1001), which starts sessions it cannot afford to leak; the probe and
+          every spawn share the fix.
+        */
+        match tokio::time::timeout(INIT_TIMEOUT, session.init(&opts)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                session.client.close();
+                return Err(err);
+            }
+            Err(_) => {
+                session.client.close();
+                return Err(AdapterError::Other(format!(
+                    "the codex app-server did not finish starting within {}s",
+                    INIT_TIMEOUT.as_secs()
+                )));
+            }
+        }
 
         // The model harvest, in a **detached** task and never awaited: a `model/list` is one round
         // trip on a connection that is already open, but it is still a round trip, and nothing about
@@ -582,6 +604,11 @@ pub struct CodexAppServerSession {
     /// rewrite must not inherit a `high` effort someone configured for real work.
     effort: Option<String>,
 }
+
+/// How long the `initialize` + `thread/start` handshake may take before the start is abandoned and
+/// the server closed. Generous: a cold `codex` resolving a version-manager shim and loading its
+/// config is seconds, and a failure here costs a person their spawn.
+const INIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The notification codex sends as each MCP server moves through startup.
 const MCP_STARTUP_STATUS: &str = "mcpServer/startupStatus/updated";
@@ -2710,6 +2737,30 @@ mod tests {
         let event = events.recv().await.unwrap();
         assert_eq!(event.kind, EventKind::AssistantText);
         assert_eq!(event.data["text"], json!("hi"));
+    }
+
+    /// A `thread/start` the server refuses must not leave the server running (#1001 review).
+    #[tokio::test]
+    async fn a_failed_handshake_closes_the_server_it_started() {
+        let transport = ScriptedTransport::new(None);
+        let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport));
+        let feeding = Arc::clone(&transport);
+        let driver = tokio::spawn(async move {
+            assert!(feeding.wrote(1).await, "initialize was never sent");
+            feeding.feed(json!({ "jsonrpc": "2.0", "id": 1, "result": {} }));
+            assert!(feeding.wrote(3).await, "thread/start was never sent");
+            feeding.feed(json!({
+                "jsonrpc": "2.0", "id": 2,
+                "error": { "code": -32600, "message": "model not supported" }
+            }));
+        });
+        let failed = adapter.start(SpawnOptions::new("/repo")).await;
+        driver.await.unwrap();
+        assert!(failed.is_err(), "the refused thread/start fails the start");
+        assert!(
+            transport.was_closed(),
+            "and the server it started is closed"
+        );
     }
 
     #[tokio::test]

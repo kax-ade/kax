@@ -137,15 +137,18 @@ pub fn truncate_draft(draft: &str) -> (String, bool) {
     }
 }
 
-/// The rewritten prompt out of the model's reply: the text between the tags when they are there
-/// (the last pair, if it wrote more than one), else the whole reply with a wrapping code fence
+/// The rewritten prompt out of the model's reply: the text between the outermost tags when they are
+/// there, else the whole reply with a wrapping code fence
 /// removed. `None` when nothing is left.
 #[must_use]
 pub fn extract_enhanced(reply: &str) -> Option<String> {
-    let text = match reply.rfind(OPEN_TAG) {
+    // The **first** opening tag and the **last** closing one, so a rewritten prompt that itself
+    // mentions the tags (quoted code, say) is kept whole rather than cut to the inner pair. (Raised by
+    // an independent review.)
+    let text = match reply.find(OPEN_TAG) {
         Some(start) => {
             let body = &reply[start + OPEN_TAG.len()..];
-            match body.find(CLOSE_TAG) {
+            match body.rfind(CLOSE_TAG) {
                 Some(end) => &body[..end],
                 None => body,
             }
@@ -340,9 +343,20 @@ pub struct PromptEnhancer {
     advertised: crate::models::AdvertisedModels,
     state_dir: PathBuf,
     timeout: Duration,
-    /// `"<connection id>\u{0}<request id>"` -> the sender that cancels it. Keyed by connection as
-    /// well as request id, so one caller can never cancel another's enhancement.
-    in_flight: Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
+    /// `"<connection id>\u{0}<request id>"` -> its slot. Keyed by connection as well as request id,
+    /// so one caller can never cancel another's enhancement.
+    ///
+    /// **A slot lives until its vendor process has been stopped**, not until its reply was sent: a
+    /// cancelled or timed-out enhancement is still a process on this machine until the worker has
+    /// stopped it, so it still counts against [`MAX_IN_FLIGHT`], and its key still refuses a
+    /// duplicate request id. (An independent review caught an earlier version freeing the slot on
+    /// cancel, which let start/cancel loops exceed the cap.)
+    in_flight: Arc<Mutex<HashMap<String, Slot>>>,
+    next_slot: std::sync::atomic::AtomicU64,
+    /// Where an uncorrelated settings result goes after a write, so every window -- local, and over
+    /// every relay binding -- shows or hides its Enhance action together. The session manager's
+    /// broadcast in production.
+    broadcast: Option<Arc<dyn Fn(DaemonEvent) + Send + Sync>>,
 }
 
 impl std::fmt::Debug for PromptEnhancer {
@@ -354,19 +368,33 @@ impl std::fmt::Debug for PromptEnhancer {
     }
 }
 
-/// Removes an in-flight entry on every exit, so a panicking or timed-out enhancement cannot hold a
-/// slot of [`MAX_IN_FLIGHT`] forever.
-struct InFlightSlot<'a> {
-    map: &'a Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
-    key: String,
+/// One running enhancement's entry in [`PromptEnhancer::in_flight`].
+struct Slot {
+    /// `true` once cancelled. A watch rather than a oneshot, because the reply path and the worker
+    /// both observe it.
+    cancel: tokio::sync::watch::Sender<bool>,
+    /// Which enhancement owns the key, so a stale guard can never remove a newer owner's entry.
+    id: u64,
 }
 
-impl Drop for InFlightSlot<'_> {
+/// Removes its own in-flight entry on every exit of the worker -- panic included -- and only its
+/// own: the id check is what keeps a finishing enhancement from erasing a newer one that reused the
+/// key.
+struct InFlightSlot {
+    map: Arc<Mutex<HashMap<String, Slot>>>,
+    key: String,
+    id: u64,
+}
+
+impl Drop for InFlightSlot {
     fn drop(&mut self) {
-        self.map
+        let mut map = self
+            .map
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.key);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if map.get(&self.key).is_some_and(|slot| slot.id == self.id) {
+            map.remove(&self.key);
+        }
     }
 }
 
@@ -374,6 +402,56 @@ impl Drop for InFlightSlot<'_> {
 enum Stopped {
     Cancelled,
     Failed(PromptEnhanceErrorCode, String),
+}
+
+/// Everything the worker needs, owned, so it can outlive the reply.
+struct Job {
+    vendor: Vendor,
+    model: Option<String>,
+    request: String,
+    truncated: bool,
+    deadline: tokio::time::Instant,
+    cancel: tokio::sync::watch::Receiver<bool>,
+    slot: InFlightSlot,
+}
+
+/// The one reply frame shape, for every outcome.
+fn result_frame(
+    cmd: &PromptEnhanceCmd,
+    outcome: Result<(String, bool), Stopped>,
+    vendor: Option<Vendor>,
+    model: Option<String>,
+) -> DaemonEvent {
+    let (outcome, text, truncated, error) = match outcome {
+        Ok((text, truncated)) => (
+            PromptEnhanceResultOutcome::Ok,
+            Some(text),
+            truncated.then_some(true),
+            None,
+        ),
+        Err(Stopped::Cancelled) => (PromptEnhanceResultOutcome::Cancelled, None, None, None),
+        Err(Stopped::Failed(code, message)) => (
+            PromptEnhanceResultOutcome::Error,
+            None,
+            None,
+            Some(PromptEnhanceResultError { code, message }),
+        ),
+    };
+    DaemonEvent::PromptEnhanceResult(PromptEnhanceResult {
+        r#type: PromptEnhanceResult::TYPE.to_string(),
+        machine_id: cmd.machine_id.clone(),
+        request_id: cmd.request_id.clone(),
+        outcome,
+        text,
+        truncated,
+        vendor,
+        model,
+        error,
+    })
+}
+
+fn failed_with(code: PromptEnhanceErrorCode, message: impl Into<String>) -> Stopped {
+    Stopped::Failed(code, message.into())
 }
 
 impl PromptEnhancer {
@@ -388,7 +466,9 @@ impl PromptEnhancer {
             advertised,
             state_dir,
             timeout: ENHANCE_TIMEOUT,
-            in_flight: Mutex::new(HashMap::new()),
+            in_flight: Arc::new(Mutex::new(HashMap::new())),
+            next_slot: std::sync::atomic::AtomicU64::new(1),
+            broadcast: None,
         }
     }
 
@@ -397,6 +477,22 @@ impl PromptEnhancer {
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
+    }
+
+    /// Announce every settings write, uncorrelated, through `broadcast`.
+    #[must_use]
+    pub fn with_broadcast(mut self, broadcast: Arc<dyn Fn(DaemonEvent) + Send + Sync>) -> Self {
+        self.broadcast = Some(broadcast);
+        self
+    }
+
+    /// How many enhancements hold a slot right now, cancelled-but-still-stopping ones included.
+    #[must_use]
+    pub fn in_flight(&self) -> usize {
+        self.in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
     }
 
     /// Why an enhancement cannot run with these settings right now, or `None` when it can.
@@ -431,7 +527,8 @@ impl PromptEnhancer {
 
     /// Answer `machine.promptEnhancement.read` / `.write`, or `None` for any other command.
     ///
-    /// `may_write` is the owner permit. A read needs no permit beyond reaching this host.
+    /// `may_write` is the owner permit. A read needs no permit beyond reaching this host. A write
+    /// that lands is also broadcast, uncorrelated, through [`Self::with_broadcast`].
     pub fn answer_settings(
         &self,
         may_write: bool,
@@ -455,7 +552,12 @@ impl PromptEnhancer {
                     cmd.settings.clone(),
                     cmd.expected_version.as_deref(),
                 ) {
-                    Ok(_) => Some(self.result(cmd.machine_id.clone(), cmd.request_id.clone())),
+                    Ok(_) => {
+                        if let Some(broadcast) = &self.broadcast {
+                            broadcast(self.result(cmd.machine_id.clone(), None));
+                        }
+                        Some(self.result(cmd.machine_id.clone(), cmd.request_id.clone()))
+                    }
                     Err(err) if crate::paths::is_stale_model_list(&err) => {
                         Some(crate::models::refusal(
                             "this machine's prompt enhancement settings changed while you were \
@@ -477,81 +579,71 @@ impl PromptEnhancer {
     }
 
     /// Cancel the enhancement `scope` (the caller's connection id) started under this request id.
-    /// Returns whether one was running. The cancelled enhancement answers its own request.
+    /// Returns whether one was running. The cancelled enhancement answers its own request; its slot
+    /// is released once its vendor process has been stopped.
     pub fn cancel(&self, scope: &str, cmd: &PromptEnhanceCancelCmd) -> bool {
-        let sender = self
-            .in_flight
+        self.in_flight
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&slot_key(scope, &cmd.request_id));
-        sender.is_some_and(|sender| sender.send(()).is_ok())
+            .get(&slot_key(scope, &cmd.request_id))
+            .is_some_and(|slot| {
+                slot.cancel
+                    .send_if_modified(|c| !std::mem::replace(c, true))
+            })
     }
 
-    /// Run one enhancement and return its `prompt.enhance.result`. Never returns without an answer.
-    ///
-    /// `scope` is the caller's connection id (what [`Self::cancel`] must be given to reach it), and
-    /// `may_enhance` is the spawn-level permit the host computed: owner or collaborator.
+    /// Run one enhancement to its answer. [`Self::begin`] and an `await`, for callers that have no
+    /// ordering to keep.
     pub async fn enhance(
-        &self,
+        self: &Arc<Self>,
         scope: &str,
         cmd: &PromptEnhanceCmd,
         may_enhance: bool,
     ) -> DaemonEvent {
-        let answer = |outcome: Result<(String, bool), Stopped>,
+        self.begin(scope, cmd, may_enhance).await
+    }
+
+    /// **Admit an enhancement synchronously**, and return the future that answers it.
+    ///
+    /// Everything that decides whether it runs -- the permit, the settings, the cap -- and the
+    /// registration that makes it cancellable happen *before this returns*, so a host that spawns
+    /// the future and moves on to the next command cannot lose a `prompt.enhance.cancel` that was
+    /// queued right behind it. (An independent review caught the earlier version registering inside
+    /// the spawned task, where a fast cancel found nothing and the paid turn ran anyway.)
+    ///
+    /// `scope` is the caller's connection id (what [`Self::cancel`] must be given to reach it), and
+    /// `may_enhance` is the spawn-level permit the host computed: owner or collaborator. The future
+    /// resolves promptly on cancel or at the deadline; the vendor process is stopped by a worker
+    /// that keeps the slot until it has.
+    pub fn begin(
+        self: &Arc<Self>,
+        scope: &str,
+        cmd: &PromptEnhanceCmd,
+        may_enhance: bool,
+    ) -> futures::future::BoxFuture<'static, DaemonEvent> {
+        let cmd = cmd.clone();
+        let refuse = |code: PromptEnhanceErrorCode,
+                      message: &str,
                       vendor: Option<Vendor>,
                       model: Option<String>| {
-            let (outcome, text, truncated, error) = match outcome {
-                Ok((text, truncated)) => (
-                    PromptEnhanceResultOutcome::Ok,
-                    Some(text),
-                    truncated.then_some(true),
-                    None,
-                ),
-                Err(Stopped::Cancelled) => {
-                    (PromptEnhanceResultOutcome::Cancelled, None, None, None)
-                }
-                Err(Stopped::Failed(code, message)) => (
-                    PromptEnhanceResultOutcome::Error,
-                    None,
-                    None,
-                    Some(PromptEnhanceResultError { code, message }),
-                ),
-            };
-            DaemonEvent::PromptEnhanceResult(PromptEnhanceResult {
-                r#type: PromptEnhanceResult::TYPE.to_string(),
-                machine_id: cmd.machine_id.clone(),
-                request_id: cmd.request_id.clone(),
-                outcome,
-                text,
-                truncated,
-                vendor,
-                model,
-                error,
-            })
+            let frame = result_frame(&cmd, Err(failed_with(code, message)), vendor, model);
+            Box::pin(futures::future::ready(frame)) as futures::future::BoxFuture<'static, _>
         };
-        let fail = |code: PromptEnhanceErrorCode, message: &str| {
-            Err(Stopped::Failed(code, message.to_string()))
-        };
-
         // The permit first, before the settings are even read: a refused caller learns nothing
         // about this machine's configuration and spends nothing.
         if !may_enhance {
-            return answer(
-                fail(
-                    PromptEnhanceErrorCode::Refused,
-                    "only the machine's owner and collaborators can enhance prompts on it",
-                ),
+            return refuse(
+                PromptEnhanceErrorCode::Refused,
+                "only the machine's owner and collaborators can enhance prompts on it",
                 None,
                 None,
             );
         }
         // Nothing to rewrite: refused before a turn is spent. The schema's `min(1)` lets `"   "` in.
         if cmd.draft.trim().is_empty() {
-            return answer(
-                fail(
-                    PromptEnhanceErrorCode::Empty,
-                    "there is no draft to enhance",
-                ),
+            return refuse(
+                PromptEnhanceErrorCode::Empty,
+                "there is no draft to enhance",
                 None,
                 None,
             );
@@ -568,80 +660,123 @@ impl PromptEnhancer {
                 }
                 _ => "the provider chosen for prompt enhancement is not available on this machine",
             };
-            return answer(fail(code, message), vendor, model);
+            return refuse(code, message, vendor, model);
         }
         let vendor_id = vendor.expect("blocked() refuses a missing vendor");
 
-        let (cancel_tx, mut cancel_rx) = tokio::sync::oneshot::channel::<()>();
         let key = slot_key(scope, &cmd.request_id);
+        let id = self
+            .next_slot
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
         {
             let mut in_flight = self
                 .in_flight
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if in_flight.len() >= MAX_IN_FLIGHT || in_flight.contains_key(&key) {
-                return answer(
-                    fail(
-                        PromptEnhanceErrorCode::Busy,
-                        "too many prompt enhancements are already running on this machine",
-                    ),
+                drop(in_flight);
+                return refuse(
+                    PromptEnhanceErrorCode::Busy,
+                    "too many prompt enhancements are already running on this machine",
                     vendor,
                     model,
                 );
             }
-            in_flight.insert(key.clone(), cancel_tx);
+            in_flight.insert(
+                key.clone(),
+                Slot {
+                    cancel: cancel_tx,
+                    id,
+                },
+            );
         }
-        let _slot = InFlightSlot {
-            map: &self.in_flight,
+        let slot = InFlightSlot {
+            map: Arc::clone(&self.in_flight),
             key,
+            id,
         };
 
         let (draft, truncated) = truncate_draft(&cmd.draft);
-        let request = build_request(
-            &draft,
-            cmd.context.as_deref(),
-            settings.instruction.as_deref(),
-        );
-        let outcome = self
-            .run_turn(vendor_id, model.clone(), &request, &mut cancel_rx)
-            .await
-            .and_then(|reply| {
-                extract_enhanced(&reply).ok_or_else(|| {
-                    Stopped::Failed(
-                        PromptEnhanceErrorCode::Empty,
-                        format!(
-                            "{} answered without a rewritten prompt",
-                            vendor_wire_name(vendor_id)
-                        ),
-                    )
-                })
-            })
-            .map(|text| (text, truncated));
-        answer(outcome, vendor, model)
+        let deadline = tokio::time::Instant::now() + self.timeout;
+        let job = Job {
+            vendor: vendor_id,
+            model: model.clone(),
+            request: build_request(
+                &draft,
+                cmd.context.as_deref(),
+                settings.instruction.as_deref(),
+            ),
+            truncated,
+            deadline,
+            cancel: cancel_rx.clone(),
+            slot,
+        };
+        let this = Arc::clone(self);
+        let timeout = self.timeout;
+        Box::pin(async move {
+            let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move {
+                let outcome = this.work(job).await;
+                let _ = done_tx.send(outcome);
+            });
+            let mut cancelled = cancel_rx;
+            let outcome = tokio::select! {
+                outcome = done_rx => outcome.unwrap_or_else(|_| {
+                    Err(failed_with(
+                        PromptEnhanceErrorCode::Failed,
+                        "the enhancement stopped without an answer",
+                    ))
+                }),
+                // Answered at once; the worker sees the same flag and stops the vendor.
+                Ok(_) = cancelled.wait_for(|c| *c) => Err(Stopped::Cancelled),
+                // The deadline covers start-up too: a CLI that never finishes starting is a timeout
+                // here, not a request that never answers.
+                () = tokio::time::sleep_until(deadline) => Err(failed_with(
+                    PromptEnhanceErrorCode::Timeout,
+                    format!(
+                        "{} did not finish within {}s",
+                        vendor_wire_name(vendor_id),
+                        timeout.as_secs()
+                    ),
+                )),
+            };
+            result_frame(&cmd, outcome, vendor, model)
+        })
     }
 
-    /// Start the vendor, run the turn under the deadline and the cancel, and stop the vendor on
-    /// every path. Structured like `provider_probe::spend_a_turn`, for the leak its comments name:
-    /// the deadline wraps the turn, never the whole function, so `stop` cannot be skipped.
-    async fn run_turn(
-        &self,
-        vendor: Vendor,
-        model: Option<String>,
-        request: &str,
-        cancel: &mut tokio::sync::oneshot::Receiver<()>,
-    ) -> Result<String, Stopped> {
+    /// The worker: start the vendor, run the turn under the deadline and the cancel, and stop the
+    /// vendor on every path. Holds the slot (`job.slot`) until the very end.
+    ///
+    /// `start` is awaited rather than raced, because dropping it half-way is how a vendor process
+    /// is orphaned; what bounds it is the adapter's own start-up deadline, and what makes a cancel
+    /// or the deadline *felt* is the reply future in [`Self::begin`], which does not wait for this.
+    async fn work(&self, job: Job) -> Result<(String, bool), Stopped> {
+        let Job {
+            vendor,
+            model,
+            request,
+            truncated,
+            deadline,
+            mut cancel,
+            slot,
+        } = job;
         let failed = |message: String| Stopped::Failed(classify_error(&message), message);
         let adapter = self.registry.resolve(vendor, None).ok_or_else(|| {
-            Stopped::Failed(
+            failed_with(
                 PromptEnhanceErrorCode::ProviderMissing,
                 format!("this daemon has no {} adapter", vendor_wire_name(vendor)),
             )
         })?;
+        // Cancelled before anything started: nothing is spent.
+        if *cancel.borrow() {
+            return Err(Stopped::Cancelled);
+        }
         let scratch = tempfile::Builder::new()
             .prefix(SCRATCH_PREFIX)
             .tempdir()
             .map_err(|e| {
-                Stopped::Failed(
+                failed_with(
                     PromptEnhanceErrorCode::Failed,
                     format!("could not make a scratch directory to enhance in: {e}"),
                 )
@@ -672,28 +807,25 @@ impl PromptEnhancer {
             .await
             .map_err(|e| failed(e.to_string()))?;
         let dm::StartedAgent { session, events } = started;
-        // A cancel that arrived while the vendor was starting is honoured before a turn is spent.
-        let outcome = if cancel.try_recv().is_ok() {
+        // A cancel, or the deadline, that arrived while the vendor was starting is honoured before
+        // a turn is spent.
+        let outcome = if *cancel.borrow() {
             Err(Stopped::Cancelled)
+        } else if tokio::time::Instant::now() >= deadline {
+            Err(failed_with(
+                PromptEnhanceErrorCode::Timeout,
+                "timed out while starting",
+            ))
         } else {
             tokio::select! {
-                turn = tokio::time::timeout(self.timeout, one_turn(&*session, events, vendor, request)) => {
+                turn = tokio::time::timeout_at(deadline, one_turn(&*session, events, vendor, &request)) => {
                     match turn {
                         Ok(Ok(reply)) => Ok(reply),
                         Ok(Err(message)) => Err(failed(message)),
-                        Err(_) => Err(Stopped::Failed(
-                            PromptEnhanceErrorCode::Timeout,
-                            format!(
-                                "{} did not finish within {}s",
-                                vendor_wire_name(vendor),
-                                self.timeout.as_secs()
-                            ),
-                        )),
+                        Err(_) => Err(failed_with(PromptEnhanceErrorCode::Timeout, "timed out")),
                     }
                 }
-                // Only an actual send is a cancel. The sender is dropped without sending when the
-                // slot is cleared, but that happens after this select has finished.
-                Ok(()) = &mut *cancel => Err(Stopped::Cancelled),
+                Ok(_) = cancel.wait_for(|c| *c) => Err(Stopped::Cancelled),
             }
         };
         // On every path, including cancel and the timeout: an enhancement must not leave a vendor
@@ -705,7 +837,21 @@ impl PromptEnhancer {
             }
         }
         drop(scratch);
-        outcome
+        // Released only now, with the vendor stopped.
+        drop(slot);
+        outcome.and_then(|reply| {
+            extract_enhanced(&reply)
+                .map(|text| (text, truncated))
+                .ok_or_else(|| {
+                    failed_with(
+                        PromptEnhanceErrorCode::Empty,
+                        format!(
+                            "{} answered without a rewritten prompt",
+                            vendor_wire_name(vendor)
+                        ),
+                    )
+                })
+        })
     }
 }
 

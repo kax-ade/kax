@@ -3836,6 +3836,10 @@ fn is_machine_broadcast(event: &DaemonEvent) -> bool {
             | DaemonEvent::ProjectLifecycle(_)
             | DaemonEvent::WorktreeLifecycle(_)
             | DaemonEvent::WorktreeStatusEvent(_)
+            // Prompt enhancement's settings after a write (#1001), uncorrelated: whether a
+            // machine offers the composer's Enhance action is state every viewer renders, and the
+            // settings are any role's to read.
+            | DaemonEvent::MachinePromptEnhancementResult(_)
     )
 }
 

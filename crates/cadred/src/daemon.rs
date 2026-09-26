@@ -654,15 +654,23 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // and by every relay binding, so its in-flight cap and its cancel table see every enhancement
     // here whichever surface started it. The same registry and advertisement a spawn uses, so an
     // enhancement starts the vendor a spawn would.
-    let prompt_enhancer = Arc::new(crate::prompt_enhance::PromptEnhancer::new(
-        Arc::clone(&registry),
-        {
-            let registry = Arc::clone(&registry);
-            let models = Arc::clone(&models);
-            Arc::new(move || advertisement_with_custom(&registry, &models))
-        },
-        models.state_dir().to_path_buf(),
-    ));
+    let prompt_enhancer = Arc::new(
+        crate::prompt_enhance::PromptEnhancer::new(
+            Arc::clone(&registry),
+            {
+                let registry = Arc::clone(&registry);
+                let models = Arc::clone(&models);
+                Arc::new(move || advertisement_with_custom(&registry, &models))
+            },
+            models.state_dir().to_path_buf(),
+        )
+        // A settings write is announced to every window: the local socket's subscribers, and -- through
+        // the forwarder's machine-broadcast gate -- every relay viewer of this machine.
+        .with_broadcast({
+            let manager = manager.clone();
+            Arc::new(move |event| manager.broadcast(event))
+        }),
+    );
 
     let uplinks = options.relay.then(|| {
         Arc::new(crate::bindings::BindingUplinks::new(

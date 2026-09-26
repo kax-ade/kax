@@ -1002,33 +1002,23 @@ impl SessionHost for DaemonHost {
             ClientCommand::MachinePromptEnhancementReadCmd(_)
             | ClientCommand::MachinePromptEnhancementWriteCmd(_) => {
                 if let Some(enhancer) = &self.prompt_enhancer {
+                    // A write that lands is also broadcast by the enhancer itself, so every window
+                    // on every surface hears it -- see `PromptEnhancer::with_broadcast`.
                     if let Some(event) = enhancer.answer_settings(true, &*self.now, &command) {
                         ctx.reply(&event);
-                        if let (
-                            ClientCommand::MachinePromptEnhancementWriteCmd(_),
-                            DaemonEvent::MachinePromptEnhancementResult(result),
-                        ) = (&command, &event)
-                        {
-                            let mut copy = result.clone();
-                            copy.request_id = None;
-                            self.manager
-                                .broadcast(DaemonEvent::MachinePromptEnhancementResult(copy));
-                        }
                         return;
                     }
                 }
             }
-            // **Spawned**, like the probe: a vendor turn takes seconds to minutes, and this
-            // connection's other commands -- including the cancel for this very request -- must not
-            // wait behind it. Scoped to this connection, so only it can cancel.
+            // **Admitted here, synchronously, and only the answer is spawned** -- so a cancel queued
+            // right behind this command finds it registered. The answer is spawned because a vendor
+            // turn takes seconds to minutes, and this connection's other commands must not wait.
             ClientCommand::PromptEnhanceCmd(cmd) => {
                 if let Some(enhancer) = &self.prompt_enhancer {
-                    let enhancer = Arc::clone(enhancer);
+                    let answer = enhancer.begin(ctx.connection_id(), cmd, true);
                     let ctx = Arc::clone(ctx);
-                    let cmd = cmd.clone();
                     tokio::spawn(async move {
-                        let event = enhancer.enhance(ctx.connection_id(), &cmd, true).await;
-                        ctx.reply(&event);
+                        ctx.reply(&answer.await);
                     });
                     return;
                 }

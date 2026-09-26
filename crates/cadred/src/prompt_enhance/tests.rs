@@ -22,6 +22,7 @@ enum Script {
 
 struct FakeSession {
     script: Script,
+    stop_delay: Duration,
     tx: Mutex<Option<mpsc::UnboundedSender<Result<dm::NormalizedEvent, dm::AgentError>>>>,
     sent: Arc<Mutex<Vec<String>>>,
     stopped: Arc<AtomicBool>,
@@ -112,6 +113,7 @@ impl dm::AgentSession for FakeSession {
     }
 
     async fn stop(&self) -> Result<(), dm::AgentError> {
+        tokio::time::sleep(self.stop_delay).await;
         self.stopped.store(true, Ordering::SeqCst);
         self.tx.lock().unwrap().take();
         Ok(())
@@ -121,6 +123,8 @@ impl dm::AgentSession for FakeSession {
 struct FakeAdapter {
     vendor: Vendor,
     script: Script,
+    start_delay: Duration,
+    stop_delay: Duration,
     starts: AtomicUsize,
     opts: Mutex<Option<dm::SpawnOptions>>,
     sent: Arc<Mutex<Vec<String>>>,
@@ -130,9 +134,20 @@ struct FakeAdapter {
 
 impl FakeAdapter {
     fn new(vendor: Vendor, script: Script) -> Arc<Self> {
+        Self::slow(vendor, script, Duration::ZERO, Duration::ZERO)
+    }
+    /// A vendor that takes `start_delay` to start and `stop_delay` to stop.
+    fn slow(
+        vendor: Vendor,
+        script: Script,
+        start_delay: Duration,
+        stop_delay: Duration,
+    ) -> Arc<Self> {
         Arc::new(Self {
             vendor,
             script,
+            start_delay,
+            stop_delay,
             starts: AtomicUsize::new(0),
             opts: Mutex::new(None),
             sent: Arc::default(),
@@ -171,6 +186,7 @@ impl dm::AgentAdapter for FakeAdapter {
     }
     async fn start(&self, opts: dm::SpawnOptions) -> Result<dm::StartedAgent, dm::AgentError> {
         self.starts.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(self.start_delay).await;
         assert!(
             Path::new(&opts.cwd).is_dir(),
             "the scratch cwd exists while the vendor runs"
@@ -179,6 +195,7 @@ impl dm::AgentAdapter for FakeAdapter {
         let (tx, rx) = mpsc::unbounded();
         let session = FakeSession {
             script: self.script.clone(),
+            stop_delay: self.stop_delay,
             tx: Mutex::new(Some(tx)),
             sent: Arc::clone(&self.sent),
             stopped: Arc::clone(&self.stopped),
@@ -191,7 +208,7 @@ impl dm::AgentAdapter for FakeAdapter {
     }
 }
 
-fn enhancer(dir: &Path, adapter: &Arc<FakeAdapter>, capable: &[Vendor]) -> PromptEnhancer {
+fn bare_enhancer(dir: &Path, adapter: &Arc<FakeAdapter>, capable: &[Vendor]) -> PromptEnhancer {
     let mut registry = dm::AdapterRegistry::new();
     registry.register(adapter.clone());
     let capable = capable.to_vec();
@@ -203,6 +220,10 @@ fn enhancer(dir: &Path, adapter: &Arc<FakeAdapter>, capable: &[Vendor]) -> Promp
         }),
         dir.to_path_buf(),
     )
+}
+
+fn enhancer(dir: &Path, adapter: &Arc<FakeAdapter>, capable: &[Vendor]) -> Arc<PromptEnhancer> {
+    Arc::new(bare_enhancer(dir, adapter, capable))
 }
 
 fn settings(vendor: Vendor, model: &str) -> PromptEnhancementSettings {
@@ -229,6 +250,18 @@ fn result_of(event: DaemonEvent) -> PromptEnhanceResult {
         DaemonEvent::PromptEnhanceResult(result) => result,
         other => panic!("expected prompt.enhance.result, got {other:?}"),
     }
+}
+
+/// Wait for every worker to release its slot, i.e. to have stopped its vendor. The reply can
+/// precede that by design: a cancel or a timeout is answered at once.
+async fn settled(enhancer: &PromptEnhancer) {
+    for _ in 0..400 {
+        if enhancer.in_flight() == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("a worker never released its slot");
 }
 
 fn now() -> String {
@@ -442,6 +475,7 @@ async fn an_enhancement_returns_the_rewritten_prompt_and_leaves_nothing_behind()
     let name = cwd.file_name().unwrap().to_str().unwrap();
     assert!(name.starts_with(SCRATCH_PREFIX), "{name}");
     assert!(!cwd.exists(), "the scratch directory was removed");
+    settled(&enhancer).await;
     assert!(
         adapter.stopped.load(Ordering::SeqCst),
         "the vendor process was stopped"
@@ -457,10 +491,7 @@ async fn an_enhancement_returns_the_rewritten_prompt_and_leaves_nothing_behind()
         request.contains("Prefer numbered steps."),
         "the owner's instruction is appended"
     );
-    assert!(
-        enhancer.in_flight.lock().unwrap().is_empty(),
-        "the slot was released"
-    );
+    assert_eq!(enhancer.in_flight(), 0, "the slot was released");
 }
 
 #[test]
@@ -626,7 +657,7 @@ async fn a_very_long_draft_is_cut_and_the_result_says_so() {
 async fn cancel_stops_the_vendor_and_answers_cancelled() {
     let dir = tempfile::tempdir().unwrap();
     let adapter = FakeAdapter::new(Vendor::Claude, Script::Hang);
-    let enhancer = Arc::new(enhancer(dir.path(), &adapter, &[Vendor::Claude]));
+    let enhancer = enhancer(dir.path(), &adapter, &[Vendor::Claude]);
     write_settings(
         dir.path(),
         settings(Vendor::Claude, "claude-sonnet-5"),
@@ -667,19 +698,21 @@ async fn cancel_stops_the_vendor_and_answers_cancelled() {
     );
     assert_eq!(result.outcome, PromptEnhanceResultOutcome::Cancelled);
     assert_eq!(result.text, None);
+    settled(&enhancer).await;
     assert!(
         adapter.stopped.load(Ordering::SeqCst),
         "cancel stopped the vendor process"
     );
-    assert!(enhancer.in_flight.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn a_vendor_that_never_answers_times_out_and_is_stopped() {
     let dir = tempfile::tempdir().unwrap();
     let adapter = FakeAdapter::new(Vendor::Claude, Script::Hang);
-    let enhancer =
-        enhancer(dir.path(), &adapter, &[Vendor::Claude]).with_timeout(Duration::from_millis(50));
+    let enhancer = Arc::new(
+        bare_enhancer(dir.path(), &adapter, &[Vendor::Claude])
+            .with_timeout(Duration::from_millis(50)),
+    );
     write_settings(
         dir.path(),
         settings(Vendor::Claude, "claude-sonnet-5"),
@@ -688,6 +721,7 @@ async fn a_vendor_that_never_answers_times_out_and_is_stopped() {
     .unwrap();
     let result = result_of(enhancer.enhance("local-1", &enhance_cmd("x"), true).await);
     assert_eq!(result.error.unwrap().code, PromptEnhanceErrorCode::Timeout);
+    settled(&enhancer).await;
     assert!(adapter.stopped.load(Ordering::SeqCst));
 }
 
@@ -709,6 +743,7 @@ async fn provider_errors_surface_with_a_code_and_the_vendors_words() {
         let error = result.error.expect("an error result");
         assert_eq!(error.code, code, "{message}");
         assert_eq!(error.message, message);
+        settled(&enhancer).await;
         assert!(adapter.stopped.load(Ordering::SeqCst));
     }
 }
@@ -979,4 +1014,194 @@ async fn over_a_relay_only_the_owner_changes_the_settings() {
         DaemonEvent::MachinePromptEnhancementResult(_)
     ));
     assert!(read_settings(dir.path()).enabled);
+}
+
+// ── Review findings (#1001): admission, slot lifetime, start-up deadline, broadcast ──────────────
+
+/// A cancel that arrives before the answer future is even polled -- the host admits, then the next
+/// queued command is the cancel -- must be honoured, and nothing must start.
+#[tokio::test]
+async fn a_cancel_right_behind_the_request_is_not_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = FakeAdapter::new(Vendor::Claude, Script::Reply("never".into()));
+    let enhancer = enhancer(dir.path(), &adapter, &[Vendor::Claude]);
+    write_settings(
+        dir.path(),
+        settings(Vendor::Claude, "claude-sonnet-5"),
+        None,
+    )
+    .unwrap();
+    let answer = enhancer.begin("local-1", &enhance_cmd("x"), true);
+    assert!(enhancer.cancel(
+        "local-1",
+        &PromptEnhanceCancelCmd {
+            r#type: PromptEnhanceCancelCmd::TYPE.into(),
+            machine_id: "m1".into(),
+            request_id: "r1".into(),
+        },
+    ));
+    let result = result_of(answer.await);
+    assert_eq!(result.outcome, PromptEnhanceResultOutcome::Cancelled);
+    settled(&enhancer).await;
+    assert_eq!(
+        adapter.starts.load(Ordering::SeqCst),
+        0,
+        "no turn was spent"
+    );
+}
+
+/// **A cancelled enhancement keeps its slot until its vendor has stopped**, so start/cancel loops
+/// cannot exceed the cap, and a same-id request cannot slip in and then be erased.
+#[tokio::test]
+async fn a_cancelled_enhancement_holds_its_slot_until_the_vendor_is_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = FakeAdapter::slow(
+        Vendor::Claude,
+        Script::Hang,
+        Duration::ZERO,
+        Duration::from_millis(300),
+    );
+    let enhancer = enhancer(dir.path(), &adapter, &[Vendor::Claude]);
+    write_settings(
+        dir.path(),
+        settings(Vendor::Claude, "claude-sonnet-5"),
+        None,
+    )
+    .unwrap();
+    let answer = enhancer.begin("local-1", &enhance_cmd("x"), true);
+    let running = tokio::spawn(answer);
+    for _ in 0..200 {
+        if !adapter.sent.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let cancel = PromptEnhanceCancelCmd {
+        r#type: PromptEnhanceCancelCmd::TYPE.into(),
+        machine_id: "m1".into(),
+        request_id: "r1".into(),
+    };
+    assert!(enhancer.cancel("local-1", &cancel));
+    let result = result_of(running.await.unwrap());
+    assert_eq!(
+        result.outcome,
+        PromptEnhanceResultOutcome::Cancelled,
+        "answered at once"
+    );
+    assert_eq!(
+        enhancer.in_flight(),
+        1,
+        "still counted while the vendor stops"
+    );
+    let again = result_of(enhancer.enhance("local-1", &enhance_cmd("x"), true).await);
+    assert_eq!(
+        again.error.unwrap().code,
+        PromptEnhanceErrorCode::Busy,
+        "the same request id cannot start a second vendor while the first is stopping"
+    );
+    settled(&enhancer).await;
+    assert!(adapter.stopped.load(Ordering::SeqCst));
+}
+
+/// The deadline covers start-up: a vendor that never finishes starting is answered as a timeout,
+/// and the worker still stops it once it does start.
+#[tokio::test]
+async fn a_vendor_that_never_finishes_starting_is_a_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = FakeAdapter::slow(
+        Vendor::Claude,
+        Script::Reply("late".into()),
+        Duration::from_millis(400),
+        Duration::ZERO,
+    );
+    let enhancer = Arc::new(
+        bare_enhancer(dir.path(), &adapter, &[Vendor::Claude])
+            .with_timeout(Duration::from_millis(50)),
+    );
+    write_settings(
+        dir.path(),
+        settings(Vendor::Claude, "claude-sonnet-5"),
+        None,
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let result = result_of(enhancer.enhance("local-1", &enhance_cmd("x"), true).await);
+    assert_eq!(result.error.unwrap().code, PromptEnhanceErrorCode::Timeout);
+    assert!(
+        started.elapsed() < Duration::from_millis(350),
+        "answered at the deadline"
+    );
+    settled(&enhancer).await;
+    assert!(
+        adapter.stopped.load(Ordering::SeqCst),
+        "the late vendor was stopped"
+    );
+    assert!(
+        adapter.sent.lock().unwrap().is_empty(),
+        "and no turn was sent to it"
+    );
+}
+
+#[test]
+fn a_settings_write_is_broadcast_uncorrelated() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = FakeAdapter::new(Vendor::Claude, Script::Hang);
+    let heard: Arc<Mutex<Vec<DaemonEvent>>> = Arc::default();
+    let enhancer = {
+        let heard = Arc::clone(&heard);
+        bare_enhancer(dir.path(), &adapter, &[Vendor::Claude])
+            .with_broadcast(Arc::new(move |event| heard.lock().unwrap().push(event)))
+    };
+    let write = ClientCommand::MachinePromptEnhancementWriteCmd(
+        cadre_protocol::generated::MachinePromptEnhancementWriteCmd {
+            r#type: cadre_protocol::generated::MachinePromptEnhancementWriteCmd::TYPE.into(),
+            machine_id: "m1".into(),
+            settings: settings(Vendor::Claude, "claude-sonnet-5"),
+            expected_version: None,
+            request_id: Some("w1".into()),
+        },
+    );
+    enhancer.answer_settings(false, &now, &write);
+    assert!(
+        heard.lock().unwrap().is_empty(),
+        "a refused write announces nothing"
+    );
+    enhancer.answer_settings(true, &now, &write);
+    let heard = heard.lock().unwrap();
+    let [DaemonEvent::MachinePromptEnhancementResult(result)] = heard.as_slice() else {
+        panic!("one uncorrelated result, got {heard:?}")
+    };
+    assert_eq!(result.request_id, None);
+    assert!(result.ready);
+}
+
+#[test]
+fn a_rewrite_that_quotes_the_tags_is_kept_whole() {
+    let reply =
+        "<enhanced_prompt>Keep `<enhanced_prompt>x</enhanced_prompt>` verbatim.</enhanced_prompt>";
+    assert_eq!(
+        extract_enhanced(reply).as_deref(),
+        Some("Keep `<enhanced_prompt>x</enhanced_prompt>` verbatim.")
+    );
+}
+
+#[tokio::test]
+async fn over_a_relay_a_caller_with_no_role_is_answered_with_a_refusal_for_settings() {
+    use cadre_forwarder::ForwarderHost as _;
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = FakeAdapter::new(Vendor::Claude, Script::Hang);
+    let (host, _manager) = relay_host(dir.path(), &adapter);
+    let wire = Arc::new(RelayWire::default());
+    let read = ClientCommand::MachinePromptEnhancementReadCmd(
+        cadre_protocol::generated::MachinePromptEnhancementReadCmd {
+            r#type: cadre_protocol::generated::MachinePromptEnhancementReadCmd::TYPE.into(),
+            machine_id: "m1".into(),
+            request_id: Some("r-stranger".into()),
+        },
+    );
+    host.handle(read, &wire.caller("stranger")).await;
+    let DaemonEvent::SessionEvent(refusal) = wire.next().await else {
+        panic!("a refusal, not silence")
+    };
+    assert_eq!(refusal.request_id.as_deref(), Some("r-stranger"));
 }
