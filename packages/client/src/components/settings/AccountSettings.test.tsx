@@ -172,7 +172,8 @@ describe("AccountSettings", () => {
     // provision a second key over a first one they still hold.
     renderSection([server()], { statusImpl: failingStatus("getting recovery status failed (503).") });
     expect(await screen.findByText("Recovery code: could not be checked")).toBeDefined();
-    expect(screen.getByText(/503/)).toBeDefined();
+    // Said as an alert, like the account's other failures, so it is heard and wraps whole.
+    expect(screen.getByText(/503/).getAttribute("role")).toBe("alert");
     expect(screen.queryByText("Recovery code: never set up")).toBeNull();
     expect(screen.queryByRole("button", { name: "Regenerate recovery code" })).toBeNull();
   });
