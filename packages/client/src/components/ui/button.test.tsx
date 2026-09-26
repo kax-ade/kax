@@ -3,6 +3,14 @@ import { expect, it } from "vitest";
 import { Button, buttonVariants } from "./button.js";
 import { SelectTrigger, Select } from "./select.js";
 
+/*
+  An outline button sets its own text colour. It used to inherit one, so inside a muted container
+  (the plugin tab placeholder) its label was `muted-foreground` on `bg-accent`, below 4.5:1.
+*/
+it("gives an outline button its own foreground rather than an inherited one", () => {
+  expect(buttonVariants({ variant: "outline" }).split(/\s+/)).toContain("text-foreground");
+});
+
 const height = (classes: string) => classes.split(/\s+/).find((c) => /^h-\d/.test(c));
 
 /*

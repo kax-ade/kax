@@ -1022,7 +1022,14 @@ describe("transcript rendering", () => {
     // The word is on the **header**, so it is readable without expanding - which matters more now
     // that the output is not: a reader who cannot see the dot must still learn the call failed from
     // the one row a closed call draws.
-    expect(screen.getByText("failed")).toBeDefined();
+    // And it is *visible* too, outside the truncated argument: a colour-blind reader sees which call
+    // failed, not only that one in the run did. The visible word is `aria-hidden`, so the toggle's
+    // name still says it exactly once.
+    const words = screen.getAllByText("failed");
+    expect(words.filter((node) => node.classList.contains("sr-only"))).toHaveLength(1);
+    const visible = words.find((node) => node.hasAttribute("data-tool-failed"));
+    expect(visible?.getAttribute("aria-hidden")).toBe("true");
+    expect(visible?.closest(".truncate")).toBeNull();
     expect(screen.queryByText("succeeded")).toBeNull();
 
     fireEvent.click(callHeader(container, "Bash"));

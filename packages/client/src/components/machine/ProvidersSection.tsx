@@ -2198,7 +2198,7 @@ function ProbeRow({
   return (
     <div className="flex flex-wrap items-center gap-2 pt-1" data-testid={`provider-probe-${vendor}`}>
       {/* A status region, so the result is heard when the test finishes; a failure is drawn as one. */}
-      <span role="status" className={`text-xs ${probe?.state === "fail" && !busy ? "text-destructive" : "text-muted-foreground"}`}>
+      <span role="status" className={`min-w-0 max-w-full text-xs [overflow-wrap:anywhere] ${probe?.state === "fail" && !busy ? "text-destructive" : "text-muted-foreground"}`}>
         {busy || probe?.state === "probing"
           ? t("machine.providers.auth.testRunning", { vendor: label })
           : probe === undefined

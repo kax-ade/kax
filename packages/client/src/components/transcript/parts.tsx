@@ -795,6 +795,17 @@ export function TranscriptToolCall({
         )}
       </span>
       {/*
+        A failure in words, outside the truncated argument, so it is never cut and never carried by
+        the dot's colour alone -- the run above says "something failed", and this says which call.
+        `aria-hidden`: the toggle's name already carries the status (the `sr-only` span), and this
+        would say it a second time.
+      */}
+      {failed && !running ? (
+        <span aria-hidden data-tool-failed className="shrink-0 text-xs text-destructive">
+          {status}
+        </span>
+      ) : null}
+      {/*
         The marker is what carries "there is more here" now that a closed call shows no output at
         all. Without it a call with a kilobyte of result and one with none look identical, and the
         only way to find out is to click every row.
