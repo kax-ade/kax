@@ -791,6 +791,8 @@ pub struct RelayModelsHost {
     /// absent-means-unanswered, exactly as on `DaemonHost` — a probe answered without having probed
     /// would report a verdict nothing reached.
     provider_probe: Option<crate::provider_probe::ProbeProviders>,
+    /// Prompt enhancement (#1001), the same instance the local socket holds.
+    prompt_enhancer: Option<Arc<crate::prompt_enhance::PromptEnhancer>>,
     role_for: crate::projects::ProjectRoleResolver,
     now: cadre_daemon_support::projects::Clock,
 }
@@ -822,6 +824,7 @@ impl RelayModelsHost {
             machine_name: None,
             provider_executables: None,
             provider_probe: None,
+            prompt_enhancer: None,
             role_for,
             now,
         }
@@ -862,6 +865,18 @@ impl RelayModelsHost {
         self.provider_probe = Some(probe);
         self
     }
+
+    /// Answer prompt enhancement over this binding too, under this host's role rule: the settings
+    /// are any role's to read and the owner's to write, and an enhancement -- which spends the
+    /// owner's vendor credits -- needs the spawn-level role, owner or collaborator (#867).
+    #[must_use]
+    pub fn with_prompt_enhancer(
+        mut self,
+        enhancer: Arc<crate::prompt_enhance::PromptEnhancer>,
+    ) -> Self {
+        self.prompt_enhancer = Some(enhancer);
+        self
+    }
 }
 
 impl cadre_forwarder::ForwarderHost for RelayModelsHost {
@@ -888,6 +903,55 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
             // other viewer of this machine is offered.
             let role = (self.role_for)(caller);
             let may_write = role == Some(cadre_protocol::generated::Role::Owner);
+            /*
+              Prompt enhancement (#1001), ahead of the `role.is_some()` block on purpose: a caller
+              with **no** role must be *refused* an enhancement, not handed to the inner host, which
+              would leave it unanswered. The permit is the spawn rule -- owner or collaborator --
+              because an enhancement starts a vendor turn on the owner's credits exactly as a spawn
+              does; an observer may not. Enforced here, in the daemon, whatever the client shows.
+            */
+            if let Some(enhancer) = &self.prompt_enhancer {
+                match &command {
+                    ClientCommand::PromptEnhanceCmd(cmd) => {
+                        let may_enhance = matches!(
+                            role,
+                            Some(
+                                cadre_protocol::generated::Role::Owner
+                                    | cadre_protocol::generated::Role::Collaborator
+                            )
+                        );
+                        // Spawned, for the probe's reason: a vendor turn must not stall this relay
+                        // connection's other commands, the cancel among them.
+                        let enhancer = Arc::clone(enhancer);
+                        let caller = caller.clone();
+                        let cmd = cmd.clone();
+                        tokio::spawn(async move {
+                            let event = enhancer
+                                .enhance(caller.connection_id(), &cmd, may_enhance)
+                                .await;
+                            caller.reply(event);
+                        });
+                        return;
+                    }
+                    // Scoped to this caller's connection id, so nobody cancels another's.
+                    ClientCommand::PromptEnhanceCancelCmd(cmd) => {
+                        enhancer.cancel(caller.connection_id(), cmd);
+                        return;
+                    }
+                    ClientCommand::MachinePromptEnhancementReadCmd(_)
+                    | ClientCommand::MachinePromptEnhancementWriteCmd(_)
+                        if role.is_some() =>
+                    {
+                        if let Some(event) =
+                            enhancer.answer_settings(may_write, &*self.now, &command)
+                        {
+                            caller.reply(event);
+                            return;
+                        }
+                    }
+                    _ => {}
+                }
+            }
             if role.is_some() {
                 let advertised = Arc::clone(&self.advertised);
                 if let Some(event) = answer(

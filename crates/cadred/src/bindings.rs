@@ -119,6 +119,9 @@ pub struct UplinkDeps {
     /// with [`crate::host::DaemonHost`] so a daemon that gains its *first* binding at runtime
     /// attributes later local spawns to it instead of to nothing.
     pub default_binding: crate::host::DefaultBinding,
+    /// The machine's one prompt-enhancement service (#1001), shared with
+    /// [`crate::host::DaemonHost`] so the in-flight cap and cancel cover every surface.
+    pub prompt_enhancer: Option<Arc<crate::prompt_enhance::PromptEnhancer>>,
 }
 
 /// The uplinks this daemon is carrying, and the directory they come from.
@@ -430,6 +433,7 @@ impl BindingUplinks {
             Arc::clone(&self.deps.search),
             Arc::clone(&self.deps.history),
             Arc::clone(&self.deps.plugins),
+            self.deps.prompt_enhancer.clone(),
         );
         let mut options = crate::daemon::forwarder_options(
             binding,
@@ -692,6 +696,7 @@ mod tests {
                 search,
                 history,
                 session_keys,
+                prompt_enhancer: None,
                 shells,
                 models: Arc::new(crate::models::ModelsStore::new(config_dir.to_path_buf())),
                 // No name configured and nothing to broadcast to: these tests drive the uplink

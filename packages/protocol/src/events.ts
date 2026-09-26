@@ -20,6 +20,7 @@ import { SessionHistoryResult } from "./history.js";
 import { SessionTaskOutputResult } from "./task-output.js";
 import { MachinePluginsConfigResult, MachinePluginsResult, PluginError, PluginResult } from "./plugins.js";
 import { MachineNodeResult } from "./node-runtime.js";
+import { MachinePromptEnhancementResult, PromptEnhanceResult } from "./prompt-enhance.js";
 import { ProjectInfo, WorktreeInfo, WorktreeStatus, FileStatusEntry } from "./vcs.js";
 
 /**
@@ -2112,6 +2113,9 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   PluginResult,
   PluginError,
   MachineNodeResult,
+  // Additive (#1001): a client that predates prompt enhancement never asked for either.
+  MachinePromptEnhancementResult,
+  PromptEnhanceResult,
   // Daemon -> client bulk payload on a text-only transport; see BinaryEnvelope.
   BinaryEnvelope,
 ]);

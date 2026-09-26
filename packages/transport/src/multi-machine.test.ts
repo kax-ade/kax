@@ -295,6 +295,31 @@ describe("MultiMachineTransport", () => {
     })).toBe(false);
   });
 
+  // #1001: an enhancement spends the addressed machine's vendor credits, so it must never fan out.
+  it("routes prompt enhancement commands to the addressed machine only", async () => {
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("a");
+    await transport.addMachine("b");
+    clients.get("a")!.sent.length = 0;
+    clients.get("b")!.sent.length = 0;
+
+    const commands: ClientCommandMsg[] = [
+      { type: "machine.promptEnhancement.read", machineId: "b", requestId: "r-1" },
+      {
+        type: "machine.promptEnhancement.write",
+        machineId: "b",
+        settings: { enabled: true, vendor: "claude", model: "claude-sonnet-5" },
+        requestId: "r-2",
+      },
+      { type: "prompt.enhance", machineId: "b", draft: "fix the bug", requestId: "r-3" },
+      { type: "prompt.enhance.cancel", machineId: "b", requestId: "r-3" },
+    ];
+    for (const command of commands) expect(transport.send(command)).toBe(true);
+    expect(clients.get("b")!.sent.map((c) => c.type)).toEqual(commands.map((c) => c.type));
+    expect(clients.get("a")!.sent).toEqual([]);
+    expect(transport.send({ type: "prompt.enhance", machineId: "zz", draft: "x", requestId: "r-4" })).toBe(false);
+  });
+
   it("tags events by source machine and uses that route for session commands", async () => {
     const { transport, clients } = makeTransport();
     const events: DaemonEventMsg[] = [];

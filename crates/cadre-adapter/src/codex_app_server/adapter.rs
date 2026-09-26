@@ -345,6 +345,7 @@ impl AgentAdapter for CodexAppServerAdapter {
             roster: session_roster,
             session_mcp,
             sink,
+            effort: opts.arg_str("reasoningEffort").map(str::to_string),
         };
         session.init(&opts).await?;
 
@@ -575,6 +576,11 @@ pub struct CodexAppServerSession {
     /// The names CADRE itself passed for this session, which is what stamps each row's `origin`.
     session_mcp: Arc<BTreeSet<String>>,
     sink: crate::queue::EventSink,
+    /// `turn/start`'s `effort`, from the internal `reasoningEffort` arg. `None` — every ordinary
+    /// session — sends the byte-identical request that shipped before, so the thread uses the
+    /// user's own `model_reasoning_effort`. Prompt enhancement (#1001) sets it, because a one-shot
+    /// rewrite must not inherit a `high` effort someone configured for real work.
+    effort: Option<String>,
 }
 
 /// The notification codex sends as each MCP server moves through startup.
@@ -819,15 +825,16 @@ impl AgentSession for CodexAppServerSession {
             ));
         };
         let before = self.turns.borrow().clone();
+        let mut params = json!({
+            "threadId": thread_id,
+            "input": [{ "type": "text", "text": text, "text_elements": [] }],
+        });
+        if let Some(effort) = &self.effort {
+            params["effort"] = json!(effort);
+        }
         let response = self
             .client
-            .request(
-                "turn/start",
-                json!({
-                    "threadId": thread_id,
-                    "input": [{ "type": "text", "text": text, "text_elements": [] }],
-                }),
-            )
+            .request("turn/start", params)
             .await
             .map_err(AdapterError::Other)?;
         if let Some(id) = response["turn"]["id"].as_str() {
@@ -1676,6 +1683,28 @@ mod tests {
             assert_eq!(
                 start["params"].get("ephemeral"),
                 (persist == Some(false)).then_some(&json!(true))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_internal_reasoning_effort_reaches_turn_start_and_is_otherwise_omitted() {
+        for effort in [None, Some("low")] {
+            let mut opts = SpawnOptions::new("/repo");
+            if let Some(value) = effort {
+                opts.args.insert("reasoningEffort".into(), json!(value));
+            }
+            let (transport, session, _events) = started(opts, "effort-thread").await;
+            let _ = tokio::time::timeout(std::time::Duration::from_millis(500), session.send("hi"))
+                .await;
+            let sent = transport.sent();
+            let turn = sent
+                .iter()
+                .find(|m| m["method"] == "turn/start")
+                .expect("turn/start was sent");
+            assert_eq!(
+                turn["params"].get("effort"),
+                effort.map(|e| json!(e)).as_ref()
             );
         }
     }

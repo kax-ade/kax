@@ -362,6 +362,13 @@ export class MultiMachineTransport implements SessionTransport {
       case "machine.node.read":
       case "machine.node.write":
       case "machine.node.install":
+      // Prompt enhancement (#1001). The settings are one machine's; and `prompt.enhance` **starts a
+      // vendor turn on that machine's credits**, so a broadcast would bill every machine in the
+      // pool for one draft. The cancel must reach the machine running the turn and no other.
+      case "machine.promptEnhancement.read":
+      case "machine.promptEnhancement.write":
+      case "prompt.enhance":
+      case "prompt.enhance.cancel":
       // A draft's `/` menu asks the machine the draft would spawn on: the answer is read from
       // *that* machine's disk (its `~/.claude/commands`, the folder's `.claude/`), so a broadcast
       // would return several lists a caller could not attribute to the folder it named.
