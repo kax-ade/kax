@@ -163,6 +163,9 @@ describe("RecoverWithCode progress", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Recover" }));
     await waitFor(() => expect(screen.getAllByRole("status").some((node) => node.textContent === "Recovering...")).toBe(true));
-    release?.();
+    expect(fetchImpl).toHaveBeenCalled();
+    release();
+    // Settled before the test ends: the refusal lands and the busy words go.
+    await waitFor(() => expect(screen.queryAllByRole("status").some((node) => node.textContent === "Recovering...")).toBe(false));
   });
 });
