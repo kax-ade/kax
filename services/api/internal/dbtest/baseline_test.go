@@ -153,6 +153,10 @@ var columnsAddedAfterBaseline = map[string]string{
 	// pre-existing row reads correctly without a backfill.
 	"Machine.nameOverride": "migration 00012; this workspace's own name for the machine, NULL when " +
 		"it follows the name the daemon advertises",
+	// Migration 00021. Who a workspace trusts with its sessions. NOT NULL with a `trusted` default,
+	// which is the backfill: every workspace that predates it becomes a trusted-relay workspace.
+	"Workspace.trustMode": "migration 00021; who the workspace trusts with its sessions -- always " +
+		"`trusted` until private (zero-trust) mode ships",
 }
 
 // constraintsAddedAfterBaseline is the same list for constraints, and it is the one to be most
@@ -177,6 +181,12 @@ var constraintsAddedAfterBaseline = map[string]string{
 	// a blank row instead of falling back to its default.
 	"Machine.Machine_nameOverride_nonempty": "migration 00012; an override is a real name or it is " +
 		"NULL, never the empty string",
+	// Migration 00021. Refuses exactly one thing no correct writer does: a private workspace. The
+	// route refuses `trustMode: "private"` before it writes and no other path names the column, so
+	// this cannot refuse a row any caller can construct -- it keeps the zero-trust mode, a future
+	// feature, from being created by a write path added before that feature exists.
+	"Workspace.Workspace_trustMode_trusted_only": "migration 00021; every workspace is trusted until " +
+		"private mode ships",
 }
 
 // indexesAddedAfterBaseline is addedAfterBaseline's narrower sibling: indexes a later migration

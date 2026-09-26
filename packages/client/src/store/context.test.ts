@@ -455,6 +455,24 @@ describe("selectActiveWorkspace", () => {
     } as unknown as OrgTree;
     expect(selectActiveWorkspace(state).name).toBe("test2 renamed");
   });
+
+  it("carries the workspace's trust mode from the tree", () => {
+    const state = pinned("test2");
+    const context = state.contexts.get(server.serverId)!;
+    context.org = {
+      workspaces: [
+        {
+          workspaceId: "cmt8d1g150001hrlxkvx7wxqa",
+          name: "test2",
+          role: "owner",
+          createdAt: "2026-08-25T00:00:00.000Z",
+          trustMode: "trusted",
+          projects: [],
+        },
+      ],
+    };
+    expect(selectActiveWorkspace(state).trustMode).toBe("trusted");
+  });
 });
 
 /**

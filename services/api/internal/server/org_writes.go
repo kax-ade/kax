@@ -136,6 +136,13 @@ func writeOrgKeyRequiresPublicKey(w http.ResponseWriter) {
 	writeJSON(w, http.StatusBadRequest, map[string]string{"error": "org-key mode requires orgRecoveryPublicKey"})
 }
 
+// writePrivateWorkspaceUnavailable refuses `trustMode: "private"`. A 400 with its own string rather
+// than the generic one, so a client can say "not available yet" instead of "invalid request": the
+// value is in the vocabulary and is a planned feature, not a typo.
+func writePrivateWorkspaceUnavailable(w http.ResponseWriter) {
+	writeJSON(w, http.StatusBadRequest, map[string]string{"error": "private workspaces are not available yet"})
+}
+
 // The route-level outcomes, as sentinels the write callback returns.
 //
 // Sentinels rather than each handler writing its response inline, for recovery_writes.go's reason:
@@ -153,6 +160,7 @@ var (
 	errOrgKeyAlreadyEnrolled   = errors.New("key already enrolled")
 	errOrgStorageUnconfigured  = errors.New("archive storage not configured")
 	errOrgKeyRequiresPublicKey = errors.New("org-key mode requires orgRecoveryPublicKey")
+	errOrgPrivateUnavailable   = errors.New("private workspaces are not available yet")
 	errOrgNotFound             = errors.New("not found")
 )
 
@@ -280,6 +288,8 @@ func (h *orgWriteHandlers) write(w http.ResponseWriter, r *http.Request,
 		writeStorageUnconfigured(w)
 	case errors.Is(err, errOrgKeyRequiresPublicKey):
 		writeOrgKeyRequiresPublicKey(w)
+	case errors.Is(err, errOrgPrivateUnavailable):
+		writePrivateWorkspaceUnavailable(w)
 	case errors.Is(err, errOrgNotFound):
 		writeNotFound(w)
 	case errors.As(err, new(*machineQuotaError)):
@@ -342,9 +352,8 @@ type nameRequest struct {
 	Name string `json:"name"`
 }
 
-// decodeNameRequest is `WorkspaceCreateRequest`, `WorkspaceUpdateRequest` and
-// `OrgProjectCreateRequest` -- three schemas that are the same `z.object({ name: z.string().min(1) })`
-// -- and the project *rename* body, which is that same shape and has no zod twin because
+// decodeNameRequest is `WorkspaceUpdateRequest` and `OrgProjectCreateRequest` -- two schemas that
+// are the same `z.object({ name: z.string().min(1) })` -- and the project *rename* body, which is that same shape and has no zod twin because
 // `PATCH /projects/{id}` had no relay predecessor.
 //
 // `min(1)` and **no trim**: `"   "` is a valid name to the three routes that have a zod twin. That
@@ -359,6 +368,41 @@ func decodeNameRequest(raw []byte) (nameRequest, error) {
 }
 
 func (b nameRequest) valid() bool { return b.Name != "" }
+
+type workspaceCreateRequest struct {
+	Name      string
+	TrustMode *string
+}
+
+// decodeWorkspaceCreateRequest is `WorkspaceCreateRequest`: decodeNameRequest's name rule, plus an
+// optional `trustMode`.
+func decodeWorkspaceCreateRequest(raw []byte) (workspaceCreateRequest, error) {
+	return decodeObject(raw, func(r reader) workspaceCreateRequest {
+		return workspaceCreateRequest{Name: r.str("name"), TrustMode: r.optionalStr("trustMode", 1)}
+	})
+}
+
+// valid is the schema: a name, and a `WorkspaceTrustMode` if a trust mode is given. `private` is
+// valid here and refused by the handler, because it is a real value nothing can create yet rather
+// than a malformed one.
+func (b workspaceCreateRequest) valid() bool {
+	if b.Name == "" {
+		return false
+	}
+	if b.TrustMode != nil {
+		switch org.TrustMode(*b.TrustMode) {
+		case org.TrustModeTrusted, org.TrustModePrivate:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// wantsPrivate reports a request for the zero-trust mode, which is a future feature.
+func (b workspaceCreateRequest) wantsPrivate() bool {
+	return b.TrustMode != nil && org.TrustMode(*b.TrustMode) == org.TrustModePrivate
+}
 
 type workspaceMemberRequest struct {
 	UserID string `json:"userId"`
@@ -609,15 +653,21 @@ func isRedeemableRole(role string) bool { return org.IsRedeemable(org.Role(role)
 // No capability at all: any authenticated user may create any number of workspaces. The creator's
 // `owner` membership is written by the store in the same transaction -- a workspace without it is
 // one nobody can rename, delete or add anyone to.
+//
+// Every workspace is a trusted-relay one. `trustMode: "private"` gets its own 400 until the
+// zero-trust mode ships (DESIGN.md §10), and the column's constraint refuses it as well.
 func (h *orgWriteHandlers) createWorkspace(w http.ResponseWriter, r *http.Request) {
 	principal, _ := auth.PrincipalFrom(r.Context())
-	body, parseErr := decodeBody(r, decodeNameRequest)
+	body, parseErr := decodeBody(r, decodeWorkspaceCreateRequest)
 
 	var response workspaceInfoResponse
 	var audience []string
 	h.write(w, r, func(ctx context.Context, session *org.Session) error {
 		if parseErr != nil || !body.valid() {
 			return errOrgBadRequest
+		}
+		if body.wantsPrivate() {
+			return errOrgPrivateUnavailable
 		}
 		workspace, err := session.CreateWorkspace(ctx, body.Name, principal.ID)
 		if err != nil {
