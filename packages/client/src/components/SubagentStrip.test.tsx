@@ -61,6 +61,20 @@ describe("SubagentStrip", () => {
     expect(screen.getByText("1 subagent running")).toBeDefined();
   });
 
+  it("cuts a very long child title in the row's native tooltip, and leaves a short one whole (#976)", () => {
+    const long = "Refactor the tests ".repeat(120);
+    mount([summary("s-parent"), summary("agent-aaa", { parentSessionId: "s-parent", parentToolCallId: "toolu_a", name: long })], "s-parent");
+    const tooltip = screen.getByTestId("subagent-row").getAttribute("title")!;
+    expect(Array.from(tooltip).length).toBeLessThanOrEqual(200);
+    expect(tooltip.endsWith("…")).toBe(true);
+  });
+
+  it("keeps a short child title's native tooltip whole", () => {
+    mount([summary("s-parent"), summary("agent-aaa", { parentSessionId: "s-parent", parentToolCallId: "toolu_a", name: "Refactor the tests" })], "s-parent");
+    expect(screen.getByTestId("subagent-row").getAttribute("title")).toContain("Refactor the tests");
+    expect(screen.getByTestId("subagent-row").getAttribute("title")!.endsWith("…")).toBe(false);
+  });
+
   it("opens a child on click, through the injected seam", () => {
     const onOpen = mount([summary("s-parent"), summary("agent-aaa", { parentSessionId: "s-parent", parentToolCallId: "toolu_a" })], "s-parent");
 

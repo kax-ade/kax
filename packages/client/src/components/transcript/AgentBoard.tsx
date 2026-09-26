@@ -18,6 +18,7 @@ import {
 } from "./board.js";
 import { FOCUS_RING_ROW } from "../ui/focus.js";
 import { cn } from "../../lib/utils.js";
+import { truncateForTooltip } from "../../lib/tooltip.js";
 
 /**
  * The plan, the sub-agents and the background shells, in one collapsible strip above the activity
@@ -186,7 +187,7 @@ function SubagentLine({ row, onOpen }: { row: SubagentRow; onOpen: (sessionId: s
         type="button"
         data-testid="agent-board-subagent"
         data-session-id={sessionId}
-        title={t("session.subagents.open", { title: row.label })}
+        title={truncateForTooltip(t("session.subagents.open", { title: row.label }))}
         onClick={() => void onOpen(sessionId)}
         className={`flex w-full items-center gap-2 rounded-sm py-0.5 text-left hover:text-foreground ${FOCUS_RING_ROW}`}
       >
@@ -219,7 +220,7 @@ function ShellLine({
         type="button"
         data-testid="agent-board-shell"
         data-task-id={row.taskId}
-        title={t("session.shells.open", { title: row.label })}
+        title={truncateForTooltip(t("session.shells.open", { title: row.label }))}
         onClick={() => void onOpen(sessionId, row.taskId)}
         className={`flex w-full items-center gap-2 rounded-sm py-0.5 text-left hover:text-foreground ${FOCUS_RING_ROW}`}
       >
