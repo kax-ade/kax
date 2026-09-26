@@ -65,6 +65,7 @@ describe("select long names", () => {
     );
     const option = screen.getByRole("option");
     expect(option.querySelector(".\\[overflow-wrap\\:anywhere\\]")).toBeTruthy();
-    expect(screen.getByRole("listbox").className).toContain("max-w-[--radix-select-content-available-width]");
+    // Radix sets the variable in popper mode only; item-aligned falls back to the viewport.
+    expect(screen.getByRole("listbox").className).toContain("max-w-[var(--radix-select-content-available-width,calc(100vw-1rem))]");
   });
 });
