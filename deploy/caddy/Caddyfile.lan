@@ -42,6 +42,25 @@ http://:8799 {
 	@relay path /machines /machines/* /ice-servers /relay/v1 /archives /archives/*
 	@registry path /registry/v1 /registry/v1/*
 
+	# The registry's package objects, for the download and icon redirects. The
+	# registry signs those URLs for this origin when S3_PUBLIC_ENDPOINT is set, and SigV4 covers
+	# the Host and the path, so this forwards `/<bucket>/<key>` to the object store *unchanged*:
+	# no rewrite, and Caddy's default of passing the client's Host upstream is what makes the
+	# signature verify there. GET and HEAD only -- the registry writes its objects itself, over the
+	# compose network, so nothing a client may do here needs a write method -- and only this one
+	# bucket: transcript archives are not reachable through this origin at all. The bucket is
+	# private, so an unsigned request, a bucket listing included, is MinIO's 403.
+	#
+	# `{$S3_REGISTRY_BUCKET:cadre-plugins}` is Caddyfile environment substitution, resolved when the
+	# file is parsed, and compose passes caddy the same variable the registry and MinIO read.
+	#
+	# With the minio profile off there is no `minio` host to dial. That is a 502 on this path at
+	# request time, not a config error: reverse_proxy resolves its upstream per request.
+	@registry_objects {
+		method GET HEAD
+		path /{$S3_REGISTRY_BUCKET:cadre-plugins}/*
+	}
+
 	# Readiness, one path per service (#749): 503 while Postgres or Redis is down. This is what
 	# an external uptime monitor checks and pages on -- see docs/runbooks/incident.md. `/health`
 	# stays unrouted: it is liveness, it is 200 through an outage by design, and the two services
@@ -68,6 +87,20 @@ http://:8799 {
 	# CLI stores.
 	handle @registry {
 		reverse_proxy cadre-registry:8792
+	}
+
+	# The sandbox is what keeps a publisher's content from running *as this origin*: an icon is
+	# stored as the publisher sent it (`image/svg+xml` included), and without these a user who opens
+	# an icon link directly would run its script where the sign-in token lives. `sandbox` gives a
+	# document opened here an opaque origin and no scripts; `default-src 'none'` stops it loading
+	# anything; `nosniff` stops a package being re-read as HTML. An `<img>` rendering an icon, and a
+	# daemon downloading a package, are unaffected. Found by an independent review.
+	handle @registry_objects {
+		header {
+			Content-Security-Policy "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"
+			X-Content-Type-Options nosniff
+		}
+		reverse_proxy minio:9000
 	}
 
 	# `/health` is in neither matcher for the reason the production file gives: both binaries

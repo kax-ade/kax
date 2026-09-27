@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -100,7 +101,17 @@ func chunkObjectKey(in ChunkObjectKeyInput) string {
 type ArchiveS3Config struct {
 	// Endpoint is the base URL of the object store (`http://minio:9000`). Empty means AWS S3
 	// proper, addressed as `https://s3.<region>.amazonaws.com`.
-	Endpoint        string
+	Endpoint string
+	// PublicEndpoint is the origin a *client* reaches the object store at (`https://relay.example.com`,
+	// fronted by an edge that forwards `/<bucket>/*` to Endpoint unchanged). Empty means Endpoint.
+	//
+	// It only changes URLs this process hands to someone else -- PresignGet and PresignPut. Every
+	// request this process sends itself (PresignPutInternal, DeleteObject, ListObjects) keeps
+	// Endpoint. SigV4 signs the Host and the path, so a URL cannot be minted for one origin and
+	// rewritten to another afterwards; it has to be signed for the one the client will dial, which
+	// is also why this must be a bare origin: a path prefix here would be a path the edge rewrites
+	// and the signature covers.
+	PublicEndpoint  string
 	Region          string
 	AccessKeyID     string
 	SecretAccessKey string
@@ -118,7 +129,15 @@ type ArchiveS3Config struct {
 // (`https://<bucket>.<host>/`) needs DNS per bucket, which MinIO in the dev stack does not have,
 // and a signature computed for one addressing style does not verify under the other.
 type S3ArchiveStorage struct {
-	cfg  ArchiveS3Config
+	cfg ArchiveS3Config
+	// internal is Endpoint's origin: where this process sends its own requests.
+	internal s3Origin
+	// public is what a URL handed to a client is signed for: PublicEndpoint's origin, or internal.
+	public s3Origin
+}
+
+// s3Origin is one endpoint, resolved.
+type s3Origin struct {
 	host string
 	// scheme and basePath come from the endpoint, so an endpoint carrying a path prefix
 	// (`https://gateway/s3`) signs the prefix into the canonical URI rather than dropping it.
@@ -171,8 +190,7 @@ func NewS3ArchiveStorage(cfg ArchiveS3Config) (*S3ArchiveStorage, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &S3ArchiveStorage{
-		cfg:    cfg,
+	internal := s3Origin{
 		host:   parsed.Host,
 		scheme: parsed.Scheme,
 		// EscapedPath, not Path: an endpoint carrying a percent-encoded path prefix
@@ -180,7 +198,66 @@ func NewS3ArchiveStorage(cfg ArchiveS3Config) (*S3ArchiveStorage, error) {
 		// with a literal space in it while the request line carries `%20` produces a signature the
 		// object store refuses. Found by an independent review.
 		basePath: strings.TrimSuffix(parsed.EscapedPath(), "/"),
-	}, nil
+	}
+	public := internal
+	if cfg.PublicEndpoint != "" {
+		origin, err := publicOrigin(cfg.PublicEndpoint)
+		if err != nil {
+			return nil, err
+		}
+		public = origin
+	}
+	return &S3ArchiveStorage{cfg: cfg, internal: internal, public: public}, nil
+}
+
+// publicOrigin resolves PublicEndpoint, which must be a bare http(s) origin.
+//
+// The messages name the setting and never the value, for the reason the registry's endpoint check
+// gives: a URL typed with a credential in it would otherwise be quoted into a log.
+func publicOrigin(endpoint string) (s3Origin, error) {
+	parsed, err := url.Parse(endpoint)
+	switch {
+	case err != nil:
+		return s3Origin{}, errors.New("relay: the public archive storage endpoint is not a URL")
+	case parsed.Scheme != "http" && parsed.Scheme != "https":
+		return s3Origin{}, errors.New("relay: the public archive storage endpoint must be http:// or https://")
+	case parsed.Host == "":
+		return s3Origin{}, errors.New("relay: the public archive storage endpoint names no host")
+	case parsed.User != nil:
+		return s3Origin{}, errors.New("relay: the public archive storage endpoint must not carry credentials")
+	case parsed.RawQuery != "" || parsed.Fragment != "" || strings.TrimSuffix(parsed.EscapedPath(), "/") != "":
+		// No path prefix: the edge forwards `/<bucket>/<key>` to the object store as it arrived, and
+		// SigV4 signs that path, so a prefix would be a rewrite the signature cannot survive.
+		return s3Origin{}, errors.New("relay: the public archive storage endpoint must be a bare origin, " +
+			"with no path, query or fragment")
+	}
+	return s3Origin{host: CanonicalAuthority(parsed), scheme: parsed.Scheme}, nil
+}
+
+// CanonicalAuthority is the Host a client sends for u: the host in lower case, an IP literal in
+// its canonical form, and the port dropped when it is the scheme's default.
+//
+// A SigV4 presign signs the `host:` line, and the client that follows the URL sends the authority
+// as *it* normalises it. So `https://relay.example.com:443` signed as typed is a signature over
+// `relay.example.com:443` that a browser -- which sends `relay.example.com` -- presents to a store
+// that recomputes it over what arrived, and the store answers SignatureDoesNotMatch. Signing the
+// normal form is what makes the typed spelling irrelevant. Found by an independent review.
+func CanonicalAuthority(u *url.URL) string {
+	host := strings.ToLower(u.Hostname())
+	if ip := net.ParseIP(host); ip != nil {
+		host = ip.String()
+	}
+	port := u.Port()
+	if (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80") {
+		port = ""
+	}
+	if port == "" {
+		if strings.Contains(host, ":") {
+			return "[" + host + "]"
+		}
+		return host
+	}
+	return net.JoinHostPort(host, port)
 }
 
 // maxPresignTTLSeconds is SigV4's own ceiling on `X-Amz-Expires`: seven days.
@@ -190,12 +267,22 @@ func (s *S3ArchiveStorage) URLTTLSeconds() int { return s.cfg.URLTTLSeconds }
 
 func (s *S3ArchiveStorage) ObjectKeyFor(in ChunkObjectKeyInput) string { return chunkObjectKey(in) }
 
+// PresignPut mints a PUT URL for a client to follow, signed for the public endpoint.
 func (s *S3ArchiveStorage) PresignPut(objectKey string) (string, error) {
-	return s.presign("PUT", objectKey)
+	return s.presign(s.public, "PUT", objectKey)
 }
 
+// PresignGet mints a GET URL for a client to follow, signed for the public endpoint.
 func (s *S3ArchiveStorage) PresignGet(objectKey string) (string, error) {
-	return s.presign("GET", objectKey)
+	return s.presign(s.public, "GET", objectKey)
+}
+
+// PresignPutInternal mints a PUT URL this process sends itself, signed for the internal endpoint.
+//
+// The registry writes archives it has validated through this, so its own write never leaves the
+// compose network for the public edge -- or depends on that edge being routed at all.
+func (s *S3ArchiveStorage) PresignPutInternal(objectKey string) (string, error) {
+	return s.presign(s.internal, "PUT", objectKey)
 }
 
 // archiveDeleteTimeout bounds one object deletion.
@@ -240,7 +327,7 @@ var deleteClient = &http.Client{Timeout: archiveDeleteTimeout}
 // "gone" from "the object store is refusing", which is the difference between a sweep that has
 // finished and one that must be retried.
 func (s *S3ArchiveStorage) DeleteObject(ctx context.Context, objectKey string) error {
-	target, err := s.presign(http.MethodDelete, objectKey)
+	target, err := s.presign(s.internal, http.MethodDelete, objectKey)
 	if err != nil {
 		return err
 	}
@@ -378,7 +465,7 @@ func (s *S3ArchiveStorage) ListObjects(ctx context.Context, prefix, cursor strin
 	if cursor != "" {
 		extra["continuation-token"] = cursor
 	}
-	target, err := s.presignPath(http.MethodGet, "/"+uriEncodePath(s.cfg.Bucket), extra)
+	target, err := s.presignPath(s.internal, http.MethodGet, "/"+uriEncodePath(s.cfg.Bucket), extra)
 	if err != nil {
 		return ArchiveObjectPage{}, err
 	}
@@ -433,14 +520,14 @@ func (s *S3ArchiveStorage) ListObjects(ctx context.Context, prefix, cursor strin
 // the request line, the host and the query, so what a URL authorises is a *method on one key* --
 // not a body, which is why a leaked PUT URL can overwrite that key and why the epoch in
 // chunkObjectKey matters.
-func (s *S3ArchiveStorage) presign(method, objectKey string) (string, error) {
+func (s *S3ArchiveStorage) presign(origin s3Origin, method, objectKey string) (string, error) {
 	if objectKey == "" {
 		// Would sign a URL addressing the bucket itself. Never legitimate here and worth refusing
 		// rather than minting, because a LIST-shaped URL handed to a daemon is a much broader
 		// capability than the one route meant to grant.
 		return "", errors.New("relay: refusing to presign an empty object key")
 	}
-	return s.presignPath(method, "/"+uriEncodePath(s.cfg.Bucket)+"/"+uriEncodePath(objectKey), nil)
+	return s.presignPath(origin, method, "/"+uriEncodePath(s.cfg.Bucket)+"/"+uriEncodePath(objectKey), nil)
 }
 
 // presignPath is presign's engine: one already-encoded path under the endpoint, plus any query
@@ -450,13 +537,13 @@ func (s *S3ArchiveStorage) presign(method, objectKey string) (string, error) {
 // parameters of its own. `extra` is merged with the `X-Amz-*` set before the canonical query is
 // built, so a listing parameter is signed exactly like a credential is -- SigV4 sorts the whole
 // query by encoded name, and a parameter left outside would be sent but not signed.
-func (s *S3ArchiveStorage) presignPath(method, encodedPath string, extra map[string]string) (string, error) {
+func (s *S3ArchiveStorage) presignPath(origin s3Origin, method, encodedPath string, extra map[string]string) (string, error) {
 	now := s.cfg.Now().UTC()
 	amzDate := now.Format("20060102T150405Z")
 	dateStamp := now.Format("20060102")
 	scope := dateStamp + "/" + s.cfg.Region + "/s3/aws4_request"
 
-	canonicalURI := s.basePath + encodedPath
+	canonicalURI := origin.basePath + encodedPath
 
 	query := map[string]string{
 		"X-Amz-Algorithm":     "AWS4-HMAC-SHA256",
@@ -479,7 +566,7 @@ func (s *S3ArchiveStorage) presignPath(method, encodedPath string, extra map[str
 		method,
 		canonicalURI,
 		canonicalQuery,
-		"host:" + s.host + "\n",
+		"host:" + origin.host + "\n",
 		"host",
 		"UNSIGNED-PAYLOAD",
 	}, "\n")
@@ -494,7 +581,7 @@ func (s *S3ArchiveStorage) presignPath(method, encodedPath string, extra map[str
 	signature := hex.EncodeToString(hmacSHA256(
 		signingKey(s.cfg.SecretAccessKey, dateStamp, s.cfg.Region, "s3"), []byte(stringToSign)))
 
-	return s.scheme + "://" + s.host + canonicalURI + "?" + canonicalQuery +
+	return origin.scheme + "://" + origin.host + canonicalURI + "?" + canonicalQuery +
 		"&X-Amz-Signature=" + signature, nil
 }
 

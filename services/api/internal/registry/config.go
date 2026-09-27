@@ -102,7 +102,12 @@ const (
 	EnvS3Region           = relay.EnvS3Region
 	EnvS3AccessKey        = relay.EnvS3AccessKey
 	EnvS3Secret           = relay.EnvS3Secret
-	EnvTrustProxy         = relay.EnvTrustProxy
+	// EnvS3PublicEndpoint is the origin a client reaches the object store at, for the URLs the
+	// download and icon routes redirect to. Registry-only: the relay's archive URLs could use the
+	// same setting (relay.ArchiveS3Config.PublicEndpoint), but archives are off and the relay does
+	// not read it.
+	EnvS3PublicEndpoint = "S3_PUBLIC_ENDPOINT"
+	EnvTrustProxy       = relay.EnvTrustProxy
 )
 
 const (
@@ -430,6 +435,7 @@ func loadStorage(read func(string) string, fail func(string, ...any)) relay.Arch
 	}
 
 	endpoint := validateEndpoint(read(EnvS3Endpoint), fail)
+	publicEndpoint := validatePublicEndpoint(read(EnvS3PublicEndpoint), fail)
 
 	region := read(EnvS3Region)
 	if region == "" {
@@ -453,12 +459,57 @@ func loadStorage(read func(string) string, fail func(string, ...any)) relay.Arch
 
 	return relay.ArchiveS3Config{
 		Endpoint:        endpoint,
+		PublicEndpoint:  publicEndpoint,
 		Region:          region,
 		AccessKeyID:     accessKey,
 		SecretAccessKey: secret,
 		Bucket:          bucket,
 		URLTTLSeconds:   ttl,
 	}
+}
+
+// validatePublicEndpoint checks EnvS3PublicEndpoint and returns it as a bare origin, or "".
+//
+// # A bare origin, and https unless it is loopback
+//
+// The edge forwards `/<bucket>/<key>` to the object store exactly as it arrived, and SigV4 signs
+// the Host and that path -- so the value may carry no path prefix, which would be a rewrite the
+// signature cannot survive. And a presigned URL is a bearer capability for one object: the daemon
+// that follows it sends it, and receives the package, in the clear over http. So cleartext is
+// refused for any host but loopback, the rule EnvAPIBaseURL's JWKS follows. The value is never
+// quoted back, for validateEndpoint's reason.
+func validatePublicEndpoint(endpoint string, fail func(string, ...any)) string {
+	if endpoint == "" {
+		return ""
+	}
+	parsed, err := url.Parse(endpoint)
+	switch {
+	case err != nil:
+		fail("%s is not a URL", EnvS3PublicEndpoint)
+		return ""
+	case parsed.Scheme != "http" && parsed.Scheme != "https":
+		fail("%s must be an https:// origin (the value is not shown; it may carry a credential)",
+			EnvS3PublicEndpoint)
+		return ""
+	case parsed.Host == "":
+		fail("%s names no host", EnvS3PublicEndpoint)
+		return ""
+	case parsed.User != nil:
+		fail("%s must not carry credentials in the URL", EnvS3PublicEndpoint)
+		return ""
+	case parsed.RawQuery != "" || parsed.Fragment != "" || strings.TrimSuffix(parsed.EscapedPath(), "/") != "":
+		fail("%s must be a bare origin such as https://relay.example.com, with no path, query or "+
+			"fragment: the edge forwards /<bucket>/<key> unchanged and the signature covers the path",
+			EnvS3PublicEndpoint)
+		return ""
+	case parsed.Scheme == "http" && !loopbackHosts[parsed.Hostname()]:
+		fail("%s must be https:// for any host but loopback: a presigned URL is a bearer "+
+			"capability, and a client would follow it in the clear", EnvS3PublicEndpoint)
+		return ""
+	}
+	// The canonical authority, because that is what the signer signs and what the startup line
+	// should show: see relay.CanonicalAuthority.
+	return parsed.Scheme + "://" + relay.CanonicalAuthority(parsed)
 }
 
 // validateEndpoint checks the object store's endpoint and returns it, or "" when it is unusable.
@@ -586,6 +637,9 @@ func (c *ServiceConfig) String() string {
 	}
 	if c.Storage.Endpoint != "" {
 		fields = append(fields, "endpoint="+c.Storage.Endpoint)
+	}
+	if c.Storage.PublicEndpoint != "" {
+		fields = append(fields, "public_endpoint="+c.Storage.PublicEndpoint)
 	}
 	if len(c.TrustedPublishers) > 0 {
 		grants := make([]string, 0, len(c.TrustedPublishers))
