@@ -1110,7 +1110,15 @@ pub fn recover(root: &Path, before_root: &Path, dir: &Path) -> Result<()> {
             } else if actual == step.expected {
                 expected = step.expected.clone();
                 restored = step.desired.clone();
-                source = step.source.clone();
+                // A step's source is either a backup inside the project or this operation's own
+                // snapshot, `before_root/<path>`. The snapshot one is re-derived rather than read:
+                // the journal holds it as an absolute path, and the `cadre.` id rename moves the
+                // whole state directory it pointed into.
+                source = if step.source.starts_with(root) {
+                    step.source.clone()
+                } else {
+                    before_root.join(path)
+                };
             } else {
                 return Err(fail(
                     "LOCAL_CHANGED",

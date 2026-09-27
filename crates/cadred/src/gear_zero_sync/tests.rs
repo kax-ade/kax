@@ -520,6 +520,36 @@ fn configured_output_exclusion_keeps_build_scripts_and_executable_modes() {
         .any(|f| f.path == "scripts/build/run.sh" && f.mode == "100755"));
 }
 
+/// A recovery interrupted before the `cadre.` rename journalled its source as an absolute path in
+/// the old `gear-zero-sync/` state directory, which the rename then moved. Recovery after the
+/// upgrade must restore from the operation's snapshot where it is now, not fail on the stale path.
+#[test]
+#[cfg_attr(
+    windows,
+    ignore = "Gear Zero Sync is macOS-only; its Unix semantics fail on Windows, see #783"
+)]
+fn a_recovery_journalled_before_the_state_directory_moved_still_restores() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = dir.path().join("before");
+    let after = dir.path().join("after");
+    let user = dir.path().join("user");
+    put(&before, "game.js", b"old");
+    put(&after, "game.js", b"uploaded");
+    put(&user, "game.js", b"uploaded");
+    let moved_away = dir
+        .path()
+        .join("gear-zero-sync-before-the-rename")
+        .join("game.js");
+    let backup = ".gear-zero/sync-recovery/0123456789abcdef0123456789abcdef";
+    let old = scan(&before, &config(), false, &Default::default()).unwrap();
+    let uploaded = scan(&after, &config(), false, &Default::default()).unwrap();
+    save(&dir.path().join("apply.json"),&json!({"before":old,"after":uploaded,"applied":["game.js"],"restoring":{"game.js":{"expected":uploaded[0],"desired":old[0],"source":moved_away,"backup":backup}}})).unwrap();
+
+    recover(&user, &before, dir.path()).unwrap();
+
+    assert_eq!(std::fs::read(user.join("game.js")).unwrap(), b"old");
+}
+
 #[test]
 #[cfg_attr(
     windows,
