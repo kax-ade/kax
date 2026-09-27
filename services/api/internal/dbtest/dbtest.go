@@ -58,6 +58,27 @@ func RequireDSN(t *testing.T) string {
 	return dsn
 }
 
+// EnvRequireDatabase makes RequireDSNWhereRequired fail instead of skip. The database-backed CI
+// job sets it, which is where "these tests ran" has to be a guarantee rather than a hope.
+const EnvRequireDatabase = "CADRE_REQUIRE_DATABASE"
+
+// RequireDSNWhereRequired is RequireDSN for tests whose SQL was written in the same change, where
+// a skip would read exactly like a test that was never written: with EnvRequireDatabase set it
+// *fails* when DATABASE_URL is missing, and otherwise it skips like RequireDSN. The skip keeps the
+// package rule above -- `go test ./...` passes on a machine with no Postgres -- and the failure is
+// what stops the job that is meant to have one from reporting `ok` without it.
+func RequireDSNWhereRequired(t *testing.T) string {
+	t.Helper()
+	dsn := strings.TrimSpace(os.Getenv(EnvDatabaseURL))
+	if dsn == "" && strings.TrimSpace(os.Getenv(EnvRequireDatabase)) != "" {
+		t.Fatalf("%s is set, so these tests must not skip, but %s", EnvRequireDatabase, SkipMessage)
+	}
+	if dsn == "" {
+		t.Skip(SkipMessage)
+	}
+	return dsn
+}
+
 // FreshDatabase creates an empty database and returns a DSN pointing at it.
 //
 // The database is dropped when the test finishes. `name` is a short suffix identifying the

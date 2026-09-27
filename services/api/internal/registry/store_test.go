@@ -2,12 +2,12 @@ package registry
 
 // The store's tests, against a real Postgres.
 //
-// # These fail rather than skip
+// # These fail rather than skip, where a database is required
 //
-// `dbtest.RequireDSN` skips when DATABASE_URL is unset, which is right for a suite that must pass
-// on a machine with no database and wrong here: every assertion below is about SQL written in this
-// same change, so a skip would report `ok` for queries nobody ever ran -- the failure mode that has
-// already cost this repo a bad merge. requireDatabaseURL is `internal/db/migratefs_test.go`'s guard,
+// Every assertion below is about SQL written in the same change, so a skip would report `ok` for
+// queries nobody ever ran -- the failure mode that has already cost this repo a bad merge. They
+// still skip on a machine with no database (`go test ./...` must pass there, dbtest's package rule),
+// and *fail* in the CI job that sets dbtest.EnvRequireDatabase. requireDatabaseURL is `internal/db/migratefs_test.go`'s guard,
 // and like that one it must be called *before* dbtest.FreshDatabase, whose own RequireDSN would
 // reach the skip first.
 //
@@ -26,7 +26,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -40,10 +39,9 @@ import (
 // file header, and internal/db/migratefs_test.go's copy of the same guard.
 func requireDatabaseURL(t *testing.T) {
 	t.Helper()
-	if strings.TrimSpace(os.Getenv(dbtest.EnvDatabaseURL)) == "" {
-		t.Fatalf("these tests must not skip -- they assert SQL added in the same change, and a "+
-			"skip there reads exactly like a test that was never written. %s", dbtest.SkipMessage)
-	}
+	// These assert SQL added in the same change: skipped on a machine without Postgres, like every
+	// other DB test, but a failure in the CI job that sets dbtest.EnvRequireDatabase.
+	dbtest.RequireDSNWhereRequired(t)
 }
 
 // storeSchema is the schema the registry owns in these tests. Any name but `public`; `registry` is
