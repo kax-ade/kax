@@ -1,5 +1,7 @@
 // @ts-expect-error plain ESM build helper shared with Tauri's CSP wrapper.
 import { shippedCsp } from './scripts/plugin-frame-csp.mjs';
+// @ts-expect-error plain ESM build helper: the package walk and the loader's output directory.
+import { LOADER_DIST, listPackages, packageIconFile } from "./scripts/build-plugin-packages.mjs";
 import { defineConfig, type Plugin, type UserConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import importMetaUrlPlugin from "@codingame/esbuild-import-meta-url-plugin";
@@ -7,7 +9,7 @@ import { createRequire } from "node:module";
 import { availableParallelism } from "node:os";
 import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { resolve } from "node:path";
+import { extname, resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import { assetsInlineLimit, katexWoff2Only } from "./vite.katex";
 import { BUILD_TARGET } from "./src/platform/supported";
@@ -105,38 +107,88 @@ const cspMeta: Plugin = {
 };
 
 /**
- * The plugin editor frames: single-file documents built separately by `vite.plugin.config.ts` into
- * `dist-plugin/`, served here in dev and emitted into `dist/` by the build. Separate because the
- * frame must be self-contained (`inlineDynamicImports`, inlined CSS) where the app is chunked; see
- * `workbench/pluginAssetOrigin.ts`. Missing means "run `pnpm build`" -- a frame that 404s would be
+ * The plugin packages and the frame loader, served here in dev and emitted into `dist/` by the
+ * build, **for the scenario harness only** -- the app reads a package's files from the daemon.
+ *
+ * `scripts/build-plugin-packages.mjs` builds each plugin into `plugins/<dir>/dist/` (manifest,
+ * icon, `frame/<contribution>.html`) and the loader into `dist-plugin/`; the frames are single-file
+ * documents from `vite.plugin.config.ts`, separate because a frame must be self-contained
+ * (`inlineDynamicImports`, inlined CSS) where the app is chunked; see
+ * `workbench/pluginFrameLoader.ts`. Missing means "run `pnpm build`" -- a frame that 404s would be
  * a black pane, so the build fails and the dev server says why.
+ *
+ *   /plugin-frames/plugin-frame-loader.html        dist-plugin/plugin-frame-loader.html
+ *   /plugin-frames/<pluginId>/frame/<name>.html    plugins/<dir>/dist/frame/<name>.html
+ *   /plugin-frames/<pluginId>/icon.svg|png         plugins/<dir>/dist/icon.svg|png
+ *
+ * where `<dir>` is whichever package's `dist/manifest.json` carries that id.
  */
-const PLUGIN_FRAMES: Record<string, string> = Object.fromEntries(
-  Object.keys(JSON.parse(readFileSync(resolve(__dirname, "plugin-frames.json"), "utf8")) as Record<string, unknown>)
-    .map((name) => [`/plugin-frames/${name}.html`, resolve(__dirname, "dist-plugin", `${name}.html`)]),
-);
-const PLUGIN_FRAME_HINT = "plugin frame not built: run `node scripts/build-plugin-frames.mjs`";
+const PLUGIN_FRAME_HINT = "plugin frame not built: run `node scripts/build-plugin-packages.mjs`";
+const PLUGIN_FRAME_LOADER_URL = "/plugin-frames/plugin-frame-loader.html";
+type PluginPackage = { id: string; dir: string; manifest: { id: string; contributions: Array<{ kind: string; id: string; entry?: string }> } };
+
+/** The build script's own walk over `plugins/<dir>/manifest.json`, typed for this file. */
+const listPluginPackages = listPackages as () => PluginPackage[];
+
+/** The built package directory whose `dist/manifest.json` carries `pluginId`, if it is built. */
+function builtPackageDir(pluginId: string): string | undefined {
+  return listPluginPackages().map(({ dir }) => resolve(dir, "dist")).find((dist) => {
+    const manifest = resolve(dist, "manifest.json");
+    return existsSync(manifest) && (JSON.parse(readFileSync(manifest, "utf8")) as { id: string }).id === pluginId;
+  });
+}
+
+/** The file one `/plugin-frames/…` URL names, or `undefined` for a URL this plugin does not serve. */
+function pluginFrameFile(url: string): string | undefined {
+  if (url === PLUGIN_FRAME_LOADER_URL) return resolve(LOADER_DIST, "plugin-frame-loader.html");
+  const packaged = /^\/plugin-frames\/([a-z0-9][a-z0-9.-]*)\/(frame\/[A-Za-z0-9._-]+\.html|icon\.svg|icon\.png)$/.exec(url);
+  if (packaged !== null) {
+    const dist = builtPackageDir(packaged[1]!);
+    return dist === undefined ? undefined : resolve(dist, packaged[2]!);
+  }
+  return undefined;
+}
+
+const PLUGIN_FRAME_MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png" };
+
 const pluginFrames: Plugin = {
   name: "cadre-plugin-frames",
   configureServer(server) {
     server.middlewares.use((req, res, next) => {
-      const file = PLUGIN_FRAMES[(req.url ?? "").split("?")[0]!];
-      if (file === undefined) return next();
-      if (!existsSync(file)) {
+      const url = (req.url ?? "").split("?")[0]!;
+      if (!url.startsWith("/plugin-frames/")) return next();
+      const file = pluginFrameFile(url);
+      if (file === undefined || !existsSync(file)) {
         res.statusCode = 404;
-        res.end(PLUGIN_FRAME_HINT);
+        res.end(`${PLUGIN_FRAME_HINT} (${url})`);
         return;
       }
-      res.setHeader("content-type", "text/html; charset=utf-8");
+      res.setHeader("content-type", PLUGIN_FRAME_MIME[extname(file)] ?? "application/octet-stream");
       res.setHeader("cache-control", "no-store");
       res.end(readFileSync(file));
     });
   },
   generateBundle() {
     this.emitFile({ type: "asset", fileName: "plugin-frames/pixel-engine-LICENSE.txt", source: readFileSync(resolve(__dirname, "../../plugins/asset-studio/pixel/LICENSE")) });
-    for (const [url, file] of Object.entries(PLUGIN_FRAMES)) {
-      if (!existsSync(file)) throw new Error(`${PLUGIN_FRAME_HINT} (${url})`);
-      this.emitFile({ type: "asset", fileName: url.slice(1), source: readFileSync(file) });
+    const loader = pluginFrameFile(PLUGIN_FRAME_LOADER_URL)!;
+    if (!existsSync(loader)) throw new Error(`${PLUGIN_FRAME_HINT} (${PLUGIN_FRAME_LOADER_URL})`);
+    this.emitFile({ type: "asset", fileName: PLUGIN_FRAME_LOADER_URL.slice(1), source: readFileSync(loader) });
+    for (const { id, dir, manifest } of listPluginPackages()) {
+      const dist = resolve(dir, "dist");
+      if (!existsSync(resolve(dist, "manifest.json"))) throw new Error(`${PLUGIN_FRAME_HINT} (${id})`);
+      // The icon file is *discovered*, not declared: the manifest's `icon` is a glyph and a tone
+      // this build draws from its own art. `packageIconFile` probes the built package the same way
+      // the daemon probes what it loads, so a package with no icon file simply ships none.
+      const icon = packageIconFile(dist);
+      const files = ["manifest.json", ...(icon ? [icon] : [])];
+      for (const contribution of manifest.contributions) {
+        if ((contribution.kind === "editor" || contribution.kind === "widget") && contribution.entry !== undefined) files.push(contribution.entry);
+      }
+      for (const file of files) {
+        const source = resolve(dist, file);
+        if (!existsSync(source)) throw new Error(`${PLUGIN_FRAME_HINT} (${id}: ${file})`);
+        this.emitFile({ type: "asset", fileName: `plugin-frames/${id}/${file}`, source: readFileSync(source) });
+      }
     }
   },
 };

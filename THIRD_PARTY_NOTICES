@@ -12,7 +12,7 @@ Transitive npm dependencies are **not enumerated here, but some of them do ship*
 plugin whose `Ships` line names `plugin-bundles/` is installed with its whole production
 dependency tree into that directory, native per-platform binaries included, and that tree is
 redistributed in the installer. Their licence files travel inside each package in
-`plugin-bundles/<id>/node_modules`, but they are not inventoried in this file, because the set
+`plugin-bundles/<id>/service/node_modules`, but they are not inventoried in this file, because the set
 differs per target platform and this file has to be identical on every machine that checks it.
 
 **What this file is not.** It records what each package says about its own licence. It is not a
@@ -28,7 +28,7 @@ assets it bundles, and confirming their origin is tracked in #738.
 ### pbr-render 0.1.0-cadre.8
 
 - **Plugin:** `plugins/3d-previewer`
-- **Ships:** compiled into the desktop app's webview bundle (not a `bundle.resources` entry)
+- **Ships:** packaged into `plugin-bundles/cadre.3d-previewer/`, a `bundle.resources` entry of the desktop installer
 - **Vendored tarball:** `plugins/3d-previewer/vendor/pbr-render-0.1.0-cadre.8.tgz`
 - **Declared licence:** MIT
 - **Copyright:** Copyright (c) 2026 pbr-render contributors
@@ -65,7 +65,7 @@ SOFTWARE.
 ### dsh-game-asset-studio 0.2.1-cadre.8
 
 - **Plugin:** `plugins/asset-studio`
-- **Ships:** installed into `plugin-bundles/asset-studio/`, a `bundle.resources` entry of the desktop installer
+- **Ships:** packaged into `plugin-bundles/cadre.asset-studio/`, a `bundle.resources` entry of the desktop installer
 - **Vendored tarball:** `plugins/asset-studio/vendor/dsh-game-asset-studio-0.2.1-cadre.8.tgz`
 - **Declared licence:** MIT
 - **Copyright:** Copyright (c) 2026 DSH Game Asset Studio contributors
@@ -98,7 +98,7 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
 ### ui-studio 0.6.0-cadre.9
 
 - **Plugin:** `plugins/ui-studio`
-- **Ships:** installed into `plugin-bundles/ui-studio/`, a `bundle.resources` entry of the desktop installer
+- **Ships:** packaged into `plugin-bundles/cadre.ui-studio/`, a `bundle.resources` entry of the desktop installer
 - **Vendored tarball:** `plugins/ui-studio/vendor/ui-studio-0.6.0-cadre.9.tgz`
 - **Declared licence:** MIT
 - **Copyright:** Copyright (c) 2026

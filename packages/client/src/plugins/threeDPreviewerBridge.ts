@@ -1,7 +1,7 @@
 import { SCENE_METHODS } from "@cadre/3d-previewer-plugin/scene-contract";
 import { requirePluginHostRuntime } from "./hostRuntime.js";
 /**
- * The host side of 3d-previewer: the `pbr.*` bridge methods, answered in this page from the
+ * The host side of cadre.3d-previewer: the `pbr.*` bridge methods, answered in this page from the
  * daemon's filesystem seam. Nothing here is a `plugin.call` -- the daemon knows this plugin only as
  * a manifest -- and nothing here writes.
  *

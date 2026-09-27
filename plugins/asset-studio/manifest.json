@@ -1,7 +1,10 @@
 {
-  "id": "asset-studio",
+  "id": "cadre.asset-studio",
   "name": "2D Asset Studio",
   "version": "0.3.0",
+  "engines": {
+    "cadre": ">=0.2.0"
+  },
   "description": "Browse, draw, layer and animate workspace images, create AI candidates, review versions, and save 2D assets safely.",
   "permissions": [
     "network",
@@ -15,9 +18,9 @@
   "contributions": [
     {
       "kind": "editor",
-      "id": "asset-studio.editor",
+      "id": "cadre.asset-studio.editor",
       "title": "2D Asset Studio",
-      "entry": "asset-studio.html",
+      "entry": "frame/asset-studio.editor.html",
       "scope": {
         "min": "project",
         "max": "session"
@@ -25,12 +28,14 @@
     },
     {
       "kind": "service",
-      "id": "asset-studio.service",
+      "id": "cadre.asset-studio.service",
       "name": "2D Asset Studio Service",
       "scope": {
         "min": "project",
         "max": "session"
-      }
+      },
+      "runtime": "daemon",
+      "entry": "service/service.mjs"
     }
   ],
   "settings": [

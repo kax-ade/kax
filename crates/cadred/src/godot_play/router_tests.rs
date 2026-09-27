@@ -147,7 +147,7 @@ impl Harness {
                 workspace_path: None,
             },
             plugin_id: PLUGIN_ID.into(),
-            contribution_id: "godot-play.editor".into(),
+            contribution_id: "cadre.godot-play.editor".into(),
             instance_id: Some(INSTANCE.into()),
             method: method.into(),
             params: Some(params),

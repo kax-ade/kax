@@ -76,12 +76,17 @@ export function PluginSidebar() {
       {targets.length === 0 ? <p className="px-2 py-1 text-xs text-muted-foreground">{t("workspace.pluginSidebar.noProject")}</p>
         : online.length === 0 ? <p className="px-2 py-1 text-xs text-muted-foreground">{t("workspace.pluginSidebar.offline")}</p> : null}
       {actions.map((action) => {
-        const plugin = targets.flatMap((target) => machines.get(target.machineId)?.plugins ?? []).find((plugin) => plugin.manifest.id === action.pluginId);
+        // The icon is read from a machine whose roster carries the entry, since one action stands
+        // for all of the project's machines. An online holder first: an offline machine's roster is
+        // a cached snapshot, and a read sent there fails while another machine could have answered.
+        const holders = targets.flatMap((target) => (machines.get(target.machineId)?.plugins ?? [])
+          .filter((plugin) => plugin.manifest.id === action.pluginId).map((plugin) => ({ machineId: target.machineId, plugin })));
+        const held = holders.find(({ machineId }) => machines.get(machineId)?.online !== false) ?? holders[0];
         return <button key={`${action.pluginId}:${action.contributionId}`} type="button"
         disabled={busy || eligible(action).length === 0} aria-label={t("workspace.pluginStore.openAria", { plugin: action.title })}
         className={cn("flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-accent disabled:opacity-50", FOCUS_RING_ROW)}
         onClick={() => void open(action)}>
-        <span className="shrink-0">{plugin ? <PluginIcon plugin={plugin} className="h-6 w-6 rounded-lg" /> : <Puzzle className="h-6 w-6 text-muted-foreground" aria-hidden />}</span><span className="min-w-0 leading-snug [overflow-wrap:anywhere]">{action.title}</span>
+        <span className="shrink-0">{held ? <PluginIcon machineId={held.machineId} plugin={held.plugin} className="h-6 w-6 rounded-lg" /> : <Puzzle className="h-6 w-6 text-muted-foreground" aria-hidden />}</span><span className="min-w-0 leading-snug [overflow-wrap:anywhere]">{action.title}</span>
       </button>; })}
       {loading && <p role="status" className="px-2 py-1 text-xs text-muted-foreground">{t("workspace.pluginSidebar.loading")}</p>}
       {outdated && <p className="px-2 py-1 text-xs text-muted-foreground">{t("workspace.pluginSidebar.upgrade")}</p>}

@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Hello Frame</title>
+  </head>
+  <body>
+    <main id="root">Hello from an installed package.</main>
+    <script type="module">
+      const root = document.getElementById("root");
+      window.addEventListener("message", (event) => {
+        root.textContent = `Hello Frame heard ${event.data?.type ?? "nothing"}.`;
+      });
+    </script>
+  </body>
+</html>

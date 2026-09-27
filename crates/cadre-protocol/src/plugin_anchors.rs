@@ -76,7 +76,7 @@ mod tests {
     use super::*;
     use crate::generated::{
         PluginContributionEditor, PluginContributionService, PluginContributionTheme,
-        PluginThemeDensity, PluginThemePalette,
+        PluginEngines, PluginThemeDensity, PluginThemePalette,
     };
 
     fn context(session: Option<&str>, path: Option<&str>) -> PluginContextRef {
@@ -155,17 +155,18 @@ mod tests {
         let manifest = PluginManifest {
             id: "p".into(),
             name: "P".into(),
-            version: "1".into(),
+            version: "1.0.0".into(),
+            engines: PluginEngines { cadre: "*".into() },
+            icon: None,
             description: None,
             permissions: vec![],
             settings: None,
-            icon: None,
             contributions: vec![
                 PluginContribution::PluginContributionEditor(PluginContributionEditor {
                     kind: "editor".into(),
                     id: "p.editor".into(),
                     title: "P".into(),
-                    entry: "p.html".into(),
+                    entry: "frame/p.editor.html".into(),
                     scope: scope(PluginScopeLevel::Project, PluginScopeLevel::Session),
                     frame: None,
                 }),
@@ -175,6 +176,8 @@ mod tests {
                     name: "P".into(),
                     scope: scope(PluginScopeLevel::Machine, PluginScopeLevel::Machine),
                     runtime: None,
+                    entry: None,
+                    methods: None,
                 }),
                 PluginContribution::PluginContributionTheme(PluginContributionTheme {
                     kind: "theme".into(),

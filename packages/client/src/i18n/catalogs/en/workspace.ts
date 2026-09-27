@@ -29,7 +29,8 @@ export const workspace = {
     waitingDocument: "Loading {{plugin}}…",
     goneDisabled: "{{plugin}} is turned off on {{machine}}.",
     goneNotInstalled: "{{plugin}} is not installed.",
-    goneNoBundle: "This build of CADRE cannot show {{plugin}}.",
+    goneNoDocument: "{{plugin}} has no document CADRE can show here.",
+    goneNoLoader: "This build of CADRE ships no plugin loader, so it cannot show {{plugin}}.",
     goneSessionEnded: "The chat this tab belonged to has ended.",
     openStore: "Open Plugin Store",
     reopenForProject: "Reopen for {{directory}}",
@@ -252,11 +253,76 @@ export const workspace = {
     installedCount_other: "{{count}} plugins",
     installedNone: "Nothing installed yet. Pick a plugin below to get started.",
     installedTileAria: "{{plugin}}, installed. View details",
+    /**
+     * Where a package came from, on its tile and card. Only the two sources a person can act on
+     * are named: a bundled package ships with the app and cannot be removed; a sideloaded one was
+     * put there by hand (a URL or a local directory) and is theirs to keep in step. A registry
+     * install is the ordinary case and wears nothing.
+     */
+    badgeBundled: "Bundled",
+    badgeSideloaded: "Sideloaded",
+    /**
+     * Package directories the daemon found and could not load, each with its reason. Named rather
+     * than dropped: a package a person installed that vanished from the catalog with no word would
+     * read as the Store losing it.
+     */
+    notLoaded: "Not loaded",
+    notLoadedLead: "Package directories on {{machine}} that could not be loaded.",
     filterAria: "Filter by contribution type",
     filterAll: "All",
     catalogSection: "Official plugins",
     catalogCount_one: "{{count}} available",
     catalogCount_other: "{{count}} available",
+    /*
+      The registry's catalog, under the machine's own list (spec 2026-09-08 §3.5).
+
+      **The button is `catalogGet`, never "Install".** This page already spends Install/Uninstall on
+      the app-wide layer and Add/Delete package on package files, so a third verb is what keeps the
+      three layers tellable apart. `catalogUnreachable` is one sentence for all three
+      `RegistryError` kinds on purpose: offline, refused and malformed are one fact to a reader, and
+      the detail rides in the row's `title` for whoever needs it.
+    */
+    catalogRegistrySection: "From the registry",
+    catalogRegistryCount_one: "{{count}} package",
+    catalogRegistryCount_other: "{{count}} packages",
+    catalogLoading: "Reading the registry…",
+    catalogUnreachable: "The registry could not be reached.",
+    catalogEmpty: "The registry lists no packages yet.",
+    catalogNoMatches: "No packages in the registry match “{{query}}”.",
+    catalogPublisher: "by {{publisher}}",
+    catalogVersion: "v{{version}}",
+    /*
+      **Not "Installed".** This says the package's *files* are on the machine at that version, which
+      is the package layer; whether the plugin is offered anywhere is the app-wide record that
+      Install/Uninstall own, and the two can disagree. A catalog row that borrowed the word would
+      claim the one thing that might be false. Raised by an independent review.
+    */
+    catalogOnMachine: "On this machine",
+    /** A version this daemon could not load, so *Get* would only ever earn a refusal. */
+    catalogIncompatible: "Needs a newer CADRE",
+    catalogIncompatibleAria: "{{plugin}} {{version}} needs a newer version of CADRE",
+    catalogGet: "Get",
+    catalogGetAria: "Get {{plugin}} {{version}} from the registry",
+    catalogGetting: "Getting…",
+    /** The registry answered a version document for a different plugin or version than was asked for. */
+    catalogMismatch: "The registry answered with a different package than {{plugin}}. Nothing was installed.",
+    catalogYanked: "{{plugin}} {{version}} has been withdrawn from the registry. Nothing was installed.",
+    catalogNoAsset: "{{plugin}} {{version}} has no archive to download. Nothing was installed.",
+    /** On an *installed* row, when the catalog has a newer version this daemon can run. */
+    catalogUpdate: "Update to {{version}}",
+    catalogUpdateAria: "Update {{plugin}} to {{version}} from the registry",
+    /** The workspace nav's Plugins badge, and what a screen reader hears instead of a bare number. */
+    catalogUpdatesAria_one: "{{count}} plugin update available",
+    catalogUpdatesAria_other: "{{count}} plugin updates available",
+    /*
+      What the confirmation can say about a registry package that it cannot say about a file or a
+      URL: the registry answered a version document, so there is a name, a publisher, a version and
+      -- when the release ships one archive -- the digest the daemon will verify against.
+    */
+    catalogConfirmPlugin: "Plugin",
+    catalogConfirmPublisher: "Publisher",
+    catalogConfirmVersion: "Version",
+    catalogConfirmDigest: "sha256",
     noMatches: "No plugins match “{{query}}”.",
     noMatchesKind: "No plugins of this type.",
     clearFilters: "Clear search and filters",
@@ -337,6 +403,65 @@ export const workspace = {
     secretSet: "Set. Leave blank to keep it.",
     secretUnset: "Not set.",
     secretClear: "Clear the saved value",
+    /*
+      The **package** layer: files on one machine. Named apart from `install*`/`uninstall*` above,
+      which this Store spends on the *app-wide* record of whether a plugin is offered anywhere -- two
+      orthogonal questions that would otherwise share a word and teach a reader that one control
+      undoes the other. Hence "Add"/"Delete package" here and "Install"/"Uninstall" there; never
+      reuse an `install*` key for one of these.
+    */
+    packageAddFromFile: "Add from file…",
+    packageAddFromFileAria: "Add a plugin package from a file on this machine",
+    packageAddFromUrl: "Add from URL…",
+    packageAddFromUrlAria: "Add a plugin package from a URL",
+    /** The inline prompt the URL button opens. Refusals are reported here, beside the box. */
+    packageUrlLabel: "Package URL",
+    packageUrlPlaceholder: "https://example.com/plugin-1.0.0.tgz",
+    packageUrlSubmit: "Add",
+    packageUrlCancel: "Cancel",
+    packageUrlEmpty: "Enter the URL of a plugin package.",
+    packageUrlUnparsable: "That is not a URL CADRE can read.",
+    packageUrlScheme: "Only http and https URLs can be added.",
+    packageUrlTooLong: "That URL is too long to send.",
+    /*
+      The confirmation every add goes through. There is no manifest yet -- the daemon is what opens
+      the archive -- so this confirms the *source* and the permission posture, not a plugin's name.
+      `packageConfirmPermissions` is the release's whole security disclosure at this point: there is
+      no per-permission prompt, so it is said here every time.
+    */
+    packageConfirmTitle: "Add this plugin package?",
+    /*
+      Two leads, because only one of them is true of a given source: a URL is fetched over the
+      daemon's own link, a path is a file already sitting on that machine's disk. One shared "download
+      and unpack" sentence told a person picking a local file that CADRE was about to go to the
+      network, in the one dialog whose job is to say accurately what is about to happen.
+    */
+    packageConfirmLead: "CADRE will download and unpack it on {{machine}}.",
+    packageConfirmLeadFile: "CADRE will read and unpack it on {{machine}}.",
+    packageConfirmSource: "Source",
+    packageConfirmPermissions:
+      "This release grants every permission a plugin declares; a service runs with the same access as the daemon.",
+    packageConfirmAdd: "Add",
+    packageConfirmCancel: "Cancel",
+    /** On an installed package's card: take its files off this machine. Not "Uninstall" -- see above. */
+    packageDelete: "Delete package",
+    packageDeleteAria: "Delete {{plugin}}'s package from this machine",
+    /** Same command, different meaning: deleting the installed copy lets the bundled twin load again. */
+    packageRevert: "Revert to bundled",
+    packageRevertAria: "Revert {{plugin}} to the bundled version on this machine",
+    packageDeleteTitle: "Delete from this machine",
+    packageDeleteBody: "{{plugin}} will be removed from {{machine}}. Its settings are left alone.",
+    packageRevertTitle: "Revert to bundled",
+    packageRevertBody: "The installed copy of {{plugin}} will be removed from {{machine}}, and the bundled version loads again.",
+    packageDeleteConfirm: "Delete",
+    packageDeleteCancel: "Cancel",
+    /** On a *Not loaded* row, which has no id to name it by -- only its root-relative directory. */
+    packageDeleteDirectory: "Delete",
+    packageDeleteDirectoryAria: "Delete the package directory {{directory}} from this machine",
+    packageDeleteDirectoryBody: "{{directory}} will be removed from {{machine}}.",
+    /** An install the daemon says is still running: a spinner, and this plugin's actions disabled. */
+    packageAdding: "Adding…",
+    packageAddingAria: "Adding {{plugin}} to {{machine}}…",
   },
   /**
    * The headings on the settings page, one per section.

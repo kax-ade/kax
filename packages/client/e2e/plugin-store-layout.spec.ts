@@ -28,6 +28,8 @@ for (const width of [320, 720, 1280]) {
     }
     await page.getByRole("button", { name: `Installed · ${names.length}` }).click();
     for (const name of names) await expect(catalog.getByText(name, { exact: true })).toBeVisible();
+    // Every roster entry here is a bundled package, and each card says so.
+    await expect(catalog.getByText("Bundled", { exact: true })).toHaveCount(names.length);
     const glyphs = await catalog.locator('button:first-of-type > span[aria-hidden] > svg').evaluateAll((els) => els.map((el) => el.innerHTML));
     expect(glyphs).toHaveLength(names.length);
     expect(new Set(glyphs).size).toBe(names.length);
@@ -47,4 +49,28 @@ test("a long action label wraps inside its card at 320px", async ({ page }) => {
   const actionBox = (await action.boundingBox())!;
   expect(actionBox.x + actionBox.width).toBeLessThanOrEqual(cardBox.x + cardBox.width + 1);
   expect(await action.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+});
+
+/*
+  The other icon path, which no bundled manifest exercises: a package whose manifest names no glyph
+  this build ships. The daemon reports the `icon.svg` it found at the package *root* -- discovered,
+  never declared -- and `PluginIcon` draws those bytes as an `<img>` on a `blob:` URL it minted from
+  what the machine streamed. The scenario's sideloaded UI Studio is that package.
+
+  Waited for rather than sampled: the image arrives after a read, and a count taken before it lands
+  would pass on the fallback glyph alone.
+*/
+test("a package with no glyph of its own draws the icon file its machine holds", async ({ page }) => {
+  await gotoScenario(page, "plugin-store-not-loaded");
+  const catalog = page.getByRole("list", { name: "Plugin Store", exact: true });
+  const card = catalog.getByRole("listitem").filter({ has: page.getByText("UI Studio", { exact: true }) });
+  const image = card.locator('img[data-testid="plugin-icon-image"]');
+  await expect(image).toHaveCount(1);
+  expect(await image.getAttribute("src")).toMatch(/^blob:/);
+  // The bytes behind the URL are the package's own SVG document -- `PluginIcon` swaps a picture that
+  // fails to decode for the glyph, so an `<img>` that stayed put is one that drew.
+  const picture = await image.evaluate(async (el) => (await fetch((el as HTMLImageElement).src)).text());
+  expect(picture).toContain("<svg");
+  // And every other card, whose manifest does name a glyph, still draws it rather than a file.
+  await expect(catalog.locator('img[data-testid="plugin-icon-image"]')).toHaveCount(1);
 });

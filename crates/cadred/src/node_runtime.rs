@@ -36,6 +36,7 @@ use cadre_protocol::generated::{
 };
 
 use crate::http::{DaemonHttpTransport, DownloadLimits};
+use crate::plugins::unpack::{unpack_archive_with, ArchiveKind, LinkPolicy, MAX_UNPACKED_BYTES};
 
 /// The Node a download installs. Matches what `pack-sidecar.mjs` used to bundle, so a machine that
 /// downloads gets exactly the runtime the Asset Studio service was tested against.
@@ -272,15 +273,61 @@ pub fn managed_binary(install_dir: &Path) -> PathBuf {
 
 /// Fetches the two files an install needs. A trait so the install path is testable against a
 /// served fixture rather than nodejs.org.
+///
+/// It has grown a second method because the **plugin registry redirects** and nodejs.org does not:
+/// see [`Downloader::fetch_following_redirects`].
 #[async_trait::async_trait]
 pub trait Downloader: Send + Sync {
     async fn fetch(&self, url: &str, max_bytes: usize) -> std::io::Result<Vec<u8>>;
+
+    /// The same `GET`, following a redirect chain rather than reporting the `3xx` as a failure.
+    ///
+    /// Two methods rather than one, and the split is on purpose. Every caller of [`Self::fetch`]
+    /// addresses the bytes directly and a `3xx` there is a misconfiguration worth reporting; the
+    /// registry's `…/versions/{v}/download` route answers `302` to a presigned object-store URL by
+    /// design, because a presigned URL expires and must not sit inside a cacheable JSON document.
+    /// Giving `fetch` the redirect would have made every existing caller start following one, which
+    /// nothing asked for.
+    ///
+    /// # The default implementation, and why it is the right one for a fake
+    ///
+    /// It delegates to [`Self::fetch`], so an implementation that serves bytes for a URL -- every
+    /// test double in this workspace -- needs no second answer to "what is at this URL". The
+    /// redirect handling that a real chain needs lives in
+    /// [`crate::http::DaemonHttpTransport::download_following_redirects`], which overrides this,
+    /// and is tested there against a socket that really answers `302`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::fetch`], plus whatever the implementation refuses about the chain itself.
+    async fn fetch_following_redirects(
+        &self,
+        url: &str,
+        max_bytes: usize,
+    ) -> std::io::Result<Vec<u8>> {
+        self.fetch(url, max_bytes).await
+    }
 }
 
 #[async_trait::async_trait]
 impl Downloader for DaemonHttpTransport {
     async fn fetch(&self, url: &str, max_bytes: usize) -> std::io::Result<Vec<u8>> {
         self.download(
+            url,
+            DownloadLimits {
+                max_bytes,
+                timeout: DOWNLOAD_TIMEOUT,
+            },
+        )
+        .await
+    }
+
+    async fn fetch_following_redirects(
+        &self,
+        url: &str,
+        max_bytes: usize,
+    ) -> std::io::Result<Vec<u8>> {
+        self.download_following_redirects(
             url,
             DownloadLimits {
                 max_bytes,
@@ -696,33 +743,31 @@ pub fn lower_hex(bytes: &[u8]) -> String {
 
 /// Unpack a `.tar.gz` into `into`, refusing any entry that would land outside it.
 fn unpack_tar_gz(bytes: &[u8], into: &Path) -> std::io::Result<()> {
-    let decoder = flate2::read::GzDecoder::new(bytes);
-    let mut archive = tar::Archive::new(decoder);
-    // `tar` already refuses `..` and absolute paths in `unpack`; symlinks pointing out are refused
-    // too since 0.4.36. Preserve permissions so `bin/node` stays executable.
-    archive.set_preserve_permissions(true);
-    archive.set_overwrite(true);
-    archive.unpack(into)
+    unpack_managed(bytes, ArchiveKind::TarGz, into)
 }
 
-#[cfg(windows)]
+/// Unpack a `.zip` into `into`, refusing any entry that would land outside it.
 fn unpack_zip(bytes: &[u8], into: &Path) -> std::io::Result<()> {
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|err| {
-        std::io::Error::new(std::io::ErrorKind::InvalidData, format!("not a zip: {err}"))
-    })?;
-    archive.extract(into).map_err(|err| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("could not unpack: {err}"),
-        )
-    })
+    unpack_managed(bytes, ArchiveKind::Zip, into)
 }
 
-#[cfg(not(windows))]
-fn unpack_zip(_bytes: &[u8], _into: &Path) -> std::io::Result<()> {
-    Err(std::io::Error::other(
-        "zip archives are only unpacked on Windows",
-    ))
+/// Both of the above, through the daemon's one unpacker ([`crate::plugins::unpack`]).
+///
+/// There were two unpackers here before this call -- this one and the plugin installer's -- and the
+/// refusals they disagreed on were a hole nobody could see from either call site. Consolidating them
+/// was meant to unify the *refusals*, not to change what a Node install contains, so this asks for
+/// [`LinkPolicy::Create`]: nodejs.org's Unix tarball ships `bin/npm` and `bin/npx` as relative
+/// symlinks into `lib/node_modules/npm`, and a managed runtime without them is a Node with no npm --
+/// a break that would surface long after this code, the first time anything pointed a tool at it.
+/// The links are created only after their targets are proved to resolve inside the unpacked tree,
+/// which is the property `tar`'s own `unpack` gave this caller and the reason it was safe.
+///
+/// A plugin package gets no such permission: [`unpack_archive`](crate::plugins::unpack::unpack_archive)
+/// refuses every link, and only this call opts out.
+fn unpack_managed(bytes: &[u8], kind: ArchiveKind, into: &Path) -> std::io::Result<()> {
+    unpack_archive_with(bytes, kind, into, MAX_UNPACKED_BYTES, LinkPolicy::Create)
+        .map(|_written| ())
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
 }
 
 /// The one sentence the supervisor shows when nothing resolves.

@@ -16,6 +16,7 @@ mod loopback_token;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod menu;
 mod paths;
+mod plugin_archive;
 mod recovery;
 mod reveal;
 mod studio_export;
@@ -54,6 +55,12 @@ use tauri::Manager;
 // daemon: stopping that would kill live agent sessions, which is a decision the user makes at the
 // skew banner with a session count in front of them. See `update.rs`.
 //
+// `pick_plugin_archive` follows `save_recovery_kit` in both shape and restraint: it opens a native
+// file dialog and hands back the **path** the user chose, and it needs no `dialog:` permission for the
+// same reason that one does not. What makes it narrow is what it refuses to be — it reads no bytes, so
+// the archive (untrusted input from outside the app, with entry names and sizes of its own choosing)
+// is never parsed inside the webview. The daemon opens it. See `plugin_archive.rs`.
+//
 // `cadre_loopback_token` (#746) returns the local daemon's capability token from `daemon.lock`, and
 // only for a `ws://` loopback URL on the port that lock records — the daemon requires it in
 // `client.hello` by default, and the page has no other way to read the file. See
@@ -62,9 +69,9 @@ use tauri::Manager;
 // A compromised page can call these freely — `app.security.csp` restricts what the window may
 // *load*, not what a script that is already running may `invoke`. That is why `cadre_exec` refuses
 // anything the argv allowlist does not recognise, `reveal_path` refuses anything outside the state
-// directory, `open_external_url` refuses any scheme but http and https, and `save_recovery_kit`
-// writes only where a native dialog put the user in charge of the path — none of them trusts its
-// caller.
+// directory, `open_external_url` refuses any scheme but http and https, `save_recovery_kit`
+// writes only where a native dialog put the user in charge of the path, and `pick_plugin_archive`
+// hands back a path instead of a file's contents — none of them trusts its caller.
 
 /// What the app says when it has no `cadre` to run, in the shape `daemonStatusFromError`
 /// (`packages/client/src/daemon/status.ts`) parses out of a rejection — so it renders as the panel's
@@ -114,8 +121,10 @@ fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
             path.is_file()
         });
 
+    // A bundle is a directory with at least one package (`<id>/manifest.json`) in it; the packer
+    // decides which, so nothing here names them.
     let plugin_root =
-        paths::resolve_plugin_bundle(is_dev, resource_dir.as_deref(), &|path| path.is_file());
+        paths::resolve_plugin_bundle(is_dev, resource_dir.as_deref(), &paths::any_child_has_manifest);
 
     Ok(paths::Paths {
         native_cli: native_cli.map(|path| path.to_string_lossy().into_owned()),
@@ -153,11 +162,12 @@ fn cadre_exec(
         .as_deref()
         .ok_or_else(|| cli_missing(resolved.is_dev))?;
     // The one thing handed down: where the packaged plugin bundles are. `cadre up` detaches a
-    // daemon that inherits this environment, which is how each supervisor finds its
-    // `<plugin id>/service.mjs` without a path baked into either binary. Absent in dev, where the
-    // daemon walks up from its own executable to the checkout's `plugins/<id>/service.mjs`. Which *Node* runs it is the daemon's own
-    // business -- found on the machine, or chosen or downloaded from Settings -- and no longer
-    // travels in this environment.
+    // daemon that inherits this environment, which is how the daemon finds each bundled package
+    // (`<plugin id>/manifest.json`, and its `service/` where there is one) without a path baked
+    // into either binary. Absent in dev, where the daemon walks up from its own executable to the
+    // checkout's `plugins/`. Which *Node* runs a service is the daemon's own business -- found on
+    // the machine, or chosen or downloaded from Settings -- and no longer travels in this
+    // environment.
     let plugin_env: Vec<(std::ffi::OsString, std::ffi::OsString)> = match &resolved.plugin_root {
         Some(root) => vec![("CADRE_PLUGIN_ROOT".into(), root.into())],
         None => Vec::new(),
@@ -305,6 +315,17 @@ fn save_recovery_kit(
     recovery::save_recovery_kit(&app, &contents, &suggested_name)
 }
 
+/// Ask the user for a plugin package and answer its **path**. `None` means the dialog was dismissed,
+/// which is not an error. See `plugin_archive.rs` for why this returns a path and reads nothing: the
+/// archive is untrusted input, and the daemon is the party that opens and validates it.
+///
+/// `async` on a synchronous function is load-bearing, exactly as it is for `save_recovery_kit`:
+/// `blocking_pick_file` deadlocks if it runs on the main thread.
+#[tauri::command(async)]
+fn pick_plugin_archive(app: tauri::AppHandle) -> Option<String> {
+    plugin_archive::pick_plugin_archive(&app)
+}
+
 /// Export one account's recovery key to a file the user picks (#755, #649). `Ok(false)` is a
 /// dismissed dialog. This *export* never routes the key through the webview: this process asks
 /// where, and the `cadre` sidecar reads the key from `~/.cadre` and writes it there, owner-only. See
@@ -387,6 +408,7 @@ fn main() {
             reveal_path,
             open_external_url,
             save_recovery_kit,
+            pick_plugin_archive,
             cadre_export_recovery_key,
             studio_export::studio_export_begin,
             studio_export::studio_export_chunk,

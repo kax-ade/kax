@@ -16,7 +16,7 @@ it("saves a complete authorized attachment through the native save path", async 
     download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
   vi.mocked(saveStudioExport).mockResolvedValue({ saved: true, confirmed: true });
   dispose = registerGearZeroSyncBridge({ isLocal: () => true });
-  const identity = { pluginId: "gear-zero-help", contributionId: "gear-zero-help.editor", instanceId: "attachment", machineId: "local", contextId: "local" };
+  const identity = { pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.editor", instanceId: "attachment", machineId: "local", contextId: "local" };
   const session = new PluginBridgeSession(identity, () => true);
   const params = { requestId: "help_1", attachmentId: "image_1", fileName: "basket.webp", sizeBytes: first.length + last.length, accountId: "helper", environment: "https://zero-staging.alayalab.ai" };
   const reply = await session.handle({ type: "cadre-plugin-bridge.call", ...identity, nonce: "save", ts: Date.now(), method: "help.attachment.save", params });
@@ -40,7 +40,7 @@ it.each(["refused", "closed", "logout", "cancelled", "oversized", "short", "inva
     download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
   vi.mocked(saveStudioExport).mockResolvedValue({ saved: false, confirmed: false });
   dispose = registerGearZeroSyncBridge({ isLocal: () => true });
-  const identity = { pluginId: "gear-zero-help", contributionId: "gear-zero-help.editor", instanceId: "attachment", machineId: "local", contextId: "local" };
+  const identity = { pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.editor", instanceId: "attachment", machineId: "local", contextId: "local" };
   const session = new PluginBridgeSession(identity, () => true);
   const request = { type: "cadre-plugin-bridge.call" as const, ...identity, nonce: "save", ts: Date.now(), method: "help.attachment.save", params: { requestId: "help_1", attachmentId: "image_1", fileName: issue === "invalid-name" ? "file.exe" : "basket.webp", sizeBytes: issue === "short" ? 3 : 2, environment: "staging" } };
   const result = session.handle(request);
@@ -82,7 +82,7 @@ it("carries a complete large source manifest through the bounded binary channel"
   setPluginHostRuntime({ canWrite: () => true, call: async () => envelope, upload: async () => null,
     download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
   dispose = registerGearZeroSyncBridge({ isLocal: () => true });
-  const identity: PluginBridgeIdentity = { pluginId: "gear-zero-sync", contributionId: "gear-zero-sync.editor",
+  const identity: PluginBridgeIdentity = { pluginId: "cadre.gear-zero-sync", contributionId: "cadre.gear-zero-sync.editor",
     instanceId: "large-project", machineId: "local-machine", workspacePath: "/games/test", contextId: "local" };
   const session = new PluginBridgeSession(identity, () => true);
   const reply = await session.handle({ type: "cadre-plugin-bridge.call", nonce: "large-manifest", ts: Date.now(),
@@ -101,7 +101,7 @@ it("forwards project scope and refuses an app frame without a machine", async ()
   setPluginHostRuntime({ canWrite: () => true, call, upload: async () => null,
     download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
   dispose = registerGearZeroSyncBridge({ isLocal: () => true });
-  const identity: PluginBridgeIdentity = { pluginId: "gear-zero-sync", contributionId: "gear-zero-sync.editor",
+  const identity: PluginBridgeIdentity = { pluginId: "cadre.gear-zero-sync", contributionId: "cadre.gear-zero-sync.editor",
     instanceId: "sync-tab", machineId: "local-machine", workspacePath: "/games/test", contextId: "local" };
   const request = (scope: PluginBridgeIdentity) => ({ type: "cadre-plugin-bridge.call" as const,
     nonce: "sync-request", ts: Date.now(), ...scope, method: "status", params: {} });
@@ -127,7 +127,7 @@ it("opens ready, reviewable or previously imported daemon-mapped assistance proj
   setPluginHostRuntime({ canWrite: () => true, call, openHelpProject, helpProjectRoots: () => ["/games"], upload: async () => null,
     download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
   dispose = registerGearZeroSyncBridge({ isLocal: () => true });
-  const identity = { pluginId: "gear-zero-help", contributionId: "gear-zero-help.editor", instanceId: "lobby", machineId: "local", contextId: "local" };
+  const identity = { pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.editor", instanceId: "lobby", machineId: "local", contextId: "local" };
   const session = new PluginBridgeSession(identity, () => true);
   const request = (nonce: string) => ({ type: "cadre-plugin-bridge.call" as const, ...identity, nonce, ts: Date.now(), method: "help.open", params: { requestId: "help_1" } });
   expect((await session.handle(request("pending")))?.type).toBe("cadre-plugin-bridge.error");
@@ -157,7 +157,7 @@ it("opens a host-owned folder picker without reading the stale project and cance
   setPluginHostRuntime({ canWrite: () => true, call, chooseSyncFolder, upload: async () => null,
     download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
   dispose = registerGearZeroSyncBridge({ isLocal: () => true });
-  const identity = { pluginId: "gear-zero-sync", contributionId: "gear-zero-sync.editor", instanceId: "folder", machineId: "local", contextId: "local", workspacePath: "/missing" };
+  const identity = { pluginId: "cadre.gear-zero-sync", contributionId: "cadre.gear-zero-sync.editor", instanceId: "folder", machineId: "local", contextId: "local", workspacePath: "/missing" };
   const session = new PluginBridgeSession(identity, () => true);
   const result = session.handle({ type: "cadre-plugin-bridge.call", ...identity, nonce: "choose", ts: Date.now(), method: "workspace.choose", params: { flow: "download", environment: "staging" } });
   await vi.waitFor(() => expect(chooseSyncFolder).toHaveBeenCalledOnce());
@@ -168,7 +168,7 @@ it("opens a host-owned folder picker without reading the stale project and cance
 });
 
 
-it.each([["gear-zero-sync", "gear-zero-sync.editor"], ["gear-zero-help", "gear-zero-help.delivery"]])("acknowledges %s navigation in the host without a daemon request", async (pluginId, contributionId) => {
+it.each([["cadre.gear-zero-sync", "cadre.gear-zero-sync.editor"], ["cadre.gear-zero-help", "cadre.gear-zero-help.delivery"]])("acknowledges %s navigation in the host without a daemon request", async (pluginId, contributionId) => {
   const call = vi.fn();
   setPluginHostRuntime({ canWrite: () => true, call, upload: async () => null, download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
   dispose = registerGearZeroSyncBridge({ isLocal: () => true });
@@ -185,7 +185,7 @@ it("uploads an 8 MiB cover through binary input without lifting the JSON limit",
   setPluginHostRuntime({ canWrite: () => true, call, upload: async () => null,
     download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
   dispose = registerGearZeroSyncBridge({ isLocal: () => true });
-  const identity = { pluginId: "gear-zero-sync", contributionId: "gear-zero-sync.editor", instanceId: "cover", machineId: "local", contextId: "local", workspacePath: "/games/test" };
+  const identity = { pluginId: "cadre.gear-zero-sync", contributionId: "cadre.gear-zero-sync.editor", instanceId: "cover", machineId: "local", contextId: "local", workspacePath: "/games/test" };
   const session = new PluginBridgeSession(identity, () => true);
   const bytes = new Uint8Array(8 * 1024 * 1024).fill(7);
   const request = { type: "cadre-plugin-bridge.call" as const, ...identity, nonce: "cover", ts: Date.now(), method: "cover.upload", params: { gameId: "game", versionId: "v2", expectedCoverId: "old", expectedAccountId: "owner" }, bytes: bytes.buffer };

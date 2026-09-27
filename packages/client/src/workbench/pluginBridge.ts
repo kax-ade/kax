@@ -1,6 +1,19 @@
 import { samePluginScope, validPluginScope } from "./pluginContext.js";
+import { machinePlugin } from "./pluginRegistry.js";
+import { PLUGIN_FRAME_DOCUMENT_MESSAGE, PLUGIN_FRAME_LOADED_MESSAGE } from "../plugins/frameLoader.js";
+import { requirePluginHostRuntime } from "../plugins/hostRuntime.js";
 /**
  * The generic host-side half of a plugin editor's message bridge.
+ *
+ * A call names a method, and the method is looked up in two places, in order. First the registry
+ * of handlers client TypeScript installed for that (plugin, contribution, method) -- the built-in
+ * plugins' bridges live there. Failing that, if the machine's roster says the plugin declares a
+ * `service`, the call is **forwarded** to the daemon as a `plugin.call` under the identity this
+ * session validated, and the daemon's method whitelist decides whether the service answers it. A
+ * third-party package with a service and a frame therefore ships no host code at all: its frame
+ * speaks the same wire shape a built-in's does, and every check below -- envelope size, identity,
+ * freshness, replay, the JSON-only result bound -- applies to the forward exactly as it applies to
+ * a registered handler. See {@link forwardingRegistration}.
  */
 
 export interface PluginBridgeIdentity {
@@ -466,11 +479,13 @@ function methodKey(pluginId: string, contributionId: string, method: string): st
 }
 
 /**
- * Phase C's plug-in point: register a handler for one (plugin, contribution, method) triple.
+ * Register a handler for one (plugin, contribution, method) triple. The built-in plugins' bridges
+ * install theirs here -- most at boot from `plugins/hostInstall.ts`, the desktop pet's from its
+ * widget layer.
  *
- * Nothing calls this yet -- Asset Studio's domain methods are out of scope here -- which is the
- * point: every call this bridge receives today finds no registration and is refused with "no
- * handler registered", the generic disabled/refused semantics the task asks for, rather than a
+ * A registration always wins over the service forward below: a call whose method is registered
+ * runs the handler, and a call whose method is not is forwarded only when the plugin declares a
+ * service -- otherwise it is refused with "no handler registered", never answered by a
  * placeholder that pretends to succeed.
  */
 export function registerPluginBridgeMethod(
@@ -512,6 +527,42 @@ function getPluginBridgeMethod(
   method: string,
 ): PluginBridgeMethodRegistration | undefined {
   return methodRegistry.get(methodKey(pluginId, contributionId, method));
+}
+
+/**
+ * A plugin with no client code of its own: an unregistered method becomes a `plugin.call` to the
+ * machine's daemon, which enforces the manifest's method whitelist. Only for a plugin whose roster
+ * entry declares a service; JSON in, JSON out, within the envelope ceiling (spec 2026-09-08 §3.4).
+ *
+ * Deliberately a *bare* registration. No `inputBytesLimit`, so a request carrying `bytes` is
+ * refused by the same check every JSON-only method gets -- binary transfer for third-party
+ * services is not on this path. No `requiresWrite`: the write refusal is the daemon's (its
+ * authorizer answers `read-only-role`), and the bridge has no manifest-side fact it could gate
+ * on without duplicating that decision and risking a different answer. No `retainOnReload`, so a
+ * reload revokes it with everything else.
+ *
+ * `undefined` -- and therefore the usual "no handler registered" refusal -- when the frame has no
+ * machine, no roster has been read for its machine, the roster does not list the plugin, the
+ * plugin is turned off, or it declares no service. The daemon would refuse a disabled plugin's
+ * call itself, but a client that knows the plugin is off should not even ask on its behalf: the
+ * pane disposes such a frame's session, and this is the check for the call that races the
+ * disposal. A pending roster is refused rather than awaited: a frame that is
+ * up before its machine's `machine.plugins.result` has landed retries, exactly as it would for
+ * any other refusal, and the bridge holds no promise open on its behalf.
+ */
+function forwardingRegistration(request: PluginBridgeCallRequest): PluginBridgeMethodRegistration | undefined {
+  if (request.machineId === undefined) return undefined;
+  const plugin = machinePlugin(request.machineId, request.pluginId);
+  if (!plugin?.enabled) return undefined;
+  if (!plugin.manifest.contributions.some((contribution) => contribution.kind === "service")) return undefined;
+  return {
+    handler: (params, identity) => {
+      // The guard has already matched `identity.machineId` against the request's, and the
+      // request's was a string two lines up; this narrows the type, it does not re-decide.
+      if (identity.machineId === undefined) throw new Error(`${request.method} needs a plugin bound to a machine.`);
+      return requirePluginHostRuntime().call(identity as PluginMachineBridgeIdentity, request.method, params);
+    },
+  };
 }
 
 function retainsLocalSnapshot(registration: PluginBridgeMethodRegistration): boolean {
@@ -647,7 +698,12 @@ export class PluginBridgeSession {
     const refusal = this.guard(request);
     if (refusal) return refusal;
 
-    const registration = getPluginBridgeMethod(request.pluginId, request.contributionId, request.method);
+    // A registered handler first; failing that, the daemon forward for a plugin with a service
+    // (`forwardingRegistration`). Neither, and the refusal names the method, which is not a leak:
+    // the frame chose the string. Note the identity handed to the handler below is `this.identity`,
+    // the one the guard matched the request against -- never the request's own fields.
+    const registration = getPluginBridgeMethod(request.pluginId, request.contributionId, request.method)
+      ?? forwardingRegistration(request);
     if (!registration) return this.reject(request, `no handler registered for "${request.method}"`);
     if (this.reloading && (!retainsLocalSnapshot(registration) || request.bytes === undefined)) return undefined;
     if (request.bytes !== undefined && (!(request.bytes instanceof ArrayBuffer)
@@ -938,10 +994,41 @@ export interface PluginBridgeHostOptions {
   onRevoked?: () => void;
   /** Missing terminal fence: show recovery guidance while continuing to accept queued snapshots. */
   onReloadBlocked?: () => void;
+  /**
+   * The package's frame document, when the iframe's own `srcdoc` is the **loader**
+   * (`plugins/frameLoader.ts`) rather than the plugin's document. On the first `load` the bridge
+   * posts this to the loader as a `document` message and grants the channel only once the loader
+   * answers `loaded` without an error -- the plugin's entry has run and its `message` listener
+   * exists by then, so the `init` that follows is the same `init` a frame sees today. Absent, the
+   * first `load` is the plugin's document itself and the channel is granted at once.
+   */
+  document?: string;
+  /**
+   * Told once when the loader did not run the document -- it reported an error, or said nothing
+   * within {@link PLUGIN_BRIDGE_LOADED_TIMEOUT_MS} -- with a fixed sentence for the pane to show.
+   * Nothing was granted: the frame has no port and never will.
+   */
+  onBlocked?: (reason: string) => void;
 }
 
 /** A warning deadline, never evidence of a drained queue and never a reason to discard it. */
 const PLUGIN_BRIDGE_RELOAD_WARNING_MS = 2000;
+
+/**
+ * How long the host waits for the loader's `loaded` after posting the document. Generous: the
+ * loader runs every module script of a document that may be a megabyte of upstream client, and a
+ * slow machine is not an attack. Past it the frame is blocked, never granted late.
+ */
+export const PLUGIN_BRIDGE_LOADED_TIMEOUT_MS = 10_000;
+
+/**
+ * The two sentences {@link PluginBridgeHostOptions.onBlocked} can say. Fixed, and the loader's own
+ * error text is never forwarded, for the reason {@link PLUGIN_BRIDGE_GENERIC_FAILURE} gives: that
+ * text is the plugin's, and a message crossing out of a sandboxed frame is not shown to the reader
+ * as if it were the host's.
+ */
+export const PLUGIN_BRIDGE_DOCUMENT_FAILED = "the plugin's document failed to load";
+export const PLUGIN_BRIDGE_DOCUMENT_TIMED_OUT = "the plugin's document did not load in time";
 
 /**
  * Wire one {@link PluginBridgeSession} to one iframe: build the `MessageChannel` after its first
@@ -960,10 +1047,14 @@ export function attachPluginBridge(
   let admittedDocument = false;
   let revoked = false;
   let reloadTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Undoes the wait for the loader's `loaded`: the window listener and its deadline. */
+  let cancelLoadedWait: (() => void) | undefined;
 
   const closeChannel = (): void => {
     clearTimeout(reloadTimer);
     reloadTimer = undefined;
+    cancelLoadedWait?.();
+    cancelLoadedWait = undefined;
     session?.dispose();
     session = undefined;
     if (port) {
@@ -995,6 +1086,53 @@ export function attachPluginBridge(
     }
     closeChannel();
     admittedDocument = true;
+    const contentWindow = iframe.contentWindow;
+    if (!contentWindow) return;
+    if (options.document === undefined) {
+      grantChannel(contentWindow);
+      return;
+    }
+    /*
+      The loader is what just loaded, not the plugin's document. Hand it the document and grant
+      nothing until it says the document ran: a port posted now would arrive before the plugin's
+      entry has registered its listener, and be lost. `event.source` is the frame's own window --
+      the same filter the loader applies to us -- so a sibling frame cannot answer for it, and the
+      `loaded` is consumed once: a second, or one after a later `load` revoked the frame, is nobody's.
+    */
+    let settled = false;
+    const onLoaded = (event: MessageEvent): void => {
+      if (event.source !== contentWindow) return;
+      const data = event.data as { type?: unknown; error?: unknown } | null;
+      if (typeof data !== "object" || data === null || data.type !== PLUGIN_FRAME_LOADED_MESSAGE) return;
+      cancelLoadedWait?.();
+      cancelLoadedWait = undefined;
+      if (settled || disposed) return;
+      settled = true;
+      if (typeof data.error === "string") {
+        options.onBlocked?.(PLUGIN_BRIDGE_DOCUMENT_FAILED);
+        return;
+      }
+      grantChannel(contentWindow);
+    };
+    const loadedTimer = setTimeout(() => {
+      cancelLoadedWait?.();
+      cancelLoadedWait = undefined;
+      if (settled || disposed) return;
+      settled = true;
+      options.onBlocked?.(PLUGIN_BRIDGE_DOCUMENT_TIMED_OUT);
+    }, PLUGIN_BRIDGE_LOADED_TIMEOUT_MS);
+    cancelLoadedWait = () => {
+      window.removeEventListener("message", onLoaded);
+      clearTimeout(loadedTimer);
+    };
+    window.addEventListener("message", onLoaded);
+    // The document is the package's own bytes, read from its machine; the loader checks it before
+    // running anything (`planDocument`). `"*"` for the reason `init` below gives.
+    contentWindow.postMessage({ type: PLUGIN_FRAME_DOCUMENT_MESSAGE, html: options.document }, "*");
+  };
+
+  /** The channel and the `init` that carries its port -- the grant, made exactly once per frame. */
+  const grantChannel = (contentWindow: Window): void => {
     const channel = new MessageChannel();
     // Captured in locals as well as in the mutable slots: a handler still awaiting when a later
     // `load` swaps both must answer on -- and be checked against -- the pair it began under, and
@@ -1031,8 +1169,6 @@ export function attachPluginBridge(
       });
     };
     boundPort.start();
-    const contentWindow = iframe.contentWindow;
-    if (!contentWindow) return;
     const init: PluginBridgeInit = {
       locale: iframe.ownerDocument.documentElement.lang || "en",
       type: "cadre-plugin-bridge.init",
@@ -1050,7 +1186,8 @@ export function attachPluginBridge(
     // intercept this postMessage already shares this page's process.
     contentWindow.postMessage(init, "*", [channel.port2]);
     // Host-observable readiness for layout/screenshot settling. This says only that the document
-    // loaded and received its private port; it grants no authority and reads no opaque-frame DOM.
+    // loaded (through the loader, that the plugin's document ran) and received its private port; it
+    // grants no authority and reads no opaque-frame DOM.
     iframe.dataset.cadrePluginDocument = "loaded";
   };
   iframe.addEventListener("load", onLoad);

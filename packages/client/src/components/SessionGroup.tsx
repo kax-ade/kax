@@ -138,7 +138,7 @@ export function SessionGroup({
   const installed = useSessionState(s => s.installedPlugins);
   const pluginMachine = useSessionState(s => machine ? s.machines.get(machine.machineId) : undefined);
   const isLocal = useSessionState(s => s.active.contextId === "local" && selectLocalMachineId(s) === machine?.machineId);
-  const assets = pluginHeaderActions(pluginMachine?.plugins, "project", installed).find(action => action.pluginId === "gear-zero-assets");
+  const assets = pluginHeaderActions(pluginMachine?.plugins, "project", installed).find(action => action.pluginId === "cadre.gear-zero-assets");
   const [pluginError, setPluginError] = useState<string>();
   async function openAssets(workspacePath: string) {
     if (!assets || !machine) return;

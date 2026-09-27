@@ -9,21 +9,21 @@ import { pluginTargetRequest } from "./pluginTarget.js";
 const studio: MachinePluginStateMsg = {
   enabled: true,
   manifest: {
-    id: "asset-studio", name: "2D Asset Studio", version: "1", permissions: [], contributions: [
-      { kind: "editor", id: "asset-studio.editor", title: "2D Asset Studio", entry: "asset-studio.html", scope: { min: "project", max: "session" } },
+    id: "cadre.asset-studio", name: "2D Asset Studio", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [
+      { kind: "editor", id: "cadre.asset-studio.editor", title: "2D Asset Studio", entry: "cadre.asset-studio.html", scope: { min: "project", max: "session" } },
     ],
   },
 };
 const previewer: MachinePluginStateMsg = {
   enabled: true,
   manifest: {
-    id: "3d-previewer", name: "3D Asset Studio", version: "1", permissions: [], contributions: [
-      { kind: "editor", id: "3d-previewer.editor", title: "3D Asset Studio", entry: "3d-previewer.html", scope: { min: "project", max: "project" } },
+    id: "cadre.3d-previewer", name: "3D Asset Studio", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [
+      { kind: "editor", id: "cadre.3d-previewer.editor", title: "3D Asset Studio", entry: "cadre.3d-previewer.html", scope: { min: "project", max: "project" } },
     ],
   },
 };
-const STUDIO = { pluginId: "asset-studio", contributionId: "asset-studio.editor", title: "2D Asset Studio" };
-const PREVIEWER = { pluginId: "3d-previewer", contributionId: "3d-previewer.editor", title: "3D Asset Studio" };
+const STUDIO = { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", title: "2D Asset Studio" };
+const PREVIEWER = { pluginId: "cadre.3d-previewer", contributionId: "cadre.3d-previewer.editor", title: "3D Asset Studio" };
 const project = (machineId: string, projectId: string, path: string) => ({
   projectId, machineId, name: "Game", path, health: "ok" as const,
   vcs: { kind: "none", config: {}, capabilities: { isolation: "none" as const, branches: false, aheadBehind: false, merge: false, fileStatus: false, stage: false, needsConnection: false }, refKind: "none" as const },
@@ -40,7 +40,7 @@ function setup(options: { projects?: ReturnType<typeof project>[]; plugins?: Mac
     store.getState().setMachinePlugins(id, plugins, true);
     mirrorMachinePlugins(id, plugins);
   }
-  for (const id of ["asset-studio", "3d-previewer"]) store.getState().setPluginInstalled(id, true);
+  for (const id of ["cadre.asset-studio", "cadre.3d-previewer"]) store.getState().setPluginInstalled(id, true);
   store.getState().applyEvent({ type: "project.list.result", projects: options.projects ?? [project("m1", "p1", "/game")] });
   seedSession(store, claudeSession("s1", "/game", { machineId: "m1" }), { active: true });
   const opened: { ref: Record<string, unknown>; machineId: string }[] = [];
@@ -96,7 +96,7 @@ describe("openPlugin", () => {
 
   it.each(["empty directory", "session-only plugin"])("refuses an ended chat with %s", async (reason) => {
     const plugin: MachinePluginStateMsg = reason === "session-only plugin" ? { ...studio, manifest: { ...studio.manifest,
-      contributions: [{ kind: "editor", id: STUDIO.contributionId, title: STUDIO.title, entry: "asset-studio.html", scope: { min: "session", max: "session" } }],
+      contributions: [{ kind: "editor", id: STUDIO.contributionId, title: STUDIO.title, entry: "cadre.asset-studio.html", scope: { min: "session", max: "session" } }],
     } } : studio;
     const { deps, store, opened } = setup({ plugins: [plugin] });
     store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s1", change: "ended",
@@ -165,7 +165,7 @@ describe("openPlugin", () => {
 
   it("refuses a plugin the app has not installed, whatever the machine says", async () => {
     const { deps, store } = setup();
-    store.getState().setPluginInstalled("asset-studio", false);
+    store.getState().setPluginInstalled("cadre.asset-studio", false);
     expect(await openPlugin(deps, STUDIO, { machineId: "m1", workspacePath: "/game", sessionId: "s1" })).toEqual({ refused: "not-installed" });
   });
 
@@ -185,13 +185,13 @@ describe("machineSupportedLevels", () => {
 });
 
 it("redirects the legacy combined lobby to the independently installed helper", async () => {
-  const help: MachinePluginStateMsg = { enabled: true, manifest: { id: "gear-zero-help", name: "Help", version: "0.2.0", permissions: [], contributions: [
-    { kind: "editor", id: "gear-zero-help.editor", title: "接单助手", entry: "gear-zero-help.html", scope: { min: "machine", max: "machine" } },
+  const help: MachinePluginStateMsg = { enabled: true, manifest: { id: "cadre.gear-zero-help", name: "Help", version: "0.2.0", engines: { cadre: "*" }, permissions: [], contributions: [
+    { kind: "editor", id: "cadre.gear-zero-help.editor", title: "接单助手", entry: "cadre.gear-zero-help.html", scope: { min: "machine", max: "machine" } },
   ] } };
   const { store, deps, opened } = setup({ plugins: [help] });
   store.getState().setMachinePlugins("m1", [help], { supportedLevels: ["machine", "project"] });
-  store.getState().setPluginInstalled("gear-zero-help", true);
-  expect(await openPlugin(deps, { pluginId: "gear-zero-sync", contributionId: "gear-zero-sync.help", title: "Old lobby" }, { machineId: "m1", workspacePath: "/game" })).toBe("opened");
-  expect(opened[0]!.ref).toMatchObject({ pluginId: "gear-zero-help", contributionId: "gear-zero-help.editor" });
+  store.getState().setPluginInstalled("cadre.gear-zero-help", true);
+  expect(await openPlugin(deps, { pluginId: "cadre.gear-zero-sync", contributionId: "cadre.gear-zero-sync.help", title: "Old lobby" }, { machineId: "m1", workspacePath: "/game" })).toBe("opened");
+  expect(opened[0]!.ref).toMatchObject({ pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.editor" });
   expect(opened[0]!.ref.workspacePath).toBeUndefined();
 });

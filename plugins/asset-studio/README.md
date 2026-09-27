@@ -18,13 +18,13 @@ The editor accepts sides up to 4,096 pixels, 128 MiB of decoded cel pixels, 32 m
 
 Document transfers are bounded to 160 MiB and use 8 MiB frame segments, with a 320 MiB aggregate host reservation. Filesystem staging splits at 32 MiB and assembles only within Studio's private staging directory; generic filesystem and other plugin bridge limits are unchanged. Source-save transfers can be cancelled. Interrupted transfers expire, and abandoned random staging files older than an hour are swept by writable catalogue requests. Desktop exports use bounded native sessions and replace the destination only after the complete file is flushed.
 
-Packaged service discovery honors explicit `CADRE_PLUGIN_ROOT`, then resolves plugin bundles beside the running executable (including macOS app Resources), then tries checkout discovery. It does not require the daemon to start in a checkout or inherit the desktop environment. Service paths are resolved again on retry after a bundle repair.
+The service is not found by path but through the package roster (`crates/cadred/src/plugins/packages.rs`): the daemon locates the bundled package root -- explicit `CADRE_PLUGIN_ROOT`, then `plugin-bundles/` beside the running executable (including macOS app Resources), then the checkout's `plugins/*/dist/` -- reads this package's `manifest.json` there, and launches the `service.entry` it names (`service/service.mjs`) from that directory. In a checkout that means `node packages/client/scripts/build-plugin-packages.mjs` must have run, or there is no package for the daemon to find. It does not require the daemon to start in a checkout or inherit the desktop environment. The entry is resolved again on every spawn, so a retry after a bundle repair picks up the repaired package.
 
 ## Pixel Studio migration
 
 The daemon atomically moves old `aseprite` enablement to `asset-studio`. The old plugin package, production manifest, registration and shipped frame are removed. Legacy draft recovery copies the editable document into 2D Studio and retains the original database. An older draft without connection provenance requires choosing the recovery connection explicitly.
 
-The legacy browser adapter and manifest now exist only as fixtures under `packages/client/src/test-support` and `src/scenarios/fixtures`; development E2E tests continue exercising the same vendored drawing engine. `CADRE_PLUGIN_TEST_FRAMES=1` builds this fixture. Production bundles and their CSP exclude it.
+The legacy browser adapter, its manifest fixture and the test-only frame build (`CADRE_PLUGIN_TEST_FRAMES`) are gone; only the draft store (`src/plugins/asepriteDrafts.ts`) remains, for the migration above. E2E tests exercise the same vendored drawing engine through 2D Studio.
 
 `pixel/` derives from the local `dsh-aseprite` 0.3.1-cadre.9 source, with its MIT license retained. The service core is pinned to `dsh-game-asset-studio` 0.2.1-cadre.8. Only the required core update and editor code were brought over; unrelated 3D worktree edits were not imported.
 

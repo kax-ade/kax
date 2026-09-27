@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const PLUGIN_ID: &str = "gear-zero-assets";
+pub const PLUGIN_ID: &str = "cadre.gear-zero-assets";
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 const CALL_TIMEOUT: Duration = Duration::from_secs(300);
 type Result<T> = std::result::Result<T, StudioError>;
@@ -197,7 +197,7 @@ impl Router {
         if call.plugin_id != PLUGIN_ID
             || !matches!(
                 call.contribution_id.as_str(),
-                "gear-zero-assets.editor" | "gear-zero-assets.service"
+                "cadre.gear-zero-assets.editor" | "cadre.gear-zero-assets.service"
             )
         {
             return Err(fail(

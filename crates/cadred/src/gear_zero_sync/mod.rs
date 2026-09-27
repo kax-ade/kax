@@ -44,8 +44,8 @@ use std::{
 };
 pub type Error = crate::asset_studio::StudioError;
 pub type Result<T> = std::result::Result<T, Error>;
-pub const PLUGIN_ID: &str = "gear-zero-sync";
-pub const HELP_PLUGIN_ID: &str = "gear-zero-help";
+pub const PLUGIN_ID: &str = "cadre.gear-zero-sync";
+pub const HELP_PLUGIN_ID: &str = "cadre.gear-zero-help";
 pub const METHODS: &[&str] = &[
     "help.list",
     "help.detail",

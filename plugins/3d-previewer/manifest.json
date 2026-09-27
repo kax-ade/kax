@@ -1,7 +1,10 @@
 {
-  "id": "3d-previewer",
+  "id": "cadre.3d-previewer",
   "name": "3D Asset Studio",
   "version": "0.1.0",
+  "engines": {
+    "cadre": ">=0.2.0"
+  },
   "description": "Inspect GLB, glTF and FBX assets with upstream PBRRender: material channels, HDR environments, orbit controls and fullscreen.",
   "permissions": [],
   "icon": {
@@ -11,9 +14,9 @@
   "contributions": [
     {
       "kind": "editor",
-      "id": "3d-previewer.editor",
+      "id": "cadre.3d-previewer.editor",
       "title": "3D Asset Studio",
-      "entry": "3d-previewer.html",
+      "entry": "frame/3d-previewer.editor.html",
       "scope": {
         "min": "project",
         "max": "project"
@@ -21,12 +24,13 @@
     },
     {
       "kind": "service",
-      "id": "3d-previewer.service",
+      "id": "cadre.3d-previewer.service",
       "name": "Godot scene assets",
       "scope": {
         "min": "project",
         "max": "project"
-      }
+      },
+      "runtime": "daemon"
     }
   ]
 }

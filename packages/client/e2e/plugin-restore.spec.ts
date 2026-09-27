@@ -58,7 +58,7 @@ test.describe.serial("plugin tab restore", () => {
     await page.evaluate(async () => {
       const modulePath = "/src/workbench/pluginPane.tsx";
       const api = await (await import(modulePath)).registerPluginEditor();
-      await api.open({ pluginId: "asset-studio", contributionId: "asset-studio.editor",
+      await api.open({ pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor",
         machineId: "machine-studio", workspacePath: "C:/work/cadre",
         sessionId: "session-editor", contextId: "local" }, "machine-studio", "2D Asset Studio");
     });

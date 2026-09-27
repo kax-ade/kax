@@ -9,11 +9,13 @@
  * `plugins/<id>/vendor/*.tgz`, and each reaches users inside the desktop installer by one of two
  * routes, both of which are redistribution:
  *
- *  - a **service plugin**'s tarball is copied and installed into `plugin-bundles/<id>/` by
- *    `packages/client/scripts/pack-sidecar.mjs`, and that directory is one of
+ *  - every plugin is a **package** (`packages/client/scripts/build-plugin-packages.mjs`): a service
+ *    plugin's tarball is installed into the package's `service/node_modules`, and a frame's
+ *    upstream client is inlined into the package's `frame/<contribution>.html`. `pack-sidecar.mjs`
+ *    copies each package to `plugin-bundles/<manifest id>/`, and `plugin-bundles/` is one of
  *    `packages/client/src-tauri/tauri.conf.json`'s `bundle.resources`;
- *  - any other plugin's tarball is a dependency of `@cadre/client` and is compiled into the webview
- *    bundle.
+ *  - were that directory not bundled, a tarball a plugin depends on would still be a dependency of
+ *    `@cadre/client` and compiled into the webview bundle.
  *
  * Which route applies is read from `tauri.conf.json` rather than asserted here, so the file cannot
  * describe a plugin as shipping somewhere it does not. The inventory key is "the tarball a plugin's
@@ -66,14 +68,21 @@ import { join } from "node:path";
 
 const OUT = "THIRD_PARTY_NOTICES";
 
-/** `bundle.resources` keys, e.g. `plugin-bundles/asset-studio/`. */
+/** `bundle.resources` keys, e.g. `plugin-bundles/`. */
 const RESOURCES = Object.keys(
   JSON.parse(readFileSync("packages/client/src-tauri/tauri.conf.json", "utf8")).bundle?.resources ?? {},
 );
 
+/** The package directory a plugin is copied to: its manifest id, e.g. `cadre.asset-studio`. */
+function packageId(id) {
+  const manifest = join("plugins", id, "manifest.json");
+  return existsSync(manifest) ? JSON.parse(readFileSync(manifest, "utf8")).id : id;
+}
+
 function shippingRoute(id) {
-  return RESOURCES.includes(`plugin-bundles/${id}/`)
-    ? `installed into \`plugin-bundles/${id}/\`, a \`bundle.resources\` entry of the desktop installer`
+  const pkg = packageId(id);
+  return RESOURCES.includes("plugin-bundles/") || RESOURCES.includes(`plugin-bundles/${pkg}/`)
+    ? `packaged into \`plugin-bundles/${pkg}/\`, a \`bundle.resources\` entry of the desktop installer`
     : "compiled into the desktop app's webview bundle (not a `bundle.resources` entry)";
 }
 
@@ -171,7 +180,7 @@ function render() {
     "plugin whose `Ships` line names `plugin-bundles/` is installed with its whole production",
     "dependency tree into that directory, native per-platform binaries included, and that tree is",
     "redistributed in the installer. Their licence files travel inside each package in",
-    "`plugin-bundles/<id>/node_modules`, but they are not inventoried in this file, because the set",
+    "`plugin-bundles/<id>/service/node_modules`, but they are not inventoried in this file, because the set",
     "differs per target platform and this file has to be identical on every machine that checks it.",
     "",
     "**What this file is not.** It records what each package says about its own licence. It is not a",

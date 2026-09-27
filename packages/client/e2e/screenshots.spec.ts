@@ -1,5 +1,6 @@
 import { openPluginEditor } from "./_plugin-menu.js";
 import { mkdirSync } from "node:fs";
+import type { Page } from "@playwright/test";
 import { expect, test } from "./_fixtures.js";
 import { SCENARIO_IDS } from "../src/scenarios/registry";
 import { gotoScenario } from "./_ready";
@@ -8,9 +9,26 @@ test.beforeAll(() => {
   mkdirSync("screenshots", { recursive: true });
 });
 
+/**
+ * Wait for every plugin's artwork to stop changing.
+ *
+ * A roster entry draws from one of three sources (`components/pluginIcon.tsx`): the glyph its
+ * manifest names, which is art this build already ships and paints immediately; the package's own
+ * icon file, a `blob:` image minted a tick or two after first paint from bytes `readPluginAsset`
+ * fetches; or a fallback for the contribution kind. Only the middle one arrives late, so that is the
+ * only one worth waiting for -- and it is `data-cadre-icon="pending"` until it resolves either way.
+ *
+ * Waiting for a `blob:` image instead would hang on every scenario whose packages name a glyph,
+ * which is most of them: the bundled roster sets no `iconFile` at all.
+ */
+async function settlePluginIcons(page: Page): Promise<void> {
+  await expect(page.locator('[data-cadre-icon="pending"]')).toHaveCount(0);
+}
+
 for (const id of SCENARIO_IDS) {
   test(`captures ${id}`, async ({ page }) => {
     await gotoScenario(page, id);
+    await settlePluginIcons(page);
     // The notices arrive as their own chunk after the scenario's click; photograph the text, not "Loading...".
     if (id === "settings-about-notices") await page.getByLabel("third-party notices").waitFor();
     await page.screenshot({ path: `screenshots/${id}.png`, fullPage: false });
@@ -71,6 +89,7 @@ for (const mode of ["light", "dark"]) for (const width of [1280, 720]) {
   test(`captures plugin-polish-${mode}-${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 1100 });
     await gotoScenario(page, "plugin-store-installed", { query: { mode } });
+    await settlePluginIcons(page);
     await page.screenshot({ path: `screenshots/plugin-polish-${mode}-${width}.png` });
   });
 }

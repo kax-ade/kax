@@ -53,7 +53,7 @@ export function installGearZeroAssetsFixture() {
   setPluginHostRuntime({
     ...previous!, canWrite: (...args) => previous?.canWrite(...args) ?? true,
     async call(identity, method, raw) {
-      if (identity.pluginId !== "gear-zero-assets") return previous!.call(identity, method, raw);
+      if (identity.pluginId !== "cadre.gear-zero-assets") return previous!.call(identity, method, raw);
       const params = raw as Record<string, unknown>;
       fixture.calls.push(`${method}:${String(params.assetId ?? "")}:${String(params.environment ?? "")}`);
       const ok = (value: unknown) => ({ok:true,value});
@@ -99,7 +99,7 @@ export function installGearZeroAssetsFixture() {
       throw new Error(`Unknown assets method: ${method}`);
     },
     async download(identity, token) {
-      if (identity.pluginId !== "gear-zero-assets") return previous!.download(identity,token);
+      if (identity.pluginId !== "cadre.gear-zero-assets") return previous!.download(identity,token);
       const file=tokens.get(token.token);
       if (!file || file.owner !== JSON.stringify(identity)) throw new Error("Preview token expired");
       tokens.delete(token.token);return file;

@@ -69,7 +69,7 @@ test.describe("plugin theme", () => {
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     expect(await rootVar(page, "--background")).toBe(ZERO_LIGHT_BG);
 
-    await page.evaluate(() => window.__cadreWorkbench!.setPluginInstalled("zero-theme", false));
+    await page.evaluate(() => window.__cadreWorkbench!.setPluginInstalled("cadre.zero-theme", false));
     await expect.poll(() => rootVar(page, "--background")).not.toBe(ZERO_LIGHT_BG);
     expect(await rootVar(page, "--shadow-pop")).toBe("0 0 #0000");
     expect(await rootVar(page, "--surface-border-width")).toBe("0px");
@@ -77,7 +77,7 @@ test.describe("plugin theme", () => {
     const shadow = await anyPopButton(page).evaluate((el) => getComputedStyle(el).boxShadow);
     expect(shadow).not.toMatch(/4px 4px 0/);
 
-    await page.evaluate(() => window.__cadreWorkbench!.setPluginInstalled("zero-theme", true));
+    await page.evaluate(() => window.__cadreWorkbench!.setPluginInstalled("cadre.zero-theme", true));
     await expect.poll(() => rootVar(page, "--background")).toBe(ZERO_LIGHT_BG);
     expect(await rootSurface(page)).toBe("pop");
   });
@@ -87,7 +87,7 @@ test.describe("plugin theme", () => {
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     expect(await rootVar(page, "--background")).toBe(ZERO_LIGHT_BG);
 
-    await page.evaluate(() => window.__cadreWorkbench!.setMachinePluginEnabled("zero-theme", false));
+    await page.evaluate(() => window.__cadreWorkbench!.setMachinePluginEnabled("cadre.zero-theme", false));
     await page.evaluate(() => window.__cadreWorkbench!.setMachineOnline(false));
     // Settle a render, then read: a fallback to a built-in would have landed by now (the test above
     // observes it within one poll), so a still-painted token is the theme surviving, not a race.

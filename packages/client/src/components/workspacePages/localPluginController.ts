@@ -2,8 +2,15 @@ import type { StoreApi } from "zustand/vanilla";
 import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
 import { createEngine, type Engine } from "../../engine/engine.js";
 import type { SessionState } from "../../store/store.js";
-import type { Controller } from "../../store/controller.js";
+import type { Controller, MachinePluginsSnapshot } from "../../store/controller.js";
 import { localHello, resolveLoopbackToken, type LoopbackTokenSource } from "../../daemon/loopbackToken.js";
+
+/**
+ * How long an install may take on this connection: a URL install downloads on the daemon's link and
+ * then unpacks, so the ordinary 15 s answer deadline would reject a healthy one as a timeout. The
+ * controller's own install deadline, for the same reason (`ControllerOptions.installTimeoutMs`).
+ */
+const INSTALL_TIMEOUT_MS = 15 * 60_000;
 
 /** A local control connection that never replaces the workspace's session transport. */
 export function createLocalPluginController(
@@ -20,7 +27,7 @@ export function createLocalPluginController(
   let revision = -1;
   let disposed = false;
   const cancel = new Set<() => void>();
-  function request<T extends DaemonEventMsg["type"]>(command: ClientCommandMsg, type: T): Promise<Extract<DaemonEventMsg, { type: T }>> {
+  function request<T extends DaemonEventMsg["type"]>(command: ClientCommandMsg, type: T, timeoutMs = 15_000): Promise<Extract<DaemonEventMsg, { type: T }>> {
     if (disposed) return Promise.reject(new Error("Plugin Store closed"));
     return new Promise((resolve, reject) => {
       let settled = false;
@@ -38,7 +45,7 @@ export function createLocalPluginController(
         if (event.type === "session.event" && event.event.kind === "error") finish(new Error(String((event.event.data as { message?: unknown }).message ?? "The daemon refused the change.")));
         else if (event.type === type) finish(undefined, event);
       });
-      const timer = setTimeout(() => finish(new Error("This machine did not respond. Try again.")), 15_000);
+      const timer = setTimeout(() => finish(new Error("This machine did not respond. Try again.")), timeoutMs);
       cancel.add(abort);
       const state = store.getState();
       if (engine.status() === "disconnected") { connection = undefined; revision = -1; applied = 0; }
@@ -81,17 +88,32 @@ export function createLocalPluginController(
     } else if (seq <= applied) return;
     applied = Math.max(seq, applied);
     store.getState().seedInstalledPlugins(result.plugins.filter((plugin) => plugin.enabled).map((plugin) => plugin.manifest.id));
-    store.getState().setMachinePlugins(machineId, result.plugins, { supportsProjectContext: result.supportsProjectContext, supportedLevels: result.supportedLevels }, "local");
+    store.getState().setMachinePlugins(machineId, result.plugins, {
+      supportsProjectContext: result.supportsProjectContext,
+      supportedLevels: result.supportedLevels,
+      broken: result.broken ?? [],
+      installing: result.installing ?? [],
+    }, "local");
   }
   const unsubscribeBroadcast = engine.onEvent((event) => {
     if (event.type === "machine.plugins.result" && event.requestId === undefined && event.revision !== undefined) applyRoster(event, ++sequence);
   });
-  async function roster(command: ClientCommandMsg) {
+  async function roster(command: ClientCommandMsg, timeoutMs?: number): Promise<MachinePluginsSnapshot> {
     const seq = sequence + 1;
-    const result = await request(command, "machine.plugins.result");
+    const result = await request(command, "machine.plugins.result", timeoutMs);
     if (result.machineId !== undefined && result.machineId !== machineId) throw new Error("Unexpected plugin machine.");
     applyRoster(result, seq);
-    return result;
+    // The controller's snapshot shape (`settlePlugins`): `broken` and `installing` collapse "none
+    // reported" to none, and `installed` is kept only as the daemon sent it -- it is how the Store
+    // learns which id an add put there.
+    return {
+      plugins: result.plugins,
+      supportsProjectContext: result.supportsProjectContext,
+      supportedLevels: result.supportedLevels,
+      broken: result.broken ?? [],
+      installing: result.installing ?? [],
+      installed: result.installed,
+    };
   }
   return {
     async load() {
@@ -118,6 +140,20 @@ export function createLocalPluginController(
       async setMachinePluginEnabled(id, pluginId, enabled) {
         await requireLocal(id);
         return roster({ type: "machine.plugins.setEnabled", machineId: id, pluginId, enabled });
+      },
+      async installMachinePlugin(id, source) {
+        await requireLocal(id);
+        // `request` stamps the `requestId` it correlates on, as it does for every command here.
+        return roster({ type: "machine.plugins.install", machineId: id, source } as ClientCommandMsg, INSTALL_TIMEOUT_MS);
+      },
+      async uninstallMachinePlugin(id, target) {
+        await requireLocal(id);
+        return roster({
+          type: "machine.plugins.uninstall",
+          machineId: id,
+          // Exactly one of the two, spread for the reason the controller spreads it (`validateUninstall`).
+          ...("pluginId" in target ? { pluginId: target.pluginId } : { directory: target.directory }),
+        } as ClientCommandMsg);
       },
       async readMachineNode(id) {
         await requireLocal(id);
@@ -155,7 +191,7 @@ export function routePluginControllerByMachine(
   local: Controller,
   localMachineId: () => string | undefined,
 ): Controller {
-  // The five below are every machine-addressed plugin command the Store issues. A sixth added to
+  // The seven below are every machine-addressed plugin command the Store issues. An eighth added to
   // `Controller` and called from that page would fall through the spread to `base` and quietly stop
   // working for this box -- there is no type that enforces the list, so extend it here as well.
   const on = (machineId: string) => (machineId === localMachineId() ? local : base);
@@ -163,6 +199,8 @@ export function routePluginControllerByMachine(
     ...base,
     readMachinePlugins: (machineId) => on(machineId).readMachinePlugins(machineId),
     setMachinePluginEnabled: (machineId, pluginId, enabled) => on(machineId).setMachinePluginEnabled(machineId, pluginId, enabled),
+    installMachinePlugin: (machineId, source) => on(machineId).installMachinePlugin(machineId, source),
+    uninstallMachinePlugin: (machineId, target) => on(machineId).uninstallMachinePlugin(machineId, target),
     readMachineNode: (machineId) => on(machineId).readMachineNode(machineId),
     readPluginConfig: (machineId, pluginId) => on(machineId).readPluginConfig(machineId, pluginId),
     writePluginConfig: (machineId, pluginId, values, secrets) => on(machineId).writePluginConfig(machineId, pluginId, values, secrets),

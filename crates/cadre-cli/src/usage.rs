@@ -93,6 +93,13 @@ pub const USAGE: &str = r#"usage:
     what to run when a key leaks. Revocation is immediate and applies to keys already handed out.
   cadre workspaces [--url <relay-url>] [--json]
   cadre workspaces create <name> [--url <relay-url>]
+  cadre plugin pack <dir> [--out <file>]
+    validate a package directory the way the daemon would and write it out as a .tgz, printing
+    the path and the sha256 an install by URL will pin.
+  cadre plugin install <archive|dir|url> [--machine <machineId>] [--url <ws-url>]
+  cadre plugin list [--machine <machineId>] [--url <ws-url>]
+    install a package on this machine, or list what it holds. --machine is refused for now:
+    reaching another machine arrives with the plugin registry.
   cadre ps [--url <relay-url>]
   cadre attach <sessionId> [--url <relay-url>] [--permissions allow|deny|prompt] [--relay-only] [--name <display-name>]
   cadre spawn --vendor claude|codex [--adapter <id>] [--cwd <path>] [--model <id>] [--endpoint <url>] [--url <ws-url>] [--machine <machineId>] [--relay-only] [--permissions allow|deny|prompt] [--name <display-name>] [--lock]
@@ -142,6 +149,9 @@ mod tests {
             "cadre invite revoke ",
             "cadre workspaces [",
             "cadre workspaces create ",
+            "cadre plugin pack ",
+            "cadre plugin install ",
+            "cadre plugin list ",
             "cadre ps ",
             "cadre attach ",
             "cadre spawn ",

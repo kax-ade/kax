@@ -1,8 +1,13 @@
 import { describe, it, expect } from "vitest";
 import {
+  MachinePluginState,
+  MachinePluginsAssetReadCmd,
+  MachinePluginsInstallCmd,
   MachinePluginsReadCmd,
   MachinePluginsResult,
   MachinePluginsSetEnabledCmd,
+  type MachinePluginsUninstallCmdMsg,
+  PLUGIN_ASSET_CHUNK,
   PluginCall,
   PluginContribution,
   PluginContributionEditor,
@@ -10,24 +15,28 @@ import {
   PluginContributionTheme,
   PluginError,
   PluginManifest,
+  PluginPackageDirectory,
   PluginPermission,
   PluginResult,
   PluginScope,
+  validatePluginManifest,
+  validateUninstall,
 } from "./plugins.js";
 
 const editorContribution = {
   kind: "editor",
-  id: "asset-studio.editor",
+  id: "cadre.asset-studio.editor",
   title: "Asset Studio",
-  entry: "editor/index.js",
+  entry: "frame/asset-studio.editor.html",
   scope: { min: "project", max: "session" },
 };
 
 const serviceContribution = {
   kind: "service",
-  id: "asset-studio.service",
+  id: "cadre.asset-studio.service",
   name: "Asset Studio Service",
   scope: { min: "project", max: "session" },
+  runtime: "daemon",
 };
 
 const midnightPalette = {
@@ -56,9 +65,10 @@ const themeContribution = {
 };
 
 const assetStudioManifest = {
-  id: "asset-studio",
+  id: "cadre.asset-studio",
   name: "Asset Studio",
   version: "0.1.0",
+  engines: { cadre: ">=0.2.0" },
   permissions: ["network", "storage"] satisfies PluginPermission[],
   contributions: [editorContribution, serviceContribution],
 };
@@ -120,8 +130,8 @@ describe("plugin scope", () => {
     expect(PluginContributionEditor.safeParse(editorContribution).success).toBe(true);
     const { scope: _serviceScope, ...service } = serviceContribution;
     expect(PluginContributionService.safeParse(service).success).toBe(false);
-    expect(PluginContribution.safeParse({ kind: "widget", id: "w", title: "W", entry: "w.html" }).success).toBe(false);
-    expect(PluginContribution.safeParse({ kind: "widget", id: "w", title: "W", entry: "w.html", scope: { min: "app", max: "app" } }).success).toBe(true);
+    expect(PluginContribution.safeParse({ kind: "widget", id: "w", title: "W", entry: "frame/w.html" }).success).toBe(false);
+    expect(PluginContribution.safeParse({ kind: "widget", id: "w", title: "W", entry: "frame/w.html", scope: { min: "app", max: "app" } }).success).toBe(true);
     expect("scope" in PluginContributionTheme.shape).toBe(false);
   });
 
@@ -140,12 +150,20 @@ describe("plugin scope", () => {
     expect(PluginPermission.safeParse("downloads").success).toBe(true);
   });
 
-  it("every bundled manifest parses", async () => {
+  it("every bundled manifest parses under its namespaced id", async () => {
     const fs = await import("node:fs/promises");
-    for (const id of ["asset-studio", "desktop-pet", "zero-theme", "3d-previewer", "ui-studio", "godot-play"]) {
-      const raw = JSON.parse(await fs.readFile(new URL(`../../../plugins/${id}/manifest.json`, import.meta.url), "utf8"));
+    // The *directory* keeps its flat name; only the manifest's `id` is namespaced. Deriving one
+    // from the other is the point: reading `plugins/<id>/` instead was an ENOENT on every row, so
+    // the loop proved nothing, and asserting the id here is what pins the rename — a manifest that
+    // fell back to a flat id fails the equality rather than quietly parsing.
+    for (const dir of ["asset-studio", "desktop-pet", "zero-theme", "3d-previewer", "ui-studio", "godot-play", "gear-zero-sync"]) {
+      const raw = JSON.parse(await fs.readFile(new URL(`../../../plugins/${dir}/manifest.json`, import.meta.url), "utf8"));
       const parsed = PluginManifest.safeParse(raw);
-      expect(parsed.success, `${id}: ${parsed.success ? "" : JSON.stringify(parsed.error.issues)}`).toBe(true);
+      expect(parsed.success, `${dir}: ${parsed.success ? "" : JSON.stringify(parsed.error.issues)}`).toBe(true);
+      if (parsed.success) {
+        expect(parsed.data.id, dir).toBe(`cadre.${dir}`);
+        expect(validatePluginManifest(parsed.data), dir).toEqual([]);
+      }
     }
   });
 });
@@ -166,6 +184,144 @@ describe("PluginManifest", () => {
   });
 });
 
+describe("PluginManifest as a package manifest", () => {
+  const base = {
+    id: "cadre.asset-studio",
+    name: "2D Asset Studio",
+    version: "0.3.0",
+    engines: { cadre: ">=0.2.0" },
+    permissions: [],
+    contributions: [{ kind: "editor", id: "cadre.asset-studio.editor", title: "2D", entry: "frame/asset-studio.editor.html", scope: { min: "project", max: "session" } }],
+  };
+
+  it("accepts a flat id and a publisher.name id, and refuses anything else", () => {
+    expect(PluginManifest.safeParse(base).success).toBe(true);
+    expect(PluginManifest.safeParse({ ...base, id: "cadre.asset-studio" }).success).toBe(true);
+    for (const id of ["Asset", "a b", "a..b", ".a", "a.", "a/b", "a.b.c", "-a"]) {
+      expect(PluginManifest.safeParse({ ...base, id }).success, id).toBe(false);
+    }
+  });
+
+  it("requires a semver version and an engines.cadre range", () => {
+    expect(PluginManifest.safeParse({ ...base, version: "0.3" }).success).toBe(false);
+    expect(PluginManifest.safeParse({ ...base, version: "1.0.0-beta.1" }).success).toBe(true);
+    // The Rust `semver` crate the daemon compares with refuses a leading zero; so does this.
+    expect(PluginManifest.safeParse({ ...base, version: "01.0.0" }).success).toBe(false);
+    // The pre-release tail is held to semver's own grammar for the same reason: dot-separated
+    // identifiers, none empty, a numeric one with no leading zero. `semver::Version::parse` refuses
+    // every one of these, and a version zod admits that Rust cannot parse is a package the Store
+    // would list and the daemon could not compare.
+    for (const version of ["1.0.0-01", "1.0.0-alpha..1", "1.0.0-.alpha", "1.0.0-alpha.", "1.0.0-", "1.0.0-alpha.01", "1.0.0-a+b"]) {
+      expect(PluginManifest.safeParse({ ...base, version }).success, version).toBe(false);
+    }
+    for (const version of ["1.0.0-0", "1.0.0-alpha.1", "1.0.0-rc-1.0a", "1.0.0-0a.01b", "1.0.0-x.7.z.92"]) {
+      expect(PluginManifest.safeParse({ ...base, version }).success, version).toBe(true);
+    }
+    const { engines: _dropped, ...withoutEngines } = base;
+    expect(PluginManifest.safeParse(withoutEngines).success).toBe(false);
+    expect(PluginManifest.safeParse({ ...base, engines: { cadre: "" } }).success).toBe(false);
+  });
+
+  it("constrains entries to frame/ and service/ file names", () => {
+    const editor = (entry: string) => PluginManifest.safeParse({ ...base, contributions: [{ ...base.contributions[0], entry }] }).success;
+    expect(editor("frame/x.html")).toBe(true);
+    expect(editor("x.html")).toBe(false);
+    expect(editor("frame/../x.html")).toBe(false);
+    expect(editor("frame/a/b.html")).toBe(false);
+    expect(editor("frame/x.js")).toBe(false);
+  });
+
+  it("declares its icon as a glyph and a tone, never a file name", () => {
+    expect(PluginManifest.safeParse({ ...base, icon: { glyph: "canvas", tone: "violet" } }).success).toBe(true);
+    // The file at the package root is discovered by the daemon and reported on the roster
+    // (`MachinePluginState.iconFile`); a manifest naming one would be a manifest picking bytes.
+    expect(PluginManifest.safeParse({ ...base, icon: "icon.svg" }).success).toBe(false);
+    expect(PluginManifest.safeParse({ ...base, icon: { glyph: "canvas" } }).success).toBe(false);
+    expect(PluginManifest.safeParse({ ...base, icon: { glyph: "sprite", tone: "violet" } }).success).toBe(false);
+  });
+
+  it("a node service names an entry and its methods; a daemon one may omit both", () => {
+    // The shape is zod's; the cross-field rule is `validatePluginManifest`'s (see its comment for
+    // why it is a function rather than a `.superRefine`). A manifest is good only when both agree.
+    const scope = { min: "project", max: "session" };
+    const service = (extra: object) => {
+      const parsed = PluginManifest.safeParse({ ...base, contributions: [{ kind: "service", id: "x.service", name: "X", scope, ...extra }] });
+      return { success: parsed.success && validatePluginManifest(parsed.data).length === 0 };
+    };
+    expect(service({ runtime: "daemon" }).success).toBe(true);
+    expect(service({ runtime: "daemon", entry: "service/service.mjs" }).success).toBe(true);
+    expect(service({ runtime: "node", entry: "service/service.mjs", methods: [{ name: "status", access: "read" }] }).success).toBe(true);
+    expect(service({ runtime: "node", methods: [{ name: "status", access: "read" }] }).success).toBe(false);
+    expect(service({ runtime: "node", entry: "service/service.mjs" }).success).toBe(false);
+    expect(service({ runtime: "node", entry: "service/service.mjs", methods: [{ name: "status", access: "read", secrets: true }] }).success).toBe(true);
+    expect(service({ runtime: "node", entry: "../service.mjs", methods: [] }).success).toBe(false);
+    expect(service({ runtime: "native" }).success).toBe(false);
+  });
+
+  it("an absent runtime is a node service, so it needs an entry and methods too", () => {
+    const scope = { min: "project", max: "session" };
+    const service = (extra: object) => {
+      const parsed = PluginManifest.safeParse({ ...base, contributions: [{ kind: "service", id: "x.service", name: "X", scope, ...extra }] });
+      return { parsed: parsed.success, problems: parsed.success ? validatePluginManifest(parsed.data) : null };
+    };
+    expect(service({})).toEqual({ parsed: true, problems: expect.arrayContaining([expect.stringMatching(/entry/), expect.stringMatching(/methods/)]) });
+    expect(service({ entry: "service/service.mjs", methods: [{ name: "status", access: "read" }] })).toEqual({ parsed: true, problems: [] });
+  });
+
+  it("validatePluginManifest names the contribution that broke the node-service rule", () => {
+    const manifest = PluginManifest.parse({
+      ...base,
+      contributions: [...base.contributions, { kind: "service", id: "x.service", name: "X", scope: { min: "machine", max: "session" }, runtime: "node" }],
+    });
+    const problems = validatePluginManifest(manifest);
+    expect(problems).toHaveLength(2);
+    for (const problem of problems) expect(problem).toContain("contributions[1]");
+    expect(problems.join("\n")).toMatch(/entry/);
+    expect(problems.join("\n")).toMatch(/methods/);
+  });
+});
+
+describe("the roster and the asset read", () => {
+  it("MachinePluginState carries where a plugin came from and MachinePluginsResult lists broken directories", () => {
+    const state = MachinePluginState.safeParse({
+      manifest: { id: "a", name: "A", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [] },
+      enabled: false,
+      installed: { version: "1.0.0", source: "bundled", installedAt: "2026-09-08T00:00:00Z", platform: "win32-x64" },
+      shadowed: { version: "0.9.0" },
+      iconFile: "icon.svg",
+    });
+    expect(state.success).toBe(true);
+    const result = MachinePluginsResult.safeParse({
+      type: "machine.plugins.result",
+      machineId: "m",
+      plugins: [],
+      broken: [{ directory: "C:/x/plugins/foo/1.0.0", reason: "manifest.json: missing field engines" }],
+      installing: ["b"],
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it("reports only the icon file the daemon saw, and only the two root names", () => {
+    const withIcon = (iconFile: unknown) =>
+      MachinePluginState.safeParse({
+        manifest: { id: "a", name: "A", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [] },
+        enabled: true,
+        iconFile,
+      }).success;
+    expect(withIcon("icon.svg")).toBe(true);
+    expect(withIcon("icon.png")).toBe(true);
+    expect(withIcon("frame/icon.png")).toBe(false);
+    expect(withIcon("icon.jpg")).toBe(false);
+  });
+
+  it("machine.plugins.asset.read names a machine, a plugin and a package-relative path", () => {
+    expect(MachinePluginsAssetReadCmd.safeParse({ type: "machine.plugins.asset.read", machineId: "m", pluginId: "a", path: "frame/a.editor.html", requestId: "r" }).success).toBe(true);
+    expect(MachinePluginsAssetReadCmd.safeParse({ type: "machine.plugins.asset.read", machineId: "m", pluginId: "a", path: "icon.svg", requestId: "r" }).success).toBe(true);
+    expect(MachinePluginsAssetReadCmd.safeParse({ type: "machine.plugins.asset.read", machineId: "m", pluginId: "a", path: "../x", requestId: "r" }).success).toBe(false);
+    expect(PLUGIN_ASSET_CHUNK).toBe("plugin.asset.chunk");
+  });
+});
+
 describe("machine.plugins.read / setEnabled / result", () => {
   it("parses a read command", () => {
     const msg = { type: "machine.plugins.read", machineId: "m-1" };
@@ -176,7 +332,7 @@ describe("machine.plugins.read / setEnabled / result", () => {
     const msg = {
       type: "machine.plugins.setEnabled",
       machineId: "m-1",
-      pluginId: "asset-studio",
+      pluginId: "cadre.asset-studio",
       enabled: true,
     };
     expect(MachinePluginsSetEnabledCmd.parse(msg)).toEqual(msg);
@@ -201,8 +357,8 @@ describe("plugin.call / result / error", () => {
     const msg = {
       type: "plugin.call",
       context: { machineId: "m-1" },
-      pluginId: "asset-studio",
-      contributionId: "asset-studio.service",
+      pluginId: "cadre.asset-studio",
+      contributionId: "cadre.asset-studio.service",
       method: "generate",
       requestId: "r-1",
     };
@@ -213,8 +369,8 @@ describe("plugin.call / result / error", () => {
     const msg = {
       type: "plugin.call",
       context: { machineId: "m-1", sessionId: "s-1" },
-      pluginId: "asset-studio",
-      contributionId: "asset-studio.editor",
+      pluginId: "cadre.asset-studio",
+      contributionId: "cadre.asset-studio.editor",
       method: "createAsset",
       params: { prompt: "a red sword" },
     };
@@ -225,8 +381,8 @@ describe("plugin.call / result / error", () => {
     const msg = {
       type: "plugin.result",
       context: { machineId: "m-1" },
-      pluginId: "asset-studio",
-      contributionId: "asset-studio.editor",
+      pluginId: "cadre.asset-studio",
+      contributionId: "cadre.asset-studio.editor",
       instanceId: "instance-1",
       requestId: "r-1",
       result: { url: "x" },
@@ -238,10 +394,51 @@ describe("plugin.call / result / error", () => {
     const msg = {
       type: "plugin.error",
       context: { machineId: "m-1" },
-      pluginId: "asset-studio",
-      contributionId: "asset-studio.editor",
+      pluginId: "cadre.asset-studio",
+      contributionId: "cadre.asset-studio.editor",
       message: "unknown contribution",
     };
     expect(PluginError.parse(msg)).toEqual(msg);
+  });
+});
+
+describe("machine.plugins.install / uninstall", () => {
+  const install = (source: unknown) =>
+    MachinePluginsInstallCmd.safeParse({ type: "machine.plugins.install", machineId: "m-1", source, requestId: "r-1" }).success;
+
+  it("takes a registry entry, a URL or a local path as its source", () => {
+    expect(install({ kind: "url", url: "https://x/y.tgz" })).toBe(true);
+    expect(install({ kind: "path", path: "C:/x/y.tgz" })).toBe(true);
+    expect(install({ kind: "registry", registry: "https://r", pluginId: "a", version: "1.0.0" })).toBe(true);
+  });
+
+  it("refuses a non-http URL, an unparseable registry version and an unknown kind", () => {
+    expect(install({ kind: "url", url: "ftp://x/y.tgz" })).toBe(false);
+    expect(install({ kind: "registry", registry: "https://r", pluginId: "a", version: "1.0" })).toBe(false);
+    expect(install({ kind: "torrent", url: "https://x/y.tgz" })).toBe(false);
+  });
+
+  // A registry base is fetched by the daemon exactly as a `url` source is, so it carries the same
+  // scheme guard: `z.string().url()` alone admits `file:` and `ftp:`, which would turn "where do I
+  // resolve a plugin id" into "read this off the daemon's own disk" once the registry lands.
+  it("refuses a registry that is not reached over http", () => {
+    expect(install({ kind: "registry", registry: "file:///c:/r", pluginId: "a", version: "1.0.0" })).toBe(false);
+    expect(install({ kind: "registry", registry: "ftp://r", pluginId: "a", version: "1.0.0" })).toBe(false);
+  });
+
+  it("names a package directory as plain segments under the plugins root, never a path out of it", () => {
+    expect(PluginPackageDirectory.safeParse("hello-frame/1.0.0").success).toBe(true);
+    for (const bad of ["../x", "/abs", "C:/abs", "a//b", "a/../b", ".hidden", ""]) {
+      expect(PluginPackageDirectory.safeParse(bad).success, bad).toBe(false);
+    }
+  });
+
+  it("uninstalls by plugin id or by directory, and rejects both together or neither", () => {
+    const cmd = (rest: Record<string, unknown>) =>
+      ({ type: "machine.plugins.uninstall", machineId: "m-1", requestId: "r-1", ...rest }) as MachinePluginsUninstallCmdMsg;
+    expect(validateUninstall(cmd({ pluginId: "cadre.asset-studio" }))).toEqual([]);
+    expect(validateUninstall(cmd({ directory: "asset-studio/1.0.0" }))).toEqual([]);
+    expect(validateUninstall(cmd({ pluginId: "cadre.asset-studio", directory: "asset-studio/1.0.0" }))).toHaveLength(1);
+    expect(validateUninstall(cmd({}))).toHaveLength(1);
   });
 });

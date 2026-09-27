@@ -34,7 +34,7 @@ import { automatedFilterOf } from "./store/automated.js";
 import { pathStylesOf, type MachinePathStyles } from "./workbench/hostPlatform.js";
 import { createDaemonFileSystem, createDaemonFsClient } from "./fs/index.js";
 import { installPluginHost } from "./plugins/hostInstall.js";
-import { resolvePluginAssetOrigin } from "./workbench/pluginAssetOrigin.js";
+import { resolvePluginFrameLoader } from "./workbench/pluginFrameLoader.js";
 import "./fonts.js";
 import "./styles.css";
 
@@ -73,11 +73,11 @@ async function main(): Promise<void> {
   /*
    * Kicked off first and never awaited here: a plugin tab cannot open until a session exists and
    * a machine's roster says its plugin is enabled, which is many steps of this boot away, while
-   * this is one local IPC round trip. `PluginFrameController` (`workbench/pluginPane.ts`) is what
-   * actually waits on it, and only once someone opens a plugin editor. See `pluginAssetOrigin.ts`
+   * this is one local IPC round trip. `PluginFrameController` (`workbench/pluginPane.tsx`) is what
+   * actually waits on it, and only once someone opens a plugin editor. See `pluginFrameLoader.ts`
    * for why a plugin frame must never be created before this settles in a packaged build.
    */
-  void resolvePluginAssetOrigin();
+  void resolvePluginFrameLoader();
 
   /*
    * Config and credentials before the store, both of them.
@@ -255,7 +255,7 @@ async function main(): Promise<void> {
       focusSyncEnvironment(target, environment);
       const request = focusSyncProject(target, project, flow);
       let opened;
-      try { opened = await openPlugin({ store }, { pluginId: "gear-zero-sync", contributionId: "gear-zero-sync.editor", title: "Gear Zero Sync" },
+      try { opened = await openPlugin({ store }, { pluginId: "cadre.gear-zero-sync", contributionId: "cadre.gear-zero-sync.editor", title: "Gear Zero Sync" },
         { machineId: identity.machineId, workspacePath: folder }, { contextId: identity.contextId, stillWanted: current }); }
       finally { if (opened !== "opened") clearSyncFocus(target, request); }
       if (opened !== "opened" && current()) throw new Error("请从项目列表打开 Gear Zero Sync。");
@@ -269,13 +269,13 @@ async function main(): Promise<void> {
       if (outcome.kind === "cancelled") throw new Error("此目录已属于其他项目。");
       if (outcome.kind === "added" && outcome.path !== path) throw new Error("导入目录没有注册为独立项目。");
       if (store.getState().active.contextId !== "local") throw new Error("项目已导入，请切回本机工作区打开。");
-      focusSyncEnvironment({ ...identity, pluginId: "gear-zero-help", contributionId: "gear-zero-help.delivery", workspacePath: path, sessionId: undefined }, environment);
-      const opened = await openPlugin({ store }, { pluginId: "gear-zero-help", contributionId: "gear-zero-help.delivery", title: "接单交付" },
+      focusSyncEnvironment({ ...identity, pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.delivery", workspacePath: path, sessionId: undefined }, environment);
+      const opened = await openPlugin({ store }, { pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.delivery", title: "接单交付" },
         { machineId: identity.machineId, workspacePath: path }, { contextId: identity.contextId });
       if (opened !== "opened") throw new Error("项目已导入，请从项目列表打开接单交付。");
     },
     async openHelpLobby(identity, environment) {
-      const target = { ...identity, pluginId: "gear-zero-help", contributionId: "gear-zero-help.editor", workspacePath: undefined, sessionId: undefined };
+      const target = { ...identity, pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.editor", workspacePath: undefined, sessionId: undefined };
       focusSyncEnvironment(target, environment);
       const opened = await openPlugin({ store }, { pluginId: target.pluginId, contributionId: target.contributionId, title: "接单助手" },
         { machineId: identity.machineId }, { contextId: identity.contextId });

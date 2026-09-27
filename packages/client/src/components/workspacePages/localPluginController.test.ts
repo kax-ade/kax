@@ -16,6 +16,8 @@ function harness() {
       const requestId = "requestId" in command ? command.requestId : undefined;
       if (command.type === "daemon.info") emit({ type: "daemon.info.result", machineId: "this-machine", capabilities: [], startedAt: "2026-09-07T00:00:00Z" });
       else if (command.type === "machine.plugins.read" || command.type === "machine.plugins.setEnabled") emit({ type: "machine.plugins.result", requestId, machineId: "this-machine", plugins: [] });
+      else if (command.type === "machine.plugins.install") emit({ type: "machine.plugins.result", requestId, machineId: "this-machine", plugins: [], installed: { pluginId: "someone.hello", version: "1.0.0" } });
+      else if (command.type === "machine.plugins.uninstall") emit({ type: "machine.plugins.result", requestId, machineId: "this-machine", plugins: [], broken: [{ directory: "stale/1.0.0", reason: "no manifest.json" }] });
       return true;
     }),
   };
@@ -29,14 +31,37 @@ describe("independent local plugin connection", () => {
     const active = store.getState().active;
     await local.load();
     await local.controller.readMachinePlugins("this-machine");
-    await local.controller.setMachinePluginEnabled("this-machine", "desktop-pet", false);
+    await local.controller.setMachinePluginEnabled("this-machine", "cadre.desktop-pet", false);
     expect(engine.connect).toHaveBeenCalledWith(store.getState().daemonUrl, expect.any(Object));
     expect(engine.send).toHaveBeenCalledWith(expect.objectContaining({ type: "machine.plugins.setEnabled", machineId: "this-machine", enabled: false }));
     expect(base.switchContext).not.toHaveBeenCalled();
     expect(store.getState().active).toEqual(active);
-    await expect(local.controller.setMachinePluginEnabled("remote", "desktop-pet", true)).rejects.toThrow("this machine");
+    await expect(local.controller.setMachinePluginEnabled("remote", "cadre.desktop-pet", true)).rejects.toThrow("this machine");
     local.dispose();
     expect(engine.disconnect).toHaveBeenCalled();
+  });
+
+  /*
+    A shared workspace's Store reaches this box through this connection only, so the package verbs
+    have to travel it too -- a missing one falls through to the workspace controller, which cannot
+    route a command for this machine at all.
+  */
+  it("adds and deletes packages on this box, answering in the controller's snapshot shape", async () => {
+    const { engine, local } = harness();
+    await local.load();
+    const added = await local.controller.installMachinePlugin("this-machine", { kind: "url", url: "https://example.com/hello.tgz" });
+    expect(engine.send).toHaveBeenCalledWith(expect.objectContaining({
+      type: "machine.plugins.install", machineId: "this-machine", source: { kind: "url", url: "https://example.com/hello.tgz" }, requestId: expect.any(String),
+    }));
+    // The id the Store records app-wide is the daemon's own answer, carried through unchanged.
+    expect(added).toMatchObject({ plugins: [], broken: [], installing: [], installed: { pluginId: "someone.hello" } });
+    const removed = await local.controller.uninstallMachinePlugin("this-machine", { directory: "stale/1.0.0" });
+    const sent = engine.send.mock.calls.at(-1)![0] as Record<string, unknown>;
+    expect(sent).toMatchObject({ type: "machine.plugins.uninstall", machineId: "this-machine", directory: "stale/1.0.0" });
+    expect(sent).not.toHaveProperty("pluginId");
+    expect(removed.broken).toEqual([{ directory: "stale/1.0.0", reason: "no manifest.json" }]);
+    await expect(local.controller.installMachinePlugin("remote", { kind: "path", path: "/x.tgz" })).rejects.toThrow("this machine");
+    local.dispose();
   });
 
   it("does not send a pending command after the page closes during connection", async () => {
@@ -97,6 +122,8 @@ describe("routePluginControllerByMachine", () => {
     const make = () => ({
       readMachinePlugins: vi.fn(async () => ({ plugins: [] })),
       setMachinePluginEnabled: vi.fn(async () => ({ plugins: [] })),
+      installMachinePlugin: vi.fn(async () => ({ plugins: [] })),
+      uninstallMachinePlugin: vi.fn(async () => ({ plugins: [] })),
       readMachineNode: vi.fn(async () => ({})),
       readPluginConfig: vi.fn(async () => ({ values: {}, secretsSet: [] })),
       writePluginConfig: vi.fn(async () => ({ values: {}, secretsSet: [] })),
@@ -113,17 +140,23 @@ describe("routePluginControllerByMachine", () => {
     await routed.readMachineNode("this-machine");
     await routed.readPluginConfig("this-machine", "pet");
     await routed.writePluginConfig("this-machine", "pet", {});
+    await routed.installMachinePlugin("this-machine", { kind: "path", path: "/tmp/pet.tgz" });
+    await routed.uninstallMachinePlugin("this-machine", { pluginId: "pet" });
     expect(local.readMachinePlugins).toHaveBeenCalledWith("this-machine");
     expect(local.setMachinePluginEnabled).toHaveBeenCalledWith("this-machine", "pet", true);
     expect(local.readMachineNode).toHaveBeenCalledWith("this-machine");
     expect(local.readPluginConfig).toHaveBeenCalledWith("this-machine", "pet");
     expect(local.writePluginConfig).toHaveBeenCalledWith("this-machine", "pet", {}, undefined);
-    for (const method of ["readMachinePlugins", "setMachinePluginEnabled", "readMachineNode", "readPluginConfig", "writePluginConfig"] as const) {
+    expect(local.installMachinePlugin).toHaveBeenCalledWith("this-machine", { kind: "path", path: "/tmp/pet.tgz" });
+    expect(local.uninstallMachinePlugin).toHaveBeenCalledWith("this-machine", { pluginId: "pet" });
+    for (const method of ["readMachinePlugins", "setMachinePluginEnabled", "installMachinePlugin", "uninstallMachinePlugin", "readMachineNode", "readPluginConfig", "writePluginConfig"] as const) {
       expect(base[method]).not.toHaveBeenCalled();
     }
 
     await routed.readMachinePlugins("machine-studio");
     await routed.setMachinePluginEnabled("machine-studio", "pet", false);
+    await routed.installMachinePlugin("machine-studio", { kind: "url", url: "https://example.com/p.tgz" });
+    expect(base.installMachinePlugin).toHaveBeenCalledWith("machine-studio", { kind: "url", url: "https://example.com/p.tgz" });
     expect(base.readMachinePlugins).toHaveBeenCalledWith("machine-studio");
     expect(base.setMachinePluginEnabled).toHaveBeenCalledWith("machine-studio", "pet", false);
     expect(local.readMachinePlugins).toHaveBeenCalledTimes(1);

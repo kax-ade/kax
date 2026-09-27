@@ -69,6 +69,14 @@ cadre-crypto = { path = "../cadre-crypto" }
 # CLI wrote.
 sha2 = { workspace = true }
 
+# `cadre plugin pack` writes the archive the daemon's own unpacker reads
+# (`cadred::plugins::unpack`), so the writer is pinned to the same crates and the same versions as
+# that reader: one opinion about what a package archive is, in one lockfile entry each. Nothing here
+# *reads* an archive — the daemon does that, and its `unpack_archive` is what the pack tests read
+# their own output back through.
+flate2 = "1"
+tar = "0.4"
+
 # `pty.input` is base64 on the wire and `pty.output`/`pty.snapshot` arrive that way. Node's
 # `Buffer.from(x, "base64")` is *forgiving* and the receive-side schema carries no base64 regex, so
 # the decode here is deliberately built on the no-pad engine plus a filter rather than on the

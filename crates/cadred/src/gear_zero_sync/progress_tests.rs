@@ -351,9 +351,9 @@ async fn project_inspection_reports_upload_blockers_and_start_rechecks_after_del
             r#type: PluginCall::TYPE.into(),
             plugin_id: router.0.plugin_id.into(),
             contribution_id: if help {
-                "gear-zero-help.delivery"
+                "cadre.gear-zero-help.delivery"
             } else {
-                "gear-zero-sync.editor"
+                "cadre.gear-zero-sync.editor"
             }
             .into(),
             instance_id: None,
@@ -508,7 +508,7 @@ async fn assistance_machine_scope_and_completion_check_the_account_and_uploaded_
     let mut call = PluginCall {
         r#type: PluginCall::TYPE.into(),
         plugin_id: HELP_PLUGIN_ID.into(),
-        contribution_id: "gear-zero-help.editor".into(),
+        contribution_id: "cadre.gear-zero-help.editor".into(),
         instance_id: None,
         request_id: None,
         method: "help.list".into(),
@@ -770,7 +770,7 @@ async fn resume_preserves_the_operations_protocol_after_a_server_upgrade() {
         let call = PluginCall {
             r#type: PluginCall::TYPE.into(),
             plugin_id: PLUGIN_ID.into(),
-            contribution_id: "gear-zero-sync.editor".into(),
+            contribution_id: "cadre.gear-zero-sync.editor".into(),
             instance_id: None,
             request_id: None,
             method: "task.start".into(),
@@ -836,7 +836,7 @@ async fn frozen_uploads_keep_config_while_unfrozen_terminal_tasks_allow_changes(
     let call = |method: &str| PluginCall {
         r#type: PluginCall::TYPE.into(),
         plugin_id: PLUGIN_ID.into(),
-        contribution_id: "gear-zero-sync.editor".into(),
+        contribution_id: "cadre.gear-zero-sync.editor".into(),
         instance_id: None,
         request_id: None,
         method: method.into(),
@@ -1263,7 +1263,7 @@ async fn source_settings_survive_inspection_and_push_requires_server_capability(
     let mut call = PluginCall {
         r#type: PluginCall::TYPE.into(),
         plugin_id: PLUGIN_ID.into(),
-        contribution_id: "gear-zero-sync.editor".into(),
+        contribution_id: "cadre.gear-zero-sync.editor".into(),
         instance_id: None,
         request_id: None,
         method: "project.configure".into(),
@@ -1429,9 +1429,9 @@ async fn empty_download_capability_and_cloud_name_settings_are_personal_only() {
             r#type: PluginCall::TYPE.into(),
             plugin_id: router.0.plugin_id.into(),
             contribution_id: if help {
-                "gear-zero-help.delivery"
+                "cadre.gear-zero-help.delivery"
             } else {
-                "gear-zero-sync.editor"
+                "cadre.gear-zero-sync.editor"
             }
             .into(),
             instance_id: None,
@@ -1953,7 +1953,7 @@ async fn custom_cover_upload_preserves_full_payload_and_checks_account() {
     let mut call = PluginCall {
         r#type: PluginCall::TYPE.into(),
         plugin_id: router.0.plugin_id.into(),
-        contribution_id: "gear-zero-sync.editor".into(),
+        contribution_id: "cadre.gear-zero-sync.editor".into(),
         instance_id: None,
         request_id: None,
         method: "cover.upload".into(),
@@ -2033,7 +2033,7 @@ async fn custom_cover_upload_preserves_full_payload_and_checks_account() {
         "GAME_ID"
     );
     call.plugin_id = HELP_PLUGIN_ID.into();
-    call.contribution_id = "gear-zero-help.delivery".into();
+    call.contribution_id = "cadre.gear-zero-help.delivery".into();
     assert!(router.help_router().authorize_method(&call).is_err());
     assert_eq!(
         cloud.calls.lock().unwrap().len(),

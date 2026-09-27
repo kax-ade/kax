@@ -23,17 +23,25 @@ CADRE hosts the upstream DSH Asset Studio (`dsh-game-asset-studio` 0.2.0) as a *
 - The desktop build (`packages/client/scripts/pack-sidecar.mjs`) installs the plugin into
   `src-tauri/plugin-bundles/asset-studio` with a hoisted `node_modules` (sharp resolved for the
   target), downloads the pinned Node 22 runtime as a second `externalBin`, and the app hands both
-  locations to the daemon as `CADRE_PLUGIN_ROOT` / `CADRE_PLUGIN_NODE`. In a checkout the daemon
-  walks up from its own binary to `plugins/asset-studio/service.mjs`.
+  locations to the daemon as `CADRE_PLUGIN_ROOT` / `CADRE_PLUGIN_NODE`. The daemon never walks to a
+  hard-coded script path: it reads the package roster (`crates/cadred/src/plugins/packages.rs`) and
+  runs the `service.entry` the package's `manifest.json` names, from the package's own directory. In a
+  checkout that root is `plugins/*/dist/` -- the output of
+  `node packages/client/scripts/build-plugin-packages.mjs`, which must be run before the dev daemon
+  can find any service (spec 2026-09-08 §2.1, §2.4).
 
 - The frame document. The studio runs in a `sandbox="allow-scripts allow-downloads"` iframe with
   an opaque origin, so it can fetch nothing: `vite.plugin.config.ts` builds it as **one
-  self-contained HTML file** (`dist-plugin/asset-studio.html`: the host runtime inlined, the
-  upstream `client.js` appended verbatim as a second inline module script, the stylesheet inlined),
-  `pluginAssetOrigin.ts` fetches it once at boot and hands it to `iframe.srcdoc`, and the shipped
-  CSP names the two inline scripts' sha256 hashes -- `scripts/plugin-frame-csp.mjs` computes them,
-  `scripts/tauri.mjs` (what `pnpm tauri` runs) passes the extended policy to the Tauri CLI as a
-  `--config` overlay, and `e2e/csp.spec.ts` uses the same function. Two earlier shapes were
+  self-contained HTML file** (`plugins/asset-studio/dist/frame/asset-studio.editor.html`: the host
+  runtime inlined, the upstream `client.js` appended verbatim as a second inline module script, the
+  stylesheet inlined). Since plan 1 of the plugin-packages design (2026-09-08 §3.3) that document is
+  **not** hashed and is not the iframe's `srcdoc`: the app ships one hashed frame, the loader
+  (`dist-plugin/plugin-frame-loader.html`, `workbench/pluginFrameLoader.ts` fetches it once at boot),
+  the pane reads the studio's document from its machine (`machine.plugins.asset.read`) and the bridge
+  posts it to the loader, which runs its module scripts as `blob:` imports -- hence `script-src …
+  blob:`. `scripts/plugin-frame-csp.mjs` hashes the loader alone, `scripts/tauri.mjs` (what
+  `pnpm tauri` runs) passes the extended policy to the Tauri CLI as a `--config` overlay, and
+  `e2e/csp.spec.ts` uses the same function. Two earlier shapes were
   abandoned for cause: a same-origin URL is `Origin::Local` to Tauri's IPC and would inherit the
   window's capabilities; a loopback `http://` server is mixed content under WebKit's secure
   `tauri://` page and renders as a black pane on macOS.
@@ -66,9 +74,10 @@ frame: a poll loop over the bridge, a pose scheduler per mood, drag/poke/hide ge
   (`pluginWidgetActions`), beside the editor items. Hiding is a viewer preference; disabling is the
   machine's roster, and it removes the widget everywhere.
 - **Build.** `vite.plugin.config.ts` now builds the frame named by `CADRE_PLUGIN_FRAME`, and
-  `scripts/build-plugin-frames.mjs` runs it once per frame (Rollup allows `inlineDynamicImports` for
-  one input). The sprite sheet is inlined as a `data:` URL (`assetsInlineLimit`); `plugin-frame-csp.mjs`
-  hashes every `dist-plugin/*.html`. Scenario `buddy-desktop-pet`; e2e `plugin-widget.spec.ts`.
+  `scripts/build-plugin-packages.mjs` runs it once per frame into `plugins/<dir>/dist/frame/` (Rollup
+  allows `inlineDynamicImports` for one input). The sprite sheet is inlined as a `data:` URL
+  (`assetsInlineLimit`); `plugin-frame-csp.mjs` hashes only the loader, never a package's frame.
+  Scenario `buddy-desktop-pet`; e2e `plugin-widget.spec.ts`.
 
 ## Gear Zero Theme (third bundled plugin, 2026-09-03)
 
@@ -121,14 +130,17 @@ proof that a second service plugin is a router and a bundle rather than a second
   the upstream instance and re-applies it, since it memoises the discovered binary and its render
   service. `service.test.mjs` drives the child over the real frame against the upstream's own
   fixture project (`test-fixtures/godot-project/`).
-- **Daemon.** `crates/cadred/src/ui_studio.rs` is a `Router` built from Asset Studio's own
-  pieces -- `StudioAuthorizer`, `Supervisor`, `NodeLauncher`, `StudioError`, the `reply` envelope --
-  with its own endpoint allowlist (27) and write half (11: layouts, drafts, designs, exports,
-  context preferences). No credentials, no download tokens. `NodeLauncher::new` now takes the plugin
-  id and resolves `CADRE_PLUGIN_ROOT/<id>/service.mjs` (the app hands down `plugin-bundles/`,
-  not one plugin's directory -- `src-tauri/src/paths.rs`), else `plugins/<id>/service.mjs` in a
-  checkout. `DaemonHost` gates it on the roster exactly as it gates the studio; the relay decorator
-  refuses both service plugins by id.
+- **Daemon.** UI Studio has no Rust of its own any more (`crates/cadred/src/ui_studio.rs` was
+  deleted by plan 1 of the plugin-packages design). It runs on the **generic Node router**,
+  `crates/cadred/src/plugins/node_service.rs`, which serves any package whose manifest declares a
+  `node` service: the endpoint allowlist (27) and its write half (11: layouts, drafts, designs,
+  exports, context preferences) are the `methods[].access` entries of
+  `plugins/ui-studio/manifest.json`, not a Rust table. No credentials, no download tokens. The
+  launcher is handed a `ServiceLocator` that resolves the package's `service.entry` from the roster
+  (`plugins/packages.rs`), so there is no per-plugin script path in Rust at all: the app hands down
+  `plugin-bundles/` as `CADRE_PLUGIN_ROOT` (`src-tauri/src/paths.rs`), and a checkout uses
+  `plugins/*/dist/`. `DaemonHost` gates it on the roster exactly as it gates the studio; the relay
+  decorator refuses both service plugins by id.
 - **Frame.** The upstream client registers DSH slots; only `conversation.view` is mounted, with a
   `connection.rpc.call` that goes over the bridge and a session scope whose conversation `send` is
   `host.sendAgent`. Two size rules the studio's bridge did not need: every answer travels as UTF-8

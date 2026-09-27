@@ -1513,7 +1513,7 @@ async fn helper_download_under_a_linked_workspace_can_poll_before_project_regist
     let mut call = PluginCall {
         r#type: PluginCall::TYPE.into(),
         plugin_id: HELP_PLUGIN_ID.into(),
-        contribution_id: "gear-zero-help.editor".into(),
+        contribution_id: "cadre.gear-zero-help.editor".into(),
         instance_id: None,
         request_id: None,
         method: "help.download".into(),
