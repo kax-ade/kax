@@ -199,7 +199,8 @@ export function scan(path, content) {
 }
 
 function main() {
-  const files = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8", maxBuffer: 64 << 20 })
+  // `--recurse-submodules`: plugins/ is a submodule, and plain ls-files would stop at its gitlink.
+  const files = execFileSync("git", ["ls-files", "-z", "--recurse-submodules"], { encoding: "utf8", maxBuffer: 64 << 20 })
     .split("\0")
     .filter(Boolean);
   const findings = [];

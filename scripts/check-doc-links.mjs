@@ -260,7 +260,8 @@ export function checkFiles(root, files, exceptions = EXCEPTIONS, tracked = null)
 
 function main() {
   const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
-  const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" })
+  // `--recurse-submodules`: plugins/ is a submodule, and plain ls-files would stop at its gitlink.
+  const tracked = execFileSync("git", ["ls-files", "-z", "--recurse-submodules"], { cwd: root, encoding: "utf8" })
     .split("\0")
     .filter(Boolean)
     .filter((f) => existsSync(path.join(root, f)));
