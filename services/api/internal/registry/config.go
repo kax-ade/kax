@@ -175,6 +175,11 @@ type ServiceConfig struct {
 
 	RateLimit  ratelimit.Policy
 	TrustProxy ratelimit.Trust
+
+	// TrustedPublishers is EnvTrustedPublishers parsed; empty means trusted publishing is off.
+	// OIDCAudience is the `aud` a trusted-publishing token must carry.
+	TrustedPublishers []TrustedPublisher
+	OIDCAudience      string
 }
 
 // ConfigError is an invalid configuration, carrying every problem found rather than the first.
@@ -276,23 +281,40 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 	trustProxy, trustProblems := ratelimit.ParseTrust(EnvTrustProxy, read(EnvTrustProxy))
 	problems = append(problems, trustProblems...)
 
+	trustedPublishers, err := ParseTrustedPublishers(read(EnvTrustedPublishers))
+	if err != nil {
+		fail("%s: %v", EnvTrustedPublishers, err)
+	}
+	oidcAudience := read(EnvOIDCAudience)
+	if oidcAudience == "" {
+		oidcAudience = DefaultOIDCAudience
+	}
+	if oidcAudience == userAudience || oidcAudience == machineAudience {
+		// Harmless today -- the two verifiers pin different issuers and algorithms -- but an
+		// audience is the one claim meant to say which verifier a token is for, and sharing it is
+		// how that stops being true after the next change to either.
+		fail("%s=%q must differ from the cadre-api audiences", EnvOIDCAudience, oidcAudience)
+	}
+
 	if len(problems) > 0 {
 		return nil, &ConfigError{Problems: problems}
 	}
 	return &ServiceConfig{
-		Addr:            addr,
-		Schema:          schemaName,
-		APISchema:       apiSchema,
-		DatabaseURL:     databaseURL,
-		Issuer:          issuer,
-		UserAudience:    userAudience,
-		MachineAudience: machineAudience,
-		APIBaseURL:      apiBaseURL,
-		JWKSURL:         jwksURL,
-		PlaintextJWKS:   plaintext,
-		Storage:         storage,
-		RateLimit:       rateLimit,
-		TrustProxy:      trustProxy,
+		TrustedPublishers: trustedPublishers,
+		OIDCAudience:      oidcAudience,
+		Addr:              addr,
+		Schema:            schemaName,
+		APISchema:         apiSchema,
+		DatabaseURL:       databaseURL,
+		Issuer:            issuer,
+		UserAudience:      userAudience,
+		MachineAudience:   machineAudience,
+		APIBaseURL:        apiBaseURL,
+		JWKSURL:           jwksURL,
+		PlaintextJWKS:     plaintext,
+		Storage:           storage,
+		RateLimit:         rateLimit,
+		TrustProxy:        trustProxy,
 	}, nil
 }
 
@@ -564,6 +586,13 @@ func (c *ServiceConfig) String() string {
 	}
 	if c.Storage.Endpoint != "" {
 		fields = append(fields, "endpoint="+c.Storage.Endpoint)
+	}
+	if len(c.TrustedPublishers) > 0 {
+		grants := make([]string, 0, len(c.TrustedPublishers))
+		for _, trusted := range c.TrustedPublishers {
+			grants = append(grants, trusted.String())
+		}
+		fields = append(fields, "trusted-publishers="+strings.Join(grants, ","), "oidc-aud="+strconv.Quote(c.OIDCAudience))
 	}
 	if c.PlaintextJWKS {
 		fields = append(fields, "PLAINTEXT-JWKS - the trust anchor is unauthenticated; anyone on "+

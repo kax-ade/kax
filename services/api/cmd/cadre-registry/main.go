@@ -128,6 +128,12 @@ func run(logger *log.Logger) error {
 		Store:        store,
 		Publications: registry.NewPublications(store, registry.NewS3ObjectStore(storage)),
 		Verifier:     verifier,
+		// Nil when CADRE_REGISTRY_TRUSTED_PUBLISHERS is unset: the publish route stays people-only.
+		Trusted: registry.NewTrustedPublishing(registry.TrustedPublishingConfig{
+			Publishers:     cfg.TrustedPublishers,
+			Audience:       cfg.OIDCAudience,
+			OnRefreshError: func(err error) { logger.Printf("cadre-registry: %v", err) },
+		}),
 		// The write bucket's proxy posture must be the *same* as the global limiter's below: two
 		// limiters disagreeing about whether to read X-Forwarded-For would put one caller in two
 		// buckets. Its policy is registry.DefaultWriteMax/Window -- deliberately not

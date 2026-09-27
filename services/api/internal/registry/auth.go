@@ -63,6 +63,32 @@ func (a authority) mayPublish(ctx context.Context, userID, pluginID string) (boo
 	return publisher.OwnerUserID == userID, nil
 }
 
+// mayPublishFromWorkflow is mayPublish for a verified GitHub workflow: the id's publisher must
+// exist -- claimed by a person, who remains its owner and the one who can yank -- and a
+// CADRE_REGISTRY_TRUSTED_PUBLISHERS entry must grant it to this repository, ref and workflow.
+//
+// Requiring the claim is what keeps the mapping from creating a namespace nobody owns. Without it,
+// a workflow could publish `cadre.x` into an unclaimed `cadre`, and whoever claimed `cadre` next
+// would own -- and could yank -- everything CI had published. One answer for "no such publisher"
+// and "not granted", as for mayPublish.
+func (a authority) mayPublishFromWorkflow(ctx context.Context, trusted *TrustedPublishing, id TrustedIdentity, pluginID string) (bool, error) {
+	if trusted == nil {
+		return false, nil
+	}
+	name, ok := publisherOf(pluginID)
+	if !ok || !trusted.Authorizes(id, name) {
+		return false, nil
+	}
+	_, err := a.store.FindPublisher(ctx, name)
+	if notFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // mayAdminister reports whether userID may yank or unpublish under pluginID: its publisher's owner,
 // or an administrator.
 //
