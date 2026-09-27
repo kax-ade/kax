@@ -1,18 +1,29 @@
 # CADRE self-host stack
 
-Eight services: `caddy` (TLS termination and the path split),
+Nine services: `caddy` (TLS termination and the path split),
 `cadre-api` (identity, accounts, tokens, devices, recovery, and the org model),
 `cadre-relay` (the `/relay/v1` ingress, the machine plane, presence, archives),
-`web` (the browser sign-in pages), `postgres`, `redis`, `coturn` (active in Phase 4), and
-`minio` (the archive object store). **`minio` is opt-in and off by default**, behind the
-`minio` profile, since its image can no longer be pulled (#782). See
-[Archive storage](#archive-storage). **No one-shots** -- there were two, `jwks-init` and
-`minio-bucket-init`, and both were deployment glue standing in for something a service
-should do itself. See "The JWKS hand-off" below and the `minio` service's entrypoint.
+`cadre-registry` (the `/registry/v1` plugin registry: the catalog, publishing, and plugin
+archive downloads), `web` (the browser sign-in pages), `postgres`, `redis`, `coturn`
+(active in Phase 4), and `minio` (the object store: archives, and optionally the
+registry's bucket). **`minio` is opt-in and off by default**, behind the `minio` profile,
+since its image can no longer be pulled (#782). See [Archive storage](#archive-storage).
+**`cadre-registry` is opt-in too**, behind the `registry` profile, because it does not
+start without an object store: either that minio or an external S3-compatible store named
+by `CADRE_REGISTRY_S3_*` (`.env.example`, "Plugin registry"). **No one-shots** -- there
+were two, `jwks-init` and `minio-bucket-init`, and both were deployment glue standing in
+for something a service should do itself. See "The JWKS hand-off" below and the `minio`
+service's entrypoint.
 
-Both services are **Go binaries** (`services/api`). A TypeScript relay -- Fastify,
+All three are **Go binaries** (`services/api`). A TypeScript relay -- Fastify,
 socket.io, Prisma -- served all of this until 2026-08-16 and is deleted; where this
 document still describes measurements taken against it, it says so.
+
+`cadre-registry` is the one service with a hard dependency on the object store: every
+catalog row points at an object, so it probes its bucket at boot and refuses to start
+without one, where `cadre-relay` treats archive storage as optional. A deployment that
+does not want a plugin registry should leave the container out rather than half-configure
+it.
 
 `cadre-relay` consumes `CADRE_RELAY_REDIS_URL` for cross-node presence and room fan-out,
 and degrades to single-node in-memory presence when unset. `cadre-api` reads the same
@@ -34,13 +45,15 @@ Caddy routes by path prefix (`caddy/Caddyfile`). The table is the migration spec
 /invites  /invites/*  /enroll/*  /.well-known/*                    -> cadre-api
 /machines  /machines/*  /ice-servers  /relay/v1  /archives
 /archives/*                                                       -> cadre-relay
+/registry/v1  /registry/v1/*                                      -> cadre-registry
 /  /login  /register  /verify  /device                            -> web
 ```
 
-`/health` is in neither matcher, because **both binaries serve it with different bodies**
+`/health` is in **no** matcher, because all three binaries serve it with different bodies
 and no single answer through the proxy would be true about the deployment. Reach each
 service's own view from the compose network (`cadre-api:8788/health`,
-`cadre-relay:8790/health`) or read the container healthchecks.
+`cadre-relay:8790/health`, `cadre-registry:8792/health`) or read the container
+healthchecks.
 
 ## Prerequisites
 

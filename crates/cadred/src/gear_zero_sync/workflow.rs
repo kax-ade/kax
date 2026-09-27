@@ -135,7 +135,30 @@ pub(super) async fn capture(
             "请在设置中配置 Node.js 后重新上传以补拍截图。",
         )
     })?;
-    let service = crate::asset_studio::supervisor::configured_service(plugin_id);
+    // The capture worker is this package's own service entry, read from the roster rather than
+    // guessed at: `PackageRoots::discover` is the same walk the daemon does at boot, so an
+    // installed package, the app's `plugin-bundles/` and the checkout all answer the same way.
+    // A package that is not on this machine, or one whose manifest names no entry, is refused
+    // here rather than turned into a path that does not exist.
+    let service = crate::plugins::packages::load_roster(
+        &crate::plugins::packages::PackageRoots::discover(state_dir),
+        &crate::plugins::packages::daemon_version(),
+    )
+    .packages
+    .get(plugin_id)
+    .and_then(|package| package.service_entry())
+    .ok_or_else(|| {
+        fail(
+            "SCREENSHOT_SERVICE",
+            "未找到截图组件；请重新安装该插件后重新上传以补拍截图。",
+        )
+    })?;
+    // Both absolute, for the reason `NodeLauncher::located` makes them so: the child starts in
+    // `cwd`, and node resolves a relative script against *that* -- so a relative
+    // `CADRE_PLUGIN_ROOT`, meaningful from where the daemon was started, would name a file the
+    // child cannot see.
+    let script = std::path::absolute(&service.script).map_err(io)?;
+    let service_dir = std::path::absolute(&service.cwd).map_err(io)?;
     let reference = op.join(if language_check {
         "lang-read.json"
     } else {
@@ -197,7 +220,7 @@ pub(super) async fn capture(
     }).await.map_err(|_| fail("SCREENSHOT_CHROME", "Chrome 启动超时；请重试截图。"))??;
     let mut command = tokio::process::Command::new(node.path);
     command
-        .arg(service)
+        .arg(&script)
         .arg(op.join("playable"))
         .arg(&reference)
         .arg(format!("http://127.0.0.1:{port}"))
@@ -207,7 +230,11 @@ pub(super) async fn capture(
         } else {
             "capture"
         })
-        .current_dir(op)
+        // The script's own directory, as `NodeLauncher::located` runs every other service: that
+        // is where the package's hoisted `node_modules` is, so `playwright-core` resolves the way
+        // every other service's dependencies do. Every path the worker reads or writes is passed
+        // absolute, so it needs nothing from `op`.
+        .current_dir(&service_dir)
         .env_clear()
         .envs(crate::asset_studio::filtered_service_env(std::env::vars()))
         .env("HOME", home)

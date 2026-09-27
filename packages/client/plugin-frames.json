@@ -1,23 +1,34 @@
 {
-  "gear-zero-assets": {
+  "plugin-frame-loader": {
+    "entry": "plugin-frame-loader.html",
+    "loader": true
+  },
+  "cadre.gear-zero-assets.editor": {
+    "plugin": "cadre.gear-zero-assets",
     "entry": "gear-zero-assets.html",
     "upstream": "pbr-render/client",
-    "bootstrap": ["pbr-render/assets/three.js"],
+    "bootstrap": [
+      "pbr-render/assets/three.js"
+    ],
     "package": "@cadre/3d-previewer-plugin"
   },
-  "asset-studio": {
+  "cadre.asset-studio.editor": {
+    "plugin": "cadre.asset-studio",
     "entry": "asset-studio.html",
     "package": "@cadre/asset-studio-plugin"
   },
-  "desktop-pet": {
+  "cadre.desktop-pet.widget": {
+    "plugin": "cadre.desktop-pet",
     "entry": "desktop-pet.html"
   },
-  "ui-studio": {
+  "cadre.ui-studio.editor": {
+    "plugin": "cadre.ui-studio",
     "entry": "ui-studio.html",
     "upstream": "ui-studio/client",
     "package": "@cadre/ui-studio-plugin"
   },
-  "3d-previewer": {
+  "cadre.3d-previewer.editor": {
+    "plugin": "cadre.3d-previewer",
     "entry": "3d-previewer.html",
     "upstream": "pbr-render/client",
     "bootstrap": [
@@ -25,16 +36,20 @@
     ],
     "package": "@cadre/3d-previewer-plugin"
   },
-  "godot-play": {
+  "cadre.godot-play.editor": {
+    "plugin": "cadre.godot-play",
     "entry": "godot-play.html"
   },
-  "gear-zero-sync": {
+  "cadre.gear-zero-sync.editor": {
+    "plugin": "cadre.gear-zero-sync",
     "entry": "gear-zero-sync.html"
   },
-  "gear-zero-help": {
+  "cadre.gear-zero-help.editor": {
+    "plugin": "cadre.gear-zero-help",
     "entry": "gear-zero-help.html"
   },
-  "gear-zero-delivery": {
+  "cadre.gear-zero-help.delivery": {
+    "plugin": "cadre.gear-zero-help",
     "entry": "gear-zero-delivery.html"
   }
 }

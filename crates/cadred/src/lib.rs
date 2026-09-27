@@ -215,7 +215,6 @@ pub mod search;
 pub mod shell;
 pub mod task_output;
 pub mod transcripts;
-pub mod ui_studio;
 
 pub use daemon::{
     origin_policy_from_env, start_daemon, DaemonHandle, DaemonLogHook, DaemonOptions,

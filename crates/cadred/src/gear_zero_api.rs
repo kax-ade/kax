@@ -4,7 +4,9 @@ use cadre_archive::{HttpRequest, HttpTransport};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 type Result<T> = std::result::Result<T, StudioError>;
-const PLUGIN_ID: &str = "gear-zero-sync"; // Keep the established shared credential namespace.
+// The shared credential namespace: Gear Zero Sync's secrets file, which the asset library and Help
+// read too. The namespaced id, because `migrate_plugin_ids` moved that file onto it.
+const PLUGIN_ID: &str = crate::gear_zero_sync::PLUGIN_ID;
 fn fail(code: &str, message: &str) -> StudioError {
     StudioError::new(code, message)
 }
@@ -76,8 +78,10 @@ impl Client {
         format!("{kind}-{}", digest(server.as_bytes()))
     }
     fn scoped_key(&self, server: &str, kind: &str) -> String {
-        let kind = if kind == "device" && self.plugin_id == "gear-zero-assets" {
-            format!("device-{}", self.plugin_id)
+        // The literal flat name, not the plugin id: this is a key *inside* the secrets file, which
+        // the id rename does not rewrite, so a stored device login keeps answering to it.
+        let kind = if kind == "device" && self.plugin_id == crate::gear_zero_assets::PLUGIN_ID {
+            "device-gear-zero-assets".to_owned()
         } else {
             kind.to_owned()
         };
@@ -191,7 +195,7 @@ impl Client {
             }
             fail(
                 "NETWORK",
-                if self.plugin_id == "gear-zero-assets" {
+                if self.plugin_id == crate::gear_zero_assets::PLUGIN_ID {
                     "无法连接 Gear Zero，请稍后重试。"
                 } else {
                     "无法连接 Gear Zero，请稍后重试。已上传的版本不会重复创建。"
@@ -199,7 +203,10 @@ impl Client {
             )
         })?;
         if !response.ok() {
-            if auth && response.status == 401 && self.plugin_id == "gear-zero-assets" {
+            if auth
+                && response.status == 401
+                && self.plugin_id == crate::gear_zero_assets::PLUGIN_ID
+            {
                 return Err(fail(
                     "LOGIN_REQUIRED",
                     "桌面登录已失效，请重新连接 Gear Zero。",

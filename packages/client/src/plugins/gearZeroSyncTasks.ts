@@ -63,10 +63,10 @@ export class GearZeroSyncTasks {
   observe(identity: PluginIdentity, method: string, params: Record<string, unknown>, envelope: unknown, requestGeneration?: number): unknown {
     const response = envelope as { ok?: boolean; value?: Reply };
     if (!response?.ok || !response.value || this.disposed) return envelope;
-    if (identity.pluginId === "gear-zero-help" && identity.contributionId === "gear-zero-help.editor" && response.value.state) {
+    if (identity.pluginId === "cadre.gear-zero-help" && identity.contributionId === "cadre.gear-zero-help.editor" && response.value.state) {
       // Lobby replies name the authorized project; task.poll belongs to its delivery contribution.
       if (!response.value.path) return envelope;
-      identity = { ...identity, contributionId: "gear-zero-help.delivery", workspacePath: response.value.path, sessionId: undefined };
+      identity = { ...identity, contributionId: "cadre.gear-zero-help.delivery", workspacePath: response.value.path, sessionId: undefined };
       params = { ...params, project: "." };
       if (method === "help.resume") method = "task.start";
     }

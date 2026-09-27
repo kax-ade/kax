@@ -20,10 +20,14 @@ import { patchUpstream } from "./scripts/plugin-frame-upstream.mjs";
 
 /** One frame's entry in `plugin-frames.json`. */
 export interface FrameSpec {
+  /** The package the frame belongs to; absent only for the loader, the host's own document. */
+  plugin?: string;
   entry: string;
   upstream?: string;
   bootstrap?: string[];
   package?: string;
+  /** The host's own loader frame: the one document the shipped CSP names by hash. */
+  loader?: boolean;
 }
 
 /** What one frame's assembly needs to know. */
@@ -33,6 +37,12 @@ export interface FrameAssembly {
   spec: FrameSpec;
   /** Where Vite writes this build's output. */
   outDir: string;
+  /**
+   * The name the assembled document is written under in `outDir`: a package's
+   * `frame/<contribution>.html` basename, or the loader's own name. Vite names its output after the
+   * source file, so without this the document keeps `spec.entry`'s name.
+   */
+  outFile?: string;
   /**
    * The directory whose `node_modules` an `upstream` or `bootstrap` entry resolves from.
    *
@@ -52,7 +62,7 @@ export interface FrameAssembly {
  * — what this does when the build it is assembling for **failed** — reachable only by running a
  * real `vite build` against the real `dist-plugin`. So it was never tested, and it was wrong.
  */
-export function frameAssembly({ frame, spec, outDir, packageRoot }: FrameAssembly): Plugin {
+export function frameAssembly({ frame, spec, outDir, outFile = spec.entry, packageRoot }: FrameAssembly): Plugin {
   /*
    * Whether this build actually wrote its output — the one precondition the assembly has.
    *
@@ -189,14 +199,17 @@ export function frameAssembly({ frame, spec, outDir, packageRoot }: FrameAssembl
           const override = process.env.CADRE_PLUGIN_UPSTREAM_PATH;
           const upstreamPath = override === undefined ? packageRequire.resolve(spec.upstream) : resolve(override);
           if (override !== undefined) console.log(`[cadre] ${frame} frame uses local upstream ${upstreamPath}`);
-          const upstream = patchUpstream(frame, await readFile(upstreamPath, "utf8"));
+          const upstream = patchUpstream(spec.plugin ?? frame, await readFile(upstreamPath, "utf8"));
           scripts.push(upstream.replace(/<\/script/gi, "<\\/script"));
         }
         html = html.replace(/<\/script>/, () => `</script>\n${scripts.map((script) => `<script type="module">${script}</script>`).join("\n")}`);
       }
       if (/<(script|link)\b[^>]*\b(src|href)="\/assets\//.test(html)) throw new Error("plugin frame still references /assets/ after inlining");
       if (/url\((["']?)\/assets\//.test(html)) throw new Error("plugin frame still references an /assets/ file from CSS or JS after inlining");
-      await writeFile(page, html);
+      // Vite names the document after its source file; the shipped name is what the build script
+      // asked for (the manifest's `frame/<contribution>.html`, or the loader's own name).
+      await writeFile(join(outDir, outFile), html);
+      if (spec.entry !== outFile) await rm(page, { force: true });
       for (const file of taken) await rm(file, { force: true });
       await rm(join(outDir, "assets"), { recursive: true, force: true });
       await rm(join(outDir, "favicon.png"), { force: true });

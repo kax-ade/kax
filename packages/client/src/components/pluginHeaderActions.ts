@@ -1,5 +1,5 @@
 import type { MachinePluginStateMsg, PluginScopeLevelMsg } from "@cadre/protocol";
-import { bundledPluginManifests } from "../workbench/pluginBundles.js";
+import { bundledPluginManifests } from "../workbench/pluginFrames.js";
 import { contributionOffered, type InstalledPlugins } from "../workbench/pluginScope.js";
 
 /** One button an entry point renders: an enabled plugin's editor contribution. */

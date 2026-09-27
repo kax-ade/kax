@@ -1,7 +1,10 @@
 {
-  "id": "gear-zero-sync",
+  "id": "cadre.gear-zero-sync",
   "name": "Gear Zero Sync",
   "version": "0.3.0",
+  "engines": {
+    "cadre": ">=0.2.0"
+  },
   "description": "Build for Web and sync source and private playable versions. Supports Godot, Vite and static HTML.",
   "permissions": [
     "storage"
@@ -9,9 +12,9 @@
   "contributions": [
     {
       "kind": "editor",
-      "id": "gear-zero-sync.editor",
+      "id": "cadre.gear-zero-sync.editor",
       "title": "Gear Zero Sync",
-      "entry": "gear-zero-sync.html",
+      "entry": "frame/gear-zero-sync.editor.html",
       "scope": {
         "min": "project",
         "max": "project"
@@ -19,13 +22,14 @@
     },
     {
       "kind": "service",
-      "id": "gear-zero-sync.service",
+      "id": "cadre.gear-zero-sync.service",
       "name": "Gear Zero Sync Service",
       "scope": {
         "min": "project",
         "max": "project"
       },
-      "runtime": "daemon"
+      "runtime": "daemon",
+      "entry": "service/service.mjs"
     }
   ],
   "settings": [

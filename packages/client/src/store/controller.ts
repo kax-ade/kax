@@ -10,7 +10,10 @@ import type {
   MachineModelDefault,
   MachineModelVersion,
   LoopSchedule,
+  MachinePluginBrokenMsg,
   MachinePluginStateMsg,
+  PluginInstallOutcomeMsg,
+  PluginInstallRequestMsg,
   PluginScopeLevelMsg,
   NodeRuntimeResolutionMsg,
   MachineProvider,
@@ -235,14 +238,38 @@ export interface MachineModelsSnapshot {
 /**
  * One machine's whole plugin roster, from one reading of `machine.plugins.result`.
  *
- * Every bundled plugin this build ships, joined against whether each is enabled on this machine --
- * the same join `crates/cadred/src/plugins.rs::PluginsStore::list` performs, echoed back rather
- * than recomputed here.
+ * Every package the daemon loaded from its two roots (bundled and installed --
+ * `crates/cadred/src/plugins/packages.rs::load_roster`), joined against whether each is enabled on
+ * this machine, echoed back rather than recomputed here; and beside it, the directories it found
+ * and could not load. `broken` is always an array: a daemon that predates the loader sends none,
+ * and "none reported" and "none broken" read the same to the Store.
  */
 export interface MachinePluginsSnapshot {
   supportsProjectContext?: boolean;
   supportedLevels?: PluginScopeLevelMsg[];
   plugins: readonly MachinePluginStateMsg[];
+  broken: readonly MachinePluginBrokenMsg[];
+  /**
+   * Plugin ids with an install still running on the machine, as the daemon reports them.
+   *
+   * Always an array, for `broken`'s reason: a daemon that predates installs sends none, and "none
+   * reported" and "nothing installing" mean the same thing to the Store -- whereas `undefined`
+   * would have to be told apart from `[]` at every use for a distinction nothing acts on.
+   */
+  installing: readonly string[];
+  /**
+   * The package an install put there, as the daemon that installed it named it.
+   *
+   * `undefined` on every snapshot that is not an install's own reply -- a read, a set-enabled, an
+   * uninstall, and the broadcast a *different* window's install produced. So a caller reads it off
+   * the promise its own {@link Controller.installMachinePlugin} resolved with, and nowhere else.
+   *
+   * Optional rather than always-present, unlike `broken` and `installing`: those two are "none
+   * reported" collapsing to "none", while here the absence is a real distinction the caller acts on
+   * (an older daemon that installs without saying what it installed, versus a result that is not an
+   * install's at all -- neither of which has an id to record).
+   */
+  installed?: PluginInstallOutcomeMsg;
 }
 
 /** One plugin's configured settings on a machine: values, and which secrets are set (never their values). */
@@ -896,6 +923,42 @@ export interface Controller {
     machineId: string,
     pluginId: string,
     enabled: boolean,
+  ): Promise<MachinePluginsSnapshot>;
+  /**
+   * Put a package on `machineId` -- from an archive already on that machine's disk, from a URL the
+   * daemon downloads, or (once there is a registry to resolve it against) by id and version. Answers
+   * with the roster after the install, so a caller learns what it now has.
+   *
+   * **The daemon is the only thing that opens the archive.** Nothing here reads a byte of it: the
+   * caller hands over a path or a URL and the daemon unpacks, validates and decides -- see
+   * `src/tauri/pluginArchive.ts` for why that split is the point rather than a convenience.
+   *
+   * Its own deadline ({@link ControllerOptions.installTimeoutMs}, 15 minutes) for the reason
+   * {@link installMachineNode} has one: this is a download and an unpack on the *daemon's* link, and
+   * the ordinary file deadline would reject a healthy install as a timeout.
+   *
+   * This is the **per-machine package layer** and not the app-wide `installedPlugins` record. A
+   * caller that wants the plugin *offered* must also record it there once this resolves; the Plugin
+   * Store does.
+   */
+  installMachinePlugin(machineId: string, source: PluginInstallRequestMsg): Promise<MachinePluginsSnapshot>;
+  /**
+   * Take a package off `machineId`, named either by the id it provides or by its package directory,
+   * and answer with the roster afterwards.
+   *
+   * Exactly one of the two, which is the command's own rule (`validateUninstall`): `pluginId` is how
+   * an installed plugin is removed, `directory` is how one the daemon *could not load* is -- a broken
+   * package has no id to name it by, which is why the roster reports a directory for those. That
+   * `directory` is **root-relative** (`hello-frame/1.0.0`), because root-relative is all the daemon
+   * ever sends and all it accepts; it also refuses a directory that `installed.json` still names,
+   * saying to delete by id instead, and the caller must show that refusal rather than swallow it.
+   *
+   * Deleting the only installed copy of an id that also ships bundled is how a machine is reverted to
+   * the bundled twin -- the daemon stops shadowing it and the bundled package loads again.
+   */
+  uninstallMachinePlugin(
+    machineId: string,
+    target: { pluginId: string } | { directory: string },
   ): Promise<MachinePluginsSnapshot>;
   /**
    * Read one plugin's settings on `machineId` -- the ones its manifest declares (`settings`), as the
@@ -3123,7 +3186,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if ((pluginsApplied.get(machineId) ?? 0) >= seq) return;
       pluginsApplied.set(machineId, seq);
     }
-    store.getState().setMachinePlugins(machineId, snapshot.plugins, { supportsProjectContext: snapshot.supportsProjectContext, supportedLevels: snapshot.supportedLevels }, store.getState().active.contextId);
+    store.getState().setMachinePlugins(machineId, snapshot.plugins, { supportsProjectContext: snapshot.supportsProjectContext, supportedLevels: snapshot.supportedLevels, broken: snapshot.broken, installing: snapshot.installing }, store.getState().active.contextId);
     // The app-wide installed set is seeded once, from the first roster this install ever sees: an
     // existing user keeps the plugins they had enabled, and a fresh install records the defaults
     // (`DEFAULT_INSTALLED_PLUGINS`: the theme and the pet).
@@ -3267,17 +3330,22 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     return true;
   }
 
+  /**
+   * `timeoutMs` defaults to the ordinary file deadline, and is widened by exactly one caller:
+   * {@link Controller.installMachinePlugin}, which downloads and unpacks an archive. See there.
+   */
   function askPlugins(
     machineId: string,
     what: string,
     command: (requestId: string) => ClientCommandMsg,
+    timeoutMs: number = fsTimeoutMs,
   ): Promise<MachinePluginsSnapshot> {
     return new Promise<MachinePluginsSnapshot>((resolve, reject) => {
       const requestId = nextRequestId();
       const timer = setTimeout(() => {
         pendingPlugins.delete(requestId);
         reject(new Error(`${what} timeout`));
-      }, fsTimeoutMs);
+      }, timeoutMs);
       pendingPlugins.set(requestId, { resolve, reject, timer, machineId, seq: ++pluginsIssued });
       if (!engine.send(command(requestId))) {
         pendingPlugins.delete(requestId);
@@ -3870,7 +3938,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       });
     }
     if (event.type === "machine.plugins.result") {
-      settlePlugins(event.requestId, event.machineId, event.revision, { plugins: event.plugins, supportsProjectContext: event.supportsProjectContext, supportedLevels: event.supportedLevels });
+      settlePlugins(event.requestId, event.machineId, event.revision, {
+        plugins: event.plugins,
+        supportsProjectContext: event.supportsProjectContext,
+        supportedLevels: event.supportedLevels,
+        broken: event.broken ?? [],
+        installing: event.installing ?? [],
+        installed: event.installed,
+      });
     }
     if (event.type === "machine.plugins.config.result") {
       settlePluginConfig(event);
@@ -5533,6 +5608,34 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         machineId,
         pluginId,
         enabled,
+        requestId,
+      }));
+    },
+    installMachinePlugin(machineId, source) {
+      if (!machinePluginsReachable(machineId)) {
+        return Promise.reject(new Error(`no connection to ${machineId} yet`));
+      }
+      return askPlugins(
+        machineId,
+        `machine.plugins.install ${machineId}`,
+        (requestId) => ({ type: "machine.plugins.install", machineId, source, requestId }),
+        // The one caller that widens the deadline: a URL install downloads on the daemon's link and
+        // then unpacks, and `fsTimeoutMs` would reject a healthy install as a timeout.
+        installTimeoutMs,
+      );
+    },
+    uninstallMachinePlugin(machineId, target) {
+      if (!machinePluginsReachable(machineId)) {
+        return Promise.reject(new Error(`no connection to ${machineId} yet`));
+      }
+      return askPlugins(machineId, `machine.plugins.uninstall ${machineId}`, (requestId) => ({
+        type: "machine.plugins.uninstall",
+        machineId,
+        // Spread rather than always-present, for the reason `writeMachineModels` spreads its own: the
+        // fields are `.optional()`, a transport that serialises `undefined` as `null` would fail the
+        // daemon's parse -- and here it would also break the command's one cross-field rule, which is
+        // that *exactly one* of the two is named (`validateUninstall`).
+        ...("pluginId" in target ? { pluginId: target.pluginId } : { directory: target.directory }),
         requestId,
       }));
     },

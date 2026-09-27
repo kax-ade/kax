@@ -24,9 +24,11 @@ import {
   type AssetStudioUploadRequest,
 } from "./assetStudioTransfers.js";
 import { setPluginHostRuntime, type PluginAnchorState, type PluginHostRuntime } from "./hostRuntime.js";
+import { createEnginePluginAssetSource } from "./pluginAssetClient.js";
 import { isPluginInstalled } from "../workbench/pluginScope.js";
 import { installPluginWidgetStorage, readPluginWidgetPrefs } from "../workbench/pluginWidgets.js";
 import { PluginClient, type PluginIdentity } from "./pluginClient.js";
+import { setPluginAssetSource } from "../workbench/pluginAssets.js";
 
 /**
  * The slice of the store {@link pluginSessionWritable} reads, and the whole of it.
@@ -219,9 +221,10 @@ export interface InstalledPluginHost {
   readonly transfers: AssetStudioTransfers;
   readonly runtime: PluginHostRuntime;
   /**
-   * Un-install the seam, unregister every plugin's methods and dispose both clients.
+   * Un-install all three seams (the runtime, the asset source and the widget-preference storage),
+   * unregister every plugin's methods and dispose both clients.
    *
-   * In that order, and the order is the point: the seam goes first, so a bridge call that races the
+   * In that order, and the order is the point: the seams go first, so a bridge call that races the
    * teardown finds no runtime and refuses, rather than reaching a disposed client and being told
    * about it. Idempotent.
    */
@@ -296,7 +299,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     // only when it changed, so a listener per open tab is cheap.
     onAnchorStateChanged: (listener) => store.subscribe?.(listener) ?? (() => {}),
     async call(identity: PluginIdentity, method: string, params?: unknown): Promise<unknown> {
-      return await client.call(identity, method, params, identity.pluginId === "gear-zero-assets" ? 315_000 : PLUGIN_HOST_CALL_TIMEOUT_MS);
+      return await client.call(identity, method, params, identity.pluginId === "cadre.gear-zero-assets" ? 315_000 : PLUGIN_HOST_CALL_TIMEOUT_MS);
     },
     stage: (identity, bytes, signal) => transfers.stage(identity, bytes, signal),
     async upload(identity: PluginIdentity, request: AssetStudioUploadRequest, bytes: Uint8Array): Promise<unknown> {
@@ -339,6 +342,10 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
   };
 
   const uninstall = setPluginHostRuntime(runtime);
+  // The other two seams this host fills. A package's frame document and icon, read from the machine
+  // that holds it through the same engine (`workbench/pluginAssets.ts`) --
+  const uninstallAssets = setPluginAssetSource(createEnginePluginAssetSource(engine));
+  // -- and where each widget sits, which lives in the GUI document rather than a localStorage key.
   const uninstallWidgets = installWidgetPrefs(store);
   // Every bundled plugin registers against the one seam, keyed by plugin and contribution.
   const unregisterStudio = registerAssetStudioBridge();
@@ -368,7 +375,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
       const state = store.getState();
       return state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId
         && (identity.contextId === undefined || identity.contextId === state.active.contextId)
-        && (identity.pluginId === "gear-zero-help" && identity.contributionId === "gear-zero-help.editor" || pluginWorkspace(state, identity) !== undefined);
+        && (identity.pluginId === "cadre.gear-zero-help" && identity.contributionId === "cadre.gear-zero-help.editor" || pluginWorkspace(state, identity) !== undefined);
     },
   });
   const unregisterGearZeroAssets = registerGearZeroAssetsBridge({
@@ -394,6 +401,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
       disposed = true;
       lifetime.abort();
       uninstall();
+      uninstallAssets();
       uninstallWidgets();
       unregister();
       // `transfers` before `client`: disposing the transfers fails its open transfers *through* the

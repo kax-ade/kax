@@ -53,12 +53,12 @@ function seedConnected(store: ReturnType<typeof createSessionStore>, ...ids: str
 }
 
 const ASSET_STUDIO_MANIFEST = {
-  id: "asset-studio",
+  id: "cadre.asset-studio",
   name: "Asset Studio",
   version: "0.1.0",
   permissions: ["network", "storage"] as const,
   contributions: [
-    { kind: "editor" as const, id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js" },
+    { kind: "editor" as const, id: "cadre.asset-studio.editor", title: "Asset Studio", entry: "editor/index.js" },
   ],
 };
 
@@ -66,13 +66,13 @@ describe("controller machine.plugins.config", () => {
   it("reads a plugin's settings over the config command and resolves on the matching result", async () => {
     const { engine, controller, sent, store } = harness();
     seedConnected(store, LOCAL_MACHINE.machineId);
-    const pending = controller.readPluginConfig(LOCAL_MACHINE.machineId, "asset-studio");
+    const pending = controller.readPluginConfig(LOCAL_MACHINE.machineId, "cadre.asset-studio");
     const command = sent();
-    expect(command).toMatchObject({ type: "machine.plugins.config.read", machineId: LOCAL_MACHINE.machineId, pluginId: "asset-studio" });
+    expect(command).toMatchObject({ type: "machine.plugins.config.read", machineId: LOCAL_MACHINE.machineId, pluginId: "cadre.asset-studio" });
     engine.emit({
       type: "machine.plugins.config.result",
       machineId: LOCAL_MACHINE.machineId,
-      pluginId: "asset-studio",
+      pluginId: "cadre.asset-studio",
       requestId: command.requestId,
       values: { provider: "openai-compatible", model: "gpt-image-1" },
       secretsSet: ["apiKey"],
@@ -83,12 +83,12 @@ describe("controller machine.plugins.config", () => {
   it("writes values and secrets as one command, and rejects on the daemon's refusal", async () => {
     const { engine, controller, sent, store } = harness();
     seedConnected(store, LOCAL_MACHINE.machineId);
-    const pending = controller.writePluginConfig(LOCAL_MACHINE.machineId, "asset-studio", { model: "m" }, { apiKey: "sk-1", other: null });
+    const pending = controller.writePluginConfig(LOCAL_MACHINE.machineId, "cadre.asset-studio", { model: "m" }, { apiKey: "sk-1", other: null });
     const command = sent();
     expect(command).toMatchObject({
       type: "machine.plugins.config.write",
       machineId: LOCAL_MACHINE.machineId,
-      pluginId: "asset-studio",
+      pluginId: "cadre.asset-studio",
       values: { model: "m" },
       secrets: { apiKey: "sk-1", other: null },
     });
@@ -106,11 +106,11 @@ describe("controller machine.plugins.config", () => {
   it("rejects a config result that names another plugin", async () => {
     const { engine, controller, sent, store } = harness();
     seedConnected(store, LOCAL_MACHINE.machineId);
-    const pending = controller.readPluginConfig(LOCAL_MACHINE.machineId, "asset-studio");
+    const pending = controller.readPluginConfig(LOCAL_MACHINE.machineId, "cadre.asset-studio");
     engine.emit({
       type: "machine.plugins.config.result",
       machineId: LOCAL_MACHINE.machineId,
-      pluginId: "desktop-pet",
+      pluginId: "cadre.desktop-pet",
       requestId: sent().requestId,
       values: {},
       secretsSet: [],
@@ -136,16 +136,16 @@ describe("controller machine.plugins", () => {
     const automatic = pluginReads(engine);
     expect(automatic.map((cmd) => cmd.machineId)).toEqual(["m-1"]);
 
-    const write = controller.setMachinePluginEnabled("m-1", "asset-studio", true);
+    const write = controller.setMachinePluginEnabled("m-1", "cadre.asset-studio", true);
     const cmd = engine.send.mock.calls.map((call: unknown[]) => call[0] as any).find((c) => c.type === "machine.plugins.setEnabled");
-    expect(cmd).toMatchObject({ machineId: "m-1", pluginId: "asset-studio", enabled: true });
+    expect(cmd).toMatchObject({ machineId: "m-1", pluginId: "cadre.asset-studio", enabled: true });
     engine.emit({
       type: "machine.plugins.result",
       machineId: "m-1",
       requestId: cmd.requestId,
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }],
     });
-    await expect(write).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }] });
+    await expect(write).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }], broken: [], installing: [] });
     expect(store.getState().machines.get("m-1")!.plugins).toEqual([{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }]);
   });
 
@@ -163,7 +163,218 @@ describe("controller machine.plugins", () => {
       requestId: cmd.requestId,
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
     });
-    await expect(p).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }] });
+    // No `broken` on the wire -- a daemon that predates the package loader -- reads as none broken.
+    await expect(p).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }], broken: [], installing: [] });
+  });
+
+  it("carries the directories the daemon could not load onto the machine row, and none when the result omits them", async () => {
+    const { controller, engine, sent, store } = harness();
+    store.getState().setMachines([machineRow("m-1")]);
+    // Root-relative, as the daemon reports it: the roster never carries an absolute path.
+    const broken = [{ directory: "sprite-tools/0.4.0", reason: "manifest.json: invalid JSON at line 3" }];
+
+    const read = controller.readMachinePlugins("m-1");
+    engine.emit({
+      type: "machine.plugins.result",
+      machineId: "m-1",
+      requestId: sent().requestId,
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
+      broken,
+    });
+    await expect(read).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }], broken, installing: [] });
+    expect(store.getState().machines.get("m-1")!.pluginsBroken).toEqual(broken);
+
+    // The next result names nothing broken: the row says so rather than keeping the old list.
+    const again = controller.readMachinePlugins("m-1");
+    engine.emit({
+      type: "machine.plugins.result",
+      machineId: "m-1",
+      requestId: sent().requestId,
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
+    });
+    await again;
+    expect(store.getState().machines.get("m-1")!.pluginsBroken).toEqual([]);
+  });
+
+  /**
+   * The package layer: files on a machine, which is a different question from upstream's app-wide
+   * `installedPlugins` record and from the daemon's per-machine enable bit. Only the shape of what
+   * goes on the wire is checked here -- what the Store does with the answer is the Store's test.
+   */
+  describe("install and uninstall", () => {
+    it("sends an archive path as the install source and resolves with the roster afterwards", async () => {
+      const { controller, engine, sent, store } = harness();
+      store.getState().setMachines([machineRow("m-1")]);
+      const install = controller.installMachinePlugin("m-1", { kind: "path", path: "C:\\Users\\dee\\hello-frame-1.0.0.tgz" });
+      const cmd = sent();
+      expect(cmd).toMatchObject({
+        type: "machine.plugins.install",
+        machineId: "m-1",
+        source: { kind: "path", path: "C:\\Users\\dee\\hello-frame-1.0.0.tgz" },
+      });
+      expect(typeof cmd.requestId).toBe("string");
+      engine.emit({
+        type: "machine.plugins.result",
+        machineId: "m-1",
+        requestId: cmd.requestId,
+        plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }],
+      });
+      await expect(install).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }], broken: [], installing: [] });
+    });
+
+    it("sends a URL install with the URL as typed, userinfo and query included", async () => {
+      const { controller, engine, sent, store } = harness();
+      store.getState().setMachines([machineRow("m-1")]);
+      const url = "https://dee:secret@example.com/hello-frame-1.0.0.tgz?token=abc";
+      const install = controller.installMachinePlugin("m-1", { kind: "url", url });
+      expect(sent()).toMatchObject({ type: "machine.plugins.install", machineId: "m-1", source: { kind: "url", url } });
+      engine.emit({ type: "machine.plugins.result", machineId: "m-1", requestId: sent().requestId, plugins: [] });
+      await expect(install).resolves.toMatchObject({ plugins: [] });
+    });
+
+    /**
+     * The 15-minute deadline is the point of this one. An install downloads and unpacks on the
+     * *daemon's* link, so a client running on `fsTimeoutMs` would reject a healthy install as a
+     * timeout: at the ordinary deadline the promise is still pending, and it only rejects at its own.
+     */
+    it("waits far longer than an ordinary file read before giving up on an install", async () => {
+      vi.useFakeTimers();
+      try {
+        const { controller, store } = harness({ fsTimeoutMs: 1_000 });
+        store.getState().setMachines([machineRow("m-1")]);
+        const install = controller.installMachinePlugin("m-1", { kind: "url", url: "https://example.com/p.tgz" });
+        const settled = vi.fn();
+        void install.then(settled, settled);
+
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(settled).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(15 * 60_000);
+        await expect(install).rejects.toThrow(/machine\.plugins\.install m-1 timeout/);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    /** The daemon's refusal is the correlator's rejection, never a resolve with the old roster. */
+    it("rejects an install the daemon refused rather than swallowing it", async () => {
+      const { controller, engine, sent, store } = harness();
+      store.getState().setMachines([machineRow("m-1")]);
+      const install = controller.installMachinePlugin("m-1", { kind: "path", path: "/tmp/p.tgz" });
+      engine.emit({
+        type: "session.event",
+        sessionId: "vcs",
+        seq: -1,
+        ts: "2026-09-09T00:00:00.000Z",
+        requestId: sent().requestId,
+        event: { kind: "error", data: { message: "only the machine's owner can install a plugin" } },
+      });
+      await expect(install).rejects.toThrow(/only the machine's owner can install a plugin/);
+    });
+
+    it("uninstalls by plugin id, naming nothing else", async () => {
+      const { controller, engine, sent, store } = harness();
+      store.getState().setMachines([machineRow("m-1")]);
+      const gone = controller.uninstallMachinePlugin("m-1", { pluginId: "hello-frame" });
+      const cmd = sent();
+      expect(cmd).toMatchObject({ type: "machine.plugins.uninstall", machineId: "m-1", pluginId: "hello-frame" });
+      // Exactly one of the two, which is the command's own rule: an explicit `directory: undefined`
+      // would serialise as `null` and fail the daemon's parse.
+      expect("directory" in cmd).toBe(false);
+      engine.emit({ type: "machine.plugins.result", machineId: "m-1", requestId: cmd.requestId, plugins: [] });
+      await expect(gone).resolves.toEqual({ plugins: [], broken: [], installing: [] });
+    });
+
+    /** How a *Not loaded* row is removed: it has no id to name it by, only its root-relative directory. */
+    it("uninstalls by root-relative directory, naming nothing else", async () => {
+      const { controller, engine, sent, store } = harness();
+      store.getState().setMachines([machineRow("m-1")]);
+      const gone = controller.uninstallMachinePlugin("m-1", { directory: "hello-frame/1.0.0" });
+      const cmd = sent();
+      expect(cmd).toMatchObject({ type: "machine.plugins.uninstall", machineId: "m-1", directory: "hello-frame/1.0.0" });
+      expect("pluginId" in cmd).toBe(false);
+      engine.emit({ type: "machine.plugins.result", machineId: "m-1", requestId: cmd.requestId, plugins: [] });
+      await expect(gone).resolves.toMatchObject({ plugins: [] });
+    });
+
+    it("rejects an uninstall the daemon refused rather than swallowing it", async () => {
+      const { controller, engine, sent, store } = harness();
+      store.getState().setMachines([machineRow("m-1")]);
+      const gone = controller.uninstallMachinePlugin("m-1", { directory: "hello-frame/1.0.0" });
+      engine.emit({
+        type: "session.event",
+        sessionId: "vcs",
+        seq: -1,
+        ts: "2026-09-09T00:00:00.000Z",
+        requestId: sent().requestId,
+        event: { kind: "error", data: { message: "hello-frame/1.0.0 is a recorded install; uninstall it by id instead" } },
+      });
+      await expect(gone).rejects.toThrow(/uninstall it by id instead/);
+    });
+
+    /**
+     * `installing` lands on the row, and leaves it again. A spinner that outlived its install would
+     * be a plugin no one could ever act on again, so the *second* half is the half worth checking.
+     */
+    it("carries the ids with an install in flight onto the machine row, and clears them", async () => {
+      const { controller, engine, sent, store } = harness();
+      store.getState().setMachines([machineRow("m-1")]);
+
+      const read = controller.readMachinePlugins("m-1");
+      engine.emit({
+        type: "machine.plugins.result",
+        machineId: "m-1",
+        requestId: sent().requestId,
+        plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
+        installing: ["hello-frame"],
+      });
+      await expect(read).resolves.toMatchObject({ installing: ["hello-frame"] });
+      expect(store.getState().machines.get("m-1")!.pluginsInstalling).toEqual(["hello-frame"]);
+
+      const again = controller.readMachinePlugins("m-1");
+      engine.emit({
+        type: "machine.plugins.result",
+        machineId: "m-1",
+        requestId: sent().requestId,
+        plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
+      });
+      await again;
+      expect(store.getState().machines.get("m-1")!.pluginsInstalling).toEqual([]);
+    });
+
+    /**
+     * And it goes away with the roster. A connection that drops mid-install would otherwise leave a
+     * spinner turning against an install nothing can report the end of.
+     */
+    it("strips the installing ids when the machine's plugins are cleared", async () => {
+      const { controller, engine, sent, store } = harness();
+      store.getState().setMachines([machineRow("m-1")]);
+      const read = controller.readMachinePlugins("m-1");
+      engine.emit({
+        type: "machine.plugins.result",
+        machineId: "m-1",
+        requestId: sent().requestId,
+        plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
+        installing: ["hello-frame"],
+      });
+      await read;
+
+      store.getState().clearMachinePlugins("m-1");
+      expect("pluginsInstalling" in store.getState().machines.get("m-1")!).toBe(false);
+
+      // The same is true of the whole-connection clear, which is the path a disconnect takes.
+      const second = controller.readMachinePlugins("m-1");
+      engine.emit({
+        type: "machine.plugins.result",
+        machineId: "m-1",
+        requestId: sent().requestId,
+        plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
+        installing: ["hello-frame"],
+      });
+      await second;
+      store.getState().clearAllMachinePlugins();
+      expect("pluginsInstalling" in store.getState().machines.get("m-1")!).toBe(false);
+    });
   });
 
   it("seeds the app-wide installed set from the first roster, and never again", async () => {
@@ -177,24 +388,24 @@ describe("controller machine.plugins", () => {
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }, { manifest: { ...ASSET_STUDIO_MANIFEST, id: "other" }, enabled: false }] });
     await p;
     // What the machine had enabled, after the fresh-install defaults (#752).
-    expect(store.getState().installedPlugins).toEqual(["zero-theme", "desktop-pet", "asset-studio"]);
+    expect(store.getState().installedPlugins).toEqual(["cadre.zero-theme", "cadre.desktop-pet", "cadre.asset-studio"]);
     // A later roster with more enabled does not widen the recorded answer: that is the Store's job now.
     p = controller.readMachinePlugins("m-1");
     engine.emit({ type: "machine.plugins.result", machineId: "m-1", requestId: sent().requestId, revision: 2,
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }, { manifest: { ...ASSET_STUDIO_MANIFEST, id: "other" }, enabled: true }] });
     await p;
-    expect(store.getState().installedPlugins).toEqual(["zero-theme", "desktop-pet", "asset-studio"]);
+    expect(store.getState().installedPlugins).toEqual(["cadre.zero-theme", "cadre.desktop-pet", "cadre.asset-studio"]);
   });
 
   it("writes the answer onto the machine's roster row, so the session header can see it turn on", async () => {
     const { controller, engine, sent, store } = harness();
     store.getState().setMachines([machineRow("m-1"), machineRow("m-2")]);
 
-    const p = controller.setMachinePluginEnabled("m-1", "asset-studio", true);
+    const p = controller.setMachinePluginEnabled("m-1", "cadre.asset-studio", true);
     const cmd = sent();
     expect(cmd.type).toBe("machine.plugins.setEnabled");
     expect(cmd.machineId).toBe("m-1");
-    expect(cmd.pluginId).toBe("asset-studio");
+    expect(cmd.pluginId).toBe("cadre.asset-studio");
     expect(cmd.enabled).toBe(true);
     engine.emit({
       type: "machine.plugins.result",
@@ -225,7 +436,7 @@ describe("controller machine.plugins", () => {
     expect(store.getState().machines.get("m-2")!.plugins).toEqual([
       { manifest: ASSET_STUDIO_MANIFEST, enabled: false },
     ]);
-    expect(machinePlugin("m-2", "asset-studio")?.enabled).toBe(false);
+    expect(machinePlugin("m-2", "cadre.asset-studio")?.enabled).toBe(false);
     expect("plugins" in store.getState().machines.get("m-1")!).toBe(false);
   });
 
@@ -254,7 +465,7 @@ describe("controller machine.plugins", () => {
   it("orders another window's broadcast against this window's in-flight write by daemon revision", async () => {
     const { controller, engine, sent, store } = harness();
     store.getState().setMachines([machineRow("m-1")]);
-    const write = controller.setMachinePluginEnabled("m-1", "asset-studio", true);
+    const write = controller.setMachinePluginEnabled("m-1", "cadre.asset-studio", true);
     const requestId = sent().requestId;
 
     // Another window's older write is delivered first. Its global revision, not this controller's
@@ -274,7 +485,7 @@ describe("controller machine.plugins", () => {
     });
 
     await write;
-    expect(machinePlugin("m-1", "asset-studio")?.enabled).toBe(true);
+    expect(machinePlugin("m-1", "cadre.asset-studio")?.enabled).toBe(true);
 
     // A delayed copy of the older broadcast cannot roll the final roster back.
     engine.emit({
@@ -283,7 +494,7 @@ describe("controller machine.plugins", () => {
       revision: 6,
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
     });
-    expect(machinePlugin("m-1", "asset-studio")?.enabled).toBe(true);
+    expect(machinePlugin("m-1", "cadre.asset-studio")?.enabled).toBe(true);
   });
 
   it("accepts revision zero after reconnecting to a restarted daemon", async () => {
@@ -299,7 +510,7 @@ describe("controller machine.plugins", () => {
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }],
     });
     await beforeRestart;
-    expect(machinePlugin("m-1", "asset-studio")?.enabled).toBe(true);
+    expect(machinePlugin("m-1", "cadre.asset-studio")?.enabled).toBe(true);
 
     await controller.disconnect();
     store.getState().setMachines([machineRow("m-1")]);
@@ -315,7 +526,7 @@ describe("controller machine.plugins", () => {
     });
     await afterRestart;
 
-    expect(machinePlugin("m-1", "asset-studio")?.enabled).toBe(false);
+    expect(machinePlugin("m-1", "cadre.asset-studio")?.enabled).toBe(false);
     expect(store.getState().machines.get("m-1")!.plugins).toEqual([
       { manifest: ASSET_STUDIO_MANIFEST, enabled: false },
     ]);
@@ -344,7 +555,7 @@ describe("controller machine.plugins", () => {
     const requestIdOf = (index: number) => (engine.send.mock.calls[index] as unknown as any[])[0].requestId;
 
     const read = controller.readMachinePlugins("m-1");
-    const write = controller.setMachinePluginEnabled("m-1", "asset-studio", true);
+    const write = controller.setMachinePluginEnabled("m-1", "cadre.asset-studio", true);
 
     engine.emit({
       type: "machine.plugins.result",
@@ -361,7 +572,7 @@ describe("controller machine.plugins", () => {
     expect(store.getState().machines.get("m-1")!.plugins).toEqual([
       { manifest: ASSET_STUDIO_MANIFEST, enabled: true },
     ]);
-    await expect(read).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }] });
+    await expect(read).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }], broken: [], installing: [] });
   });
 
   it("leaves the roster alone when a result answers nothing this client asked", async () => {
@@ -410,7 +621,7 @@ describe("controller machine.plugins", () => {
       const { controller, engine } = harness({ fsTimeoutMs: 50 });
       const add = controller.addDaemonProject("m-1", "/p");
       const addId = (engine.send.mock.calls.at(-1) as unknown as any[])[0].requestId;
-      const write = controller.setMachinePluginEnabled("m-1", "asset-studio", true);
+      const write = controller.setMachinePluginEnabled("m-1", "cadre.asset-studio", true);
       const writeId = (engine.send.mock.calls.at(-1) as unknown as any[])[0].requestId;
       engine.emit({
         type: "session.event",
@@ -508,7 +719,7 @@ describe("controller automatic plugin roster", () => {
     store.getState().setMachines([{ ...LOCAL_MACHINE, machineId: "m-local" }], "local");
     engine.emit({ type: "daemon.info.result", machineId: "m-local", capabilities: [] });
     expect(pluginReads(engine)).toHaveLength(1);
-    expect(machinePlugin("m-local", "asset-studio")?.enabled).toBe(true);
+    expect(machinePlugin("m-local", "cadre.asset-studio")?.enabled).toBe(true);
   });
 
   it("hands an explicit read the request already in flight rather than issuing a second", async () => {
@@ -524,7 +735,7 @@ describe("controller automatic plugin roster", () => {
       requestId: pluginReads(engine)[0].requestId,
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
     });
-    await expect(explicit).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }] });
+    await expect(explicit).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }], broken: [], installing: [] });
 
     // A roster already known is still re-read on demand: Settings asking again is a refresh.
     void controller.readMachinePlugins("m-1").catch(() => {});
@@ -652,8 +863,8 @@ describe("controller automatic plugin roster", () => {
 
     expect(store.getState().machines.get("m-1")!.plugins).toEqual([{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }]);
     expect(store.getState().machines.get("m-2")!.plugins).toEqual([{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }]);
-    expect(machinePlugin("m-1", "asset-studio")?.enabled).toBe(true);
-    expect(machinePlugin("m-2", "asset-studio")?.enabled).toBe(false);
+    expect(machinePlugin("m-1", "cadre.asset-studio")?.enabled).toBe(true);
+    expect(machinePlugin("m-2", "cadre.asset-studio")?.enabled).toBe(false);
 
     // Both are `known`, so neither is asked again by the flood of updates the results themselves made.
     expect(pluginReads(engine)).toHaveLength(2);

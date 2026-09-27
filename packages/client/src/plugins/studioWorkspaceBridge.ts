@@ -44,7 +44,7 @@ export function registerStudioWorkspaceBridge(): () => void {
     transfers.set(id, result); reserved += total; return result;
   }
   function own(id: string, identity: PluginMachineBridgeIdentity): Transfer { const item = transfers.get(id); if (!item || item.scope !== scope(identity)) throw new Error('Transfer expired.'); return item; }
-  const register = (method: string, options: Parameters<typeof registerMachinePluginBridgeMethod>[3]) => disposers.push(registerMachinePluginBridgeMethod('asset-studio', 'asset-studio.editor', method, options));
+  const register = (method: string, options: Parameters<typeof registerMachinePluginBridgeMethod>[3]) => disposers.push(registerMachinePluginBridgeMethod('cadre.asset-studio', 'cadre.asset-studio.editor', method, options));
   register('host.appearance', { handler: () => ({ dark: document.documentElement.classList.contains('dark') }) });
   register('host.bytes.put', { inputBytesLimit: CHUNK, retainOnReload: true, handler: async (raw, identity, context) => {
     const p = object(raw), id = `${scope(identity)}:${string(p.id)}`, bytes = context.bytes;

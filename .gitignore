@@ -15,6 +15,11 @@ build/
 packages/client/src-tauri/binaries/
 packages/client/src-tauri/plugin-bundles/
 packages/client/dist-plugin/
+# Each plugin's built package (manifest, icon, frame documents, service with its node_modules),
+# produced by `packages/client/scripts/build-plugin-packages.mjs`. Covered by `dist/` above, and
+# named anyway: it is what the dev daemon reads and what `pack-sidecar.mjs` copies, so a reader
+# looking for where the packages go should find the answer here.
+plugins/*/dist/
 
 # Asset Studio's per-workspace project store, written when a CADRE session runs with this checkout
 # as its workspace (`plugins/asset-studio/storage.mjs`). User data, never source.

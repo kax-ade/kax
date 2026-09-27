@@ -23,6 +23,9 @@ import {
   PLUGIN_BRIDGE_MAX_STAGED_BLOBS,
   PLUGIN_BRIDGE_REQUEST_TTL_MS,
   PLUGIN_BRIDGE_BINARY_RESULT,
+  PLUGIN_BRIDGE_DOCUMENT_FAILED,
+  PLUGIN_BRIDGE_DOCUMENT_TIMED_OUT,
+  PLUGIN_BRIDGE_LOADED_TIMEOUT_MS,
   PluginBridgeSession,
   attachPluginBridge,
   pluginBridgeBinaryResult,
@@ -33,16 +36,23 @@ import {
   type PluginBridgeBlobFrame,
   type PluginBridgeCallRequest,
   type PluginBridgeCallResult,
+  type PluginBridgeIdentity,
 } from "./pluginBridge.js";
+import { PLUGIN_FRAME_DOCUMENT_MESSAGE, PLUGIN_FRAME_LOADED_MESSAGE } from "../plugins/frameLoader.js";
+import { resetPluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
+import { resetPluginRegistry, setMachinePlugins } from "./pluginRegistry.js";
+import type { PluginContributionMsg, PluginManifestMsg } from "@cadre/protocol";
 
 afterEach(() => {
   resetPluginBridgeMethods();
+  resetPluginHostRuntime();
+  resetPluginRegistry();
   vi.unstubAllGlobals();
 });
 
 const IDENTITY = {
-  pluginId: "asset-studio",
-  contributionId: "asset-studio.editor",
+  pluginId: "cadre.asset-studio",
+  contributionId: "cadre.asset-studio.editor",
   instanceId: "instance-1",
   machineId: "m-1",
   sessionId: "s-1",
@@ -66,7 +76,7 @@ function request(over: Partial<PluginBridgeCallRequest> = {}): PluginBridgeCallR
 
 /** The one handler every case that only needs *a* registration shares. */
 function registerGenerate(handler: () => unknown = () => "x"): void {
-  registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", {
+  registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
     handler: async () => handler(),
   });
 }
@@ -114,7 +124,7 @@ function consumeRequest(over: Partial<PluginBridgeCallRequest> = {}): PluginBrid
  */
 function registerConsume(): { taken: (number[] | undefined)[] } {
   const taken: (number[] | undefined)[] = [];
-  registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "consume", {
+  registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "consume", {
     handler: (params, _identity, context) => {
       const blob = context.takeBlob((params as { blobId: string }).blobId);
       taken.push(blob ? [...blob] : undefined);
@@ -170,7 +180,7 @@ describe("PluginBridgeSession", () => {
 
   it("dispatches to a registered handler and echoes the call's identity on the result", async () => {
     const handler = vi.fn(async () => ({ url: "https://example/asset.png" }));
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", { handler });
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler });
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const response = await session.handle(request());
     expect(response).toEqual({
@@ -193,15 +203,15 @@ describe("PluginBridgeSession", () => {
   });
 
   it("refuses a method registered for a different plugin or contribution", async () => {
-    registerPluginBridgeMethod("other-plugin", "asset-studio.editor", "generate", { handler: async () => "x" });
-    registerPluginBridgeMethod("asset-studio", "other.contribution", "generate", { handler: async () => "x" });
+    registerPluginBridgeMethod("other-plugin", "cadre.asset-studio.editor", "generate", { handler: async () => "x" });
+    registerPluginBridgeMethod("cadre.asset-studio", "other.contribution", "generate", { handler: async () => "x" });
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const response = await session.handle(request());
     expect(response?.type).toBe("cadre-plugin-bridge.error");
   });
 
   it("refuses a request whose declared identity does not match this session's, on every field", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", { handler: async () => "x" });
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler: async () => "x" });
     const session = new PluginBridgeSession(IDENTITY, () => true);
     for (const field of ["pluginId", "contributionId", "instanceId", "machineId", "sessionId"] as const) {
       const response = await session.handle(request({ [field]: "forged", nonce: `n-${field}` }));
@@ -288,7 +298,7 @@ describe("PluginBridgeSession", () => {
   });
 
   it("refuses a replayed nonce, even though the first delivery succeeded", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", { handler: async () => "x" });
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler: async () => "x" });
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const first = await session.handle(request());
     const second = await session.handle(request());
@@ -300,7 +310,7 @@ describe("PluginBridgeSession", () => {
     // A flood of forged-identity or oversized requests, all sharing distinct nonces but never
     // reaching a handler, must not be able to starve out a legitimate nonce recorded later. Refusal
     // before recording is what this proves: the same nonce succeeds once genuine handling occurs.
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", { handler: async () => "x" });
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler: async () => "x" });
     const session = new PluginBridgeSession(IDENTITY, () => true);
     await session.handle(request({ pluginId: "forged" }));
     const response = await session.handle(request()); // Same nonce ("n-1") as the forged one above.
@@ -353,7 +363,7 @@ describe("PluginBridgeSession", () => {
   });
 
   it("refuses a write-requiring method for a viewer who can only read the machine", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
       handler: async () => "x",
       requiresWrite: true,
     });
@@ -363,7 +373,7 @@ describe("PluginBridgeSession", () => {
   });
 
   it("allows a write-requiring method for a viewer who can write", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
       handler: async () => "x",
       requiresWrite: true,
     });
@@ -380,7 +390,7 @@ describe("PluginBridgeSession", () => {
     same instance answers both calls, which is the whole point.
   */
   it("reads the write predicate live, so a viewer downgraded mid-session stops being served", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
       handler: async () => "x",
       requiresWrite: true,
     });
@@ -396,7 +406,7 @@ describe("PluginBridgeSession", () => {
   });
 
   it("reads it live in the other direction, so a tab opened before any role was known is not read-only forever", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
       handler: async () => "x",
       requiresWrite: true,
     });
@@ -415,7 +425,7 @@ describe("PluginBridgeSession", () => {
     const seen: boolean[] = [];
     let canWrite = false;
     const predicate = vi.fn(() => canWrite);
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
       handler: (_params, _identity, context) => {
         seen.push(context.canWrite);
         return "x";
@@ -500,7 +510,7 @@ describe("PluginBridgeSession", () => {
   });
 
   it("ignores every call once disposed", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", { handler: async () => "x" });
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler: async () => "x" });
     const session = new PluginBridgeSession(IDENTITY, () => true);
     session.dispose();
     expect(await session.handle(request())).toBeUndefined();
@@ -819,7 +829,7 @@ describe("PluginBridgeSession blob frames", () => {
   });
 
   it("frees a blob a handler took and then threw on", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "consume", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "consume", {
       handler: (params, _identity, context) => {
         context.takeBlob((params as { blobId: string }).blobId);
         throw new Error("upload rejected by the daemon");
@@ -835,7 +845,7 @@ describe("PluginBridgeSession blob frames", () => {
   });
 
   it("stages bytes for a viewer who may not write, and refuses them at the call that would import them", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "consume", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "consume", {
       handler: () => "unreachable",
       requiresWrite: true,
     });
@@ -879,7 +889,7 @@ describe("PluginBridgeSession blob frames", () => {
 describe("PluginBridgeSession binary results", () => {
   /** Register a handler that answers with `bytes` and `metadata`, exactly as `host.preview` does. */
   function registerBinary(bytesOut: Uint8Array, metadata: Record<string, unknown> = { mime: "image/png" }): void {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
       handler: () => pluginBridgeBinaryResult(bytesOut, metadata),
     });
   }
@@ -1003,7 +1013,7 @@ describe("PluginBridgeSession binary results", () => {
   it("says nothing back at all when the session was disposed mid-download", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
       handler: async () => {
         await gate;
         return pluginBridgeBinaryResult(new Uint8Array([1, 2]), { mime: "image/png" });
@@ -1016,6 +1026,148 @@ describe("PluginBridgeSession binary results", () => {
     // The authority this call was answered under is gone, so the bytes go nowhere -- and nothing
     // was minted in this page that would now need freeing.
     expect(await pending).toBeUndefined();
+  });
+});
+
+/**
+ * The forward for a plugin with no client code (spec 2026-09-08 §3.4): an unregistered method
+ * becomes a `plugin.call` when the roster says the plugin has a service, and stays the refusal it
+ * always was otherwise. A third-party package's frame speaks the same shape the built-in bridges
+ * do, so everything below reuses the session's normal dispatch path.
+ */
+describe("PluginBridgeSession forwarding to a service", () => {
+  /** A frame of the third-party plugin `p`, bound to machine `m`. */
+  const FORWARD_IDENTITY: PluginBridgeIdentity = {
+    pluginId: "p",
+    contributionId: "p.editor",
+    instanceId: "instance-p",
+    machineId: "m",
+    workspacePath: "/w",
+  };
+
+  function stubRuntime(): PluginHostRuntime {
+    return {
+      canWrite: () => true,
+      call: async () => null,
+      upload: async () => null,
+      download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }),
+      sendInput: () => false,
+    };
+  }
+
+  /** A valid manifest for `p` with one editor frame, plus whatever contributions the case adds. */
+  function manifestWith(...extra: PluginContributionMsg[]): PluginManifestMsg {
+    return {
+      id: "p",
+      name: "P",
+      version: "1.0.0",
+      engines: { cadre: "*" },
+      permissions: [],
+      contributions: [
+        { kind: "editor", id: "p.editor", title: "P", entry: "frame/p.html", scope: { min: "project", max: "session" } },
+        ...extra,
+      ],
+    };
+  }
+
+  const SERVICE: PluginContributionMsg = {
+    kind: "service", id: "p.service", name: "S", runtime: "node", entry: "service/s.mjs",
+    methods: [{ name: "status", access: "read" }], scope: { min: "project", max: "session" },
+  };
+
+  function forwardRequest(over: Partial<PluginBridgeCallRequest> = {}): PluginBridgeCallRequest {
+    // `sessionId: undefined` on purpose: `request()` defaults to the studio's session, and this
+    // frame is project-scoped, so leaving it would fail the scope guard rather than exercise dispatch.
+    return request({ ...FORWARD_IDENTITY, sessionId: undefined, nonce: `fwd-${String(Math.random())}`, method: "status", params: { a: 1 }, ...over });
+  }
+
+  it("forwards an unregistered method as a plugin.call when the plugin declares a service, and refuses otherwise", async () => {
+    const call = vi.fn(async () => ({ answered: true }));
+    setPluginHostRuntime({ ...stubRuntime(), call });
+    setMachinePlugins("m", [{ manifest: manifestWith(SERVICE), enabled: true }]);
+    const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true);
+
+    const answered = await session.handle(forwardRequest({ method: "status", params: { a: 1 } }));
+    expect(answered).toMatchObject({ type: "cadre-plugin-bridge.result", result: { answered: true } });
+    expect(call).toHaveBeenCalledWith(expect.objectContaining({ pluginId: "p", contributionId: "p.editor" }), "status", { a: 1 });
+
+    setMachinePlugins("m", [{ manifest: manifestWith(), enabled: true }]); // no service contribution
+    const refused = await session.handle(forwardRequest({ method: "status" }));
+    expect(refused).toMatchObject({ type: "cadre-plugin-bridge.error", message: 'no handler registered for "status"' });
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses when no roster has been read for the machine, and for a plugin the roster does not list", async () => {
+    const call = vi.fn(async () => ({ answered: true }));
+    setPluginHostRuntime({ ...stubRuntime(), call });
+    const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true);
+
+    expect(await session.handle(forwardRequest())).toMatchObject({ type: "cadre-plugin-bridge.error", message: 'no handler registered for "status"' });
+    setMachinePlugins("m", [{ manifest: { ...manifestWith(SERVICE), id: "someone-else" }, enabled: true }]);
+    expect(await session.handle(forwardRequest())).toMatchObject({ type: "cadre-plugin-bridge.error", message: 'no handler registered for "status"' });
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("does not ask the daemon on behalf of a disabled plugin, service or not", async () => {
+    const call = vi.fn(async () => ({ answered: true }));
+    setPluginHostRuntime({ ...stubRuntime(), call });
+    setMachinePlugins("m", [{ manifest: manifestWith(SERVICE), enabled: false }]);
+    const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true);
+
+    expect(await session.handle(forwardRequest())).toMatchObject({ type: "cadre-plugin-bridge.error", message: 'no handler registered for "status"' });
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("lets a registered method win over the forward", async () => {
+    const call = vi.fn(async () => ({ answered: "daemon" }));
+    setPluginHostRuntime({ ...stubRuntime(), call });
+    setMachinePlugins("m", [{ manifest: manifestWith(SERVICE), enabled: true }]);
+    const handler = vi.fn(async () => ({ answered: "client" }));
+    registerPluginBridgeMethod("p", "p.editor", "status", { handler });
+    const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true);
+
+    const answered = await session.handle(forwardRequest());
+    expect(answered).toMatchObject({ type: "cadre-plugin-bridge.result", result: { answered: "client" } });
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("forwards the session's validated identity, not a value re-read from the request", async () => {
+    const call = vi.fn<Parameters<PluginHostRuntime["call"]>, Promise<unknown>>(async () => null);
+    setPluginHostRuntime({ ...stubRuntime(), call });
+    setMachinePlugins("m", [{ manifest: manifestWith(SERVICE), enabled: true }]);
+    const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true);
+
+    await session.handle(forwardRequest({ params: undefined }));
+    expect(call).toHaveBeenCalledTimes(1);
+    // The very object the session was constructed with -- the guard has already matched the
+    // request's fields against it, and the daemon must see what was matched, never what was sent.
+    expect(call.mock.calls[0]?.[0]).toBe(FORWARD_IDENTITY);
+    expect(call.mock.calls[0]?.[1]).toBe("status");
+    expect(call.mock.calls[0]?.[2]).toBeUndefined();
+  });
+
+  it("collapses a rejected forward to the generic failure, never the daemon's text", async () => {
+    const call = vi.fn(async () => { throw new Error("read-only-role: token sk-secret at /home/x"); });
+    setPluginHostRuntime({ ...stubRuntime(), call });
+    setMachinePlugins("m", [{ manifest: manifestWith(SERVICE), enabled: true }]);
+    const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true);
+
+    const outcome = await session.handle(forwardRequest());
+    expect(outcome).toMatchObject({ type: "cadre-plugin-bridge.error", message: PLUGIN_BRIDGE_GENERIC_FAILURE });
+    expect(JSON.stringify(outcome)).not.toContain("sk-secret");
+    expect(JSON.stringify(outcome)).not.toContain("read-only-role");
+  });
+
+  it("is JSON-only: a forwarded request carrying bytes is refused before the daemon sees it", async () => {
+    const call = vi.fn(async () => ({ answered: true }));
+    setPluginHostRuntime({ ...stubRuntime(), call });
+    setMachinePlugins("m", [{ manifest: manifestWith(SERVICE), enabled: true }]);
+    const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true);
+
+    const outcome = await session.handle(forwardRequest({ bytes: bytes(8, 1) }));
+    expect(outcome).toMatchObject({ type: "cadre-plugin-bridge.error", message: "binary input is not permitted or exceeds the method limit" });
+    expect(call).not.toHaveBeenCalled();
   });
 });
 
@@ -1097,7 +1249,7 @@ describe("attachPluginBridge", () => {
   });
 
   it("revokes the channel on a later load and never grants the replacement document", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
       handler: async () => ({ ok: true }),
     });
     const iframe = fakeIframe();
@@ -1170,8 +1322,159 @@ describe("attachPluginBridge", () => {
     document.body.removeChild(iframe);
   });
 
+  /*
+    With a `document`, the frame's own `srcdoc` is the loader (`plugins/frameLoader.ts`): the first
+    `load` is the loader's, the plugin's document is posted across, and the port is granted only once
+    the loader says the document ran. These simulate the loader's half by dispatching its `loaded`
+    on this window with the frame's `contentWindow` as `source`, which is what a real one looks like.
+  */
+  describe("with a document for the loader", () => {
+    const DOCUMENT = '<html><body><script type="module">connect()</script></body></html>';
+
+    function recordPosts(iframe: HTMLIFrameElement): { data: unknown; transfer: Transferable[] | undefined }[] {
+      const contentWindow = iframe.contentWindow!;
+      const posted: { data: unknown; transfer: Transferable[] | undefined }[] = [];
+      const original = contentWindow.postMessage.bind(contentWindow);
+      contentWindow.postMessage = ((data: unknown, origin: string, transfer?: Transferable[]) => {
+        posted.push({ data, transfer });
+        return original(data, origin, transfer as never);
+      }) as typeof contentWindow.postMessage;
+      return posted;
+    }
+
+    function loaderSays(iframe: HTMLIFrameElement, data: unknown, source: Window | null = iframe.contentWindow): void {
+      window.dispatchEvent(new MessageEvent("message", { data, source: source as Window }));
+    }
+
+    it("posts the document on the first load and grants nothing until the loader answers loaded", () => {
+      const iframe = fakeIframe();
+      const posted = recordPosts(iframe);
+      const blocked = vi.fn();
+      const host = attachPluginBridge(iframe, IDENTITY, () => true, { document: DOCUMENT, onBlocked: blocked });
+      iframe.dispatchEvent(new Event("load"));
+
+      expect(posted).toHaveLength(1);
+      expect(posted[0].data).toEqual({ type: PLUGIN_FRAME_DOCUMENT_MESSAGE, html: DOCUMENT });
+      expect(posted[0].transfer).toBeUndefined();
+      // Not loaded yet: the loader has the document but has not said it ran.
+      expect(iframe.dataset.cadrePluginDocument).toBe("loading");
+
+      loaderSays(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE });
+      expect(posted).toHaveLength(2);
+      expect(posted[1].data).toMatchObject({ type: "cadre-plugin-bridge.init", instanceId: IDENTITY.instanceId });
+      expect(posted[1].transfer).toHaveLength(1);
+      expect(posted[1].transfer![0]).toBeInstanceOf(MessagePort);
+      expect(iframe.dataset.cadrePluginDocument).toBe("loaded");
+      expect(blocked).not.toHaveBeenCalled();
+
+      // A second `loaded` is not a second grant.
+      loaderSays(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE });
+      expect(posted).toHaveLength(2);
+      host.dispose();
+      document.body.removeChild(iframe);
+    });
+
+    it("blocks with the fixed sentence, never the loader's text, when the document failed to run", () => {
+      const iframe = fakeIframe();
+      const posted = recordPosts(iframe);
+      const blocked = vi.fn();
+      const host = attachPluginBridge(iframe, IDENTITY, () => true, { document: DOCUMENT, onBlocked: blocked });
+      iframe.dispatchEvent(new Event("load"));
+      loaderSays(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE, error: "TypeError: secret /home/me/token was refused" });
+
+      expect(blocked).toHaveBeenCalledTimes(1);
+      expect(blocked).toHaveBeenCalledWith(PLUGIN_BRIDGE_DOCUMENT_FAILED);
+      expect(blocked.mock.calls[0][0]).not.toContain("token");
+      expect(posted).toHaveLength(1); // the document; no init, no port
+      expect(iframe.dataset.cadrePluginDocument).toBe("loading");
+      // Too late to change its mind.
+      loaderSays(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE });
+      expect(posted).toHaveLength(1);
+      host.dispose();
+      document.body.removeChild(iframe);
+    });
+
+    it("blocks when the loader says nothing within the timeout, and grants nothing after it", () => {
+      vi.useFakeTimers();
+      try {
+        const iframe = fakeIframe();
+        const posted = recordPosts(iframe);
+        const blocked = vi.fn();
+        const host = attachPluginBridge(iframe, IDENTITY, () => true, { document: DOCUMENT, onBlocked: blocked });
+        iframe.dispatchEvent(new Event("load"));
+        vi.advanceTimersByTime(PLUGIN_BRIDGE_LOADED_TIMEOUT_MS - 1);
+        expect(blocked).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(1);
+        expect(blocked).toHaveBeenCalledWith(PLUGIN_BRIDGE_DOCUMENT_TIMED_OUT);
+        // A `loaded` arriving after the deadline is refused: the frame was marked blocked.
+        loaderSays(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE });
+        expect(posted).toHaveLength(1);
+        host.dispose();
+        document.body.removeChild(iframe);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("ignores a loaded whose source is not this frame's window, and one of another type", () => {
+      const iframe = fakeIframe();
+      const other = fakeIframe();
+      const posted = recordPosts(iframe);
+      const blocked = vi.fn();
+      const host = attachPluginBridge(iframe, IDENTITY, () => true, { document: DOCUMENT, onBlocked: blocked });
+      iframe.dispatchEvent(new Event("load"));
+      loaderSays(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE }, other.contentWindow);
+      loaderSays(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE }, null);
+      loaderSays(iframe, { type: "cadre-plugin-bridge.something-else" });
+      loaderSays(iframe, "loaded");
+      expect(posted).toHaveLength(1);
+      expect(blocked).not.toHaveBeenCalled();
+      loaderSays(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE });
+      expect(posted).toHaveLength(2);
+      host.dispose();
+      document.body.removeChild(iframe);
+      document.body.removeChild(other);
+    });
+
+    it("stops listening on dispose, and a later load still revokes a frame that never got its port", () => {
+      vi.useFakeTimers();
+      try {
+        const iframe = fakeIframe();
+        const posted = recordPosts(iframe);
+        const blocked = vi.fn();
+        const revoked = vi.fn();
+        const host = attachPluginBridge(iframe, IDENTITY, () => true, { document: DOCUMENT, onBlocked: blocked, onRevoked: revoked });
+        iframe.dispatchEvent(new Event("load"));
+        // The loader reloaded (or navigated) before answering: revoked, the wait is over, no grant.
+        iframe.dispatchEvent(new Event("load"));
+        expect(revoked).toHaveBeenCalledTimes(1);
+        expect(iframe.dataset.cadrePluginDocument).toBe("revoked");
+        loaderSays(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE });
+        vi.advanceTimersByTime(PLUGIN_BRIDGE_LOADED_TIMEOUT_MS);
+        expect(posted).toHaveLength(1);
+        expect(blocked).not.toHaveBeenCalled();
+        host.dispose();
+        document.body.removeChild(iframe);
+
+        const second = fakeIframe();
+        const secondPosted = recordPosts(second);
+        const secondBlocked = vi.fn();
+        const secondHost = attachPluginBridge(second, IDENTITY, () => true, { document: DOCUMENT, onBlocked: secondBlocked });
+        second.dispatchEvent(new Event("load"));
+        secondHost.dispose();
+        loaderSays(second, { type: PLUGIN_FRAME_LOADED_MESSAGE });
+        vi.advanceTimersByTime(PLUGIN_BRIDGE_LOADED_TIMEOUT_MS);
+        expect(secondPosted).toHaveLength(1);
+        expect(secondBlocked).not.toHaveBeenCalled();
+        document.body.removeChild(second);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it("routes a request that arrives on the transferred port through the session", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
       handler: async () => ({ ok: true }),
     });
     const iframe = fakeIframe();
@@ -1376,7 +1679,7 @@ describe("attachPluginBridge", () => {
   });
 
   it("reads the write predicate live on the channel it already handed over", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
       handler: async () => ({ ok: true }),
       requiresWrite: true,
     });
@@ -1406,7 +1709,7 @@ describe("attachPluginBridge", () => {
   });
 
   it("stops answering once disposed, even if a message still arrives on the port", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", { handler: async () => "x" });
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler: async () => "x" });
     const iframe = fakeIframe();
     const { port: gotPort } = capturePostedPort(iframe);
     const host = attachPluginBridge(iframe, IDENTITY, () => true);

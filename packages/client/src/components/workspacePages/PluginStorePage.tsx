@@ -1,4 +1,4 @@
-import { bundledPluginManifests } from "../../workbench/pluginBundles.js";
+import { bundledPluginManifests } from "../../workbench/pluginFrames.js";
 import { usePlatform } from "../../platform/context.js";
 import { loopbackTokenSource } from "../../daemon/loopbackToken.js";
 import { createLocalPluginController, routePluginControllerByMachine } from "./localPluginController.js";
@@ -11,15 +11,21 @@ import { useChatListModel } from "../use-chat-list.js";
 import { pluginProjectTargets } from "../PluginSidebar.js";
 import { contributionOffered, contributionScope, isPluginInstalled } from "../../workbench/pluginScope.js";
 import { contributionAvailability, openPlugin, type PluginUnavailableReason } from "../openPlugin.js";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   CircleCheck,
+  Loader2,
   Search,
   Settings2,
   ShieldCheck,
 } from "lucide-react";
-import type { MachinePluginStateMsg, PluginSettingFieldMsg } from "@cadre/protocol";
+import type {
+  MachinePluginStateMsg,
+  PluginCatalogEntryMsg,
+  PluginInstallRequestMsg,
+  PluginSettingFieldMsg,
+} from "@cadre/protocol";
 import { AppProvider, useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { selectLocalMachineId } from "../../store/context.js";
 import { useLocale, useT, type MessageKey } from "../../i18n/index.js";
@@ -50,6 +56,16 @@ import {
 } from "../ui/dialog.js";
 import { closeWorkspacePage, getWorkspaceRoute, openMachineSettings } from "./route.js";
 import { PAGE_TITLE, SECTION_LABEL, EYEBROW } from "../ui/typography.js";
+import { PluginInstallDialog, type PluginInstallDetails } from "./PluginInstallDialog.js";
+import { PluginCatalogList, type CatalogState } from "./PluginCatalogList.js";
+import { canInstallFromFile, parseInstallUrl, type InstallUrlRefusal } from "./pluginInstallSources.js";
+import { pickPluginArchive } from "../../tauri/pluginArchive.js";
+import { hasTauriBridge } from "../../store/credentials.js";
+import { createRegistryClient, type RegistryClient } from "../../plugins/registryClient.js";
+import { shouldCheckCatalog } from "../../plugins/catalogCheck.js";
+import { updatesFor, type PluginUpdate } from "../../plugins/pluginUpdates.js";
+import { BUILD_VERSION } from "../../platform/buildVersion.js";
+import { useLocalDaemonControls } from "../../daemon/context.js";
 
 type PluginState = MachinePluginStateMsg;
 const appOnly = (plugin: PluginState) => plugin.manifest.contributions.every((item) => item.kind === "theme" || contributionScope(plugin.manifest, item.id)?.min === "app");
@@ -83,6 +99,35 @@ const PERMISSION_KEYS = {
 
 function contributionName(contribution: Contribution): string {
   return "title" in contribution ? contribution.title : contribution.name;
+}
+
+/**
+ * The provenance badge a card wears, or `undefined` for none.
+ *
+ * Only the sources a person can *do* something about are named: `bundled` ships with the app and
+ * cannot be uninstalled; `url` and `path` were put there by hand, outside any registry, and are
+ * theirs to keep in step. A `registry` install is the ordinary case and wears nothing -- as does an
+ * entry with no `installed` at all, which is a daemon that predates packages.
+ */
+function sourceBadgeKey(plugin: PluginState): MessageKey | undefined {
+  switch (plugin.installed?.source) {
+    case "bundled": return "workspace.pluginStore.badgeBundled";
+    case "url":
+    case "path": return "workspace.pluginStore.badgeSideloaded";
+    default: return undefined;
+  }
+}
+
+/** The small provenance badge itself; nothing when {@link sourceBadgeKey} names none. */
+function SourceBadge({ plugin }: { plugin: PluginState }) {
+  const t = useT();
+  const key = sourceBadgeKey(plugin);
+  if (key === undefined) return null;
+  return (
+    <span data-testid="plugin-source-badge" className="mt-1 mr-1 inline-flex rounded-full bg-accent px-1.5 py-0.5 text-2xs text-muted-foreground">
+      {t(key)}
+    </span>
+  );
 }
 
 /** A manifest string in the reader's language when the plugin ships one, else as written. */
@@ -343,20 +388,51 @@ function WidgetVisibility({ pluginId, contributionId, title }: { pluginId: strin
 const KIND_ORDER: readonly Contribution["kind"][] = ["editor", "widget", "theme", "service"];
 type KindFilter = Contribution["kind"] | "all";
 
+/** Why a pasted URL was refused, in the reader's words. Reported beside the box, never sent. */
+const URL_REFUSAL_KEYS = {
+  empty: "workspace.pluginStore.packageUrlEmpty",
+  unparsable: "workspace.pluginStore.packageUrlUnparsable",
+  scheme: "workspace.pluginStore.packageUrlScheme",
+  tooLong: "workspace.pluginStore.packageUrlTooLong",
+} as const satisfies Record<InstallUrlRefusal, MessageKey>;
+
+/**
+ * What a pending *delete* is about. Three shapes because the command takes two forms and one of
+ * those forms means two different things to a person:
+ *
+ * - `package` -- an installed package, removed by the id it provides.
+ * - `revert` -- the same command against a package that shadows a bundled twin, which is why the
+ *   confirmation says the bundled version comes back rather than that the plugin goes away.
+ * - `directory` -- a *Not loaded* row, which has no id to name it by. The directory is root-relative
+ *   (`hello-frame/1.0.0`), which is all the daemon ever sends and all it accepts.
+ */
+type DeleteTarget =
+  | { kind: "package" | "revert"; pluginId: string; pluginName: string }
+  | { kind: "directory"; directory: string };
+
+/**
+ * A registry to talk to instead of the one the setting names.
+ *
+ * The **only** seam this page has for the network, and it exists because the alternative is worse:
+ * a scenario or a unit test that stubbed the ambient `fetch` would be stubbing the whole page's
+ * network, including the daemon transport, to reach one client. Nothing in the app passes it.
+ */
+type RegistrySeam = { registryClientForTests?: RegistryClient };
+
 /**
  * The bundled-plugin catalog with independent installation and enablement.
  *
  * A searchable card catalog with contribution and installation filters. Installation and
  * settings are local to this app; machine-dependent enablement uses the local daemon.
  */
-export function PluginStorePage({ preferredMachineId }: { preferredMachineId?: string }) {
+export function PluginStorePage({ preferredMachineId, registryClientForTests }: { preferredMachineId?: string } & RegistrySeam) {
   const contextId = useSessionState((s) => s.active.contextId);
   return contextId === "local"
-    ? <PluginStoreContent preferredMachineId={preferredMachineId} />
-    : <SharedWorkspacePluginStore preferredMachineId={preferredMachineId} />;
+    ? <PluginStoreContent preferredMachineId={preferredMachineId} registryClientForTests={registryClientForTests} />
+    : <SharedWorkspacePluginStore preferredMachineId={preferredMachineId} registryClientForTests={registryClientForTests} />;
 }
 
-function SharedWorkspacePluginStore({ preferredMachineId }: { preferredMachineId?: string }) {
+function SharedWorkspacePluginStore({ preferredMachineId, registryClientForTests }: { preferredMachineId?: string } & RegistrySeam) {
   const store = useStoreApi();
   const base = useController();
   const platform = usePlatform();
@@ -382,6 +458,7 @@ function SharedWorkspacePluginStore({ preferredMachineId }: { preferredMachineId
   return <AppProvider value={{ store, controller }}>
     <PluginStoreContent
       preferredMachineId={preferredMachineId}
+      registryClientForTests={registryClientForTests}
       localUnavailable={!ready}
       localError={error}
       retryLocal={() => setAttempt((value) => value + 1)}
@@ -389,7 +466,7 @@ function SharedWorkspacePluginStore({ preferredMachineId }: { preferredMachineId
   </AppProvider>;
 }
 
-function PluginStoreContent({ preferredMachineId, localUnavailable = false, localError, retryLocal }: {
+function PluginStoreContent({ preferredMachineId, registryClientForTests, localUnavailable = false, localError, retryLocal }: RegistrySeam & {
   preferredMachineId?: string;
   /** The independent local connection is not ready. Says nothing about any other machine. */
   localUnavailable?: boolean;
@@ -536,12 +613,52 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
   const [query, setQuery] = useState("");
   const [installedOnly, setInstalledOnly] = useState(false);
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
+  /*
+    The package layer's own state. All of it is about *files on a machine* and none of it touches
+    the app-wide installed set -- except at the one point `addPackage` records it, which is what
+    keeps an added package from being installed, enabled and offered nowhere.
+  */
+  /** The source a confirmation is open for; `undefined` means no dialog. */
+  const [pendingSource, setPendingSource] = useState<PluginInstallRequestMsg>();
+  /**
+   * What the registry said about that source, for a `registry` one. Set together with
+   * `pendingSource` and cleared with it, because a name from one plugin's version document over
+   * another plugin's source line would be the one thing this dialog must never do.
+   */
+  const [pendingDetails, setPendingDetails] = useState<PluginInstallDetails>();
+  /** The inline URL prompt: `undefined` when closed, the draft (possibly empty) when open. */
+  const [urlDraft, setUrlDraft] = useState<string>();
+  /** A URL this page refused. Reported beside the box, because it never reached the daemon. */
+  const [urlProblem, setUrlProblem] = useState<InstallUrlRefusal>();
+  const [pendingDelete, setPendingDelete] = useState<DeleteTarget>();
+  /** An install on the wire. Page-level rather than per-plugin: before the daemon answers there is no id. */
+  const [adding, setAdding] = useState(false);
   const searchBox = useRef<HTMLInputElement>(null);
   const generation = useRef(0);
 
   const read = useCallback(() => {
     setBusyIds(new Set());
     setPendingActions(new Map());
+    /*
+      And the package layer's own in-flight state, for `busyIds`' reason and one more.
+
+      Both are cleared by the *generation* guard on the way out of `addPackage` / `deletePackage`, so
+      an operation whose page has since changed machine deliberately leaves them alone -- which means
+      nothing else would ever put them back, and the Add buttons would stay disabled for the life of
+      the page behind an install nobody can report the end of. This is where they come back.
+
+      A confirmation that is still open goes with them. `pendingSource` and `pendingDelete` carry no
+      machine, and `addPackage` sends to whichever machine the page is showing *now*: a person who
+      opened "Add from file…" for one machine, switched the machine picker, and pressed Add would have
+      sent that machine's local path to a different one -- against a dialog that named the first by
+      name. Closing it is the honest answer; the source is one click away again.
+    */
+    setAdding(false);
+    setPendingSource(undefined);
+    setPendingDetails(undefined);
+    setPendingDelete(undefined);
+    setUrlDraft(undefined);
+    setUrlProblem(undefined);
     const mine = ++generation.current;
     setError(undefined);
     // `unavailable` is this box's own connection, so this skips the read only for the machine that
@@ -563,6 +680,83 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
       generation.current += 1;
     };
   }, [read]);
+
+  /*
+    The registry half of this page, and every rule about *when* it may speak.
+
+    The client is memoised on the URL rather than on the store's identity, because a new client per
+    render would restart every icon read below it. `registryClientForTests` is the seam the scenarios
+    and the unit tests use; nothing in the app passes it, so the shipped page always builds its own
+    from the setting.
+  */
+  const registryUrl = useSessionState((s) => s.registryUrl);
+  const catalogSnapshot = useSessionState((s) => s.pluginCatalog);
+  const catalogCheckedAt = useSessionState((s) => s.pluginCatalogCheckedAt);
+  const setPluginCatalog = useSessionState((s) => s.setPluginCatalog);
+  const setPluginUpdateCount = useSessionState((s) => s.setPluginUpdateCount);
+  const registry: RegistryClient | undefined = useMemo(
+    () => (registryClientForTests ?? (registryUrl === "" ? undefined : createRegistryClient(registryUrl))),
+    [registryClientForTests, registryUrl],
+  );
+  /**
+   * The version `engines.cadre` is matched against — **or `undefined`, which is often the honest
+   * answer.**
+   *
+   * Nothing on the wire carries a daemon's version: `MachineInfo` has no such field, so for a
+   * machine across a relay this client genuinely does not know, and `enginesAdmit` treats absence as
+   * "no objection" rather than as an exclusion. That direction is chosen: the alternative hides a
+   * release the remote daemon could have run, with a row saying it needs a newer CADRE than the one
+   * it is about to be installed on.
+   *
+   * For **this** box there are two answers and the better one is asked for first. The local daemon
+   * probe reports the running process's own `cadreVersion` (`daemon.info`), which is the real
+   * subject of the question; `BUILD_VERSION` is the fallback, and a reasonable one because the app
+   * bundles the `cadre` binary as a sidecar built from the same tree. The probe is inert outside a
+   * `LocalDaemonProvider` — the web build, every scenario, every unit test — which is exactly when
+   * the fallback applies.
+   */
+  const localDaemon = useLocalDaemonControls();
+  const daemonVersion = isThisBox ? localDaemon.status?.info?.cadreVersion ?? BUILD_VERSION : undefined;
+
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  /**
+   * Which base this mount has already started a read for.
+   *
+   * The second half of the anti-storm rule, and the half `shouldCheckCatalog` cannot supply: the
+   * predicate is a function of *landed* state, so between starting a request and its answer arriving
+   * it still says yes. `StrictMode` — which this app really does mount under (`main.tsx`) —
+   * double-invokes every effect, so without this the first open of the Store is two requests.
+   *
+   * A ref rather than state, because changing it must not re-render, and it is deliberately **not**
+   * cleared on cleanup: clearing it is what would let StrictMode's second invocation through.
+   */
+  const catalogAsked = useRef<string>();
+
+  /**
+   * The catalog read, and the **only** place one is started.
+   *
+   * Two guards, and neither replaces the other. `shouldCheckCatalog` bounds the rate across mounts
+   * and relaunches from state that is stored (see that function for the four cases); `catalogAsked`
+   * bounds it *within* a mount, where nothing has landed yet.
+   *
+   * The read is **not** aborted on unmount, unlike the roster read above. Its answer is app-level
+   * state — the snapshot every later open reuses and the badge the nav draws with the Store closed —
+   * so a read that has already left is one whose result is wanted whether or not this page is still
+   * on screen. Its ten-second deadline lives inside the client, so nothing here can hang.
+   */
+  useEffect(() => {
+    if (registry === undefined) return;
+    if (catalogAsked.current === registryUrl) return;
+    if (!shouldCheckCatalog(catalogSnapshot, catalogCheckedAt, registryUrl, Date.now())) return;
+    catalogAsked.current = registryUrl;
+    setCatalogLoading(true);
+    void registry.searchCatalog({}).then((result) => {
+      setCatalogLoading(false);
+      setPluginCatalog(result.ok
+        ? { registryUrl, ok: true, entries: result.value.entries }
+        : { registryUrl, ok: false, error: result.error });
+    });
+  }, [registry, catalogSnapshot, catalogCheckedAt, registryUrl, setPluginCatalog]);
 
   /*
     A roster that arrived by any route clears a failed read.
@@ -638,6 +832,214 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
         setBusyIds((current) => {
           const next = new Set(current);
           next.delete(pluginId);
+          return next;
+        });
+      }
+    }
+  }
+
+  /**
+   * Put a package on this machine, and then make it *offerable*.
+   *
+   * The second half is the part that is easy to leave out and impossible to diagnose afterwards. The
+   * daemon's install sets its own per-machine enable bit; whether a contribution is offered anywhere
+   * is the **app-wide** record (`installedPlugins`, spec §3, D5), and nothing on the daemon side
+   * writes that. An install that skipped it would leave the package installed, enabled, and offered
+   * by no surface in the product -- which reads exactly like an install that silently failed.
+   *
+   * Which id to record is the daemon's own answer (`installed.pluginId`), not a guess: nobody in
+   * this window has opened the archive, so only the machine that unpacked it knows which plugin was
+   * inside. This used to be worked out by difference -- whatever the roster now held that it did not
+   * before -- which was a heuristic standing in for a fact the daemon already had.
+   *
+   * It records that id **whatever the prior state was**, which is the part the difference could not
+   * express. A record made by difference is an inference; a person clicking *Add from file…* or
+   * *Add from URL…* is an explicit request for that package to be usable, and the answer to "was
+   * this id already recorded" does not change what the click meant. The case that settles it:
+   * sideloading a newer version of a **bundled** plugin the person had uninstalled app-wide. The id
+   * was in the roster all along as the bundled copy, so no difference names it -- the package lands,
+   * the machine bit is set, the newer version shadows the bundled one, and *nothing anywhere offers
+   * it*. No visible change at all, which reads exactly like an install that silently failed.
+   *
+   * An *uninstall* is still the app layer's own verb and is untouched by this: the rule is about
+   * what an explicit add means, not about an add outranking a later removal.
+   */
+  async function addPackage(source: PluginInstallRequestMsg) {
+    // The context this page chose its machine in, re-read before the send rather than only after the
+    // answer: another relay may list a machine under the same id, and a confirmation pressed after
+    // the context moved would put a package on a different person's machine. `read` closes an open
+    // confirmation on a machine change; this covers the change `read` cannot see.
+    if (!machineId || store.getState().active.contextId !== contextId || !machineWritableNow(store.getState())) return;
+    setPendingSource(undefined);
+    setPendingDetails(undefined);
+    const mine = generation.current;
+    setAdding(true);
+    setError(undefined);
+    try {
+      const snapshot = await controller.installMachinePlugin(machineId, source);
+      if (generation.current !== mine || store.getState().active.contextId !== contextId) return;
+      // Absent only from a daemon that predates the field. Nothing is recorded then, rather than a
+      // guess: the roster is the whole machine's, and the wrong id recorded here offers a plugin the
+      // person did not add.
+      if (snapshot.installed) store.getState().setPluginInstalled(snapshot.installed.pluginId, true);
+    } catch (reason) {
+      if (generation.current === mine) setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      if (generation.current === mine) setAdding(false);
+    }
+  }
+
+  /**
+   * *Get* a catalog row, or *Update* an installed one. One function, because they are one command:
+   * the same `registry` source, the same confirmation, the same install.
+   *
+   * The **version document is read first**, and that is not only so the dialog has a name and a
+   * digest to show. It is the one check available before anything is fetched that the release being
+   * offered really exists at that version — a catalog page can be a minute stale, and a row whose
+   * version was yanked in between should say so here rather than as a daemon error after the
+   * confirmation.
+   *
+   * Nothing installs from this: it opens the confirmation, and `addPackage` is what sends.
+   */
+  async function getFromRegistry(entry: PluginCatalogEntryMsg, version: string) {
+    if (registry === undefined || !machineId || store.getState().active.contextId !== contextId) return;
+    // The base this read is about, captured so the check after the await compares like with like.
+    const base = registryUrl;
+    const mine = generation.current;
+    setBusyIds((current) => new Set(current).add(entry.id));
+    setError(undefined);
+    try {
+      const result = await registry.readCatalogVersion(entry.id, version);
+      if (generation.current !== mine) return;
+      /*
+        The Registry URL is a setting, and this read is not instant.
+
+        `generation` covers unmount and a machine change; it says nothing about the *registry* being
+        replaced while a version document was in flight. Without this check the old registry's answer
+        would open a confirmation naming a base the user has since moved away from, and pressing Add
+        would install from it. Raised by an independent review.
+      */
+      if (store.getState().registryUrl !== base) return;
+      if (!result.ok) {
+        setError(result.error.message);
+        return;
+      }
+      /*
+        The registry's own answer about the id it was asked for. A document naming another plugin (or
+        another version) is one this page must not turn into a confirmation: the dialog would name
+        one package and the daemon would fetch what it was asked for, which is exactly the pairing a
+        confirmation exists to make impossible. The daemon checks this again on its side (plan 3
+        task 10) -- twice, because neither end being wrong is the property, not either one.
+      */
+      if (result.value.id !== entry.id || result.value.version !== version
+        // The *manifest* too, and not only the document's own two fields. They are what the daemon
+        // reads and what the package becomes once it lands, so a document whose envelope agrees and
+        // whose manifest does not is the same substitution wearing a different hat. Added by an
+        // independent review; the daemon checks both halves as well (install.rs), which is the
+        // point — neither end being wrong is the property.
+        || result.value.manifest.id !== entry.id || result.value.manifest.version !== version) {
+        setError(t("workspace.pluginStore.catalogMismatch", { plugin: entry.displayName }));
+        return;
+      }
+      /*
+        A yanked release is still *downloadable* by exact version — that is what keeps an existing
+        install working (§4.3) — but it is withdrawn, and not offering a new one is the whole
+        purpose of yanking it. The catalog list cannot know: it is fetched at most once a day, so
+        the version it names may have been withdrawn since. This document is the first thing that
+        says so, and it said so and was ignored. Raised by an independent review.
+      */
+      if (result.value.yanked) {
+        setError(t("workspace.pluginStore.catalogYanked", { plugin: entry.displayName, version }));
+        return;
+      }
+      /*
+        And a release with no archive at all is nothing to confirm. The daemon refuses it after the
+        confirmation, which is the wrong side of the dialog to learn it on.
+      */
+      if (result.value.assets.length === 0) {
+        setError(t("workspace.pluginStore.catalogNoAsset", { plugin: entry.displayName, version }));
+        return;
+      }
+      // Only for a release that ships one archive; see `PluginInstallDetails`.
+      const only = result.value.assets.length === 1 ? result.value.assets[0] : undefined;
+      setPendingDetails({
+        name: entry.displayName,
+        publisher: entry.publisher,
+        version,
+        ...(only === undefined ? {} : { sha256: only.sha256 }),
+      });
+      setPendingSource({ kind: "registry", registry: base, pluginId: entry.id, version });
+    } finally {
+      if (generation.current === mine) {
+        setBusyIds((current) => {
+          const next = new Set(current);
+          next.delete(entry.id);
+          return next;
+        });
+      }
+    }
+  }
+
+  /**
+   * Ask the host for an archive path and, if one came back, confirm it. Nothing here reads the file.
+   *
+   * The `catch` is load-bearing rather than defensive. `pickPluginArchive` resolves `null` for the
+   * two ordinary "nothing to do" answers -- a dismissed dialog, a window with no host -- so a
+   * *rejection* is the host itself failing to open a dialog, which is exactly the case a person needs
+   * told: without this the promise rejects into `void`, the button does nothing at all, and the only
+   * trace is an unhandled rejection in a console they do not have.
+   */
+  async function chooseArchive() {
+    const mine = generation.current;
+    try {
+      const path = await pickPluginArchive();
+      if (path !== null && generation.current === mine) setPendingSource({ kind: "path", path });
+    } catch (reason) {
+      if (generation.current === mine) setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  }
+
+  /** Validate the pasted URL and open the confirmation, or report inline and send nothing. */
+  function submitUrl() {
+    const parsed = parseInstallUrl(urlDraft ?? "");
+    if (!parsed.ok) {
+      setUrlProblem(parsed.reason);
+      return;
+    }
+    setUrlDraft(undefined);
+    setUrlProblem(undefined);
+    setPendingSource({ kind: "url", url: parsed.url });
+  }
+
+  /**
+   * Take a package off this machine. One call for all three buttons, because they are one command:
+   * *Delete package*, *Revert to bundled* (the same delete, whose effect is that the bundled twin
+   * loads again) and *Delete* on a *Not loaded* row.
+   *
+   * The daemon's refusals are shown rather than swallowed -- notably its "delete it by id instead"
+   * for a directory `installed.json` still names, which is advice the reader can act on and which
+   * would be invisible if this reported only that something went wrong.
+   */
+  async function deletePackage(target: DeleteTarget) {
+    // Re-read for `addPackage`'s reason, and it matters more here: this one deletes.
+    if (!machineId || store.getState().active.contextId !== contextId || !machineWritableNow(store.getState())) return;
+    setPendingDelete(undefined);
+    const mine = generation.current;
+    const busyKey = target.kind === "directory" ? target.directory : target.pluginId;
+    setBusyIds((current) => new Set(current).add(busyKey));
+    setError(undefined);
+    try {
+      await controller.uninstallMachinePlugin(
+        machineId,
+        target.kind === "directory" ? { directory: target.directory } : { pluginId: target.pluginId },
+      );
+    } catch (reason) {
+      if (generation.current === mine) setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      if (generation.current === mine) {
+        setBusyIds((current) => {
+          const next = new Set(current);
+          next.delete(busyKey);
           return next;
         });
       }
@@ -724,12 +1126,24 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
       : undefined;
   }
 
-  // Every plugin the daemon reports is one this build bundles (`crates/cadred/src/plugins.rs`
-  // embeds the manifests), so the roster *is* the catalog. An allowlist here once hid Desktop Pet
-  // from the only page that can turn a plugin on.
+  // Every plugin the daemon reports is a package it loaded from one of its two roots -- the bundled
+  // packages this build ships and the ones a person installed (`crates/cadred/src/plugins/packages.rs`
+  // reads both) -- so the roster *is* the catalog. An allowlist here once hid Desktop Pet from the
+  // only page that can turn a plugin on. The directories it found and could *not* load are listed
+  // apart, above the catalog.
   const catalogPlugins = plugins ?? [];
   const selected = catalogPlugins.find((plugin) => plugin.manifest.id === selectedId);
   const installedPlugins = catalogPlugins.filter(isInstalled);
+  // Orthogonal to the installed filter: that one is about what is *installed* (the app layer), this
+  // one lists package directories the daemon found and could not load at all, so there is nothing to
+  // install or enable. Provenance and enablement are different questions about the same package.
+  const notLoaded = machine?.pluginsBroken ?? [];
+  // Plugin ids the daemon says it is still installing. Absent on a daemon that predates installs,
+  // which reads as none -- the same way `pluginsBroken` absent reads as nothing broken.
+  const installingIds = new Set(machine?.pluginsInstalling ?? []);
+  // A path names a file on the machine that reads it, so this is offered for the local box only, and
+  // only where there is a host to open a native dialog.
+  const canAddFile = canInstallFromFile(isThisBox, hasTauriBridge());
 
   // The filter offers only the kinds the catalog actually has, in a fixed order, so a build with
   // no theme plugin does not show a "Theme" pill that can only ever empty the list. A chosen kind
@@ -740,6 +1154,50 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
   );
   const activeKind: KindFilter = kindFilter !== "all" && kinds.includes(kindFilter) ? kindFilter : "all";
   const needle = query.trim().toLocaleLowerCase();
+
+  /*
+    The catalog, as this render sees it. A snapshot read from **another** registry counts as nothing
+    known: the setting changed and the effect above is about to replace it, and offering *Get*
+    against the previous registry's rows in the meantime would install from a base the user has
+    moved away from.
+  */
+  const currentCatalog = catalogSnapshot?.registryUrl === registryUrl ? catalogSnapshot : undefined;
+  const catalogEntries = currentCatalog?.ok === true ? currentCatalog.entries : [];
+  /*
+    Filtered **here**, not by asking the registry again with `?q=`.
+
+    The search box is a keystroke stream; a request per keystroke is the loop the once-a-day rule
+    exists to prevent, and it would put the catalog into a loading state on every character while a
+    reader watched. One page is what a catalog of this size is, and the box already filters the
+    machine's own list the same way.
+  */
+  const visibleCatalog = needle.length === 0
+    ? catalogEntries
+    : catalogEntries.filter((entry) => [entry.displayName, entry.id, entry.publisher, entry.description ?? ""]
+      .join("\n").toLocaleLowerCase().includes(needle));
+  const catalogState: CatalogState = registry === undefined
+    ? { kind: "idle" }
+    : catalogLoading
+      ? { kind: "loading" }
+      : currentCatalog === undefined
+        ? { kind: "idle" }
+        : currentCatalog.ok
+          ? { kind: "ready", entries: visibleCatalog }
+          : { kind: "failed", error: currentCatalog.error };
+
+  /*
+    Which installed packages the registry has something newer for -- and the count the workspace
+    nav badges, which is why it is written to the store rather than kept here: the nav is drawn
+    whether or not this page is mounted.
+
+    **Nothing here installs.** `updatesFor` answers a question; a person pressing Update is what
+    sends anything.
+  */
+  const updates = updatesFor(catalogPlugins, catalogEntries, daemonVersion);
+  const updateFor = new Map<string, PluginUpdate>(updates.map((update) => [update.pluginId, update]));
+  useEffect(() => {
+    setPluginUpdateCount(updates.length);
+  }, [updates.length, setPluginUpdateCount]);
   const visiblePlugins = catalogPlugins.filter((plugin) => {
     if (installedOnly && !isInstalled(plugin)) return false;
     if (activeKind !== "all" && !plugin.manifest.contributions.some((c) => c.kind === activeKind)) return false;
@@ -768,13 +1226,24 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
   const actionButtons = (plugin: PluginState) => {
     const editors = plugin.manifest.contributions.filter((c): c is Extract<Contribution, { kind: "editor" }> => c.kind === "editor");
     const editor = editors[0];
-    const zeroPlugin = ["gear-zero-sync", "gear-zero-help"].includes(plugin.manifest.id);
-    const busy = busyIds.has(plugin.manifest.id);
+    const zeroPlugin = ["cadre.gear-zero-sync", "cadre.gear-zero-help"].includes(plugin.manifest.id);
+    /*
+      Two kinds of busy, and they must not be confused. `appBusy` is a command *this page* has in
+      flight for the plugin -- the app-wide record, or the machine's enable bit -- and it is what
+      renames the Install/Uninstall button to say so. `installingHere` is the daemon writing a
+      package's files, which disables every action on the card (none of them can be honoured until
+      the files are there) but must **not** relabel the app-layer button: an install in progress
+      once read "Uninstalling…" because both were folded into one flag.
+    */
+    const installingHere = installingIds.has(plugin.manifest.id);
+    const appBusy = busyIds.has(plugin.manifest.id);
+    const update = updateFor.get(plugin.manifest.id);
+    const busy = appBusy || installingHere;
     const locallyAvailable = installableHere(plugin);
     const installed = isInstalled(plugin);
     const pending = pendingActions.get(plugin.manifest.id);
     const action = installed ? "uninstall" : "install";
-    const waiting = busy && (pending === action || pending === undefined);
+    const waiting = appBusy && (pending === action || pending === undefined);
     const actionLabel = t(waiting
       ? installed ? "workspace.pluginStore.uninstalling" : "workspace.pluginStore.installing"
       : installed ? "workspace.pluginStore.uninstall" : "workspace.pluginStore.install");
@@ -790,7 +1259,7 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
     const canOpen = openable && !offline && !busy;
     const openButtons = editors.map((entry) => {
       // Help delivery is opened from the accepted task's local project.
-      if (plugin.manifest.id === "gear-zero-help" && entry.id === "gear-zero-help.delivery") return null;
+      if (plugin.manifest.id === "cadre.gear-zero-help" && entry.id === "cadre.gear-zero-help.delivery") return null;
       const action = { pluginId: plugin.manifest.id, contributionId: entry.id, title: entry.title };
       const offered = (level: "machine" | "project" | "session") => contributionOffered(plugin, entry.id, level, state.installedPlugins);
       const withChat = machineId !== undefined && sessionMatches && offered("session")
@@ -806,9 +1275,57 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
         {zeroPlugin ? "Open" : editors.length > 1 ? entry.title : t("workspace.pluginStore.open")}
       </Button>;
     });
+    /*
+      The **package** layer, and the third kind of control on a card: files on this machine, which is
+      not the same question as either install or enable.
+
+      *Revert to bundled* and *Delete package* are one command (`uninstall { pluginId }`) under two
+      names, because deleting the installed copy of an id this build also ships means the bundled twin
+      loads again -- so `shadowed` decides which sentence is true, and it wins when both could be
+      drawn. A `bundled` package offers neither: the daemon refuses to delete out of its own install
+      tree. So does a roster with no `installed` at all, which is a daemon that predates packages and
+      therefore cannot be asked. An app-level entry drawn from this build's own manifests with no
+      machine behind it has no `installed` either, so it offers neither.
+
+      `shadowed` alone decides it, and **not** the app-wide `installed` flag: whether a plugin is
+      offered anywhere has nothing to do with which files a delete would leave behind.
+    */
+    const packageAction = plugin.shadowed !== undefined
+      ? { kind: "revert" as const, label: "workspace.pluginStore.packageRevert" as const, aria: "workspace.pluginStore.packageRevertAria" as const }
+      : plugin.installed !== undefined && plugin.installed.source !== "bundled"
+        ? { kind: "package" as const, label: "workspace.pluginStore.packageDelete" as const, aria: "workspace.pluginStore.packageDeleteAria" as const }
+        : undefined;
     return (
       <>
+        {installingHere ? (
+          <span
+            role="status"
+            aria-label={t("workspace.pluginStore.packageAddingAria", { plugin: plugin.manifest.name, machine: machineName })}
+            className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+          >
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+            {t("workspace.pluginStore.packageAdding")}
+          </span>
+        ) : null}
         {openButtons}
+        {/*
+          The registry has a newer version this daemon can run. The same `registry` install path a
+          catalog row's *Get* takes, confirmation and all -- an update replaces software that is
+          running, so it is not a quieter operation than an install and must not have a quieter
+          dialog. Gated on the same writes as the package buttons.
+        */}
+        {update ? (
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 rounded-full px-3 text-xs"
+            disabled={!writable || offline || busy}
+            aria-label={t("workspace.pluginStore.catalogUpdateAria", { plugin: plugin.manifest.name, version: update.to })}
+            onClick={() => void getFromRegistry(update.entry, update.to)}
+          >
+            {t("workspace.pluginStore.catalogUpdate", { version: update.to })}
+          </Button>
+        ) : null}
         <Button
           size="sm"
           variant={installed ? "secondary" : "default"}
@@ -824,12 +1341,24 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
           <Button size="sm" variant={isEnabled(plugin) ? "secondary" : "default"}
             className={cn("h-7 rounded-full px-3 text-xs", isEnabled(plugin) && "shadow-none")}
             disabled={busy || !locallyAvailable || (!appOnly(plugin) && (!writable || offline))}
-            aria-busy={busy && (pending === "disable" || pending === "enable")}
+            aria-busy={appBusy && (pending === "disable" || pending === "enable")}
             aria-label={t(isEnabled(plugin) ? "workspace.pluginStore.disableAria" : "workspace.pluginStore.enableAria", { plugin: plugin.manifest.name })}
             onClick={() => void setInstalled(plugin.manifest.id, !isEnabled(plugin), true)}>
-            {t(busy && (pending === "disable" || pending === "enable")
+            {t(appBusy && (pending === "disable" || pending === "enable")
               ? isEnabled(plugin) ? "workspace.pluginStore.disabling" : "workspace.pluginStore.enabling"
               : isEnabled(plugin) ? "workspace.pluginStore.disable" : "workspace.pluginStore.enable")}
+          </Button>
+        ) : null}
+        {packageAction ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 rounded-full px-3 text-xs text-destructive hover:text-destructive"
+            disabled={!writable || offline || busy}
+            aria-label={t(packageAction.aria, { plugin: plugin.manifest.name })}
+            onClick={() => setPendingDelete({ kind: packageAction.kind, pluginId: plugin.manifest.id, pluginName: plugin.manifest.name })}
+          >
+            {t(packageAction.label)}
           </Button>
         ) : null}
       </>
@@ -914,13 +1443,115 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
               <span className="opacity-60">{installedPlugins.length}</span>
             </button>
           </div>
-          <div className="relative w-56 max-w-full">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
-            <Input ref={searchBox} type="search" value={query} onChange={(event) => setQuery(event.target.value)}
-              placeholder={t("workspace.pluginStore.searchPlaceholder")} aria-label={t("workspace.pluginStore.searchPlaceholder")}
-              className="h-8 rounded-full pl-8 pr-3 text-xs md:text-xs" />
+          <div className="flex w-full flex-wrap items-center gap-2">
+            <div className="relative w-56 max-w-full">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
+              <Input ref={searchBox} type="search" value={query} onChange={(event) => setQuery(event.target.value)}
+                placeholder={t("workspace.pluginStore.searchPlaceholder")} aria-label={t("workspace.pluginStore.searchPlaceholder")}
+                className="h-8 rounded-full pl-8 pr-3 text-xs md:text-xs" />
+            </div>
+            {/* Drawn only where a picked path would mean something: the local box, in a window with a
+                host to open a native dialog. See `canInstallFromFile`. */}
+            {canAddFile ? (
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8 rounded-full px-3 text-xs"
+                disabled={!writable || offline || adding}
+                aria-label={t("workspace.pluginStore.packageAddFromFileAria")}
+                onClick={() => void chooseArchive()}
+              >
+                {t("workspace.pluginStore.packageAddFromFile")}
+              </Button>
+            ) : null}
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8 rounded-full px-3 text-xs"
+              disabled={!writable || offline || adding}
+              aria-label={t("workspace.pluginStore.packageAddFromUrlAria")}
+              onClick={() => { setUrlDraft(""); setUrlProblem(undefined); }}
+            >
+              {t("workspace.pluginStore.packageAddFromUrl")}
+            </Button>
           </div>
+          {/* The inline prompt, and the inline refusal: a URL this page cannot accept never reaches
+              the daemon, so its reason belongs beside the box rather than on the page's error line. */}
+          {urlDraft !== undefined ? (
+            <form
+              className="grid w-full gap-1.5 rounded-xl border border-border bg-card p-3"
+              onSubmit={(event) => { event.preventDefault(); submitUrl(); }}
+            >
+              <label className="text-xs font-medium" htmlFor="plugin-store-package-url">
+                {t("workspace.pluginStore.packageUrlLabel")}
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  id="plugin-store-package-url"
+                  className="h-8 min-w-0 flex-1 basis-56 text-xs md:text-xs"
+                  value={urlDraft}
+                  placeholder={t("workspace.pluginStore.packageUrlPlaceholder")}
+                  onChange={(event) => { setUrlDraft(event.target.value); setUrlProblem(undefined); }}
+                />
+                <Button type="submit" size="sm">{t("workspace.pluginStore.packageUrlSubmit")}</Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => { setUrlDraft(undefined); setUrlProblem(undefined); }}
+                >
+                  {t("workspace.pluginStore.packageUrlCancel")}
+                </Button>
+              </div>
+              {urlProblem ? (
+                <p role="alert" className="text-xs text-destructive">{t(URL_REFUSAL_KEYS[urlProblem])}</p>
+              ) : null}
+            </form>
+          ) : null}
         </div>
+        {/*
+          What the daemon found and refused. Directory and reason verbatim, in monospace, because
+          both are the daemon's own words about one package -- a paraphrase would cost the reader the
+          exact file name in the reason. The directory is **root-relative** (`<id>/<version>`, or a
+          bundled package's own directory name), never the machine's absolute path: the daemon does
+          not send one, because a roster is readable by a collaborator who has no business knowing
+          the owner's user name or checkout layout. It is also exactly what
+          `machine.plugins.uninstall` takes as its `directory`, which is how the Delete on each row
+          removes one.
+        */}
+        {notLoaded.length > 0 ? (
+          <section aria-labelledby="plugin-store-not-loaded" className="grid gap-3 pb-3">
+            <SectionHeading
+              id="plugin-store-not-loaded"
+              title={t("workspace.pluginStore.notLoaded")}
+              aside={t("workspace.pluginStore.notLoadedLead", { machine: machineName })}
+            />
+            <ul className="grid gap-2">
+              {notLoaded.map((entry) => (
+                <li key={entry.directory} className="grid gap-1 rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-xs">
+                  <code className="break-all font-mono font-medium">{entry.directory}</code>
+                  <code className="break-words font-mono text-muted-foreground">{entry.reason}</code>
+                  {/* Removed by *directory*, because a package the daemon could not read has no id to
+                      name it by. The daemon refuses a directory `installed.json` still names, telling
+                      the reader to delete by id instead -- a refusal this page shows rather than
+                      swallows, since it is advice they can act on. */}
+                  <div className="pt-1">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2.5 text-xs text-destructive hover:text-destructive"
+                      disabled={!writable || offline || busyIds.has(entry.directory)}
+                      aria-label={t("workspace.pluginStore.packageDeleteDirectoryAria", { directory: entry.directory })}
+                      onClick={() => setPendingDelete({ kind: "directory", directory: entry.directory })}
+                    >
+                      {t("workspace.pluginStore.packageDeleteDirectory")}
+                    </Button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
         <section aria-labelledby="plugin-store-catalog" className="grid gap-3 pt-3">
           <SectionHeading
             id="plugin-store-catalog"
@@ -971,7 +1602,7 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
                       aria-label={t("workspace.pluginStore.details", { plugin: plugin.manifest.name })}
                       onClick={() => setSelectedId(plugin.manifest.id)}
                     >
-                      <PluginIcon plugin={plugin} className="h-14 w-14" />
+                      <PluginIcon machineId={machineId} plugin={plugin} className="h-14 w-14" />
                       <span className="min-w-0 w-full flex-1">
                         <span className="block text-base font-semibold leading-snug [overflow-wrap:anywhere]">{plugin.manifest.name}</span>
                         {/* Its own line, not a badge beside the name: the name row is already the
@@ -989,6 +1620,7 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
                         {plugin.manifest.description ? (
                           <span className="mt-1 line-clamp-2 text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{plugin.manifest.description}</span>
                         ) : null}
+                        <SourceBadge plugin={plugin} />
                         {availability ? (
                           <span className="mt-1 inline-flex rounded-full bg-accent px-1.5 py-0.5 text-2xs text-muted-foreground">{availability}</span>
                         ) : null}
@@ -1022,14 +1654,73 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
             </ul>
           )}
         </section>
+
+        {/*
+          The registry's catalog, last, because it is the only list on this page that is not a fact
+          about the machine: everything above is what the daemon has, this is what a service the
+          user configured says it could have. It is also the only one that can be *missing*, and
+          putting it here means a registry that is down costs a quiet line at the bottom rather than
+          anything the reader came for.
+        */}
+        <PluginCatalogList
+          state={catalogState}
+          client={registry}
+          daemonVersion={daemonVersion}
+          installed={catalogPlugins}
+          busyIds={busyIds}
+          disabled={!writable || offline || adding}
+          query={query}
+          onGet={(entry) => void getFromRegistry(entry, entry.latest.version)}
+        />
         </> : null}
       </div>
+
+      {/* Every add goes through this, file, URL and registry alike: one place says what installing a
+          package grants, so there is no second route that could stop saying it. */}
+      {pendingSource ? (
+        <PluginInstallDialog
+          source={pendingSource}
+          machineName={machineName}
+          {...(pendingDetails === undefined ? {} : { details: pendingDetails })}
+          onConfirm={(source) => void addPackage(source)}
+          onCancel={() => { setPendingSource(undefined); setPendingDetails(undefined); }}
+        />
+      ) : null}
+
+      {/* And every delete goes through this one. Three sentences, one command -- see `DeleteTarget`. */}
+      <Dialog open={pendingDelete !== undefined} onOpenChange={(open) => { if (!open) setPendingDelete(undefined); }}>
+        {pendingDelete ? (
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>
+                {t(pendingDelete.kind === "revert" ? "workspace.pluginStore.packageRevertTitle" : "workspace.pluginStore.packageDeleteTitle")}
+              </DialogTitle>
+              <DialogDescription className="[overflow-wrap:anywhere]">
+                {pendingDelete.kind === "directory"
+                  ? t("workspace.pluginStore.packageDeleteDirectoryBody", { directory: pendingDelete.directory, machine: machineName })
+                  : t(
+                    pendingDelete.kind === "revert" ? "workspace.pluginStore.packageRevertBody" : "workspace.pluginStore.packageDeleteBody",
+                    { plugin: pendingDelete.pluginName, machine: machineName },
+                  )}
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter className="flex-wrap">
+              <Button size="sm" variant="outline" onClick={() => setPendingDelete(undefined)}>
+                {t("workspace.pluginStore.packageDeleteCancel")}
+              </Button>
+              <Button size="sm" variant="destructive" onClick={() => void deletePackage(pendingDelete)}>
+                {t("workspace.pluginStore.packageDeleteConfirm")}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        ) : null}
+      </Dialog>
 
       <Dialog open={selected !== undefined} onOpenChange={(open) => { if (!open) setSelectedId(undefined); }}>
         {selected ? (
           <DialogContent className="left-auto right-0 top-0 h-dvh max-h-none w-full max-w-md translate-x-0 translate-y-0 content-start gap-0 overflow-y-auto rounded-none p-0 sm:rounded-l-lg sm:rounded-r-none">
             <DialogHeader className="border-b border-border p-5 pr-12 text-left">
-              <PluginIcon plugin={selected} className="mb-3 h-14 w-14" />
+              <PluginIcon machineId={machineId} plugin={selected} className="mb-3 h-14 w-14" />
               <DialogTitle>{selected.manifest.name}</DialogTitle>
               <DialogDescription>{selected.manifest.description}</DialogDescription>
               <div className="flex flex-wrap gap-1.5 pt-2 text-xs">

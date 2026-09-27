@@ -45,8 +45,9 @@ export function PluginTabPlaceholder({ state, target, title, onClose }: PluginTa
             : t("workspace.pluginTab.waitingSession")
     : state.reason === "disabled" ? t("workspace.pluginTab.goneDisabled", { plugin: title, machine: machineName })
       : state.reason === "not-installed" ? t("workspace.pluginTab.goneNotInstalled", { plugin: title })
-      : state.reason === "no-bundle" ? t("workspace.pluginTab.goneNoBundle", { plugin: title })
-        : t("workspace.pluginTab.goneSessionEnded");
+        : state.reason === "no-document" ? t("workspace.pluginTab.goneNoDocument", { plugin: title })
+          : state.reason === "no-loader" ? t("workspace.pluginTab.goneNoLoader", { plugin: title })
+            : t("workspace.pluginTab.goneSessionEnded");
 
   const reopen = () => {
     setReopenFailed(false);
@@ -59,7 +60,7 @@ export function PluginTabPlaceholder({ state, target, title, onClose }: PluginTa
     <div role={state.kind === "waiting" ? "status" : "alert"} data-cadre-plugin-placeholder={state.kind} data-cadre-plugin-reason={state.reason}
       className="flex h-full w-full flex-col items-center gap-3 overflow-y-auto p-6 text-center text-sm text-muted-foreground [&>*:first-child]:mt-auto [&>*:last-child]:mb-auto">
       {/* A failure reads as one; waiting and an ordinary ended session stay neutral. */}
-      <p className={`w-full min-w-0 max-w-md [overflow-wrap:anywhere] ${state.kind === "gone" && state.reason === "no-bundle" ? "text-destructive" : ""}`}>{message}</p>
+      <p className={`w-full min-w-0 max-w-md [overflow-wrap:anywhere] ${state.kind === "gone" && (state.reason === "no-document" || state.reason === "no-loader") ? "text-destructive" : ""}`}>{message}</p>
       {reopenFailed && <p role={state.kind === "waiting" ? "alert" : undefined} className="text-destructive">{t("workspace.pluginSidebar.openFailed")}</p>}
       <div className="flex flex-wrap justify-center gap-2">
         {(state.kind === "gone" && (state.reason === "disabled" || state.reason === "not-installed")) && (

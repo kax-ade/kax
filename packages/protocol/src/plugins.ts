@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { PLUGIN_SCOPE_LEVELS } from "./plugin-anchors.js";
-import { MachineId, RequestId, SessionId } from "./primitives.js";
+import { MachineId, RequestId, SessionId, Timestamp } from "./primitives.js";
 
 /**
  * # Plugins
@@ -13,11 +13,28 @@ import { MachineId, RequestId, SessionId } from "./primitives.js";
  */
 
 /**
- * Bounded, unlike `MachineId`/`SessionId`: a plugin id comes from a bundled manifest rather than
- * the daemon's session-id generator. `min(1)` keeps "absent" out of band; `max(128)` prevents an
- * invalid manifest from carrying an unbounded string through every local message that names it.
+ * `name` or `publisher.name`: lower-case, digits and dashes, one optional dot. The namespace is
+ * optional until the registry lands (spec 2026-09-08 §1.3); bounded because the id names files and
+ * directories on the daemon's disk (`<state_dir>/<id>.json`, `<state_dir>/plugins/<id>/`).
  */
-export const PluginId = z.string().min(1).max(128);
+export const PluginId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}(?:\.[a-z0-9][a-z0-9-]{0,63})?$/);
+/**
+ * Semver with an optional pre-release, no build metadata: what `engines.cadre` ranges compare.
+ * No leading zeros, because the Rust `semver` crate the daemon compares with refuses them, and a
+ * version zod admits that Rust cannot parse would be a package the Store lists and the daemon
+ * cannot load. The pre-release tail is semver's own grammar for the same reason: dot-separated
+ * identifiers of `[0-9A-Za-z-]`, none empty, and a purely numeric one carries no leading zero
+ * (`1.0.0-01` and `1.0.0-a..b` are refused; `1.0.0-0a` is not, since `0a` is alphanumeric).
+ * Bounded because the tail is otherwise open-ended.
+ */
+const SEMVER_PRERELEASE_IDENTIFIER = String.raw`(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)`;
+export const PluginVersion = z
+  .string()
+  .max(64)
+  .regex(new RegExp(String.raw`^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-${SEMVER_PRERELEASE_IDENTIFIER}(?:\.${SEMVER_PRERELEASE_IDENTIFIER})*)?$`));
+/** The CADRE versions a package works with, as a semver range (`>=0.2.0`, `^0.2`, `*`). */
+export const PluginEngines = z.object({ cadre: z.string().min(1).max(64) });
+export type PluginEnginesMsg = z.infer<typeof PluginEngines>;
 
 /**
  * What a plugin may do once enabled. Closed rather than an open enum (contrast
@@ -65,8 +82,20 @@ export type PluginScopeMsg = z.infer<typeof PluginScope>;
  */
 export const PluginContributionId = z.string().min(1).max(128);
 export const PluginContributionTitle = z.string().min(1).max(200);
-/** Where the host loads a UI contribution's code from, relative to the plugin's own bundle. */
-export const PluginEntry = z.string().min(1).max(512);
+/**
+ * A file in the package the daemon reads and streams (`machine.plugins.asset.read`); never a URL.
+ * One file name under `frame/`, so a manifest cannot name a path outside its own directory.
+ */
+export const PluginEntry = z.string().regex(/^frame\/[A-Za-z0-9._-]+\.html$/);
+/** A Node service's entry: one file name under `service/`. */
+export const PluginServiceEntry = z.string().regex(/^service\/[A-Za-z0-9._-]+\.mjs$/);
+/**
+ * The icon file the daemon found at a package root. A *discovered* name, not a declared one: it
+ * belongs to `MachinePluginState`, never to `PluginManifest`, so a third-party manifest cannot
+ * claim a file that is not on disk. Two names, nothing else, so an `<img>` never gets a path.
+ */
+export const PluginIconFile = z.enum(["icon.svg", "icon.png"]);
+export type PluginIconFileMsg = z.infer<typeof PluginIconFile>;
 /**
  * One running instantiation of a contribution — an open editor tab, a mounted widget — as
  * distinct from the contribution itself. A contribution is declared once in a manifest; a
@@ -168,8 +197,24 @@ export type PluginContributionThemeMsg = z.infer<typeof PluginContributionTheme>
 /** What runs a service: a supervised Node child, or code inside the daemon itself. */
 export const PluginServiceRuntime = z.enum(["node", "daemon"]);
 export type PluginServiceRuntimeMsg = z.infer<typeof PluginServiceRuntime>;
+export const PluginServiceAccess = z.enum(["read", "write"]);
+/** One method the generic router admits: its name, whether it writes, and whether it is handed the plugin's secrets. */
+export const PluginServiceMethod = z.object({
+  name: z.string().min(1).max(128),
+  access: PluginServiceAccess,
+  secrets: z.boolean().optional(),
+});
+export type PluginServiceMethodMsg = z.infer<typeof PluginServiceMethod>;
 
-/** A background capability the daemon can route a `plugin.call` to; it has no UI of its own. */
+/**
+ * A background capability the daemon routes a `plugin.call` to; it has no UI of its own. `node`
+ * runs `entry` under the generic router with `methods` as its whitelist; `daemon` binds to a
+ * router compiled into the daemon by plugin id (a package cannot claim one this build does not
+ * have), and may still name an `entry` when that router supervises a Node child.
+ *
+ * `entry` and `methods` are required when `runtime` is `node` or absent. That rule is not in this
+ * schema: see `validatePluginManifest`.
+ */
 export const PluginContributionService = z.object({
   kind: z.literal("service"),
   id: PluginContributionId,
@@ -177,6 +222,8 @@ export const PluginContributionService = z.object({
   scope: PluginScope,
   /** `daemon` services need no Node runtime; absent means `node`. */
   runtime: PluginServiceRuntime.optional(),
+  entry: PluginServiceEntry.optional(),
+  methods: z.array(PluginServiceMethod).optional(),
 });
 export type PluginContributionServiceMsg = z.infer<typeof PluginContributionService>;
 
@@ -242,22 +289,106 @@ export type PluginIconMsg = z.infer<typeof PluginIcon>;
 export const PluginManifest = z.object({
   id: PluginId,
   name: z.string().min(1).max(200),
-  version: z.string().min(1).max(64),
+  version: PluginVersion,
+  engines: PluginEngines,
   description: z.string().min(1).max(2000).optional(),
   permissions: z.array(PluginPermission),
   contributions: z.array(PluginContribution),
   settings: z.array(PluginSettingField).optional(),
-  /** Absent: the client draws its fallback for the plugin's first contribution kind. */
+  /** Absent: the client falls back to the package's own icon file, then to the first contribution kind. */
   icon: PluginIcon.optional(),
 });
 export type PluginManifestMsg = z.infer<typeof PluginManifest>;
 
-/** One plugin as a machine reports it: its manifest, and whether it is currently enabled there. */
+/**
+ * The one cross-field rule a manifest has: a `node` service (the default when `runtime` is absent)
+ * must name its `entry` and its `methods`, or the generic router has nothing to run and nothing to
+ * admit. A `daemon` service may carry either or neither. Returns each violation
+ * as a sentence naming the contribution, empty when the manifest is good.
+ *
+ * A function rather than a `.superRefine` on `PluginManifest`, deliberately. A refinement is
+ * invisible to the JSON Schema emitter, so `schema/fence.test.ts` requires every one to be
+ * transcribed into `refinements.json` as `if`/`then`/`else`, fuzzed, vectored and run by the Go
+ * conformance runner — and the generated Rust struct could still not carry it, since both fields
+ * stay `Option` whatever `runtime` says. Once the daemon loads packages (spec 2026-09-08 §2.1,
+ * §2.2) it applies this rule in Rust on load and at install, and a client that receives a roster
+ * can apply it here before trusting an entry. Run it after `PluginManifest.parse`, never instead
+ * of it.
+ */
+export const validatePluginManifest = (manifest: PluginManifestMsg): string[] => {
+  const problems: string[] = [];
+  manifest.contributions.forEach((contribution, index) => {
+    if (contribution.kind !== "service" || (contribution.runtime ?? "node") !== "node") return;
+    const where = `contributions[${index}] (${contribution.id})`;
+    if (contribution.entry === undefined) {
+      problems.push(`${where}: a node service must name its entry under service/`);
+    }
+    if (contribution.methods === undefined) {
+      problems.push(`${where}: a node service must list the methods the router may admit`);
+    }
+  });
+  return problems;
+};
+
+/** Where a package on a machine came from. `bundled` ships with the app; the others were installed. */
+export const PluginInstallSource = z.enum(["bundled", "registry", "url", "path"]);
+export type PluginInstallSource = z.infer<typeof PluginInstallSource>;
+/** `<os>-<cpu>` from `{win32,darwin,linux}-{x64,arm64}`, or `any` for a package with no native code. */
+export const PluginPlatform = z.string().regex(/^(?:any|(?:win32|darwin|linux)-(?:x64|arm64))$/);
+export const PluginInstalled = z.object({
+  version: PluginVersion,
+  source: PluginInstallSource,
+  url: z.string().max(2048).optional(),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  installedAt: Timestamp,
+  platform: PluginPlatform,
+});
+export type PluginInstalledMsg = z.infer<typeof PluginInstalled>;
+/** A bundled copy hidden by a user-installed one of the same id. */
+export const PluginShadowed = z.object({ version: PluginVersion });
+
+/** One plugin as a machine reports it: its manifest, whether it is enabled, and where it came from. */
 export const MachinePluginState = z.object({
   manifest: PluginManifest,
   enabled: z.boolean(),
+  /**
+   * Which icon file the daemon actually saw at the package root -- `icon.svg` if it is there, else
+   * `icon.png`, else absent. Discovered rather than declared so a third-party manifest cannot name
+   * a file that is not on disk; a client may read it through `machine.plugins.asset.read`, whose
+   * `PluginAssetPath` already admits both names.
+   */
+  iconFile: PluginIconFile.optional(),
+  /**
+   * Optional because today's daemon does not send it: the package loader (spec 2026-09-08 §2.1)
+   * is what fills it, for bundled and installed packages alike. A client reading a roster without
+   * it is talking to a daemon that predates packages.
+   */
+  installed: PluginInstalled.optional(),
+  shadowed: PluginShadowed.optional(),
 });
 export type MachinePluginStateMsg = z.infer<typeof MachinePluginState>;
+
+/**
+ * A package directory the daemon could not load, and why. Reported, never silently dropped.
+ *
+ * `directory` is **root-relative** — `<id>/<version>` under the installed root, the package's own
+ * directory name under a bundled one — and so is every path a `reason` mentions. This field reaches
+ * *every* relay role, and an earlier version sent the daemon's absolute path, which handed anyone
+ * who could read a roster the machine's username and the shape of its checkout. It is also exactly
+ * the shape `machine.plugins.uninstall`'s `directory` takes ({@link PluginPackageDirectory}), so
+ * what a Store lists is what it may send back with nothing to rewrite in between.
+ *
+ * The **type stays permissive** rather than becoming `PluginPackageDirectory`, deliberately: a
+ * daemon older than that change still sends an absolute path, and a stricter type would fail the
+ * parse of the *whole roster* over one entry that only exists to be displayed. So the invariant is
+ * the producer's, the client renders whatever arrives, and the daemon refuses an out-of-grammar
+ * `directory` when one is sent back to it.
+ */
+export const MachinePluginBroken = z.object({
+  directory: z.string().min(1).max(4096),
+  reason: z.string().min(1).max(2000),
+});
+export type MachinePluginBrokenMsg = z.infer<typeof MachinePluginBroken>;
 
 /**
  * What a `plugin.call` runs against: always a machine, then the deeper links of the scope chain
@@ -408,6 +539,28 @@ export const MachinePluginsConfigResult = z.object({
 });
 export type MachinePluginsConfigResultMsg = z.infer<typeof MachinePluginsConfigResult>;
 
+/**
+ * The package one `machine.plugins.install` put there — the daemon's own answer to "what did that
+ * do", rather than something a caller works out for itself.
+ *
+ * It exists because the reply to an install is the **whole roster**, which is right for every other
+ * reader of it and useless for naming the one package that arrived. Both clients used to reconstruct
+ * this by difference: the Plugin Store diffed the ids it held before the call, and `cadre plugin
+ * install` read the roster twice on one connection and compared `(version, installedAt, source)`.
+ * Both are heuristics for a fact the daemon already had, and both are wrong in the same case — a
+ * reinstall of a version that was already there changes no id and, on a coarse clock, no stamp.
+ *
+ * `replaced` is the version that was installed before, when this install replaced one. Absent for a
+ * first install, and absent for a reinstall of the identical version only if nothing was recorded.
+ */
+export const PluginInstallOutcome = z.object({
+  pluginId: PluginId,
+  version: PluginVersion,
+  /** The version this replaced, when it replaced one. */
+  replaced: PluginVersion.optional(),
+});
+export type PluginInstallOutcomeMsg = z.infer<typeof PluginInstallOutcome>;
+
 export const MachinePluginsResult = z.object({
   type: z.literal("machine.plugins.result"),
   /**
@@ -431,5 +584,434 @@ export const MachinePluginsResult = z.object({
    * `supportsProjectContext` (`["project", "session"]` when true), else assume `["session"]`.
    */
   supportedLevels: z.array(PluginScopeLevel).optional(),
+  broken: z.array(MachinePluginBroken).optional(),
+  /** Ids with an install in flight (plan 2 fills this; empty until then). */
+  installing: z.array(PluginId).optional(),
+  /**
+   * The package a `machine.plugins.install` just installed, named by the daemon that installed it.
+   *
+   * **Optional because most results have no installed package to name.** A `machine.plugins.read`,
+   * a `machine.plugins.setEnabled`, an *uninstall* and the uncorrelated post-write broadcast all
+   * answer with this same message type, and none of them installed anything — so absent means "this
+   * result is not an install's answer", never "an install that did not say what it did". A caller
+   * that wants the id of a package that arrived reads it only off the reply correlated to its own
+   * install request.
+   */
+  installed: PluginInstallOutcome.optional(),
 });
 export type MachinePluginsResultMsg = z.infer<typeof MachinePluginsResult>;
+
+/**
+ * Read one file of an installed or bundled package: a frame document or the icon. The daemon
+ * refuses any `path` the manifest does not name (an entry or the icon) — a package directory is not
+ * a file server — and answers with `plugin.asset.chunk` binary frames, 256 KiB each, `seq`-numbered,
+ * the last marked `final`, as `fs.readFile` does. A refusal is the out-of-band error event.
+ */
+export const PluginAssetPath = z.string().regex(/^(?:frame\/[A-Za-z0-9._-]+\.html|icon\.png|icon\.svg)$/);
+export const MachinePluginsAssetReadCmd = z.object({
+  type: z.literal("machine.plugins.asset.read"),
+  machineId: MachineId,
+  pluginId: PluginId,
+  path: PluginAssetPath,
+  requestId: RequestId,
+});
+export type MachinePluginsAssetReadCmdMsg = z.infer<typeof MachinePluginsAssetReadCmd>;
+/** The `BinaryFrameHeader.type` of an asset read's chunks. */
+export const PLUGIN_ASSET_CHUNK = "plugin.asset.chunk";
+/** The largest package file the daemon will stream. */
+export const PLUGIN_ASSET_MAX_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Fetch a package from a registry by id and version.
+ *
+ * Accepted by this schema, and **refused by the daemon in this release**: there is no registry to
+ * resolve `pluginId`/`version` against yet, so a daemon that receives one answers with an error
+ * rather than an install. The branch is here now because the wire is the thing that has to be
+ * agreed before both ends exist — when the registry service lands, an already-shipped client can
+ * send this without a protocol bump. Do not read its presence as working support.
+ *
+ * `registry` carries the same `https?` guard as `PluginInstallSourceUrl.url`, and for the same
+ * reason: it is a base the daemon fetches, so a scheme some other handler would resolve turns
+ * "where do I look this id up" into "read this off the daemon's own disk". The guard is here now
+ * rather than left to the service, because widening a schema later is a wire change and narrowing
+ * one is a break.
+ */
+export const PluginInstallSourceRegistry = z.object({
+  kind: z.literal("registry"),
+  registry: z.string().url().max(2048).regex(/^https?:\/\//),
+  pluginId: PluginId,
+  version: PluginVersion,
+});
+export type PluginInstallSourceRegistryMsg = z.infer<typeof PluginInstallSourceRegistry>;
+/**
+ * Download a package archive from a URL the person pasted. `http`/`https` only: the daemon fetches
+ * this itself, so a scheme it would hand to some other handler (`file:`, and anything a URL parser
+ * admits that a fetch stack might resolve locally) is a way to make the daemon read its own disk
+ * through a field that reads like a download.
+ */
+export const PluginInstallSourceUrl = z.object({
+  kind: z.literal("url"),
+  url: z.string().url().max(2048).regex(/^https?:\/\//),
+});
+export type PluginInstallSourceUrlMsg = z.infer<typeof PluginInstallSourceUrl>;
+/**
+ * Install from an archive already on the daemon's disk — how a plugin author tries a build without
+ * publishing it. Any non-empty string, deliberately: the caller is naming a file on the machine
+ * they are installing to, in that machine's own path grammar, and no one syntax covers a Windows
+ * drive letter, a UNC share and a POSIX path without either rejecting something legal or
+ * pretending to a safety it cannot deliver. So this field is *unvalidated* here, and the daemon is
+ * what resolves it and applies the caller's share role — a relative path resolves against the
+ * daemon's cwd, which is why a caller should send an absolute one.
+ *
+ * Contrast `PluginPackageDirectory`, which names a place the daemon *owns* and is constrained for
+ * exactly the reason this one cannot be: the daemon, not the caller, decides what is under a root
+ * it controls.
+ */
+export const PluginInstallSourcePath = z.object({
+  kind: z.literal("path"),
+  path: z.string().min(1).max(4096),
+});
+export type PluginInstallSourcePathMsg = z.infer<typeof PluginInstallSourcePath>;
+
+// One exported const per branch, for the reason `PluginContribution` gives: an inline object
+// literal emits as an anonymous JSON Schema object a struct generator has no name for.
+export const PluginInstallRequest = z.discriminatedUnion("kind", [
+  PluginInstallSourceRegistry,
+  PluginInstallSourceUrl,
+  PluginInstallSourcePath,
+]);
+export type PluginInstallRequestMsg = z.infer<typeof PluginInstallRequest>;
+
+/**
+ * Install a package onto a machine. `requestId` is required rather than optional, unlike the
+ * roster's read: an install takes long enough that the client has to be able to match the answer
+ * to the attempt, and a second install started meanwhile must not settle the first one's promise.
+ *
+ * The reply is the roster (`machine.plugins.result`), so a caller learns what it now has rather
+ * than only that something happened.
+ */
+export const MachinePluginsInstallCmd = z.object({
+  type: z.literal("machine.plugins.install"),
+  machineId: MachineId,
+  source: PluginInstallRequest,
+  requestId: RequestId,
+});
+export type MachinePluginsInstallCmdMsg = z.infer<typeof MachinePluginsInstallCmd>;
+
+/**
+ * One package directory, **relative to the daemon's plugins root**: a sequence of plain segments,
+ * each starting with a letter or a digit, so it can be neither absolute (`/x`, `C:/x`) nor a
+ * traversal (`../x`, `a/../b`) nor a dotfile, and empty segments (`a//b`) are out too.
+ *
+ * The grammar buys two things, and the second is the point. A caller cannot name a place outside
+ * the root — but also, the daemon holding to this shape means it **never has an absolute path to
+ * send back**. A review found the roster shipping the daemon's own absolute package paths to every
+ * relay role, which handed anyone who could read a roster the machine's username and the shape of
+ * its checkout; a root-relative name is the fix, and it is a fix only while nothing is allowed to
+ * widen this regex back into "any string that happens to be under the root".
+ */
+export const PluginPackageDirectory = z
+  .string()
+  .min(1)
+  .max(256)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/);
+
+/**
+ * Remove an installed package. Named either by `pluginId` — remove whatever provides that id — or
+ * by `directory`, which is how a caller removes one of two installed versions, or a package so
+ * broken the daemon could not read an id out of it (`MachinePluginBroken` reports a directory for
+ * exactly that reason). Exactly one of the two: see `validateUninstall`.
+ *
+ * A bundled package cannot be uninstalled; the daemon refuses that rather than deleting out of its
+ * own install tree.
+ */
+export const MachinePluginsUninstallCmd = z.object({
+  type: z.literal("machine.plugins.uninstall"),
+  machineId: MachineId,
+  pluginId: PluginId.optional(),
+  directory: PluginPackageDirectory.optional(),
+  requestId: RequestId,
+});
+export type MachinePluginsUninstallCmdMsg = z.infer<typeof MachinePluginsUninstallCmd>;
+
+/**
+ * The one cross-field rule an uninstall has: exactly one of `pluginId` and `directory`. Neither
+ * names nothing; both could name two different packages, and a daemon guessing which the caller
+ * meant would delete by coin flip.
+ *
+ * A function beside the schema rather than a `.superRefine` on it, for the reason
+ * `validatePluginManifest` gives: a refinement is invisible to the JSON Schema emitter, and the
+ * emit is fenced — `schema/fence.test.ts` makes every refinement pay for itself by being
+ * transcribed into `refinements.json`, fuzzed and vectored, and the generated Rust struct would
+ * still carry both fields as `Option` whatever the rule said. The daemon applies this rule in
+ * Rust; a client can apply it here before sending. Run it after `MachinePluginsUninstallCmd.parse`,
+ * never instead of it.
+ */
+export const validateUninstall = (cmd: MachinePluginsUninstallCmdMsg): string[] => {
+  const named = [cmd.pluginId, cmd.directory].filter((value) => value !== undefined).length;
+  if (named === 1) return [];
+  return [
+    named === 0
+      ? "an uninstall must name either a pluginId or a directory"
+      : "an uninstall must name either a pluginId or a directory, not both",
+  ];
+};
+
+// -------------------------------------------------------------------------------------------------
+// The registry (spec 2026-09-08 §4.3)
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * # The registry's wire shapes
+ *
+ * Everything below describes the JSON `services/api/internal/registry` answers with. It lives in the
+ * protocol rather than in the client because three ends read it — the Store, `cadre plugin publish`
+ * (through the generated Rust), and the daemon's `registry` install source — and a shape each of
+ * them described for itself would be three descriptions of one contract.
+ *
+ * `packages/protocol/fixtures/registry-catalog.json` is one worked example of each document.
+ * `catalog_test.go` holds the Go structs to it and `plugins.catalog.test.ts` holds these types to
+ * the same bytes, so neither language is the sole author of the shape.
+ *
+ * Two conventions run through all of it:
+ *
+ * - **Optional is omitted, never emptied.** A package with no description carries no `description`
+ *   key rather than `""`, and one with no icon file carries no `iconUrl` rather than a URL that
+ *   404s. Every optional string below therefore has a `.min(1)`, which is what makes the convention
+ *   enforced rather than merely documented.
+ * - **Every URL in a response is root-relative** ({@link PluginRegistryPath}). The service sits
+ *   behind Caddy and cannot know the origin it is reached at, so a URL it built from `Host` would be
+ *   one an attacker sets; the client joins these onto the registry URL it was configured with.
+ */
+
+/**
+ * The registry a fresh install browses, and the value Settings › Connection starts at.
+ *
+ * The official deployment's **origin**, not a route: the paths this file's documents carry already
+ * begin `/registry/v1`, and the client joins them onto this. It is the same origin the official
+ * relay answers on, because Caddy path-splits `/registry/v1/*` off to `cadre-registry` (spec §4.1)
+ * rather than giving the registry a name of its own.
+ *
+ * A constant rather than a build-time define, unlike `OFFICIAL_RELAY_URL`: a self-hosted fork points
+ * its *setting* at its own registry, and until it does, a working public catalog is a better first
+ * run than an empty one. The dev stack's `http://localhost:8792` is that setting's value on this
+ * machine — never this default, which no test environment should be able to reach for by accident.
+ */
+export const DEFAULT_REGISTRY_URL = "https://cadre.tc-imba.com";
+
+/**
+ * Where every route in §4.3 lives, relative to {@link DEFAULT_REGISTRY_URL} or to whatever base the
+ * Registry URL setting names.
+ *
+ * A path rather than an origin, and here rather than in each client, because three ends build
+ * requests against it — the Store, the daemon's `registry` install source, and `cadre plugin
+ * publish` — and `registry.RoutePrefix` in Go builds every URL a *response* carries from the same
+ * string. Four transcriptions of `/registry/v1` would be three chances to disagree with Caddy's
+ * `@registry` matcher, which is the one that decides which container answers.
+ */
+export const PLUGIN_REGISTRY_ROUTE_PREFIX = "/registry/v1";
+
+/**
+ * A URL in a registry response: **root-relative, and only root-relative.**
+ *
+ * The grammar is a security boundary and not a tidiness rule. A client joins these onto its
+ * configured base, and `new URL(path, base)` resolves `//evil.example/x` to *another origin*
+ * entirely — so a registry (or anything that can answer as one) could redirect an icon, or the
+ * address the Store shows for a download, at a host the user never configured. `/\evil.example` is
+ * the same trick through a separator some URL parsers normalise to `/`. Refusing both here means the
+ * join never has to be the thing that notices, and the refusal happens at the parse, before any
+ * value reaches a page.
+ *
+ * A backslash is refused **anywhere**, not merely as the second character. Browsers normalise `\` to
+ * `/` in a URL path, so `/a/..\..\b` is a traversal wearing a separator this grammar would otherwise
+ * admit; the registry never emits one either, since `url.PathEscape` writes it `%5C`. What this
+ * cannot express is a `..` *segment* — forbidding a substring needs a lookahead, and the whole point
+ * of the paragraph below is that this pattern must not have one — so that check lives at the join,
+ * in `registryClient.resolveUrl`, where a path becomes an address.
+ *
+ * Control characters are out for the same reason a header is not built from user input: a newline in
+ * a value that ends up in a request line is a request the client did not write. So are spaces and
+ * everything above ASCII: a registry path is built from a plugin id, a version and a platform, all
+ * three of which are `[a-z0-9.-]` grammars, so anything else in one is something that did not come
+ * from the routes this client knows.
+ *
+ * **Spelled with character classes rather than the obvious `(?![/\\])` lookahead**, which is not a
+ * stylistic choice: this pattern is emitted into `protocol.schema.json`, which the registry itself
+ * compiles with `santhosh-tekuri/jsonschema` over Go's RE2 and `crates/cadre-protocol` compiles
+ * through Rust's `regex` — neither of which has lookahead, and **one uncompilable pattern fails the
+ * whole artifact**, not just its own `$def`. The lookahead spelling passed every zod test in this
+ * package and made every publish in the registry answer `422`. `portability.test.ts` fences the
+ * construct now so the next one is caught in milliseconds rather than in another language.
+ */
+export const PluginRegistryPath = z
+  .string()
+  .min(1)
+  .max(2048)
+  .regex(/^\/(?:[!-.0-\[\]-~][!-\[\]-~]*)?$/);
+
+/**
+ * A claimed namespace: the half of a `publisher.name` id before the dot.
+ *
+ * Held to `PluginId`'s own segment grammar rather than a looser one, because the name becomes the
+ * prefix of every id it owns — a name `PluginId` cannot spell would be a namespace nothing could be
+ * published under. `publisherName` in `services/api/internal/registry/auth.go` is this regex.
+ */
+export const PluginPublisherName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
+
+/** One claimed namespace: the body of `POST /publishers` and one element of `GET /publishers/mine`. */
+export const PluginPublisher = z.object({
+  name: PluginPublisherName,
+  createdAt: Timestamp,
+});
+export type PluginPublisherMsg = z.infer<typeof PluginPublisher>;
+
+/**
+ * One installable release, as the catalog lists it.
+ *
+ * The same three fields serve a row's `latest` and each line of a detail's `versions`, and the Go
+ * side spells them as two identical structs (`CatalogLatest`, `CatalogVersionSummary`). One schema
+ * here rather than two, because a difference between them would be a difference nothing in either
+ * language could justify; if one ever gains a field the other does not, this splits.
+ *
+ * `engines` rides along so the update check can decide compatibility from a catalog page alone,
+ * without fetching a version document per row.
+ */
+export const PluginCatalogRelease = z.object({
+  version: PluginVersion,
+  engines: PluginEngines,
+  publishedAt: Timestamp,
+});
+export type PluginCatalogReleaseMsg = z.infer<typeof PluginCatalogRelease>;
+
+/** One row of the catalog list. */
+export const PluginCatalogEntry = z.object({
+  id: PluginId,
+  publisher: PluginPublisherName,
+  displayName: z.string().min(1).max(200),
+  /** The manifest's, omitted when the package ships none. */
+  description: z.string().min(1).max(2000).optional(),
+  /**
+   * `GET /plugins/{id}/icon`, omitted when the latest version ships no icon file — so a client draws
+   * the contribution-kind fallback rather than a broken image.
+   */
+  iconUrl: PluginRegistryPath.optional(),
+  latest: PluginCatalogRelease,
+});
+export type PluginCatalogEntryMsg = z.infer<typeof PluginCatalogEntry>;
+
+/** One page of the catalog list. */
+export const PluginCatalogPage = z.object({
+  /** Never null: a client mapping over it must not have to check. */
+  entries: z.array(PluginCatalogEntry),
+  /**
+   * Absent on the last page, which is the only way to say "there is no more" that a client cannot
+   * mistake for "start again". Opaque — a client passes it back and never reads it.
+   */
+  nextCursor: z.string().min(1).max(512).optional(),
+});
+export type PluginCatalogPageMsg = z.infer<typeof PluginCatalogPage>;
+
+/** `GET /plugins/{id}`: the plugin, its publisher, and every non-yanked version. */
+export const PluginCatalogDetail = z.object({
+  id: PluginId,
+  publisher: PluginPublisherName,
+  displayName: z.string().min(1).max(200),
+  description: z.string().min(1).max(2000).optional(),
+  iconUrl: PluginRegistryPath.optional(),
+  /**
+   * Absent when every version is yanked — a plugin still addressable by exact version, with nothing
+   * new to install. A *Get* button reads this rather than `versions[0]`.
+   */
+  latest: PluginCatalogRelease.optional(),
+  versions: z.array(PluginCatalogRelease),
+});
+export type PluginCatalogDetailMsg = z.infer<typeof PluginCatalogDetail>;
+
+/**
+ * One platform's archive.
+ *
+ * `url` is the **download route**, not a presigned URL, and {@link PluginRegistryPath} is what makes
+ * that checkable: a presigned GET expires in minutes while a catalog response is cacheable for
+ * longer and a client may hold one longer still, so the address is stable and the deadline lives
+ * inside the `302` the download route answers.
+ */
+export const PluginCatalogAsset = z.object({
+  platform: PluginPlatform,
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  /**
+   * Bounded at `Number.MAX_SAFE_INTEGER`, not because an archive could approach it — the registry
+   * refuses anything over 256 MiB — but because Go writes an `int64` and JavaScript reads every JSON
+   * number as a double. Past 2^53 the value a client holds is not the value that was sent, and
+   * `z.number().int()` alone admits that silently. The cap is the representable range rather than
+   * the service's own limit, so raising the publish cap does not blank the catalog.
+   */
+  sizeBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  url: PluginRegistryPath,
+});
+export type PluginCatalogAssetMsg = z.infer<typeof PluginCatalogAsset>;
+
+/**
+ * `GET /plugins/{id}/versions/{version}`: the manifest exactly as it was published, and what there
+ * is to download.
+ *
+ * `manifest` is the full {@link PluginManifest} rather than an opaque object, and the two ends agree
+ * on that grammar by construction: `services/api/internal/registry/manifest_schema.go` validates
+ * every publish against a byte-identical copy of `schema/generated/protocol.schema.json`, held equal
+ * to it by its own test. So a manifest this refuses is one the registry should never have stored.
+ */
+export const PluginCatalogVersion = z.object({
+  id: PluginId,
+  version: PluginVersion,
+  manifest: PluginManifest,
+  assets: z.array(PluginCatalogAsset),
+  /**
+   * On the wire because this route answers for a yanked version — an existing install resolves by
+   * exact version and must keep working — and a client that is *choosing* a version needs to know it
+   * is not being offered one that was withdrawn.
+   */
+  yanked: z.boolean(),
+  publishedAt: Timestamp,
+});
+export type PluginCatalogVersionMsg = z.infer<typeof PluginCatalogVersion>;
+
+/** What a successful `PUT .../versions/{version}` reports. */
+export const PluginPublishResult = z.object({
+  id: PluginId,
+  version: PluginVersion,
+  platform: PluginPlatform,
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  sizeBytes: z.number().int().nonnegative(),
+  url: PluginRegistryPath,
+  publishedAt: Timestamp,
+});
+export type PluginPublishResultMsg = z.infer<typeof PluginPublishResult>;
+
+/**
+ * What a yank and an unpublish report. Both carry *when* rather than answering a bare `204`, because
+ * both verbs are idempotent-shaped and a publisher retrying one needs to see the timestamp that was
+ * recorded.
+ */
+export const PluginYankResult = z.object({
+  id: PluginId,
+  version: PluginVersion,
+  yankedAt: Timestamp,
+});
+export type PluginYankResultMsg = z.infer<typeof PluginYankResult>;
+
+export const PluginUnpublishResult = z.object({
+  id: PluginId,
+  unpublishedAt: Timestamp,
+});
+export type PluginUnpublishResultMsg = z.infer<typeof PluginUnpublishResult>;
+
+/**
+ * Every refusal's body.
+ *
+ * Deliberately the relay's two-key shape (`auth.writeJSONError`'s `{"error":...}`): the three
+ * services sit behind one origin, so a client cannot tell which answered and must not have to parse
+ * two error vocabularies. Bounded, because it is a remote service's string and it reaches a screen.
+ */
+export const PluginRegistryRefusal = z.object({
+  error: z.string().min(1).max(2000),
+});
+export type PluginRegistryRefusalMsg = z.infer<typeof PluginRegistryRefusal>;

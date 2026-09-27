@@ -7,12 +7,14 @@ import { pluginAgentTarget } from "./agentTarget.js";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { File as NodeFile } from "node:buffer";
-import type {
-  ClientCommandMsg,
-  DaemonEventMsg,
-  PluginCallMsg,
-  PresenceViewer,
-  SessionSummary,
+import {
+  PLUGIN_ASSET_CHUNK,
+  type BinaryFrameHeaderMsg,
+  type ClientCommandMsg,
+  type DaemonEventMsg,
+  type PluginCallMsg,
+  type PresenceViewer,
+  type SessionSummary,
 } from "@cadre/protocol";
 import {
   ASSET_STUDIO_EDITOR_CONTRIBUTION,
@@ -46,6 +48,7 @@ import {
   type PluginWriteState,
 } from "./hostInstall.js";
 import { pluginHostRuntime, resetPluginHostRuntime } from "./hostRuntime.js";
+import { PLUGIN_ASSET_SOURCE_MISSING, readPluginAsset, resetPluginAssetsForTest } from "../workbench/pluginAssets.js";
 import { pluginWidgetPrefs, resetPluginWidgetPrefsForTest, setPluginWidgetHidden, type PluginWidgetPrefs } from "../workbench/pluginWidgets.js";
 import {
   PLUGIN_CALL_DEFAULT_TIMEOUT_MS,
@@ -281,6 +284,9 @@ function createFakeEngine() {
     emit: (event: DaemonEventMsg) => {
       for (const handler of [...events]) handler(event);
     },
+    emitBinary: (header: BinaryFrameHeaderMsg, payload: Uint8Array) => {
+      for (const handler of [...binaries]) handler({ header, payload });
+    },
     eventHandlerCount: () => events.size,
     statusHandlerCount: () => statuses.size,
     binaryHandlerCount: () => binaries.size,
@@ -387,6 +393,7 @@ describe("installPluginHost", () => {
   afterEach(() => {
     resetPluginBridgeMethods();
     resetPluginHostRuntime();
+    resetPluginAssetsForTest();
     vi.restoreAllMocks();
   });
 
@@ -411,7 +418,7 @@ describe("installPluginHost", () => {
     state.machines = new Map([[MACHINE, machine]]);
     state.contexts.get("local")!.machines.set(MACHINE, machine);
     const { host } = install(state);
-    const identity = { pluginId: "godot-play", contributionId: "godot-play.editor", instanceId: INSTANCE,
+    const identity = { pluginId: "cadre.godot-play", contributionId: "cadre.godot-play.editor", instanceId: INSTANCE,
       machineId: MACHINE, workspacePath: "/workspace/game", contextId: "local" };
     const capabilities = async (scope = identity) => {
       const session = new PluginBridgeSession(scope, () => host.runtime.canWrite(scope.machineId, undefined, scope.workspacePath, scope.contextId));
@@ -436,7 +443,7 @@ describe("installPluginHost", () => {
     state.machines = new Map([[MACHINE, machine]]);
     state.contexts.get("local")!.machines.set(MACHINE, machine);
     const { fake, host } = install(state);
-    const identity = { pluginId: "gear-zero-help", contributionId: "gear-zero-help.editor", instanceId: INSTANCE,
+    const identity = { pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.editor", instanceId: INSTANCE,
       machineId: MACHINE, contextId: "local" };
     const session = new PluginBridgeSession(identity, () => host.runtime.canWrite(MACHINE, undefined, undefined, "local"));
     try {
@@ -444,7 +451,7 @@ describe("installPluginHost", () => {
         ...identity, method: "status", params: {} });
       await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
       expect(fake.calls()[0]).toMatchObject({ type: "plugin.call", context: { machineId: MACHINE },
-        contributionId: "gear-zero-help.editor", method: "status" });
+        contributionId: "cadre.gear-zero-help.editor", method: "status" });
       const envelope = { ok: true, value: { connected: true, canAssistRooms: true } };
       fake.emit(resultFor(fake.calls()[0]!, envelope));
       const reply = await pending;
@@ -505,6 +512,18 @@ describe("installPluginHost", () => {
     expect(pluginHostRuntime()).toBe(host.runtime);
     host.dispose();
     expect(pluginHostRuntime()).toBeUndefined();
+  });
+
+  it("installs the engine-backed asset source, and un-installs it on dispose", async () => {
+    const { fake, host } = install();
+    // A read through the seam reaches the engine as `machine.plugins.asset.read` for that machine.
+    const pending = readPluginAsset(MACHINE, "p", "1.0.0", "icon.svg");
+    const sent = fake.sent.find((c) => c.type === "machine.plugins.asset.read");
+    expect(sent).toMatchObject({ machineId: MACHINE, pluginId: "p", path: "icon.svg" });
+    fake.emitBinary({ type: PLUGIN_ASSET_CHUNK, requestId: sent!.requestId!, machineId: MACHINE, seq: 0, final: true }, new Uint8Array([1]));
+    expect(await pending).toEqual(new Uint8Array([1]));
+    host.dispose();
+    await expect(readPluginAsset(MACHINE, "p", "1.0.1", "icon.svg")).rejects.toThrow(PLUGIN_ASSET_SOURCE_MISSING);
   });
 
   it("forwards `call` to the one client, with the identity it was handed", async () => {
@@ -630,7 +649,7 @@ describe("installPluginHost", () => {
     vi.useFakeTimers();
     try {
       const { fake, host } = install();
-      const pending = host.runtime.call({ ...IDENTITY, pluginId: "gear-zero-assets" }, "assets.import", {});
+      const pending = host.runtime.call({ ...IDENTITY, pluginId: "cadre.gear-zero-assets" }, "assets.import", {});
       let settled = false;
       void pending.then(() => { settled = true; }, () => { settled = true; });
       await vi.advanceTimersByTimeAsync(300_000);
@@ -688,7 +707,7 @@ describe("installPluginHost", () => {
     expect(fake.sent).toHaveLength(1);
   });
 
-  it("registers 3d-previewer's read-only bridge, and dispose unregisters it", async () => {
+  it("registers cadre.3d-previewer's read-only bridge, and dispose unregisters it", async () => {
     const { host } = install();
     const identity = {
       pluginId: THREE_D_PREVIEWER_PLUGIN_ID,
@@ -835,16 +854,16 @@ describe("installWidgetPrefs", () => {
   afterEach(() => { globalThis.localStorage?.removeItem(LEGACY_WIDGET_PREFS_KEY); resetPluginWidgetPrefsForTest(); });
 
   it("adopts the old localStorage document once, then removes the key", () => {
-    globalThis.localStorage?.setItem(LEGACY_WIDGET_PREFS_KEY, JSON.stringify({ [JSON.stringify(["desktop-pet", "desktop-pet.widget"])]: { hidden: true, dx: -12, dy: 3 } }));
+    globalThis.localStorage?.setItem(LEGACY_WIDGET_PREFS_KEY, JSON.stringify({ [JSON.stringify(["cadre.desktop-pet", "cadre.desktop-pet.widget"])]: { hidden: true, dx: -12, dy: 3 } }));
     let held: Record<string, PluginWidgetPrefs> = {};
     const store = { getState: () => ({ pluginWidgets: held, setPluginWidgets: (next: Record<string, PluginWidgetPrefs>) => { held = next; } }) };
     const uninstall = installWidgetPrefs(store);
-    expect(held).toEqual({ [JSON.stringify(["desktop-pet", "desktop-pet.widget"])]: { hidden: true, dx: -12, dy: 3 } });
+    expect(held).toEqual({ [JSON.stringify(["cadre.desktop-pet", "cadre.desktop-pet.widget"])]: { hidden: true, dx: -12, dy: 3 } });
     expect(globalThis.localStorage?.getItem(LEGACY_WIDGET_PREFS_KEY)).toBeNull();
     // The seam now writes to the store, and reads from it.
-    expect(pluginWidgetPrefs("desktop-pet", "desktop-pet.widget")).toEqual({ hidden: true, dx: -12, dy: 3 });
-    setPluginWidgetHidden("desktop-pet", "desktop-pet.widget", false);
-    expect(held[JSON.stringify(["desktop-pet", "desktop-pet.widget"])]?.hidden).toBe(false);
+    expect(pluginWidgetPrefs("cadre.desktop-pet", "cadre.desktop-pet.widget")).toEqual({ hidden: true, dx: -12, dy: 3 });
+    setPluginWidgetHidden("cadre.desktop-pet", "cadre.desktop-pet.widget", false);
+    expect(held[JSON.stringify(["cadre.desktop-pet", "cadre.desktop-pet.widget"])]?.hidden).toBe(false);
     uninstall();
   });
 

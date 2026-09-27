@@ -43,7 +43,7 @@ impl Router {
                 | "open.room"
         );
         let allowed = match (self.0.plugin_id, call.contribution_id.as_str()) {
-            (PLUGIN_ID, "gear-zero-sync.editor" | "gear-zero-sync.service") => {
+            (PLUGIN_ID, "cadre.gear-zero-sync.editor" | "cadre.gear-zero-sync.service") => {
                 common
                     || project
                     || matches!(
@@ -51,9 +51,11 @@ impl Router {
                         "games.list" | "games.get" | "cover.upload" | "project.unbind"
                     )
             }
-            (HELP_PLUGIN_ID, "gear-zero-help.editor") => common || method.starts_with("help."),
-            (HELP_PLUGIN_ID, "gear-zero-help.delivery") => common || project,
-            (HELP_PLUGIN_ID, "gear-zero-help.service") => {
+            (HELP_PLUGIN_ID, "cadre.gear-zero-help.editor") => {
+                common || method.starts_with("help.")
+            }
+            (HELP_PLUGIN_ID, "cadre.gear-zero-help.delivery") => common || project,
+            (HELP_PLUGIN_ID, "cadre.gear-zero-help.service") => {
                 common || project || method.starts_with("help.")
             }
             _ => false,

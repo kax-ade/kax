@@ -1,4 +1,4 @@
-import { pluginLevelOf } from "@cadre/protocol";
+import { pluginLevelOf, type MachinePluginStateMsg } from "@cadre/protocol";
 import { samePluginScope, validPluginScope, type PluginScope } from "./pluginContext.js";
 /**
  * The generic plugin editor tab -- one per connection, machine and session/project scope -- and its resource
@@ -9,14 +9,16 @@ import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import { isWorkbenchStarted } from "./host.js";
 import { attachPluginBridge, randomPluginInstanceId, type PluginBridgeHost } from "./pluginBridge.js";
 import { pluginEditorMatches, type PluginEditorRef } from "./pluginEditorInput.js";
-import { bundledPluginManifest, pluginBundleUrl, pluginFrameSandbox } from "./pluginBundles.js";
-import { pluginAssetOriginState, whenPluginAssetOriginResolved } from "./pluginAssetOrigin.js";
+import { bundledPluginManifest, pluginFrameEntry, pluginFrameSandbox, type PluginFrameEntry } from "./pluginFrames.js";
+import { pluginFrameLoaderState, whenPluginFrameLoaderResolved } from "./pluginFrameLoader.js";
+import { readPluginAssetText } from "./pluginAssets.js";
 import { machinePlugin, onMachinePluginsChanged, pluginContributionStatus, type PluginContributionStatus } from "./pluginRegistry.js";
 import { pluginHostRuntime } from "../plugins/hostRuntime.js";
+import { migratedContributionId, migratedPluginId } from "../plugins/builtinPluginIds.js";
 import { pluginSaveDirty, onPluginSaveChanged, confirmPluginClose, guardPluginNavigation } from "./pluginSaves.js";
 import { pluginTabState, samePluginTabState, type PluginTabState } from "./pluginRestore.js";
 import { registerGodotPlayFrame, type GodotPlayFrame } from "../plugins/godotPlayNative.js";
-import { addPortal, type PortalHandle } from "./portals.js";
+import { createPortalSlot } from "./portals.js";
 import { PluginTabPlaceholder } from "../components/PluginTabPlaceholder.js";
 
 export const PLUGIN_PANE_SCHEME = "cadre-plugin";
@@ -105,8 +107,12 @@ export function deserializePluginEditor(raw: string): PluginEditorRef | undefine
   if (typeof ref !== "object" || ref === null) return undefined;
   const r = ref as Record<string, unknown>;
   const str = (key: string): string | undefined => (typeof r[key] === "string" && (r[key] as string).length > 0 ? (r[key] as string) : undefined);
-  const pluginId = str("pluginId"), contributionId = str("contributionId"), machineId = str("machineId"), title = str("title");
-  if (!pluginId || !contributionId || !machineId || !title) return undefined;
+  const storedPluginId = str("pluginId"), storedContributionId = str("contributionId"), machineId = str("machineId"), title = str("title");
+  if (!storedPluginId || !storedContributionId || !machineId || !title) return undefined;
+  // A tab written before the `cadre.*` rename carries flat ids; restored inputs bypass openPlugin,
+  // so this is the one place they are renamed -- before the Gear Zero checks below read them.
+  const pluginId = migratedPluginId(storedPluginId);
+  const contributionId = migratedContributionId(storedPluginId, storedContributionId);
   // An optional link that is present but empty is refused, not dropped: dropping `sessionId: ""`
   // would quietly turn a chat's tab into its project's.
   for (const key of ["workspacePath", "sessionId", "contextId", "scopeLabel"]) {
@@ -118,12 +124,12 @@ export function deserializePluginEditor(raw: string): PluginEditorRef | undefine
   if (str("contextId")) out.contextId = str("contextId");
   if (str("scopeLabel")) out.scopeLabel = str("scopeLabel");
   if (!validPluginScope(out)) return undefined;
-  if (pluginId === "gear-zero-sync" && contributionId === "gear-zero-sync.help") {
+  if (pluginId === "cadre.gear-zero-sync" && contributionId === "cadre.gear-zero-sync.help") {
     // Restored inputs bypass openPlugin; the retired lobby now belongs to the machine-scoped Help package.
-    return { pluginId: "gear-zero-help", contributionId: "gear-zero-help.editor", machineId,
+    return { pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.editor", machineId,
       contextId: out.contextId, title: "Gear Zero Assistant" };
   }
-  if (pluginId === "gear-zero-sync" || pluginId === "gear-zero-help" || pluginId === "gear-zero-assets") {
+  if (pluginId === "cadre.gear-zero-sync" || pluginId === "cadre.gear-zero-help" || pluginId === "cadre.gear-zero-assets") {
     const contribution = bundledPluginManifest(pluginId)?.contributions.find(c => c.id === contributionId);
     if (contribution?.kind === "editor") out.title = contribution.title;
   }
@@ -139,30 +145,45 @@ export function deserializePluginEditor(raw: string): PluginEditorRef | undefine
  * is now asked per call, through the runtime seam -- see this module's header.
  */
 export interface PluginFrameTarget extends PluginPaneRef {
+  /**
+   * The machine whose package holds this frame's document when the frame itself has no machine
+   * anchor -- an `app`-level widget, which is bound to no machine but whose `frame/<name>.html` is
+   * still a file somewhere. Never sent to the frame, and never a gate: whether an `app` contribution
+   * is offered is the app-wide installed set's answer alone (`pluginTabState`).
+   */
+  rosterMachineId?: string;
   /** Human-readable frame title for accessibility; it is not bridge identity. */
   title?: string;
+}
+
+/** The machine whose roster gates this frame, and whose package holds its document. */
+function frameGate(target: { machineId?: string; rosterMachineId?: string }): string | undefined {
+  return target.rosterMachineId ?? target.machineId;
 }
 
 /**
  * The manifest that describes this frame's plugin: the machine's roster entry, else this build's
  * bundled copy (an `app` frame with no machine, or a roster not yet read).
  */
-function frameManifest(target: { machineId?: string; pluginId: string }) {
-  return (target.machineId ? machinePlugin(target.machineId, target.pluginId)?.manifest : undefined) ?? bundledPluginManifest(target.pluginId);
+function frameManifest(target: { machineId?: string; rosterMachineId?: string; pluginId: string }) {
+  const gate = frameGate(target);
+  return (gate ? machinePlugin(gate, target.pluginId)?.manifest : undefined) ?? bundledPluginManifest(target.pluginId);
 }
 
 /**
- * Whether this frame may load, as its machine's roster says. An `app` frame has no machine and no
- * roster to consult: it is admitted when this build bundles the contribution, and the app-wide
- * installed set (a separate fact, see `pluginTabState`) is the whole of its enablement.
+ * Whether this frame may load, as the roster of its gating machine says. A frame with no gate at
+ * all -- an `app` frame with nothing to consult -- is admitted when this build's own copy of the
+ * manifest declares the contribution: there is no machine whose roster could say otherwise. The
+ * app-wide installed set is a separate fact and is not read here; see `pluginTabState`.
  */
-function frameStatus(target: { machineId?: string; pluginId: string; contributionId: string }): PluginContributionStatus {
-  if (target.machineId !== undefined) return pluginContributionStatus(target.machineId, target.pluginId, target.contributionId);
+function frameStatus(target: { machineId?: string; rosterMachineId?: string; pluginId: string; contributionId: string }): PluginContributionStatus {
+  const gate = frameGate(target);
+  if (gate !== undefined) return pluginContributionStatus(gate, target.pluginId, target.contributionId);
   return bundledPluginManifest(target.pluginId)?.contributions.some((c) => c.id === target.contributionId) ? "enabled" : "disabled";
 }
 
 /** How the editor's document is hosted, as its manifest declares; a plain iframe unless it says `native`. */
-function frameKindOf(target: { machineId?: string; pluginId: string; contributionId: string }): "iframe" | "native" {
+function frameKindOf(target: { machineId?: string; rosterMachineId?: string; pluginId: string; contributionId: string }): "iframe" | "native" {
   const contribution = frameManifest(target)?.contributions.find((c) => c.id === target.contributionId);
   return contribution?.kind === "editor" && contribution.frame === "native" ? "native" : "iframe";
 }
@@ -260,10 +281,18 @@ export interface PluginFrameControllerOptions {
  * roster, the anchors seam, and a way to say "this tab must go".
  *
  * Whether a frame may exist is `pluginTabState`'s verdict over the facts gathered here: the
- * roster of the gating machine, whether this build ships the document, and -- through the runtime
- * seam -- whether the machine and the chat the tab is bound to are here. `live` builds the frame;
- * anything else tears it down and hands the state to the placeholder, so a tab whose anchor is
- * missing says so instead of showing nothing, and is never closed by the host (spec §6, D3).
+ * roster of the gating machine, whether that roster names a document for the contribution, and --
+ * through the runtime seam -- whether the machine and the chat the tab is bound to are here. `live`
+ * builds the frame; anything else tears it down and hands the state to the placeholder, so a tab
+ * whose anchor is missing says so instead of showing nothing, and is never closed by the host
+ * (spec §6, D3).
+ *
+ * Building the frame is two reads and a handshake: the **loader** document this build ships
+ * (`pluginFrameLoader.ts`, fetched once at boot) becomes the iframe's `srcdoc`; the contribution's
+ * own document is read from its machine's package (`pluginAssets.ts`, the manifest's `entry`) and
+ * handed to the bridge, which posts it to the loader once the frame has loaded and grants the port
+ * only after the loader reports it ran (`attachPluginBridge`). The manifest names a file the daemon
+ * validated; nothing it says becomes a URL here.
  */
 export class PluginFrameController {
   private host: HTMLElement | undefined;
@@ -272,16 +301,26 @@ export class PluginFrameController {
   private bridge: PluginBridgeHost | undefined;
   private nativeFrame: GodotPlayFrame | undefined;
   private visible = true;
-  private reloadNotice: HTMLElement | undefined;
+  private notice: HTMLElement | undefined;
   private unregisterClose: (() => void) | undefined;
   private unsubscribe: (() => void) | undefined;
   private unsubscribeAnchors: (() => void) | undefined;
   /** The last state handed to the placeholder, so a store tick that changes nothing redraws nothing. */
   private shown: PluginTabState | undefined;
   private disposed = false;
-  /** Set while a `whenPluginAssetOriginResolved()` wait is outstanding, so `reconcile` does not
+  /** Set while a `whenPluginFrameLoaderResolved()` wait is outstanding, so `reconcile` does not
    * attach a second waiter for every roster write that arrives before the first one settles. */
-  private awaitingAssetOrigin = false;
+  private awaitingLoader = false;
+  /** Set while the contribution's document is being read from its machine, for the same reason. */
+  private loadingDocument = false;
+  /**
+   * The contribution's document as read for the current target -- `html` undefined when the machine
+   * could not serve it -- kept across a frame teardown so a rebuild after a revoked reload
+   * (`replaceRevokedFrame`) is synchronous, as it was when the document was a URL. Dropped with the
+   * target; at the next build, re-read if the roster reports another version by then (a running frame
+   * is never rebuilt for a roster write, which would revoke the port it holds).
+   */
+  private document: { target: PluginFrameTarget; version: string; html: string | undefined } | undefined;
   /** When each recent rebuild happened -- the sliding window {@link PLUGIN_FRAME_REBUILD_BUDGET} is spent against. */
   private rebuilds: number[] = [];
 
@@ -310,9 +349,12 @@ export class PluginFrameController {
     // against would otherwise be the old tab's.
     this.teardownFrame();
     this.target = target;
+    // The previous target's read, if one is still out, settles into nothing (`readDocument`).
+    this.loadingDocument = false;
+    this.document = undefined;
     this.shown = undefined;
     this.unsubscribe ??= onMachinePluginsChanged((machineId) => {
-      if (machineId === this.target?.machineId) this.reconcile();
+      if (this.target !== undefined && machineId === frameGate(this.target)) this.reconcile();
     });
     this.unsubscribeAnchors ??= pluginHostRuntime()?.onAnchorStateChanged?.(() => this.reconcile());
     this.reconcile();
@@ -323,6 +365,8 @@ export class PluginFrameController {
     this.teardownFrame();
     this.hidePlaceholder();
     this.target = undefined;
+    this.loadingDocument = false;
+    this.document = undefined;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     this.unsubscribeAnchors?.();
@@ -350,7 +394,28 @@ export class PluginFrameController {
     this.nativeFrame?.setVisible(visible);
   }
 
-  /** The verdict for the current target, from the roster, the bundle table and the anchors seam. */
+  /** The gating machine's roster entry for this frame's plugin, or `undefined` while unread. */
+  private rosterEntry(target: PluginFrameTarget) {
+    const gate = frameGate(target);
+    return gate === undefined ? undefined : machinePlugin(gate, target.pluginId);
+  }
+
+  /**
+   * The roster entry, else a stand-in built from this build's own copy of the manifest.
+   *
+   * The fallback is what lets an `app`-level contribution answer "is there a document for this?"
+   * with no daemon in reach at all -- the same fallback `frameManifest` makes, for the same reason.
+   * It cannot mislead a `machine`-level tab or deeper: those are only asked once `roster` has
+   * answered, and a roster that answered has an entry of its own.
+   */
+  private manifestEntry(target: PluginFrameTarget): MachinePluginStateMsg | undefined {
+    const entry = this.rosterEntry(target);
+    if (entry !== undefined) return entry;
+    const manifest = bundledPluginManifest(target.pluginId);
+    return manifest === undefined ? undefined : { manifest, enabled: true };
+  }
+
+  /** The verdict for the current target, from the roster, its frame entry and the anchors seam. */
   private stateOf(target: PluginFrameTarget): PluginTabState {
     const runtime = pluginHostRuntime();
     const foreign = target.contextId !== undefined && target.contextId !== runtime?.currentContextId?.();
@@ -360,7 +425,7 @@ export class PluginFrameController {
       : runtime?.anchorState?.(target) ?? { machine: target.machineId === undefined ? "none" as const : "online" as const, session: target.sessionId === undefined ? "none" as const : "present" as const };
     return pluginTabState({
       level: pluginLevelOf(target) ?? "session",
-      bundled: pluginBundleUrl(target.pluginId, target.contributionId) !== undefined,
+      hasDocument: pluginFrameEntry(this.manifestEntry(target), target.contributionId) !== undefined,
       installed: runtime?.isPluginInstalled?.(target.pluginId) ?? true,
       roster: frameStatus(target),
       ...anchors,
@@ -372,31 +437,59 @@ export class PluginFrameController {
     const target = this.target;
     if (!target) return;
     let state = this.stateOf(target);
-    // `live` implies a bundle (`pluginTabState` says `gone(no-bundle)` otherwise); read for its URL.
-    const relativeSrc = pluginBundleUrl(target.pluginId, target.contributionId);
     /*
-      The frame's actual document origin, resolved once at boot (`pluginAssetOrigin.ts`) and never
-      guessed at in the meantime: a packaged build must not create this frame at `relativeSrc` --
-      `tauri://localhost` -- while still waiting to learn the isolated loopback URL, because that
-      is precisely the origin the isolation exists to keep this frame off. Folded into the verdict
-      so the tab is never blank: `"pending"` is one more thing to wait for, and `"blocked"` is a
-      document this build will never show -- the same fate as no bundle at all.
+      The loader document, fetched once at boot (`pluginFrameLoader.ts`) and never guessed at in the
+      meantime: a packaged build must not create this frame at any URL of its own --
+      `tauri://localhost` -- while still waiting for the document, because that is precisely the
+      origin the `srcdoc` design exists to keep this frame off. Folded into the verdict so the tab
+      is never blank: `"pending"` is one more thing to wait for, and `"blocked"` is a build with no
+      loader to show any document in -- terminal like a missing document, but the app's defect, not
+      the package's, and named as such (`no-loader`).
     */
-    const assetOrigin = state.kind === "live" && relativeSrc !== undefined ? pluginAssetOriginState(relativeSrc) : undefined;
-    if (assetOrigin?.kind === "blocked") state = { kind: "gone", reason: "no-bundle" };
-    else if (assetOrigin?.kind === "pending") {
+    const loader = state.kind === "live" ? pluginFrameLoaderState() : undefined;
+    /** What a frame is built from once everything is here; `html` undefined is a read that failed. */
+    let build: { frame: PluginFrameEntry; loaderSrcdoc: string; html: string | undefined } | undefined;
+    if (loader?.kind === "blocked") state = { kind: "gone", reason: "no-loader" };
+    else if (loader?.kind === "pending") {
       state = { kind: "waiting", reason: "document-pending" };
-      if (!this.awaitingAssetOrigin) {
-        this.awaitingAssetOrigin = true;
-        void whenPluginAssetOriginResolved(relativeSrc!).then(() => {
-          this.awaitingAssetOrigin = false;
+      if (!this.awaitingLoader) {
+        this.awaitingLoader = true;
+        void whenPluginFrameLoaderResolved().then(() => {
+          this.awaitingLoader = false;
           this.reconcile();
         });
+      }
+    } else if (loader?.kind === "ready" && !this.iframe) {
+      /*
+        The package's own document, read from its machine. The same waiting state as the loader's,
+        for the same reason: the tab is never blank while something it needs is still on the wire.
+        `live` implies a frame document is named (`pluginTabState` says `gone(no-document)`
+        otherwise); read again here for the entry itself and the version, and take the entry from
+        the roster as it stands now -- permissions and all -- not from the read.
+
+        The **roster** entry, not `manifestEntry`'s fallback: bytes come from a machine's package,
+        so a plugin whose roster this build has only its own copy of has nowhere to read them from
+        and stays on `live` with no frame until one answers. The fallback exists to keep an
+        `app`-level tab out of `gone`, not to invent a document.
+      */
+      const plugin = this.rosterEntry(target);
+      const frame = pluginFrameEntry(plugin, target.contributionId);
+      if (plugin !== undefined && frame !== undefined) {
+        const version = plugin.manifest.version;
+        if (this.document?.target === target && this.document.version === version) {
+          build = { frame, loaderSrcdoc: loader.srcdoc, html: this.document.html };
+        } else {
+          state = { kind: "waiting", reason: "document-pending" };
+          this.readDocument(target, version, frame.entry);
+        }
       }
     }
     if (state.kind !== "live") {
       // No frame while the tab cannot load, whatever it was showing: a machine that left takes its
-      // frame's authority with it, and the placeholder says what is being waited for.
+      // frame's authority with it, and the placeholder says what is being waited for. The document
+      // read for it goes too: a re-entry into `live` reads afresh (a cache hit when nothing changed),
+      // so a failure that landed while the tab was away is never replayed on its return.
+      this.document = undefined;
       this.teardownFrame();
       if (this.shown === undefined || !samePluginTabState(this.shown, state)) this.options.placeholder?.show(state, target);
       this.shown = state;
@@ -406,20 +499,74 @@ export class PluginFrameController {
       this.options.placeholder?.hide();
       this.shown = state;
     }
-    if (!this.host || this.iframe || relativeSrc === undefined || assetOrigin?.kind !== "ready") return;
-    // The self-contained frame document `pluginAssetOrigin.ts` fetched -- as `srcdoc`, never a URL
-    // on this window's own origin, which Tauri's IPC would treat as local.
-    this.createFrame(target, assetOrigin.srcdoc);
+    if (!this.host || this.iframe || build === undefined) return;
+    if (build.html === undefined) {
+      /*
+        A failed read is shown once and then forgotten: the stash is dropped here, so the very next
+        `reconcile` -- a roster write, the machine coming back, the loader settling -- issues a fresh
+        read rather than replaying this notice. `pluginAssets.ts` evicts a failure from its cache for
+        the same reason; a stash that outlived the failure would undo that.
+      */
+      this.document = undefined;
+      // No timer schedules the retry: `reconcile` runs on the machine's next roster write (the shape a
+      // machine coming back takes), on an anchor change, and on a fresh `setTarget`. The sentence
+      // says exactly that, so a reader is not left waiting for a retry that has no trigger.
+      this.showNotice("This plugin's editor could not be loaded from its machine. It is retried when the machine reports its plugins again; to try now, close and reopen the tab.");
+      return;
+    }
+    // The loader as `srcdoc` -- never a URL on this window's own origin, which Tauri's IPC would
+    // treat as local -- and the package's document for the bridge to hand it.
+    this.createFrame(target, build.frame, build.loaderSrcdoc, build.html);
   }
 
-  private createFrame(target: PluginFrameTarget, srcdoc: string): void {
+  /**
+   * Read the contribution's document from the gating machine, once per outstanding read, and
+   * reconcile with the answer stashed -- success or failure alike (a failure is stashed only until
+   * `reconcile` has shown it once; see there). Only `reconcile` decides that a frame is built: the
+   * roster, the machine and the loader may all have changed while the read was out, so the answer
+   * is a fact for the next verdict, not a frame.
+   */
+  private readDocument(target: PluginFrameTarget, version: string, entry: string): void {
+    if (this.loadingDocument) return;
+    this.loadingDocument = true;
+    const settle = (html: string | undefined): void => {
+      // A read the pane has moved on from settles nothing: `setTarget`'s teardown already cleared
+      // the flag for the new target's own read, which must not be marked done by this one.
+      if (this.disposed || this.target !== target) return;
+      this.loadingDocument = false;
+      this.document = { target, version, html };
+      this.reconcile();
+    };
+    void readPluginAssetText(frameGate(target)!, target.pluginId, version, entry).then(settle, () => settle(undefined));
+  }
+
+  /**
+   * Cover the pane with `text`, in place of a frame that cannot be shown or over one that cannot be
+   * trusted: the document could not be read, the loader refused or timed out on it, or a reload is
+   * waiting on recovery. One at a time; `teardownFrame` removes it.
+   */
+  private showNotice(text: string): void {
+    if (this.disposed || !this.host || this.notice) return;
+    const notice = document.createElement("div");
+    notice.setAttribute("role", "alert");
+    notice.style.cssText = "position:absolute;inset:0;overflow-y:auto;overflow-wrap:anywhere;padding:24px;background:var(--background);color:var(--foreground);font:14px/1.5 var(--font-body, system-ui);z-index:1";
+    notice.textContent = text;
+    this.host.style.position = "relative";
+    this.host.appendChild(notice);
+    this.notice = notice;
+  }
+
+  private createFrame(target: PluginFrameTarget, frame: PluginFrameEntry, loaderSrcdoc: string, html: string): void {
+    // A notice left by a failed read or a blocked load is stale the moment a frame is built.
+    this.notice?.remove();
+    this.notice = undefined;
     const iframe = document.createElement("iframe");
     // `allow-scripts`, plus `allow-downloads` only where the plugin's manifest declares that
     // permission (see `pluginFrameSandbox`) -- never `allow-same-origin`, which is what makes this
     // an opaque origin with no access to this page's DOM, storage or Tauri globals. Set as an
     // attribute rather than the `sandbox` IDL property for the same reason every value here is a
     // plain string: there is no ambiguity about how it serialises.
-    iframe.setAttribute("sandbox", pluginFrameSandbox(frameManifest(target)?.permissions ?? []));
+    iframe.setAttribute("sandbox", pluginFrameSandbox(frame.permissions));
     iframe.title = target.title ?? target.pluginId;
     iframe.style.width = "100%";
     iframe.style.height = "100%";
@@ -438,26 +585,29 @@ export class PluginFrameController {
       contextId: target.contextId,
     };
     /*
-      Attached **before** the src is set and before the element is in the document, so the `load`
-      listener exists by the time any load can fire. With `srcdoc` the ordering was academic (a load
-      event is always a task later); with a fetched document it is not something to leave to
-      scheduling, and setting `src` before insertion is also what stops the browser committing an
-      `about:blank` document first and firing a load for it.
+      Attached **before** the srcdoc is set and before the element is in the document, so the `load`
+      listener exists by the time any load can fire. With `srcdoc` the ordering is academic (a load
+      event is always a task later), but it is not something to leave to scheduling, and setting the
+      document before insertion is also what stops the browser committing an `about:blank` document
+      first and firing a load for it.
+
+      The bridge is handed the package's document: on the loader's `load` it posts it across, and
+      grants the port only once the loader reports the document ran. A loader that reports an error
+      or says nothing in time blocks the frame -- the notice says so; nothing was granted.
     */
     this.nativeFrame = registerGodotPlayFrame(iframe, this.host!, identity);
     this.nativeFrame?.setVisible(this.visible);
     this.bridge = attachPluginBridge(iframe, identity, () => canWriteNow(target), {
+      document: html,
+      onBlocked: (reason) => {
+        if (this.iframe !== iframe) return;
+        this.showNotice(`This plugin's editor could not start: ${reason}. Close and reopen the tab to try again.`);
+      },
       onRevoked: () => this.replaceRevokedFrame(iframe),
       isCurrent: () => target.contextId === undefined || target.contextId === pluginHostRuntime()?.currentContextId?.(),
       onReloadBlocked: () => {
-        if (this.disposed || this.iframe !== iframe || !this.host || this.reloadNotice) return;
-        const notice = document.createElement("div");
-        notice.setAttribute("role", "alert");
-        notice.style.cssText = "position:absolute;inset:0;overflow-y:auto;overflow-wrap:anywhere;padding:24px;background:var(--background);color:var(--foreground);font:14px/1.5 var(--font-body, system-ui);z-index:1";
-        notice.textContent = "The editor is waiting to recover changes from its previous frame. Keep this tab open to finish recovery. If it does not recover, close and reopen it to use the last saved draft.";
-        this.host.style.position = "relative";
-        this.host.appendChild(notice);
-        this.reloadNotice = notice;
+        if (this.iframe !== iframe) return;
+        this.showNotice("The editor is waiting to recover changes from its previous frame. Keep this tab open to finish recovery. If it does not recover, close and reopen it to use the last saved draft.");
       },
     });
     /*
@@ -469,7 +619,7 @@ export class PluginFrameController {
     this.unregisterClose = registerPluginInstanceClose({ ...target, instanceId: identity.instanceId }, () => {
       this.closeTab(target);
     });
-    iframe.srcdoc = srcdoc;
+    iframe.srcdoc = loaderSrcdoc;
     this.host?.appendChild(iframe);
     this.iframe = iframe;
   }
@@ -489,15 +639,18 @@ export class PluginFrameController {
     if (this.rebuilds.length >= PLUGIN_FRAME_REBUILD_BUDGET) return;
     this.rebuilds.push(now);
     this.teardownFrame();
-    // Through the same gate every other frame passes: the roster and the asset origin decide, again.
+    // Through the same gate every other frame passes: the roster and the loader decide, again. The
+    // document read for this target is kept, so the rebuild is as immediate as the reload was.
     this.reconcile();
   }
 
   private teardownFrame(): void {
     this.nativeFrame?.dispose();
     this.nativeFrame = undefined;
-    this.reloadNotice?.remove();
-    this.reloadNotice = undefined;
+    this.notice?.remove();
+    this.notice = undefined;
+    // Not `loadingDocument`: a read belongs to the target, not to the frame, and `reconcile` tears
+    // the (absent) frame down on the very tick it starts one. `setTarget` and `clear` reset it.
     // The close registration goes first: after this line no frame can ask to close this tab, which
     // is what makes a stale instance id a lookup miss rather than a race against the teardown.
     this.unregisterClose?.();
@@ -614,17 +767,17 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
       host.setAttribute("data-cadre-plugin-placeholder-host", "");
       if (getComputedStyle(column).position === "static") column.style.position = "relative";
       column.appendChild(host);
-      let portal: PortalHandle | undefined;
+      // A slot, not a bare `addPortal`: showing one commits synchronously and can reconcile the
+      // controller again mid-call, which must not leave a second "Loading…" over a live frame.
+      const slot = createPortalSlot(host);
       return {
         show(state, target) {
           const node = <PluginTabPlaceholder state={state} target={target} title={titleOf()} onClose={() => { void closePluginTab(target); }} />;
-          if (portal) portal.update(node); else portal = addPortal(host, node);
-          host.style.display = "flex";
+          if (slot.show(node)) host.style.display = "flex";
         },
         hide() {
-          portal?.dispose();
-          portal = undefined;
           host.style.display = "none";
+          slot.hide();
         },
         dispose() { this.hide(); host.remove(); },
       };

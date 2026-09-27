@@ -506,12 +506,24 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // first call and stops it when idle. The credential store is the daemon's own, so a key pasted on
     // the Providers page is the one the next operation runs with.
     // Which Node runs that child. One store for the supervisor and for the `machine.node.*`
-    // commands the Settings page asks, so what Settings shows is exactly what a spawn runs. The HTTP
-    // client is the discovery module's shared one: one trust decision per process, not two.
+    // commands the Settings page asks, so what Settings shows is exactly what a spawn runs. And one
+    // HTTP client for both things this daemon downloads -- a Node runtime and a plugin package
+    // (`InstallDeps`, below) -- so there is one trust decision per process rather than two.
+    let http = Arc::new(crate::http::DaemonHttpTransport::new());
     let node_runtime = Arc::new(crate::node_runtime::NodeRuntimeStore::new(
         &state_dir,
-        Arc::new(crate::http::DaemonHttpTransport::new()),
+        Arc::clone(&http),
     ));
+    // The plugin system's shared half, handed to the local host **and** every binding's relay host:
+    // one roster revision, one settlement per service plugin, one Node runtime. Built here, before
+    // either host, so neither builds a private one -- and before the routers, because every
+    // Node-backed router locates its service child through its roster at every spawn. The
+    // routers attach below, once built, so a `plugin.call` arriving over a relay reaches the same
+    // service the local socket would.
+    let plugins_shared = Arc::new(
+        crate::plugins::PluginsShared::new(state_dir.clone(), manager.clone())
+            .with_node_runtime(Arc::clone(&node_runtime)),
+    );
     let asset_studio = crate::asset_studio::Router::new(
         crate::asset_studio::StudioAuthorizer::new(
             Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
@@ -519,21 +531,22 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         ),
         state_dir.clone(),
         Arc::clone(&node_runtime),
+        // `Weak`, not `Arc`: the shared half holds this router (below), so a strong reference back
+        // would be a cycle that kept the supervisor -- and a `kill_on_drop` child -- alive past the
+        // daemon's teardown. The hosts hold it strongly for as long as a spawn can be asked for.
+        {
+            let shared = Arc::downgrade(&plugins_shared);
+            Arc::new(move || {
+                shared
+                    .upgrade()?
+                    .service_entry(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID)
+            })
+        },
     )
     .with_credentials(crate::asset_studio::StudioCredentials::with_store(
         Arc::clone(&providers),
         Arc::new(crate::asset_studio::ProcessEnv),
     ));
-    // UI Studio: the same session -> workspace -> role chain in front of its own supervised
-    // child. No credentials -- Godot runs on this machine.
-    let ui_studio = crate::ui_studio::Router::new(
-        crate::asset_studio::StudioAuthorizer::new(
-            Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
-            crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
-        ),
-        state_dir.clone(),
-        Arc::clone(&node_runtime),
-    );
     let godot_play = crate::godot_play::Router::new(
         crate::asset_studio::StudioAuthorizer::new(
             Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
@@ -555,35 +568,88 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         ),
         state_dir.clone(),
     );
+    // Every daemon-runtime service's router, attached under its id. One router per plugin, attached
+    // once; `set_service` keeps the first, so nothing below can swap one out from under a live call.
+    plugins_shared.set_service(
+        crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID,
+        Arc::new(asset_studio.clone()),
+    );
+    plugins_shared.set_service(crate::godot_play::PLUGIN_ID, Arc::new(godot_play));
+    // Gear Zero Help and the Gear Zero asset library share Gear Zero Sync's credentials and
+    // directory locks, so they are views of its router rather than routers of their own.
     let gear_zero_help = gear_zero_sync.help_router();
     let gear_zero_assets = gear_zero_sync.assets_router();
-    // The plugin system's shared half, handed to the local host **and** every binding's relay host:
-    // one roster revision, one settlement per service plugin, one Node runtime. Built here, before
-    // either host, so neither builds a private one -- and holding both routers, so a `plugin.call`
-    // arriving over a relay reaches the same service the local socket would.
-    let plugins_shared = Arc::new(
-        crate::plugins::PluginsShared::new(state_dir.clone(), manager.clone())
-            .with_service(
-                crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID,
-                Arc::new(asset_studio.clone()),
-            )
-            .with_service(
-                crate::ui_studio::UI_STUDIO_PLUGIN_ID,
-                Arc::new(ui_studio.clone()),
-            )
-            .with_service(crate::godot_play::PLUGIN_ID, Arc::new(godot_play))
-            .with_service(crate::gear_zero_sync::PLUGIN_ID, Arc::new(gear_zero_sync))
-            .with_service(
-                crate::gear_zero_assets::PLUGIN_ID,
-                Arc::new(gear_zero_assets),
-            )
-            .with_service(
-                crate::gear_zero_sync::HELP_PLUGIN_ID,
-                Arc::new(gear_zero_help),
-            )
-            .with_service(crate::scene_assets::PLUGIN_ID, Arc::new(scene_assets))
-            .with_node_runtime(Arc::clone(&node_runtime)),
+    plugins_shared.set_service(crate::gear_zero_sync::PLUGIN_ID, Arc::new(gear_zero_sync));
+    plugins_shared.set_service(
+        crate::gear_zero_sync::HELP_PLUGIN_ID,
+        Arc::new(gear_zero_help),
     );
+    plugins_shared.set_service(
+        crate::gear_zero_assets::PLUGIN_ID,
+        Arc::new(gear_zero_assets),
+    );
+    plugins_shared.set_service(crate::scene_assets::PLUGIN_ID, Arc::new(scene_assets));
+    // And a generic router for every `node` service the roster holds (UI Studio, today): the same
+    // session -> workspace -> role chain in front of a supervised child whose method list is the
+    // manifest's. After the daemon routers, so the first-wins rule above cannot be pre-empted by a
+    // package that declared a `node` service under one of their ids.
+    let node_services = plugins_shared.attach_node_services(
+        || {
+            crate::asset_studio::StudioAuthorizer::new(
+                Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+                crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+            )
+        },
+        Arc::clone(&node_runtime),
+    );
+    // Said once at boot, because the symptom of a package that did not load is a plugin that is
+    // simply absent -- from the Store, and from every `plugin.call` answer ("This machine has no
+    // plugin") -- and a developer in a checkout without built `dist/` needs to be told why rather
+    // than left to suspect the router.
+    {
+        let broken = plugins_shared.roster().broken;
+        let attached = if node_services.is_empty() {
+            "none".to_string()
+        } else {
+            node_services.join(", ")
+        };
+        eprintln!(
+            "[cadre] plugins: node services attached: {attached}; {} package(s) did not load",
+            broken.len()
+        );
+        for entry in &broken {
+            eprintln!(
+                "[cadre] plugins: {} did not load: {}",
+                entry.directory, entry.reason
+            );
+        }
+    }
+    // What an install needs from the daemon around it, attached **once** and shared by both surfaces:
+    // the HTTP client above, the same session -> workspace -> role chain every service router is built
+    // with (a factory, because each router owns its own authorizer), the one Node runtime store, and
+    // this build's platform and archive cap. Built after the routers because a `daemon`-runtime service
+    // is refused at install unless this build already has a router for it -- so the check an install
+    // makes must run against the registry as it will be, not as it was mid-composition.
+    plugins_shared.set_install_deps(Arc::new(crate::plugins::install::InstallDeps {
+        downloader: http as Arc<dyn crate::node_runtime::Downloader>,
+        authorizer: {
+            let projects = Arc::clone(&projects);
+            let manager = manager.clone();
+            let state_dir = state_dir.clone();
+            Arc::new(move || {
+                crate::asset_studio::StudioAuthorizer::new(
+                    Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+                    crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+                )
+            })
+        },
+        node_runtime: Arc::clone(&node_runtime),
+        platform: crate::plugins::install::current_platform(),
+        max_archive_bytes: crate::plugins::install::MAX_ARCHIVE_BYTES,
+        max_unpacked_bytes: crate::plugins::unpack::MAX_UNPACKED_BYTES,
+        write_index: Arc::new(crate::plugins::install::record_installed),
+    }));
+
     let shells = Arc::new(crate::shell::create_shell_manager(
         &projects, &manager, &state_dir, timers,
     ));
@@ -927,7 +993,6 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         .with_fs(fs.clone())
         // Cloned for the reason `fs` is: one token table and one supervised service per machine.
         .with_asset_studio(asset_studio.clone())
-        .with_ui_studio(ui_studio.clone())
         .with_shells(Arc::clone(&shells))
         // The same service the relay chain gets, for the reason `fs` above is cloned rather than
         // rebuilt: one instance means one mirror index and one set of ceilings.

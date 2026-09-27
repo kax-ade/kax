@@ -2,6 +2,7 @@ import type {
   FileStatusEntry,
   MachineInfo,
   MachinePermission,
+  MachinePluginBrokenMsg,
   MachinePluginStateMsg,
   PluginScopeLevelMsg,
   NodeRuntimeResolutionMsg,
@@ -103,10 +104,17 @@ export type ContextId = string;
  * indistinguishable from "nobody has asked yet" and would let the Plugins settings page and the
  * session header's action row render nothing rather than a loading state.
  */
-/** What a machine's daemon said it can do with its plugin roster, from one `machine.plugins.result`. */
+/**
+ * What else one `machine.plugins.result` said beside the roster: what the daemon can do with it,
+ * and which package directories it could not load.
+ */
 export interface MachinePluginCapability {
   supportsProjectContext?: boolean;
   supportedLevels?: PluginScopeLevelMsg[];
+  /** Package directories the daemon found and refused, each with its reason. See `MachineRow.pluginsBroken`. */
+  broken?: readonly MachinePluginBrokenMsg[];
+  /** Plugin ids with an install still running. See `MachineRow.pluginsInstalling`. */
+  installing?: readonly string[];
 }
 
 export type MachineRow = MachineInfo & {
@@ -116,6 +124,22 @@ export type MachineRow = MachineInfo & {
   supportsProjectContext?: boolean;
   /** The plugin scope levels the daemon serves a call at, as it advertised them. Absent on older daemons. */
   supportedLevels?: PluginScopeLevelMsg[];
+  /**
+   * Package directories the daemon could not load, from the same result as `plugins`: a manifest
+   * that failed to parse, an unsupported engine range, a missing entry file. Reported so the Store
+   * can name them rather than let a package a person installed vanish without a word. Absent until
+   * a roster lands; empty when every directory loaded.
+   */
+  pluginsBroken?: readonly MachinePluginBrokenMsg[];
+  /**
+   * Plugin ids the daemon still has an install running for, from the same result as `plugins`. What
+   * the Store draws a spinner against, with that plugin's actions disabled.
+   *
+   * Goes with `plugins` in every direction, including *away*: a roster that is cleared clears this
+   * too, because a machine whose connection dropped mid-install would otherwise keep a spinner
+   * turning forever against an install nobody can report the end of.
+   */
+  pluginsInstalling?: readonly string[];
   pluginsError?: string;
   /**
    * Which Node the daemon would run a plugin service with, from the last `machine.node.result`

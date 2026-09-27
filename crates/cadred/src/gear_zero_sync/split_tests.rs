@@ -101,7 +101,7 @@ fn native_admission_checks_package_contribution_and_assistance_binding() {
     let mut call = PluginCall {
         r#type: PluginCall::TYPE.into(),
         plugin_id: PLUGIN_ID.into(),
-        contribution_id: "gear-zero-sync.editor".into(),
+        contribution_id: "cadre.gear-zero-sync.editor".into(),
         instance_id: None,
         request_id: None,
         method: "help.claim".into(),
@@ -114,12 +114,12 @@ fn native_admission_checks_package_contribution_and_assistance_binding() {
     };
     assert!(sync.authorize_method(&call).is_err());
     call.plugin_id = HELP_PLUGIN_ID.into();
-    call.contribution_id = "gear-zero-help.editor".into();
+    call.contribution_id = "cadre.gear-zero-help.editor".into();
     assert!(help.authorize_method(&call).is_ok());
     assert!(sync.authorize_method(&call).is_err());
     call.method = "task.start".into();
     assert!(help.authorize_method(&call).is_err());
-    call.contribution_id = "gear-zero-help.delivery".into();
+    call.contribution_id = "cadre.gear-zero-help.delivery".into();
     assert!(help.authorize_method(&call).is_ok());
     call.method = "games.list".into();
     assert!(help.authorize_method(&call).is_err());

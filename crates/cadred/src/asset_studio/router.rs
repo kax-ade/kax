@@ -21,13 +21,13 @@ use serde::{Deserialize, Serialize};
 
 use super::authz::{StudioAuthorizer, Workspace};
 use super::credentials::StudioCredentials;
-use super::supervisor::{ServiceReply, Supervisor};
+use super::supervisor::{ServiceLocator, ServiceReply, Supervisor};
 use super::tokens::{DownloadToken, DownloadTokens, ServiceFacts, TokenCaller, TOKEN_TTL_MS};
 use super::{StudioError, StudioResult};
 
-pub const ASSET_STUDIO_PLUGIN_ID: &str = "asset-studio";
-pub const ASSET_STUDIO_SERVICE_CONTRIBUTION: &str = "asset-studio.service";
-pub const ASSET_STUDIO_EDITOR_CONTRIBUTION: &str = "asset-studio.editor";
+pub const ASSET_STUDIO_PLUGIN_ID: &str = "cadre.asset-studio";
+pub const ASSET_STUDIO_SERVICE_CONTRIBUTION: &str = "cadre.asset-studio.service";
+pub const ASSET_STUDIO_EDITOR_CONTRIBUTION: &str = "cadre.asset-studio.editor";
 /// `BinaryFrameHeader.type` for download content — the one binary stream this plugin has.
 pub const ASSET_STUDIO_DOWNLOAD_CHUNK: &str = "plugin.asset-studio.download.chunk";
 /// Under the relay's 1 MiB socket cap once base64-wrapped, with room for the envelope.
@@ -128,7 +128,7 @@ impl Default for StudioConfig {
 impl StudioConfig {
     #[must_use]
     pub fn read(state_dir: &Path) -> Self {
-        std::fs::read_to_string(state_dir.join("asset-studio.json"))
+        std::fs::read_to_string(state_dir.join("cadre.asset-studio.json"))
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default()
@@ -176,16 +176,19 @@ impl std::fmt::Debug for Router {
 }
 
 impl Router {
-    /// The production router: a supervisor whose child runs on whatever Node `node_runtime` resolves.
+    /// The production router: a supervisor whose child runs on whatever Node `node_runtime`
+    /// resolves, from wherever `locate` says the plugin's package is at each spawn.
     #[must_use]
     pub fn new(
         authorizer: StudioAuthorizer,
         state_dir: impl Into<PathBuf>,
         node_runtime: Arc<crate::node_runtime::NodeRuntimeStore>,
+        locate: ServiceLocator,
     ) -> Self {
         let launcher = Arc::new(super::supervisor::NodeLauncher::new(
             node_runtime,
             ASSET_STUDIO_PLUGIN_ID,
+            locate,
         ));
         Self::with_supervisor(authorizer, state_dir, Arc::new(Supervisor::new(launcher)))
     }
@@ -614,7 +617,7 @@ impl<'a> DownloadStream<'a> {
 
 /// `plugin.result` carrying `{ ok: true, value }` or `{ ok: false, error }` — the studio's own
 /// vocabulary, which its UI matches on (`code`, `recoverable`, `denial`). Shared with
-/// `crate::ui_studio`, whose frame maps the same envelope onto the upstream `RpcResult`.
+/// `crate::plugins::node_service`, whose frames map the same envelope onto their own results.
 pub(crate) fn reply(
     ctx: &dyn ReplyContext,
     call: &PluginCall,
@@ -771,7 +774,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cadre-studio-config-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
-            dir.join("asset-studio.json"),
+            dir.join("cadre.asset-studio.json"),
             r#"{"provider":"deterministic","maxBytes":1024}"#,
         )
         .unwrap();

@@ -1,7 +1,10 @@
 {
-  "id": "gear-zero-help",
+  "id": "cadre.gear-zero-help",
   "name": "Gear Zero Assistant",
   "version": "0.2.1",
+  "engines": {
+    "cadre": ">=0.2.0"
+  },
   "description": "Help creators develop games: edit locally, deliver source and private playable versions, and return the room.",
   "permissions": [
     "storage",
@@ -10,9 +13,9 @@
   "contributions": [
     {
       "kind": "editor",
-      "id": "gear-zero-help.editor",
+      "id": "cadre.gear-zero-help.editor",
       "title": "Gear Zero Assistant",
-      "entry": "gear-zero-help.html",
+      "entry": "frame/gear-zero-help.editor.html",
       "scope": {
         "min": "machine",
         "max": "machine"
@@ -20,9 +23,9 @@
     },
     {
       "kind": "editor",
-      "id": "gear-zero-help.delivery",
+      "id": "cadre.gear-zero-help.delivery",
       "title": "Gear Zero Assistant · Delivery",
-      "entry": "gear-zero-delivery.html",
+      "entry": "frame/gear-zero-help.delivery.html",
       "scope": {
         "min": "project",
         "max": "project"
@@ -30,13 +33,14 @@
     },
     {
       "kind": "service",
-      "id": "gear-zero-help.service",
+      "id": "cadre.gear-zero-help.service",
       "name": "Gear Zero Assistant Service",
       "scope": {
         "min": "machine",
         "max": "project"
       },
-      "runtime": "daemon"
+      "runtime": "daemon",
+      "entry": "service/service.mjs"
     }
   ],
   "settings": [

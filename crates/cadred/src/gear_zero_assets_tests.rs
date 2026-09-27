@@ -153,7 +153,7 @@ fn call(root: Option<&Path>, method: &str, view: u64) -> PluginCall {
     PluginCall {
         r#type: PluginCall::TYPE.into(),
         plugin_id: PLUGIN_ID.into(),
-        contribution_id: "gear-zero-assets.editor".into(),
+        contribution_id: "cadre.gear-zero-assets.editor".into(),
         instance_id: Some("test-assets".into()),
         request_id: Some("request".into()),
         method: method.into(),
@@ -471,7 +471,7 @@ async fn credentials_are_shared_but_device_logins_are_independent_and_busy_auth_
     let root = temp.path().canonicalize().unwrap();
     let (router, cloud) = fixture(&root).await;
     let mut sync = router.0.client.clone();
-    sync.plugin_id = "gear-zero-sync";
+    sync.plugin_id = "cadre.gear-zero-sync";
     assert_eq!(
         sync.secret(SERVER, "token"),
         router.0.client.secret(SERVER, "token")

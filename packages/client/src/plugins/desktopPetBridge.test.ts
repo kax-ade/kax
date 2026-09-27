@@ -17,8 +17,8 @@ import {
 import { registerDesktopPetBridge } from "./desktopPetBridge.js";
 
 const IDENTITY = {
-  pluginId: "desktop-pet",
-  contributionId: "desktop-pet.widget",
+  pluginId: "cadre.desktop-pet",
+  contributionId: "cadre.desktop-pet.widget",
   instanceId: "instance-1",
   machineId: "m-1",
   sessionId: "s-1",
@@ -62,26 +62,26 @@ describe("pet.state for an app-level widget", () => {
 describe("pet.extent", () => {
   it("sizes the widget box to what the frame says it draws, within the stage and the full height", async () => {
     const session = petSession();
-    expect(pluginWidgetExtent("desktop-pet", "desktop-pet.widget")).toBe(WIDGET_HEIGHT);
+    expect(pluginWidgetExtent("cadre.desktop-pet", "cadre.desktop-pet.widget")).toBe(WIDGET_HEIGHT);
 
     // No bubble: the stage alone. The transcript above the sprite is clickable again.
     await session.handle(request(PET_EXTENT, { height: 160 }));
-    expect(pluginWidgetExtent("desktop-pet", "desktop-pet.widget")).toBe(WIDGET_MIN_HEIGHT);
+    expect(pluginWidgetExtent("cadre.desktop-pet", "cadre.desktop-pet.widget")).toBe(WIDGET_MIN_HEIGHT);
 
     // A bubble is up: taller, rounded up to whole pixels.
     await session.handle(request(PET_EXTENT, { height: 201.4 }));
-    expect(pluginWidgetExtent("desktop-pet", "desktop-pet.widget")).toBe(202);
+    expect(pluginWidgetExtent("cadre.desktop-pet", "cadre.desktop-pet.widget")).toBe(202);
   });
 
   it("does not let the frame size the box past its room, or below the sprite, or to nonsense", async () => {
     const session = petSession();
     await session.handle(request(PET_EXTENT, { height: 10_000 }));
-    expect(pluginWidgetExtent("desktop-pet", "desktop-pet.widget")).toBe(WIDGET_HEIGHT);
+    expect(pluginWidgetExtent("cadre.desktop-pet", "cadre.desktop-pet.widget")).toBe(WIDGET_HEIGHT);
     await session.handle(request(PET_EXTENT, { height: 12 }));
-    expect(pluginWidgetExtent("desktop-pet", "desktop-pet.widget")).toBe(WIDGET_MIN_HEIGHT);
+    expect(pluginWidgetExtent("cadre.desktop-pet", "cadre.desktop-pet.widget")).toBe(WIDGET_MIN_HEIGHT);
     for (const params of [{ height: Number.NaN }, { height: "200" }, {}, null]) {
       await session.handle(request(PET_EXTENT, params));
-      expect(pluginWidgetExtent("desktop-pet", "desktop-pet.widget")).toBe(WIDGET_HEIGHT);
+      expect(pluginWidgetExtent("cadre.desktop-pet", "cadre.desktop-pet.widget")).toBe(WIDGET_HEIGHT);
     }
   });
 });
@@ -90,6 +90,6 @@ describe("pet.move", () => {
   it("moves the widget by the step the frame asked for, against the live viewport", async () => {
     const session = petSession();
     await session.handle(request(PET_MOVE, { dx: -30, dy: 10 }));
-    expect(pluginWidgetPrefs("desktop-pet", "desktop-pet.widget")).toMatchObject({ dx: -30, dy: 10 });
+    expect(pluginWidgetPrefs("cadre.desktop-pet", "cadre.desktop-pet.widget")).toMatchObject({ dx: -30, dy: 10 });
   });
 });
