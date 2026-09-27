@@ -127,6 +127,9 @@ export const OPEN_ENUM_EXPORTS = [
   "PlanEntryPriority",
   "PlanEntryStatus",
   "ProviderAuthMode",
+  // Why a prompt enhancement failed or cannot run (#1001). Open so a newer daemon's reason
+  // reaches an older composer as a word it can show.
+  "PromptEnhanceErrorCode",
   // A verdict a client renders as a control's enabled state, so a member it does not
   // know must degrade to "no verdict" rather than discard the whole provider row.
   "ProviderProbeState",

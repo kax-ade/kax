@@ -136,6 +136,15 @@ pub fn format_daemon_status(status: &DaemonStatus) -> Vec<String> {
                     binding.machine_id
                 ));
             }
+            // A relay that does not stamp who sent a frame (#1005): no frame it forwards that
+            // way is served, and this is the only place the owner is told why.
+            for (binding, warning) in info
+                .bindings
+                .iter()
+                .filter_map(|b| b.relay_sender_warning.as_ref().map(|warning| (b, warning)))
+            {
+                lines.push(format!("  warning    {} {warning}", binding.machine_id));
+            }
             if let Some(skew) = skew {
                 let label = if skew.compatible { "warning" } else { "refusing" };
                 lines.push(format!(
@@ -392,6 +401,7 @@ mod tests {
             workspace_id: None,
             trust_alerts: Some(vec!["relay: refusing to seal to a sharee device key".into()]),
             relay_refresh_error: None,
+            relay_sender_warning: None,
         }];
         let text = format_daemon_status(&running(info)).join("\n");
         assert!(
@@ -410,11 +420,34 @@ mod tests {
             workspace_id: None,
             trust_alerts: None,
             relay_refresh_error: Some("relay GET /machines/:id/owner failed: 401".into()),
+            relay_sender_warning: None,
         }];
         let text = format_daemon_status(&running(info)).join("\n");
         assert!(
             text.contains(
                 "warning    m1 cannot refresh its owner and share list: relay GET /machines/:id/owner failed: 401"
+            ),
+            "{text}"
+        );
+    }
+
+    /// #1005: a relay that forwards unstamped frames is named, with what to do about it.
+    #[test]
+    fn a_bindings_relay_sender_warning_is_printed() {
+        let mut info = info();
+        info.bindings = vec![DaemonBindingInfo {
+            binding_id: "b1".into(),
+            machine_id: "m1".into(),
+            relay_url: "https://relay.example".into(),
+            workspace_id: None,
+            trust_alerts: None,
+            relay_refresh_error: None,
+            relay_sender_warning: Some(cadre_forwarder::UNSTAMPED_SENDER_WARNING.into()),
+        }];
+        let text = format_daemon_status(&running(info)).join("\n");
+        assert!(
+            text.contains(
+                "warning    m1 this relay does not identify senders; remote commands are refused — upgrade the relay"
             ),
             "{text}"
         );
@@ -430,6 +463,7 @@ mod tests {
             workspace_id: None,
             trust_alerts: None,
             relay_refresh_error: None,
+            relay_sender_warning: None,
         }];
         let text = format_daemon_status(&running(info)).join("\n");
         assert!(

@@ -32,7 +32,7 @@ pub const OPEN_ENUM_DEFS: &[&str] = &["PathStyleField"];
 /// an enum with an `Unknown(String)` arm that round-trips. Derived from the
 /// artifact's `x-open-enum` marker, not transcribed. Contrast [`OPEN_ENUM_DEFS`],
 /// where an unrecognised value degrades to `None` instead.
-pub const PRESERVING_ENUM_DEFS: &[&str] = &["AgentQuestionKind", "AutomationOrigin", "AutomationSource", "FsDenialReason", "GoalStatus", "InjectedSpanKind", "LoopStatus", "McpServerOrigin", "McpServerStatus", "ModeRefusalReason", "ModelHarvestOutcome", "PermissionMode", "PermissionWithdrawalCause", "PlanEntryPriority", "PlanEntryStatus", "ProviderAuthMode", "ProviderExecutableMethod", "ProviderExecutableState", "ProviderProbeState", "SearchAuthor", "SearchHas", "SessionActivityState", "SessionSpawnSource", "SlashCommandRefusal", "StopReason", "ToolCallStatus", "ToolKind"];
+pub const PRESERVING_ENUM_DEFS: &[&str] = &["AgentQuestionKind", "AutomationOrigin", "AutomationSource", "FsDenialReason", "GoalStatus", "InjectedSpanKind", "LoopStatus", "McpServerOrigin", "McpServerStatus", "ModeRefusalReason", "ModelHarvestOutcome", "PermissionMode", "PermissionWithdrawalCause", "PlanEntryPriority", "PlanEntryStatus", "PromptEnhanceErrorCode", "ProviderAuthMode", "ProviderExecutableMethod", "ProviderExecutableState", "ProviderProbeState", "SearchAuthor", "SearchHas", "SessionActivityState", "SessionSpawnSource", "SlashCommandRefusal", "StopReason", "ToolCallStatus", "ToolKind"];
 
 /// `#/$defs/AgentPtyTarget`
 ///
@@ -1147,6 +1147,14 @@ pub enum ClientCommand {
     MachineNodeWriteCmd(MachineNodeWriteCmd),
     /// `type`: `machine.node.install`
     MachineNodeInstallCmd(MachineNodeInstallCmd),
+    /// `type`: `machine.promptEnhancement.read`
+    MachinePromptEnhancementReadCmd(MachinePromptEnhancementReadCmd),
+    /// `type`: `machine.promptEnhancement.write`
+    MachinePromptEnhancementWriteCmd(MachinePromptEnhancementWriteCmd),
+    /// `type`: `prompt.enhance`
+    PromptEnhanceCmd(PromptEnhanceCmd),
+    /// `type`: `prompt.enhance.cancel`
+    PromptEnhanceCancelCmd(PromptEnhanceCancelCmd),
     /// `type`: `binary.frame`
     BinaryEnvelope(BinaryEnvelope),
 }
@@ -1417,6 +1425,18 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
             Some("machine.node.install") => serde_json::from_value(value)
                 .map(Self::MachineNodeInstallCmd)
                 .map_err(D::Error::custom),
+            Some("machine.promptEnhancement.read") => serde_json::from_value(value)
+                .map(Self::MachinePromptEnhancementReadCmd)
+                .map_err(D::Error::custom),
+            Some("machine.promptEnhancement.write") => serde_json::from_value(value)
+                .map(Self::MachinePromptEnhancementWriteCmd)
+                .map_err(D::Error::custom),
+            Some("prompt.enhance") => serde_json::from_value(value)
+                .map(Self::PromptEnhanceCmd)
+                .map_err(D::Error::custom),
+            Some("prompt.enhance.cancel") => serde_json::from_value(value)
+                .map(Self::PromptEnhanceCancelCmd)
+                .map_err(D::Error::custom),
             Some("binary.frame") => serde_json::from_value(value)
                 .map(Self::BinaryEnvelope)
                 .map_err(D::Error::custom),
@@ -1512,6 +1532,8 @@ pub struct DaemonBindingInfo {
     pub machine_id: MachineId,
     #[serde(rename = "relayRefreshError", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub relay_refresh_error: Option<String>,
+    #[serde(rename = "relaySenderWarning", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub relay_sender_warning: Option<String>,
     #[serde(rename = "relayUrl")]
     pub relay_url: String,
     #[serde(rename = "trustAlerts", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -1637,6 +1659,10 @@ pub enum DaemonEvent {
     PluginError(PluginError),
     /// `type`: `machine.node.result`
     MachineNodeResult(MachineNodeResult),
+    /// `type`: `machine.promptEnhancement.result`
+    MachinePromptEnhancementResult(MachinePromptEnhancementResult),
+    /// `type`: `prompt.enhance.result`
+    PromptEnhanceResult(PromptEnhanceResult),
     /// `type`: `binary.frame`
     BinaryEnvelope(BinaryEnvelope),
 }
@@ -1801,6 +1827,12 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("machine.node.result") => serde_json::from_value(value)
                 .map(Self::MachineNodeResult)
+                .map_err(D::Error::custom),
+            Some("machine.promptEnhancement.result") => serde_json::from_value(value)
+                .map(Self::MachinePromptEnhancementResult)
+                .map_err(D::Error::custom),
+            Some("prompt.enhance.result") => serde_json::from_value(value)
+                .map(Self::PromptEnhanceResult)
                 .map_err(D::Error::custom),
             Some("binary.frame") => serde_json::from_value(value)
                 .map(Self::BinaryEnvelope)
@@ -4068,6 +4100,65 @@ pub struct MachinePluginsUninstallCmd {
 impl MachinePluginsUninstallCmd {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "machine.plugins.uninstall";
+}
+
+/// `#/$defs/MachinePromptEnhancementReadCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachinePromptEnhancementReadCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub r#type: String,
+}
+
+impl MachinePromptEnhancementReadCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.promptEnhancement.read";
+}
+
+/// `#/$defs/MachinePromptEnhancementResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachinePromptEnhancementResult {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub blocked: Option<PromptEnhanceErrorCode>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    pub ready: bool,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub settings: PromptEnhancementSettings,
+    pub r#type: String,
+    pub version: String,
+}
+
+impl MachinePromptEnhancementResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.promptEnhancement.result";
+}
+
+/// `#/$defs/MachinePromptEnhancementWriteCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachinePromptEnhancementWriteCmd {
+    #[serde(rename = "expectedVersion", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub expected_version: Option<String>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub settings: PromptEnhancementSettings,
+    pub r#type: String,
+}
+
+impl MachinePromptEnhancementWriteCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.promptEnhancement.write";
 }
 
 /// `#/$defs/MachineProvider`
@@ -6491,6 +6582,221 @@ pub struct ProjectRemoveCmd {
 impl ProjectRemoveCmd {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "project.remove";
+}
+
+/// `#/$defs/PromptEnhanceCancelCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PromptEnhanceCancelCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+}
+
+impl PromptEnhanceCancelCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "prompt.enhance.cancel";
+}
+
+/// `#/$defs/PromptEnhanceCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PromptEnhanceCmd {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub context: Option<String>,
+    pub draft: String,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+}
+
+impl PromptEnhanceCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "prompt.enhance";
+}
+
+/// `#/$defs/PromptEnhanceErrorCode`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PromptEnhanceErrorCode {
+    /// `refused`
+    Refused,
+    /// `disabled`
+    Disabled,
+    /// `no-model`
+    NoModel,
+    /// `provider-missing`
+    ProviderMissing,
+    /// `not-signed-in`
+    NotSignedIn,
+    /// `model-unavailable`
+    ModelUnavailable,
+    /// `timeout`
+    Timeout,
+    /// `busy`
+    Busy,
+    /// `empty`
+    Empty,
+    /// `failed`
+    Failed,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
+}
+
+impl PromptEnhanceErrorCode {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["refused", "disabled", "no-model", "provider-missing", "not-signed-in", "model-unavailable", "timeout", "busy", "empty", "failed"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Refused => "refused",
+            Self::Disabled => "disabled",
+            Self::NoModel => "no-model",
+            Self::ProviderMissing => "provider-missing",
+            Self::NotSignedIn => "not-signed-in",
+            Self::ModelUnavailable => "model-unavailable",
+            Self::Timeout => "timeout",
+            Self::Busy => "busy",
+            Self::Empty => "empty",
+            Self::Failed => "failed",
+            Self::Unknown(member) => member.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for PromptEnhanceErrorCode {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "refused" => Self::Refused,
+            "disabled" => Self::Disabled,
+            "no-model" => Self::NoModel,
+            "provider-missing" => Self::ProviderMissing,
+            "not-signed-in" => Self::NotSignedIn,
+            "model-unavailable" => Self::ModelUnavailable,
+            "timeout" => Self::Timeout,
+            "busy" => Self::Busy,
+            "empty" => Self::Empty,
+            "failed" => Self::Failed,
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
+        }
+    }
+}
+
+impl std::fmt::Display for PromptEnhanceErrorCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for PromptEnhanceErrorCode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PromptEnhanceErrorCode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
+    }
+}
+
+
+/// `#/$defs/PromptEnhanceResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PromptEnhanceResult {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub error: Option<PromptEnhanceResultError>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub model: Option<String>,
+    pub outcome: PromptEnhanceResultOutcome,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub truncated: Option<bool>,
+    pub r#type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub vendor: Option<Vendor>,
+}
+
+impl PromptEnhanceResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "prompt.enhance.result";
+}
+
+/// `PromptEnhanceResult.error`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PromptEnhanceResultError {
+    pub code: PromptEnhanceErrorCode,
+    pub message: String,
+}
+
+/// `PromptEnhanceResult.outcome`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PromptEnhanceResultOutcome {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "cancelled")]
+    Cancelled,
+    #[serde(rename = "error")]
+    Error,
+}
+
+/// `#/$defs/PromptEnhancementSettings`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PromptEnhancementSettings {
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub instruction: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub vendor: Option<Vendor>,
 }
 
 /// `#/$defs/ProviderAuthMode`

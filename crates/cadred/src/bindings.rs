@@ -119,6 +119,9 @@ pub struct UplinkDeps {
     /// with [`crate::host::DaemonHost`] so a daemon that gains its *first* binding at runtime
     /// attributes later local spawns to it instead of to nothing.
     pub default_binding: crate::host::DefaultBinding,
+    /// The machine's one prompt-enhancement service (#1001), shared with
+    /// [`crate::host::DaemonHost`] so the in-flight cap and cancel cover every surface.
+    pub prompt_enhancer: Option<Arc<crate::prompt_enhance::PromptEnhancer>>,
 }
 
 /// The uplinks this daemon is carrying, and the directory they come from.
@@ -256,6 +259,9 @@ impl BindingUplinks {
                 // The same owner-only channel, for the same reason: a relay that keeps refusing
                 // this machine's owner and share reads is one the owner must hear about from here.
                 relay_refresh_error: entry.forwarder.relay_refresh_error(),
+                // A relay that forwards frames without stamping their sender (#1005): the owner is
+                // told here why every remote command on this binding is being refused.
+                relay_sender_warning: entry.forwarder.unstamped_sender_warning(),
             })
             .collect();
         // A `HashMap` has no order and `daemon.info` is compared by clients; sorted by id, which is
@@ -430,6 +436,7 @@ impl BindingUplinks {
             Arc::clone(&self.deps.search),
             Arc::clone(&self.deps.history),
             Arc::clone(&self.deps.plugins),
+            self.deps.prompt_enhancer.clone(),
         );
         let mut options = crate::daemon::forwarder_options(
             binding,
@@ -692,6 +699,7 @@ mod tests {
                 search,
                 history,
                 session_keys,
+                prompt_enhancer: None,
                 shells,
                 models: Arc::new(crate::models::ModelsStore::new(config_dir.to_path_buf())),
                 // No name configured and nothing to broadcast to: these tests drive the uplink

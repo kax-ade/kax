@@ -6,6 +6,7 @@ import type {
   MachinePluginStateMsg,
   PluginScopeLevelMsg,
   NodeRuntimeResolutionMsg,
+  MachinePromptEnhancementResultMsg,
   OrgTree,
   PresenceViewer,
   ProjectInfo,
@@ -146,7 +147,20 @@ export type MachineRow = MachineInfo & {
    * must not read as "no Node".
    */
   nodeRuntime?: NodeRuntimeResolutionMsg;
+  /**
+   * The machine's prompt-enhancement settings and whether it can run one now (#1001), from the last
+   * `machine.promptEnhancement.result` heard for it -- including another window's write, which the
+   * daemon broadcasts. Absent until one arrives: "not asked yet" must not hide or show the
+   * composer's Enhance action on a guess.
+   */
+  promptEnhancement?: PromptEnhancementSnapshot;
 };
+
+/** One reading of a machine's prompt-enhancement settings: the result frame minus its envelope. */
+export type PromptEnhancementSnapshot = Pick<
+  MachinePromptEnhancementResultMsg,
+  "settings" | "version" | "ready" | "blocked"
+>;
 
 /**
  * How far `GET /machines/access` has got for one context — the thing an empty map cannot say.

@@ -120,6 +120,8 @@ export const machine = {
      * spelled it when the page lived there alone.
      */
     node: "Node.js",
+    /** The rail entry for prompt enhancement's per-machine settings (#1001), beside Providers. */
+    promptEnhancement: "Prompt enhancement",
     /**
      * Said once at the top of a page whose controls are all disabled, because a greyed-out row with
      * no sentence beside it reads as a bug rather than as a permission.
@@ -802,5 +804,43 @@ export const machine = {
       duplicate: "{{id}} is already listed for {{vendor}}.",
       writeFailed: "The change was not saved: {{message}}",
     },
+  },
+  /**
+   * Settings › Prompt enhancement (#1001): whether the composer offers **Enhance prompt** for chats
+   * on this machine, and which of the machine's own models rewrites the draft.
+   */
+  promptEnhancement: {
+    /** Says where it runs and who pays, because both are this machine's and not the reader's. */
+    hint: "Rewrite a draft into a clearer, more complete prompt before you send it. It runs on this machine, with its own provider sign-in, and spends that provider's credits.",
+    enabled: "Offer Enhance prompt in the composer",
+    enabledAria: "offer enhance prompt",
+    provider: "Provider",
+    providerAria: "prompt enhancement provider",
+    model: "Model",
+    modelAria: "prompt enhancement model",
+    /** The model option that sends no model id, so the provider's own default applies. */
+    modelDefault: "Provider default",
+    /** The option that reveals a free-text model id. */
+    modelCustom: "Custom model id…",
+    customAria: "custom model id",
+    customPlaceholder: "e.g. claude-sonnet-5",
+    instruction: "Custom instruction (optional)",
+    instructionAria: "custom instruction",
+    instructionPlaceholder: "Added to the built-in instructions, e.g. “Always write the prompt in English.”",
+    save: "Save",
+    saveAria: "save prompt enhancement settings",
+    saved: "Saved.",
+    checking: "Checking this machine…",
+    /** A daemon that predates the feature never answers the read. */
+    unsupported: "This machine did not answer. Its CADRE may be too old for prompt enhancement, or the machine may be unreachable.",
+    readFailed: "Could not read this machine's settings: {{message}}",
+    retry: "Retry",
+    /** Owner-only, like every other machine setting; names who may. */
+    denied: "Only the machine's owner can change these settings.",
+    /** Why the composer will not offer the action even though it is switched on. */
+    blockedProviderMissing: "{{provider}} is not available on this machine, so the composer will not offer Enhance prompt.",
+    blockedNoModel: "Choose a provider to turn this on.",
+    ready: "The composer offers Enhance prompt for chats on this machine.",
+    writeFailed: "The change was not saved: {{message}}",
   },
 };
