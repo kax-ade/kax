@@ -117,6 +117,19 @@ describe("plugin editor serializer", () => {
     expect(deserializePluginEditor(serializePluginEditor(restored!))).toEqual(restored);
   });
 
+  it("renames a tab persisted before the cadre.* rename, so it still matches its plugin", () => {
+    // Truly flat, as a build before the rename wrote it -- not a namespaced id relabelled "legacy".
+    const flat = { pluginId: "asset-studio", contributionId: "asset-studio.editor", machineId: "m-1", title: "Asset Studio" };
+    expect(deserializePluginEditor(JSON.stringify({ v: 1, ref: flat }))).toEqual(
+      { ...flat, pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor" });
+  });
+
+  it("sends a flat, pre-rename Help lobby tab to the Help package", () => {
+    const flat = { pluginId: "gear-zero-sync", contributionId: "gear-zero-sync.help", machineId: "m-1", title: "Zero 房间协助", contextId: "local" };
+    expect(deserializePluginEditor(JSON.stringify({ v: 1, ref: flat }))).toEqual({ pluginId: "cadre.gear-zero-help",
+      contributionId: "cadre.gear-zero-help.editor", machineId: "m-1", contextId: "local", title: "Gear Zero Assistant" });
+  });
+
   it("carries nothing but the ref: a dirty flag or an instance id never lands in the memento", () => {
     const raw = serializePluginEditor({ ...base, sessionId: "s-1", instanceId: "i", dirty: true } as never);
     expect(Object.keys(JSON.parse(raw).ref).sort()).toEqual(["contributionId", "machineId", "pluginId", "sessionId", "title"]);

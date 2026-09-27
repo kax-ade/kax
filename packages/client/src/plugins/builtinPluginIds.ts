@@ -32,6 +32,17 @@ export function migratedPluginId(id: string): string {
 }
 
 /**
+ * A stored contribution id of `pluginId` (its *stored*, possibly flat, plugin id) as this build
+ * knows it. Only the plugin prefix moved -- `asset-studio.editor` becomes `cadre.asset-studio.editor`
+ * -- so the local suffix is kept and a contribution id without that prefix is returned as it came.
+ */
+export function migratedContributionId(pluginId: string, contributionId: string): string {
+  const migrated = migratedPluginId(pluginId);
+  if (migrated === pluginId || !contributionId.startsWith(`${pluginId}.`)) return contributionId;
+  return `${migrated}${contributionId.slice(pluginId.length)}`;
+}
+
+/**
  * The client-side theme ids the rename moved, old -> new.
  *
  * `theme/pluginThemes.ts` derives a theme's id from its contribution id by turning every character
@@ -73,6 +84,5 @@ export function migratedPluginWidgetKey(key: string): string {
   if (typeof pluginId !== "string" || typeof contributionId !== "string") return key;
   const migrated = migratedPluginId(pluginId);
   if (migrated === pluginId) return key;
-  const suffix = contributionId.startsWith(`${pluginId}.`) ? contributionId.slice(pluginId.length) : "";
-  return JSON.stringify([migrated, suffix === "" ? contributionId : `${migrated}${suffix}`]);
+  return JSON.stringify([migrated, migratedContributionId(pluginId, contributionId)]);
 }

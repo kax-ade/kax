@@ -14,6 +14,7 @@ import { pluginFrameLoaderState, whenPluginFrameLoaderResolved } from "./pluginF
 import { readPluginAssetText } from "./pluginAssets.js";
 import { machinePlugin, onMachinePluginsChanged, pluginContributionStatus, type PluginContributionStatus } from "./pluginRegistry.js";
 import { pluginHostRuntime } from "../plugins/hostRuntime.js";
+import { migratedContributionId, migratedPluginId } from "../plugins/builtinPluginIds.js";
 import { pluginSaveDirty, onPluginSaveChanged, confirmPluginClose, guardPluginNavigation } from "./pluginSaves.js";
 import { pluginTabState, samePluginTabState, type PluginTabState } from "./pluginRestore.js";
 import { registerGodotPlayFrame, type GodotPlayFrame } from "../plugins/godotPlayNative.js";
@@ -106,8 +107,12 @@ export function deserializePluginEditor(raw: string): PluginEditorRef | undefine
   if (typeof ref !== "object" || ref === null) return undefined;
   const r = ref as Record<string, unknown>;
   const str = (key: string): string | undefined => (typeof r[key] === "string" && (r[key] as string).length > 0 ? (r[key] as string) : undefined);
-  const pluginId = str("pluginId"), contributionId = str("contributionId"), machineId = str("machineId"), title = str("title");
-  if (!pluginId || !contributionId || !machineId || !title) return undefined;
+  const storedPluginId = str("pluginId"), storedContributionId = str("contributionId"), machineId = str("machineId"), title = str("title");
+  if (!storedPluginId || !storedContributionId || !machineId || !title) return undefined;
+  // A tab written before the `cadre.*` rename carries flat ids; restored inputs bypass openPlugin,
+  // so this is the one place they are renamed -- before the Gear Zero checks below read them.
+  const pluginId = migratedPluginId(storedPluginId);
+  const contributionId = migratedContributionId(storedPluginId, storedContributionId);
   // An optional link that is present but empty is refused, not dropped: dropping `sessionId: ""`
   // would quietly turn a chat's tab into its project's.
   for (const key of ["workspacePath", "sessionId", "contextId", "scopeLabel"]) {
