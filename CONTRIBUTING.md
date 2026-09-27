@@ -26,7 +26,7 @@ schema source of truth. The top-level directory names the language of what ships
 | `packages/protocol/` | TypeScript | **The schema source of truth**, authored in Zod. It emits JSON Schema, and the Go and Rust types are generated from that. Never hand-edit `crates/cadre-protocol/src/generated.rs`: regenerate it. `packages/protocol/go` is the Go conformance runner for the emitted schema. |
 | `packages/transport/`, `packages/crypto/` | TypeScript | The client half of the wire and of the end-to-end crypto. |
 | `packages/adapter/` | TypeScript | Only the transcript normalizers a browser runs to render an archived session in the page (`normalizeClaudeTranscript`, `normalizeCodexRollout`). The drivers that launch Claude and Codex are in `crates/cadre-adapter`. |
-| `plugins/` | TypeScript | Plugins bundled with the desktop app. |
+| `plugins/` | TypeScript | The official plugins, bundled with the desktop app. **A git submodule** of [AlayaGear/gear-cadre-plugins](https://github.com/AlayaGear/gear-cadre-plugins) (private): plugin changes are made there, and arrive here as a bump of the pinned commit. |
 
 **`protocol`, `transport`, `crypto` and `adapter` are permanent, despite having Rust twins.** The
 client also runs in a plain browser, where no Rust process exists in the page, so these are the
@@ -62,6 +62,7 @@ Three toolchains, because the repo is three languages:
   rather than skipping.
 
 ```sh
+git submodule update --init plugins   # once per clone, and in every new git worktree
 pnpm install
 pnpm build        # pnpm -r build (go build ./... for services/api)
 pnpm test         # pnpm -r --workspace-concurrency=1 test

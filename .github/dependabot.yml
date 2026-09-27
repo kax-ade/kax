@@ -17,7 +17,31 @@
 
 version: 2
 
+# plugins/ is a submodule of a *private* repository, so Dependabot needs a credential to read it.
+# `secrets.PLUGINS_READ_TOKEN` here is a **Dependabot** secret (Settings > Secrets > Dependabot),
+# which is a separate store from the Actions secret of the same name.
+registries:
+  gear-cadre-plugins:
+    type: git
+    url: https://github.com
+    username: x-access-token
+    password: ${{secrets.PLUGINS_READ_TOKEN}}
+
 updates:
+  # --- The official plugins: plugins/ is a submodule of AlayaGear/gear-cadre-plugins -------------
+  # A bump is how a plugin change arrives here. No cooldown: the other side is our own repository,
+  # and its CI has already built and tested the commit being proposed.
+  - package-ecosystem: gitsubmodule
+    directory: /
+    registries: [gear-cadre-plugins]
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: build
+      include: scope
+
   # --- Rust: the shipping workspace (daemon, CLI, drivers) ---------------------------------------
   - package-ecosystem: cargo
     directory: /crates

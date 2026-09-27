@@ -86,6 +86,11 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # plugins/ is a private submodule the checkout above does not fetch; see the action.
+      - uses: ./.github/actions/checkout-plugins
+        with:
+          token: ${{ secrets.PLUGINS_READ_TOKEN }}
+
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
         with:
           toolchain: '1.96.0'
@@ -170,6 +175,11 @@ jobs:
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # plugins/ is a private submodule the checkout above does not fetch; see the action.
+      - uses: ./.github/actions/checkout-plugins
+        with:
+          token: ${{ secrets.PLUGINS_READ_TOKEN }}
 
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
         with:
