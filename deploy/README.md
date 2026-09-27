@@ -25,6 +25,15 @@ without one, where `cadre-relay` treats archive storage as optional. A deploymen
 does not want a plugin registry should leave the container out rather than half-configure
 it.
 
+**Set `CADRE_REGISTRY_S3_PUBLIC_ENDPOINT` to the public origin** (e.g.
+`https://relay.example.com`) whenever the registry runs against the bundled minio. A download
+or icon request is answered with a redirect to a presigned URL, and without this that URL names
+`http://minio:9000`, which only the compose network resolves -- the catalog works and every
+install fails at the client. With it set, the URL is signed for the public origin, and Caddy's
+`@registry_objects` route forwards `GET`/`HEAD` on `/<S3_REGISTRY_BUCKET>/*` to minio with the
+Host and path unchanged, which is what SigV4 needs to verify. Only that one bucket is routed;
+transcript archives are not reachable through the public origin.
+
 A registry can also let a GitHub Actions workflow publish with the run's OIDC token instead
 of anyone's account: `CADRE_REGISTRY_TRUSTED_PUBLISHERS` maps a publisher to a repository,
 ref and optionally workflow file, and `cadre plugin publish --github-oidc` is the client
@@ -52,6 +61,7 @@ Caddy routes by path prefix (`caddy/Caddyfile`). The table is the migration spec
 /machines  /machines/*  /ice-servers  /relay/v1  /archives
 /archives/*                                                       -> cadre-relay
 /registry/v1  /registry/v1/*                                      -> cadre-registry
+/cadre-plugins/*  (GET, HEAD; the registry's bucket)              -> minio
 /  /login  /register  /verify  /device                            -> web
 ```
 

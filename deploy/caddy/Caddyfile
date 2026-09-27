@@ -111,6 +111,25 @@ import /etc/caddy/sites.d/*.caddy
 	# matcher claims exactly the one service's path space and no more.
 	@registry path /registry/v1 /registry/v1/*
 
+	# The registry's package objects, for the download and icon redirects. The
+	# registry signs those URLs for this origin when S3_PUBLIC_ENDPOINT is set, and SigV4 covers
+	# the Host and the path, so this forwards `/<bucket>/<key>` to the object store *unchanged*:
+	# no rewrite, and Caddy's default of passing the client's Host upstream is what makes the
+	# signature verify there. GET and HEAD only -- the registry writes its objects itself, over the
+	# compose network, so nothing a client may do here needs a write method -- and only this one
+	# bucket: transcript archives are not reachable through this origin at all. The bucket is
+	# private, so an unsigned request, a bucket listing included, is MinIO's 403.
+	#
+	# `{$S3_REGISTRY_BUCKET:cadre-plugins}` is Caddyfile environment substitution, resolved when the
+	# file is parsed, and compose passes caddy the same variable the registry and MinIO read.
+	#
+	# With the minio profile off there is no `minio` host to dial. That is a 502 on this path at
+	# request time, not a config error: reverse_proxy resolves its upstream per request.
+	@registry_objects {
+		method GET HEAD
+		path /{$S3_REGISTRY_BUCKET:cadre-plugins}/*
+	}
+
 	# `/version` is in @api and `/health` is in neither, which looks inconsistent and is
 	# not. `/health` has no single true answer at this origin - both binaries serve it with
 	# different bodies - and its audience is an operator who can reach each container
@@ -179,6 +198,10 @@ import /etc/caddy/sites.d/*.caddy
 	# smaller of two limits is the one that takes effect, silently.
 	handle @registry {
 		reverse_proxy cadre-registry:8792
+	}
+
+	handle @registry_objects {
+		reverse_proxy minio:9000
 	}
 
 	# /, /login, /register, /verify, /device, /account - the sign-in surface, and the fallthrough.
