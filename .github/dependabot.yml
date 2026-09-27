@@ -128,6 +128,10 @@ updates:
   # `pnpm audit` in `audit.yml` does not depend on Dependabot and gates either way.
   - package-ecosystem: npm
     directory: /
+    # The pnpm workspace includes `plugins/*`, and plugins/ is a private submodule. Dependabot clones
+    # with --recurse-submodules, and without this credential the plugins are missing and every update
+    # fails with "No package named ... present in workspace".
+    registries: [gear-cadre-plugins]
     schedule:
       interval: weekly
       day: monday
