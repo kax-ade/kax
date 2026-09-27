@@ -25,6 +25,12 @@ import {
 } from "./plugins.js";
 import { MachineNodeInstallCmd, MachineNodeReadCmd, MachineNodeWriteCmd } from "./node-runtime.js";
 import {
+  MachinePromptEnhancementReadCmd,
+  MachinePromptEnhancementWriteCmd,
+  PromptEnhanceCancelCmd,
+  PromptEnhanceCmd,
+} from "./prompt-enhance.js";
+import {
   ShellAttach, ShellClaim, ShellClose, ShellDetach, ShellInput, ShellList, ShellOpen, ShellResize,
   ShellSnapshotCmd,
 } from "./shell.js";
@@ -1158,6 +1164,12 @@ export const ClientCommand = z.discriminatedUnion("type", [
   MachineNodeReadCmd,
   MachineNodeWriteCmd,
   MachineNodeInstallCmd,
+  // Additive (#1001): a daemon that predates prompt enhancement drops these, and a client that
+  // gets no `machine.promptEnhancement.result` simply never shows the composer's Enhance action.
+  MachinePromptEnhancementReadCmd,
+  MachinePromptEnhancementWriteCmd,
+  PromptEnhanceCmd,
+  PromptEnhanceCancelCmd,
   // Client -> daemon bulk payload on a text-only transport (relay socket, WebRTC data channel).
   // On a direct WebSocket the same frame rides as raw bytes and never appears in this union.
   BinaryEnvelope,

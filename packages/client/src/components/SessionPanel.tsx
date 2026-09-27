@@ -49,6 +49,7 @@ import { useRelayOffline } from "./relayOffline.js";
 import { sessionTitle } from "./session-list.js";
 import type { SessionViewKind } from "../workbench/sessionEditorInput.js";
 import { buttonVariants } from "./ui/button.js";
+import { SessionEnhancePrompt } from "./EnhancePrompt.js";
 
 const NO_EVENTS: SessionEventMsg[] = [];
 /** Shared, for the same reason {@link NO_EVENTS} is: a fresh `[]` per render defeats every memo below it. */
@@ -2114,13 +2115,28 @@ export function SessionPanel({
               </>
             }
             footer={
-              <ComposerModelPicker
-                sessionId={sessionId}
-                writable={writable}
-                busy={turnRunning}
-                vendorName={vendorName}
-                openRequest={modelPickerRequest}
-              />
+              <>
+                {/*
+                  Enhance prompt (#1001), beside the model picker where #114's reference puts it.
+                  It runs on **this session's machine**, and renders nothing unless that machine
+                  has it switched on and the reader may run agents there. Gated on `writable` like
+                  the picker: a rewrite of a draft that cannot be sent is spend for nothing.
+                */}
+                {session?.machineId !== undefined ? (
+                  <SessionEnhancePrompt
+                    machineId={session.machineId}
+                    disabled={!writable}
+                    context={`${vendorName} session in ${session.cwd}`}
+                  />
+                ) : null}
+                <ComposerModelPicker
+                  sessionId={sessionId}
+                  writable={writable}
+                  busy={turnRunning}
+                  vendorName={vendorName}
+                  openRequest={modelPickerRequest}
+                />
+              </>
             }
           />
           </>

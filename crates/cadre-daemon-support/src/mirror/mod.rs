@@ -2087,17 +2087,25 @@ async fn collect_shards(
     out
 }
 
-/// Legacy provider probes used a tempfile directory with this prefix and six random characters.
-/// Match only immediate children of this machine's temp root, so a similarly named user project
-/// elsewhere remains visible. Canonicalize the parent because macOS vendors record `/private/var`
-/// while `temp_dir()` may use `/var`. The scratch directory itself has already been removed.
-/// Old probes from a different custom temp root are deliberately left alone.
+/// The scratch-directory prefixes of CADRE's internal one-turn vendor runs: the provider probe
+/// (`cadred::provider_probe`) and prompt enhancement (`cadred::prompt_enhance`, #1001). Both run
+/// with vendor persistence off, so a transcript should never exist; this is the safety net for an
+/// older daemon, or a vendor build that ignores the flag.
+pub const INTERNAL_SCRATCH_PREFIXES: [&str; 2] = ["cadre-probe-", "cadre-enhance-"];
+
+/// Internal one-turn runs use a tempfile directory with one of [`INTERNAL_SCRATCH_PREFIXES`] and
+/// six random characters. Match only immediate children of this machine's temp root, so a
+/// similarly named user project elsewhere remains visible. Canonicalize the parent because macOS
+/// vendors record `/private/var` while `temp_dir()` may use `/var`. The scratch directory itself has
+/// already been removed. Old probes from a different custom temp root are deliberately left alone.
 fn is_provider_probe_cwd(cwd: &str) -> bool {
     let path = Path::new(cwd);
-    let Some(suffix) = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .and_then(|s| s.strip_prefix("cadre-probe-"))
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let Some(suffix) = INTERNAL_SCRATCH_PREFIXES
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix))
     else {
         return false;
     };

@@ -195,6 +195,7 @@ pub use channel::{
 pub use forwarder::{
     BinaryReplier, Caller, ClaimLease, ForwarderError, LogSink, MachineIdentity, RelayForwarder,
     RelayForwarderOptions, MACHINE_SCOPE_CONNECTION_PREFIX, OWNER_PIN_KEY,
+    UNSTAMPED_SENDER_WARNING,
 };
 pub use grants::{seal_key_to, share_devices, GrantScope, GranteeDevice, Grantees};
 pub use host::{ForwarderHost, ManagerHost};

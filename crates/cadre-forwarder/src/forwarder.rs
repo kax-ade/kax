@@ -89,6 +89,11 @@ pub const OWNER_PIN_KEY: &str = "@owner";
 /// never collide, which is why the unstamped one has no third segment.
 pub const MACHINE_SCOPE_CONNECTION_PREFIX: &str = "relay";
 
+/// What the owner is told when this uplink's relay forwards a frame without stamping its sender
+/// (#1005). Logged once per uplink and reported on `daemon.info`.
+pub const UNSTAMPED_SENDER_WARNING: &str = "this relay does not identify senders; remote commands \
+     are refused — upgrade the relay";
+
 /// How many inbound-drop marks are remembered before the set is emptied and starts again.
 ///
 /// A mark carries a session id taken from the frame, so the set's size is chosen by whoever is
@@ -529,8 +534,15 @@ struct Inner {
     /// Per-sender identities, keyed by relay-stamped `senderUserId`. Never evicted: bounded by the
     /// grantee set, and the relay does not tell a daemon when a client's socket goes away.
     identities: Mutex<HashMap<String, Viewer>>,
-    /// The unstamped legacy caller's single identity slot.
-    legacy_identity: Mutex<Option<Viewer>>,
+    /// Whether this uplink has received a frame the relay did **not** stamp with a sender.
+    ///
+    /// There is deliberately no identity slot for such a caller any more (#1005). An unstamped
+    /// frame carries only what the client says about itself, so it is dropped unserved (and, were
+    /// one to reach [`RelayForwarder::caller_for`], it would resolve to *no* identity and so to no
+    /// role). This flag exists only so the condition is logged once and reported on `daemon.info`
+    /// rather than looking like a machine that silently ignores its remote clients. See
+    /// [`RelayForwarder::unstamped_sender_warning`].
+    unstamped_seen: AtomicBool,
     /// Senders refused for protocol skew. Over the relay there is no socket to close — the daemon
     /// has one uplink shared by every client — so a refusal is a `daemon.protocol.mismatch` reply
     /// plus a standing refusal to dispatch anything else from that sender.
@@ -652,7 +664,7 @@ impl RelayForwarder {
                 live_share_changes: Mutex::new(Vec::new()),
                 next_share_watch: AtomicU64::new(0),
                 identities: Mutex::new(HashMap::new()),
-                legacy_identity: Mutex::new(None),
+                unstamped_seen: AtomicBool::new(false),
                 refused: Mutex::new(HashSet::new()),
                 reassemblers: Mutex::new(HashMap::new()),
                 reported_drops: Mutex::new(HashSet::new()),
@@ -1107,7 +1119,21 @@ impl RelayForwarder {
                     // Trustworthy only because the relay stamps `senderUserId` over anything the
                     // client set (`internal/relay/server.go`: "senderUserId is relay-verified and
                     // always overwritten").
-                    let sender = frame.sender_user_id.clone();
+                    //
+                    // **An unstamped frame is not served at all** (#1005). Nobody vouched for its
+                    // sender, so the only identity it could carry is the one its client declares,
+                    // and every permission check on this path is keyed on identity. Dropping it
+                    // here, before it is even opened, refuses reads (`session.attach`,
+                    // `pty.attach`, `session.list`) as well as writes, in one place. The owner is
+                    // told once, in the log and on `daemon.info`. `caller_for` still answers an
+                    // unstamped caller with no identity, and `cadre_daemon`'s `identity_of` still
+                    // ignores a command's own `userId` over a relay: the second and third lines,
+                    // for any path that reaches the daemon without passing through here.
+                    let Some(sender) = frame.sender_user_id.clone() else {
+                        self.note_unstamped_frame();
+                        continue;
+                    };
+                    let sender = Some(sender);
                     // **Awaited, so every relay command for this machine is strictly serialised** —
                     // the next frame is not even decoded until this one has been answered. That is
                     // deliberate for ordering (a `session.input` after an `attach` must not overtake
@@ -2024,6 +2050,59 @@ impl RelayForwarder {
             .flatten()
             .cloned()
             .collect()
+    }
+
+    /// **Test seam, not an API.** Resolve the [`Caller`] a relay frame from `sender` (the relay's
+    /// `senderUserId` stamp, `None` when absent) is dispatched as — through the same
+    /// [`Self::caller_for`] every inbound frame uses.
+    ///
+    /// Exposed so a composition root (`cadred`) can assert what its *real* permission gates answer
+    /// for the identity this crate resolves, which it otherwise cannot do without a relay: #1005's
+    /// regression tests hand this `Caller` to the real provider, probe and prompt-enhancement
+    /// gates. The inbound path drops an unstamped frame before resolving any caller, so for
+    /// `sender: None` this exercises the second line of defence, not the first. Hidden from docs
+    /// because nothing in production should mint a caller this way.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn caller_for_relay_sender(&self, sender: Option<&str>) -> Caller {
+        self.caller_for(sender)
+    }
+
+    /// **Test seam, not an API.** Apply a `client.hello` as if it had arrived from `sender` over
+    /// the relay — the companion of [`Self::caller_for_relay_sender`], so a test can make the
+    /// declared identity claim first and then observe that it is not believed.
+    #[doc(hidden)]
+    pub fn observe_client_hello(
+        &self,
+        hello: &cadre_protocol::generated::ClientHello,
+        sender: Option<&str>,
+    ) {
+        if sender.is_none() {
+            self.note_unstamped_frame();
+        }
+        self.on_client_hello(hello, sender);
+    }
+
+    /// Set once this uplink has received a frame its relay did not stamp with a sender (#1005).
+    ///
+    /// Such a relay predates relay-stamped sender identity, so the daemon cannot tell who sent a
+    /// command and drops every frame it forwards unstamped. `cadred` reports this on `daemon.info`, beside
+    /// [`Self::relay_refresh_error`], so the owner is told to upgrade the relay rather than left
+    /// with remote commands that fail for no visible reason.
+    #[must_use]
+    pub fn unstamped_sender_warning(&self) -> Option<String> {
+        self.inner
+            .unstamped_seen
+            .load(Ordering::SeqCst)
+            .then(|| UNSTAMPED_SENDER_WARNING.to_owned())
+    }
+
+    /// Log [`UNSTAMPED_SENDER_WARNING`] the first time an unstamped frame arrives, and remember it
+    /// for [`Self::unstamped_sender_warning`].
+    fn note_unstamped_frame(&self) {
+        if !self.inner.unstamped_seen.swap(true, Ordering::SeqCst) {
+            self.log(&format!("[cadred:relay] {UNSTAMPED_SENDER_WARNING}"));
+        }
     }
 
     /// Why the grantee refresh is failing, while it is: the owner lookup or the share list could
@@ -3205,54 +3284,47 @@ impl RelayForwarder {
                 return;
             }
         }
-        match sender {
-            Some(sender) => {
-                self.inner
-                    .refused
-                    .lock()
-                    .expect("refused mutex poisoned")
-                    .remove(sender);
-                // ...and forget that their drops were reported, so a sender who is refused, comes
-                // back compatible, and is refused again is named the second time too. The same
-                // invariant `ensure_session_key` keeps for the no-key mark: a report is suppressed
-                // only while the condition that caused it still holds. (Raised by an independent
-                // review.)
-                self.inner
-                    .reported_drops
-                    .lock()
-                    .expect("reported drop mutex poisoned")
-                    .remove(&format!("refused-sender:{sender}"));
-                // The **relay-verified** id wins over the one inside the hello. A client that
-                // claims someone else's userId here is answered as itself.
-                self.inner
-                    .identities
-                    .lock()
-                    .expect("identities mutex poisoned")
-                    .insert(
-                        sender.to_owned(),
-                        Viewer {
-                            name: hello.name.clone(),
-                            user_id: sender.to_owned(),
-                            // The hello carries no picture and could not be trusted with one: the
-                            // avatar is a relay-minted token, and the relay stamps it onto the viewer
-                            // rows it merges in itself (`AddRelayViewer`). Locally we only know the
-                            // name the caller declared.
-                            avatar: None,
-                        },
-                    );
-            }
-            None => {
-                *self
-                    .inner
-                    .legacy_identity
-                    .lock()
-                    .expect("identity mutex poisoned") = Some(Viewer {
+        // **Nothing is recorded for an unstamped hello** (#1005). Its `userId` is only what the
+        // client says about itself, and every relay-side role check reads the identity this uplink
+        // resolves, so keeping it would let any client the relay forwards unstamped claim to be
+        // anyone, the machine's owner included. `caller_for` answers such a caller with no
+        // identity, which every gate reads as "no role".
+        let Some(sender) = sender else {
+            return;
+        };
+        self.inner
+            .refused
+            .lock()
+            .expect("refused mutex poisoned")
+            .remove(sender);
+        // ...and forget that their drops were reported, so a sender who is refused, comes
+        // back compatible, and is refused again is named the second time too. The same
+        // invariant `ensure_session_key` keeps for the no-key mark: a report is suppressed
+        // only while the condition that caused it still holds. (Raised by an independent
+        // review.)
+        self.inner
+            .reported_drops
+            .lock()
+            .expect("reported drop mutex poisoned")
+            .remove(&format!("refused-sender:{sender}"));
+        // The **relay-verified** id wins over the one inside the hello. A client that
+        // claims someone else's userId here is answered as itself.
+        self.inner
+            .identities
+            .lock()
+            .expect("identities mutex poisoned")
+            .insert(
+                sender.to_owned(),
+                Viewer {
                     name: hello.name.clone(),
-                    user_id: hello.user_id.clone(),
+                    user_id: sender.to_owned(),
+                    // The hello carries no picture and could not be trusted with one: the
+                    // avatar is a relay-minted token, and the relay stamps it onto the viewer
+                    // rows it merges in itself (`AddRelayViewer`). Locally we only know the
+                    // name the caller declared.
                     avatar: None,
-                });
-            }
-        }
+                },
+            );
     }
 
     async fn dispatch_binary(
@@ -3313,7 +3385,7 @@ impl RelayForwarder {
         )
     }
 
-    /// The reply channel for one relay sender, or the legacy unstamped single slot.
+    /// The reply channel for one relay sender, or the unstamped single slot (which has no identity).
     ///
     /// This is Phase 3R in one function: the connection id, the identity a role check reads, and
     /// the `targetUserId` a reply is addressed with all come from the id the **relay** stamped.
@@ -3340,16 +3412,19 @@ impl RelayForwarder {
                         }),
                 ),
             ),
+            // **Fail closed** (#1005). No relay stamp means nobody vouched for this caller, so it
+            // gets no identity — never the id its `client.hello` declared. Every relay-side gate
+            // (`SessionManager::relay_machine_role`, `projects::machine_role_resolver` and the
+            // hosts built on it: providers, the probe, prompt enhancement, fs, plugins, search,
+            // history, terminals) reads an absent identity on a `relay:` connection as no role,
+            // and `cadre_daemon::state::identity_of` will not substitute a command's own `userId`
+            // for it over a relay either.
             None => (
                 format!(
                     "{MACHINE_SCOPE_CONNECTION_PREFIX}:{}",
                     self.inner.machine_id
                 ),
-                self.inner
-                    .legacy_identity
-                    .lock()
-                    .expect("identity mutex poisoned")
-                    .clone(),
+                None,
             ),
         };
 
@@ -3448,6 +3523,11 @@ impl RelayForwarder {
                     }
                 }
             }
+            // A machine-level broadcast names the machine too, and a daemon on two relays is a
+            // different machine id on each: the settings written through one binding must reach
+            // the other's viewers under *its* id, or they would file them against a machine they
+            // have never heard of (#1001).
+            DaemonEvent::MachinePromptEnhancementResult(_) => stamp(value, id),
             _ => {}
         }
     }
@@ -3836,6 +3916,10 @@ fn is_machine_broadcast(event: &DaemonEvent) -> bool {
             | DaemonEvent::ProjectLifecycle(_)
             | DaemonEvent::WorktreeLifecycle(_)
             | DaemonEvent::WorktreeStatusEvent(_)
+            // Prompt enhancement's settings after a write (#1001), uncorrelated: whether a
+            // machine offers the composer's Enhance action is state every viewer renders, and the
+            // settings are any role's to read.
+            | DaemonEvent::MachinePromptEnhancementResult(_)
     )
 }
 

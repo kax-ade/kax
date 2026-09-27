@@ -20,6 +20,7 @@ import { SessionHistoryResult } from "./history.js";
 import { SessionTaskOutputResult } from "./task-output.js";
 import { MachinePluginsConfigResult, MachinePluginsResult, PluginError, PluginResult } from "./plugins.js";
 import { MachineNodeResult } from "./node-runtime.js";
+import { MachinePromptEnhancementResult, PromptEnhanceResult } from "./prompt-enhance.js";
 import { ProjectInfo, WorktreeInfo, WorktreeStatus, FileStatusEntry } from "./vcs.js";
 
 /**
@@ -1624,6 +1625,14 @@ export const DaemonBindingInfo = z.object({
    * working, and from a daemon that predates it.
    */
   relayRefreshError: z.string().min(1).optional(),
+  /**
+   * Set when this binding's relay forwarded a frame without stamping who sent it (#1005), one
+   * sentence telling the owner to upgrade the relay. Such a relay predates relay-stamped sender
+   * identity, so the daemon cannot tell who issued a remote command and does not serve any frame
+   * it forwards unstamped; without this the owner would see only a machine ignoring its remote
+   * clients. Absent while every frame has been stamped, and from a daemon that predates it.
+   */
+  relaySenderWarning: z.string().min(1).optional(),
 });
 export type DaemonBindingInfoMsg = z.infer<typeof DaemonBindingInfo>;
 
@@ -2112,6 +2121,9 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   PluginResult,
   PluginError,
   MachineNodeResult,
+  // Additive (#1001): a client that predates prompt enhancement never asked for either.
+  MachinePromptEnhancementResult,
+  PromptEnhanceResult,
   // Daemon -> client bulk payload on a text-only transport; see BinaryEnvelope.
   BinaryEnvelope,
 ]);

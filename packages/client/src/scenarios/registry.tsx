@@ -1863,6 +1863,90 @@ function seedDiffableWorktree(store: StoreApi<SessionState>, sessionId: string):
  * draft's selections are persisted state, so seeding them is precisely the shape somebody returning
  * to a draft sees, and there is no transient control a click would be evidence of.
  */
+/**
+ * Prompt enhancement's fixtures (#1001): the #114 draft, the kind of rewrite a model gives it, and a
+ * machine that has the feature switched on with Claude Sonnet.
+ */
+const ENHANCE_DRAFT = "将TODO List修改成可以多agent并行的list，明确每个agent做哪些工作\n拍板 4 个问题：gameplay-combat.md:65 的 300ms是指领先视觉前摇起点";
+const ENHANCED_PROMPT = [
+  "将现有 TODO List 重构为支持多 Agent 并行执行的任务清单，要求：",
+  "",
+  "1. 按工作域拆分为可并行的独立任务组，为每个 Agent 标注：负责范围、需修改的文件、输入依赖、产出物、完成判定标准。",
+  "2. 标识任务间的依赖关系与必须串行的环节，避免多个 Agent 同时改动同一文件。",
+  "3. 落实已拍板的决策：gameplay-combat.md:65 的 300ms 定义为“领先视觉前摇起点”，同步修正文档表述。",
+  "4. 输出为结构化清单（按 Agent 分节 + 依赖关系说明），保留原 TODO 中未受影响的条目。",
+].join("\n");
+const ENHANCEMENT_ON = {
+  settings: { enabled: true, vendor: "claude" as const, model: "claude-sonnet-5", instruction: "Prefer numbered steps." },
+  version: "v1",
+  ready: true,
+};
+
+/** The machine this window's scenarios run on, with the model list its provider advertised. */
+function seedEnhancementMachine(store: StoreApi<SessionState>): void {
+  seedMachines(store, [{
+    ...MACHINES[0],
+    models: [
+      { vendor: "claude", id: "default", label: "Default", source: "vendor" },
+      { vendor: "claude", id: "claude-sonnet-5", label: "Sonnet 5", source: "vendor" },
+      { vendor: "claude", id: "claude-opus-4-8", label: "Opus 4.8", source: "vendor" },
+      { vendor: "codex", id: "gpt-5.6-luna", label: "GPT-5.6 Luna", source: "vendor" },
+    ],
+  }]);
+  store.getState().setMachinePromptEnhancement(MACHINES[0].machineId, ENHANCEMENT_ON);
+}
+
+/**
+ * A stand-in `enhancePrompt` that answers after `delayMs`, and honours Cancel the way the controller
+ * does: an aborted request answers `cancelled` at once.
+ */
+function scenarioEnhancePrompt(delayMs: number): Controller["enhancePrompt"] {
+  return (machineId, _draft, options) =>
+    new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        resolve({ type: "prompt.enhance.result", machineId, requestId: "scenario", outcome: "ok", text: ENHANCED_PROMPT, vendor: "claude", model: "claude-sonnet-5" });
+      }, delayMs);
+      options?.signal?.addEventListener("abort", () => {
+        clearTimeout(timer);
+        resolve({ type: "prompt.enhance.result", machineId, requestId: "scenario", outcome: "cancelled" });
+      });
+    });
+}
+
+/**
+ * Presses Enhance once the composer offers it, and holds the shot until the rewrite is in the field --
+ * so the screenshot suite can photograph the *after* state without a Playwright step.
+ */
+function ScenarioAutoEnhance({ children }: { children?: React.ReactNode }) {
+  const [done, setDone] = useState(false);
+  const clicked = useRef(false);
+  useEffect(() => {
+    if (done) return;
+    let cancelled = false;
+    const poll = (): void => {
+      if (cancelled) return;
+      const button = document.querySelector<HTMLButtonElement>("button[aria-label='enhance prompt']");
+      if (button && !button.disabled && !clicked.current) {
+        clicked.current = true;
+        button.click();
+      }
+      if (document.querySelector("[data-testid='enhance-notice']")) {
+        setDone(true);
+        return;
+      }
+      requestAnimationFrame(poll);
+    };
+    requestAnimationFrame(poll);
+    return () => { cancelled = true; };
+  }, [done]);
+  return (
+    <>
+      {done ? null : <span data-scenario-loading hidden />}
+      {children}
+    </>
+  );
+}
+
 function seedDraft(store: StoreApi<SessionState>, draft: Partial<DraftChat>, machineId = SIDEBAR_PROJECT.machineId): void {
   store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
   store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: SIDEBAR_WORKTREES });
@@ -7312,6 +7396,51 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
+     * **Enhance prompt in the new-chat composer (#1001)**, beside Send, where #114's reference puts it.
+     * The draft is the one from #114. Its stand-in answers after a second, so a spec can see the busy
+     * state and cancel it.
+     */
+    id: "draft-enhance-prompt",
+    title: "New chat - Enhance prompt offered",
+    description:
+      "The machine has prompt enhancement on (Claude Sonnet), so the composer offers the sparkle "
+      + "beside Send. Pressing it rewrites the draft on that machine and puts the result here for review.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedEnhancementMachine(store);
+      seedDraft(store, { path: SIDEBAR_PROJECT.path, vendor: "claude", model: "default", text: ENHANCE_DRAFT });
+      return renderComponent(
+        store,
+        { ...controller, readPromptEnhancement: async () => ENHANCEMENT_ON, enhancePrompt: scenarioEnhancePrompt(1200) },
+        <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />,
+      );
+    },
+  },
+  {
+    /**
+     * **After an enhancement**: the rewrite is in the field for review, nothing was sent, and the undo
+     * button beside the sparkle restores the draft above.
+     */
+    id: "draft-enhance-prompt-after",
+    title: "New chat - after Enhance prompt",
+    description:
+      "The rewritten prompt replaces the draft for review. It was not sent; the undo button restores "
+      + "the original in one click.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedEnhancementMachine(store);
+      seedDraft(store, { path: SIDEBAR_PROJECT.path, vendor: "claude", model: "default", text: ENHANCE_DRAFT });
+      return renderComponent(
+        store,
+        { ...controller, readPromptEnhancement: async () => ENHANCEMENT_ON, enhancePrompt: scenarioEnhancePrompt(50) },
+        <ScenarioAutoEnhance>
+          <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />
+        </ScenarioAutoEnhance>,
+      );
+    },
+  },
+  {
+    /**
      * **The card, open on the name that opened it.**
      *
      * The shot is the anchoring: five facts beside the mention rather than a column taken over or a
@@ -10191,6 +10320,24 @@ export const SCENARIOS: Scenario[] = [
           }),
         },
         <MachineSettingsPage route={machineSettingsRoute("providers")} />,
+      );
+    },
+  },
+  {
+    /** Machine settings › Prompt enhancement (#1001), beside Providers: on, Claude Sonnet, one instruction. */
+    id: "machine-settings-prompt-enhancement",
+    title: "Machine Settings — prompt enhancement",
+    description:
+      "Per-machine: whether the composer offers Enhance prompt, which of this machine's models "
+      + "rewrites the draft, and an optional instruction. Owner only.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      seedEnhancementMachine(store);
+      return renderComponent(
+        store,
+        { ...controller, readPromptEnhancement: async () => ENHANCEMENT_ON },
+        <MachineSettingsPage route={machineSettingsRoute("promptEnhancement")} />,
       );
     },
   },

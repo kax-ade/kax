@@ -11,6 +11,7 @@
 //! |---|---|---|
 //! | `senders_are_demuxed_by_the_relay_stamped_id` | `caller_for` ignores `sender` and always returns the legacy slot | red |
 //! | `a_hello_cannot_claim_another_users_identity` | the cached identity takes `hello.user_id` instead of the stamped id | red |
+//! | `an_unstamped_frame_is_not_served_and_cannot_claim_any_identity` | the `let Some(sender) = … else { continue }` drop removed, so unstamped frames are dispatched | red |
 //! | `a_reply_is_addressed_to_the_requesting_user` | `target_user_id: None` in `send_event` | red |
 //! | `a_version_mismatch_is_refused_with_a_targeted_reply` | the standing refusal is read and ignored | red |
 //! | `a_refused_sender_is_let_back_in_by_a_compatible_hello` | the `refused.remove(sender)` line deleted | red |
@@ -165,6 +166,83 @@ async fn a_hello_cannot_claim_another_users_identity() {
         h.host.connection_ids(),
         vec!["relay:m-spoof:u-attacker".to_owned()]
     );
+}
+
+/// **#1005.** A frame the relay did not stamp is **not served at all** — not a hello claiming the
+/// machine owner's id, and not a read either — and the owner is told why, once.
+///
+/// Before the fix the unstamped hello's `userId` was kept and handed to every role check, so on a
+/// relay that does not stamp, any client it forwards could name itself the owner. Refusing only
+/// the role-gated writes would still have let such a client read (`session.list`,
+/// `session.attach`, `pty.attach` are not gated on a role in the daemon), which is why the frame is
+/// dropped before dispatch rather than dispatched with no identity. `cadred`'s
+/// `an_unstamped_relay_caller_claiming_the_owner_is_refused_and_the_stamped_owner_is_not` asserts
+/// the second line: an identity-less caller that did get through would hold no role.
+#[tokio::test]
+async fn an_unstamped_frame_is_not_served_and_cannot_claim_any_identity() {
+    let h = harness("m-unstamped", vec![], |_| {}).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+    let owner = h.rest.owner_user_id.clone();
+    assert!(h.forwarder.unstamped_sender_warning().is_none());
+
+    deliver(
+        &h,
+        "m-unstamped",
+        &key,
+        serde_json::json!({"type":"client.hello","userId": owner,"name":"Owner"}),
+        None,
+    );
+    deliver(&h, "m-unstamped", &key, session_list(), None);
+    deliver(&h, "m-unstamped", &key, session_list(), None);
+
+    // Told once, and reported for `daemon.info`.
+    wait_for_log(&h, "the unstamped-sender warning", |line| {
+        line.contains(cadre_forwarder::UNSTAMPED_SENDER_WARNING)
+    })
+    .await;
+    assert_eq!(
+        h.forwarder.unstamped_sender_warning().as_deref(),
+        Some(cadre_forwarder::UNSTAMPED_SENDER_WARNING)
+    );
+
+    // A stamped sender on the same uplink is unaffected. Frames are dispatched strictly in order,
+    // so once this one has been served every unstamped frame before it has been dealt with — and
+    // none of them reached the host.
+    deliver(
+        &h,
+        "m-unstamped",
+        &key,
+        serde_json::json!({"type":"client.hello","userId": owner,"name":"Owner"}),
+        Some(&owner),
+    );
+    deliver(&h, "m-unstamped", &key, session_list(), Some(&owner));
+    wait_for_commands(&h.host, 1).await;
+    assert_eq!(
+        h.host.commands().len(),
+        1,
+        "no unstamped frame was dispatched, reads included"
+    );
+    assert_eq!(
+        h.host.connection_ids(),
+        vec![format!("relay:m-unstamped:{owner}")]
+    );
+    let identity = h.host.identities()[0].clone().expect("a stamped identity");
+    assert_eq!(identity.user_id, owner);
+
+    // Counted only now, behind the barrier above: every unstamped frame has been handled, so a
+    // warning logged per frame would show here as three.
+    let warnings = h
+        .logs
+        .lock()
+        .expect("log mutex")
+        .iter()
+        .filter(|line| line.contains(cadre_forwarder::UNSTAMPED_SENDER_WARNING))
+        .count();
+    assert_eq!(warnings, 1, "logged once per uplink, not once per frame");
 }
 
 /// A reply carries `targetUserId`, so the relay delivers it to the requesting user's room only.
@@ -2179,6 +2257,52 @@ async fn a_project_lifecycle_is_broadcast_even_though_it_names_no_session() {
     assert_eq!(
         opened["requestId"], "r-add",
         "the correlation the client is waiting on"
+    );
+}
+
+/// Prompt enhancement's settings, after a write, reach every relay viewer of the machine (#1001), so
+/// a composer on another device shows or hides its Enhance action without re-reading.
+#[tokio::test]
+async fn a_prompt_enhancement_settings_change_is_broadcast_to_the_machine() {
+    let h = harness("m-pe", vec![summary("s-1")], |_| {}).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    h.forwarder
+        .on_daemon_event(&DaemonEvent::MachinePromptEnhancementResult(
+            cadre_protocol::generated::MachinePromptEnhancementResult {
+                r#type: cadre_protocol::generated::MachinePromptEnhancementResult::TYPE.to_owned(),
+                // The id of whichever surface the write came through, not necessarily this one's.
+                machine_id: "the-other-binding".to_owned(),
+                request_id: None,
+                settings: cadre_protocol::generated::PromptEnhancementSettings {
+                    enabled: true,
+                    instruction: None,
+                    model: Some("claude-sonnet-5".to_owned()),
+                    vendor: Some(cadre_protocol::generated::Vendor::Claude),
+                },
+                version: "v1".to_owned(),
+                ready: true,
+                blocked: None,
+            },
+        ));
+
+    let recorded = h
+        .relay
+        .wait_for("the settings broadcast", |r| !r.frames().is_empty())
+        .await;
+    let frame = &recorded.frames()[0];
+    assert_eq!(frame.scope, FrameScope::Machine);
+    assert_eq!(frame.target_user_id, None);
+    let opened = open_frame(frame, &key);
+    assert_eq!(opened["type"], "machine.promptEnhancement.result");
+    assert_eq!(opened["ready"], true);
+    assert_eq!(
+        opened["machineId"], "m-pe",
+        "restamped with the id this binding's viewers know the machine by"
     );
 }
 
