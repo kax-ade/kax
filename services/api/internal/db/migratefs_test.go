@@ -3,9 +3,7 @@ package db
 import (
 	"context"
 	"fmt"
-	"os"
 	"sort"
-	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -24,10 +22,9 @@ import (
 // Called *before* dbtest.FreshDatabase so that its RequireDSN cannot reach the skip.
 func requireDatabaseURL(t *testing.T) {
 	t.Helper()
-	if strings.TrimSpace(os.Getenv(dbtest.EnvDatabaseURL)) == "" {
-		t.Fatalf("these tests must not skip -- they assert DDL added in the same change, and a skip "+
-			"there reads exactly like a test that was never written. %s", dbtest.SkipMessage)
-	}
+	// These assert DDL added in the same change: skipped on a machine without Postgres, like every
+	// other DB test, but a failure in the CI job that sets dbtest.EnvRequireDatabase.
+	dbtest.RequireDSNWhereRequired(t)
 }
 
 // A two-file set with *unqualified* DDL, which is the shape every caller's set must have: the

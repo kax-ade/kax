@@ -181,7 +181,11 @@ pub fn resolve_plugin_bundle(
 /// The predicate `main.rs` hands to [`resolve_plugin_bundle`]; an unreadable root is no bundle.
 pub fn any_child_has_manifest(root: &Path) -> bool {
     std::fs::read_dir(root)
-        .map(|entries| entries.flatten().any(|entry| entry.path().join("manifest.json").is_file()))
+        .map(|entries| {
+            entries
+                .flatten()
+                .any(|entry| entry.path().join("manifest.json").is_file())
+        })
         .unwrap_or(false)
 }
 
@@ -1097,10 +1101,23 @@ mod tests {
             asked.borrow_mut().push(path.to_path_buf());
             only(&[&root_text])(path)
         };
-        assert_eq!(resolve_plugin_bundle(false, Some(resource), &has_manifest), Some(root.clone()));
-        assert_eq!(asked.borrow().as_slice(), &[root.clone()], "the predicate is asked of the bundle root");
-        assert_eq!(resolve_plugin_bundle(true, Some(resource), &has_manifest), None);
-        assert_eq!(resolve_plugin_bundle(false, Some(resource), &only(&[])), None);
+        assert_eq!(
+            resolve_plugin_bundle(false, Some(resource), &has_manifest),
+            Some(root.clone())
+        );
+        assert_eq!(
+            asked.borrow().as_slice(),
+            &[root.clone()],
+            "the predicate is asked of the bundle root"
+        );
+        assert_eq!(
+            resolve_plugin_bundle(true, Some(resource), &has_manifest),
+            None
+        );
+        assert_eq!(
+            resolve_plugin_bundle(false, Some(resource), &only(&[])),
+            None
+        );
         assert_eq!(resolve_plugin_bundle(false, None, &has_manifest), None);
     }
 
@@ -1108,12 +1125,19 @@ mod tests {
     /// child without one, a bare file, an empty root and a missing root are not.
     #[test]
     fn a_bundle_root_is_recognised_by_a_child_package_manifest() {
-        let root = std::env::temp_dir().join(format!("cadre-plugin-bundles-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("cadre-plugin-bundles-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        assert!(!any_child_has_manifest(&root), "a missing root holds no package");
+        assert!(
+            !any_child_has_manifest(&root),
+            "a missing root holds no package"
+        );
         fs::create_dir_all(root.join("leftover")).unwrap();
         fs::write(root.join("manifest.json"), "{}").unwrap();
-        assert!(!any_child_has_manifest(&root), "a manifest at the root itself is not a package");
+        assert!(
+            !any_child_has_manifest(&root),
+            "a manifest at the root itself is not a package"
+        );
         fs::create_dir_all(root.join("cadre.asset-studio")).unwrap();
         fs::write(root.join("cadre.asset-studio").join("manifest.json"), "{}").unwrap();
         assert!(any_child_has_manifest(&root));
