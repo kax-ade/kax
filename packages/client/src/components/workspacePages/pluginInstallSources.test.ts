@@ -3,10 +3,10 @@ import { canInstallFromFile, describeSource, parseInstallUrl } from "./pluginIns
 
 describe("describeSource", () => {
   it("names an archive by its file name and keeps the whole path as the detail", () => {
-    expect(describeSource({ kind: "path", path: "C:\\Users\\dee\\Downloads\\asset-studio-1.2.0.tgz" }))
-      .toEqual({ label: "asset-studio-1.2.0.tgz", detail: "C:\\Users\\dee\\Downloads\\asset-studio-1.2.0.tgz" });
-    expect(describeSource({ kind: "path", path: "/home/dee/packages/hello-frame-1.0.0.tgz" }))
-      .toEqual({ label: "hello-frame-1.0.0.tgz", detail: "/home/dee/packages/hello-frame-1.0.0.tgz" });
+    expect(describeSource({ kind: "path", path: "C:\\Users\\ann\\Downloads\\asset-studio-1.2.0.tgz" }))
+      .toEqual({ label: "asset-studio-1.2.0.tgz", detail: "C:\\Users\\ann\\Downloads\\asset-studio-1.2.0.tgz" });
+    expect(describeSource({ kind: "path", path: "/home/ann/packages/hello-frame-1.0.0.tgz" }))
+      .toEqual({ label: "hello-frame-1.0.0.tgz", detail: "/home/ann/packages/hello-frame-1.0.0.tgz" });
   });
 
   /** The path is shown whole: shortening it here would decide how much of it a reader may check. */
