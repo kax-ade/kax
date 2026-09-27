@@ -115,6 +115,27 @@ pub fn format_daemon_status(status: &DaemonStatus) -> Vec<String> {
                         .join(", ")
                 }
             ));
+            // Keys an uplink refused to seal to (issue #924). One line each, already free of key
+            // material; printed here because `daemon status` is the owner's local view.
+            for alert in info
+                .bindings
+                .iter()
+                .flat_map(|b| b.trust_alerts.iter().flatten())
+            {
+                lines.push(format!("  refused    {alert}"));
+            }
+            // An uplink that cannot re-read its owner and share list: connected, but a revocation
+            // made meanwhile does not take effect until this clears.
+            for (binding, error) in info
+                .bindings
+                .iter()
+                .filter_map(|b| b.relay_refresh_error.as_ref().map(|error| (b, error)))
+            {
+                lines.push(format!(
+                    "  warning    {} cannot refresh its owner and share list: {error}",
+                    binding.machine_id
+                ));
+            }
             if let Some(skew) = skew {
                 let label = if skew.compatible { "warning" } else { "refusing" };
                 lines.push(format!(
@@ -224,8 +245,14 @@ mod tests {
         // into the Node field, so the only place the daemon's version appeared under its own name
         // was inside a parenthetical about a runtime it does not use.
         let text = format_daemon_status(&running(info())).join("\n");
-        assert!(text.contains("versions   cadred 0.0.0  protocol 0.1.0"), "{text}");
-        assert!(!text.contains("node"), "a daemon with no Node must not print a node version: {text}");
+        assert!(
+            text.contains("versions   cadred 0.0.0  protocol 0.1.0"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("node"),
+            "a daemon with no Node must not print a node version: {text}"
+        );
         assert!(!text.contains("rust cadred"), "{text}");
     }
 
@@ -242,7 +269,10 @@ mod tests {
             committed_at: "2026-08-27T02:27:20+08:00".into(),
         });
         let text = format_daemon_status(&running(info)).join("\n");
-        assert!(text.contains("build      14a58b12  2026-08-27T02:27:20+08:00"), "{text}");
+        assert!(
+            text.contains("build      14a58b12  2026-08-27T02:27:20+08:00"),
+            "{text}"
+        );
     }
 
     /// Absence is silence, never a placeholder.
@@ -264,7 +294,10 @@ mod tests {
         let mut info = info();
         info.node_version = "none (rust cadred 0.0.0)".into();
         let text = format_daemon_status(&running(info)).join("\n");
-        assert!(text.contains("versions   cadred 0.0.0  protocol 0.1.0"), "{text}");
+        assert!(
+            text.contains("versions   cadred 0.0.0  protocol 0.1.0"),
+            "{text}"
+        );
         assert!(!text.contains("node"), "{text}");
         assert!(!text.contains("rust cadred"), "{text}");
     }
@@ -276,7 +309,10 @@ mod tests {
         let mut info = info();
         info.node_version = "v22.14.0".into();
         let text = format_daemon_status(&running(info)).join("\n");
-        assert!(text.contains("versions   cadred 0.0.0  protocol 0.1.0  node v22.14.0"), "{text}");
+        assert!(
+            text.contains("versions   cadred 0.0.0  protocol 0.1.0  node v22.14.0"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -304,7 +340,11 @@ mod tests {
             can_stop: false,
             nonce_matches_lock: true,
             token: None,
-            skew: Some(Skew { expected: "0.2.0".into(), actual: "0.1.0".into(), compatible: false }),
+            skew: Some(Skew {
+                expected: "0.2.0".into(),
+                actual: "0.1.0".into(),
+                compatible: false,
+            }),
         };
         let text = format_daemon_status(&incompatible).join("\n");
         assert!(text.contains("refusing"), "{text}");
@@ -316,7 +356,11 @@ mod tests {
             can_stop: false,
             nonce_matches_lock: true,
             token: None,
-            skew: Some(Skew { expected: "0.1.1".into(), actual: "0.1.0".into(), compatible: true }),
+            skew: Some(Skew {
+                expected: "0.1.1".into(),
+                actual: "0.1.0".into(),
+                compatible: true,
+            }),
         };
         let text = format_daemon_status(&compatible).join("\n");
         assert!(text.contains("warning"), "{text}");
@@ -333,7 +377,47 @@ mod tests {
             token: None,
             skew: None,
         };
-        assert!(format_daemon_status(&stale).join("\n").contains("lock may be stale"));
+        assert!(format_daemon_status(&stale)
+            .join("\n")
+            .contains("lock may be stale"));
+    }
+
+    #[test]
+    fn a_bindings_trust_alerts_are_printed() {
+        let mut info = info();
+        info.bindings = vec![DaemonBindingInfo {
+            binding_id: "b1".into(),
+            machine_id: "m1".into(),
+            relay_url: "https://relay.example".into(),
+            workspace_id: None,
+            trust_alerts: Some(vec!["relay: refusing to seal to a sharee device key".into()]),
+            relay_refresh_error: None,
+        }];
+        let text = format_daemon_status(&running(info)).join("\n");
+        assert!(
+            text.contains("refused    relay: refusing to seal to a sharee device key"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_bindings_relay_refresh_error_is_printed() {
+        let mut info = info();
+        info.bindings = vec![DaemonBindingInfo {
+            binding_id: "b1".into(),
+            machine_id: "m1".into(),
+            relay_url: "https://relay.example".into(),
+            workspace_id: None,
+            trust_alerts: None,
+            relay_refresh_error: Some("relay GET /machines/:id/owner failed: 401".into()),
+        }];
+        let text = format_daemon_status(&running(info)).join("\n");
+        assert!(
+            text.contains(
+                "warning    m1 cannot refresh its owner and share list: relay GET /machines/:id/owner failed: 401"
+            ),
+            "{text}"
+        );
     }
 
     #[test]
@@ -344,8 +428,13 @@ mod tests {
             machine_id: "m1".into(),
             relay_url: "https://relay.example".into(),
             workspace_id: None,
+            trust_alerts: None,
+            relay_refresh_error: None,
         }];
         let text = format_daemon_status(&running(info)).join("\n");
-        assert!(text.contains("bindings   m1@https://relay.example"), "{text}");
+        assert!(
+            text.contains("bindings   m1@https://relay.example"),
+            "{text}"
+        );
     }
 }

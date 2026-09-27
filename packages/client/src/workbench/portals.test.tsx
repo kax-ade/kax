@@ -1,7 +1,7 @@
-import { createContext, useContext } from "react";
-import { render, screen } from "@testing-library/react";
+import { createContext, useContext, useLayoutEffect } from "react";
+import { act, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PortalOutlet, addPortal, resetPortalsForTests } from "./portals.js";
+import { PortalOutlet, addPortal, createPortalSlot, resetPortalsForTests } from "./portals.js";
 
 afterEach(() => {
   resetPortalsForTests();
@@ -50,6 +50,77 @@ describe("portal hosts", () => {
 
     expect(host.textContent).toBe("");
     expect(handle.key).toMatch(/^portal-/);
+  });
+
+  /*
+    The plugin placeholder's failure: showing it commits synchronously, a layout effect in that
+    commit reconciles the pane again, and the inner `show` adds a portal before the outer one has
+    stored its handle. The outer handle must not be stored over the inner one, or `hide` disposes
+    the wrong portal and a "Loading…" stays over the live frame.
+  */
+  it("keeps one portal per slot when a show re-enters during its own commit", () => {
+    const host = foreignNode();
+    const slot = createPortalSlot(host);
+    render(<PortalOutlet />);
+    let reentered = false;
+    function Reenter() {
+      useLayoutEffect(() => {
+        if (reentered) return;
+        reentered = true;
+        slot.show(<p>loading</p>);
+      });
+      return <p>first</p>;
+    }
+
+    act(() => { slot.show(<Reenter />); });
+    expect(host.textContent).toBe("loading");
+
+    act(() => { slot.hide(); });
+    expect(host.textContent).toBe("");
+  });
+
+  it("drops a show that a hide overtook during its commit", () => {
+    const host = foreignNode();
+    const slot = createPortalSlot(host);
+    render(<PortalOutlet />);
+    let reentered = false;
+    function HideDuringCommit() {
+      useLayoutEffect(() => {
+        if (reentered) return;
+        reentered = true;
+        slot.hide();
+      });
+      return <p>stale</p>;
+    }
+
+    let shown = true;
+    act(() => { shown = slot.show(<HideDuringCommit />); });
+
+    expect(shown).toBe(false);
+    expect(host.textContent).toBe("");
+  });
+
+  it("drops an update to a shown portal that a hide overtook during its commit", () => {
+    const host = foreignNode();
+    const slot = createPortalSlot(host);
+    render(<PortalOutlet />);
+    act(() => { slot.show(<p>loading</p>); });
+    let reentered = false;
+    function HideDuringCommit() {
+      useLayoutEffect(() => {
+        if (reentered) return;
+        reentered = true;
+        slot.hide();
+      });
+      return <p>stale</p>;
+    }
+
+    let shown = true;
+    act(() => { shown = slot.show(<HideDuringCommit />); });
+
+    // `true` would tell the pane to put the placeholder back over the live editor.
+    expect(shown).toBe(false);
+    expect(host.textContent).toBe("");
   });
 
   it("ignores update and dispose after disposal", () => {

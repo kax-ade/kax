@@ -7,8 +7,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/lifecycle"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 // §4.3's revocation, the half a token check cannot do.
@@ -347,9 +348,7 @@ func (w *RevocationWatcher) apply(ctx context.Context, e lifecycle.Event) (int, 
 	}
 	room, ok := roomForSubject(e.Subject)
 	if !ok {
-		// A `device` bump is a real revocation with a real floor; it simply has no socket here,
-		// because nothing authenticates to the relay as a device. Same for a resource kind,
-		// which cannot carry an epoch at all. Routing either at `user:<id>` would address
+		// A resource kind cannot carry an epoch at all. Routing it at `user:<id>` would address
 		// another principal's room.
 		return 0, nil
 	}
@@ -432,8 +431,7 @@ func (w *RevocationWatcher) sweep(ctx context.Context, subject lifecycle.Subject
 		if conn.closing() {
 			continue
 		}
-		aze := conn.principal.Aze
-		if aze != nil && *aze >= floor {
+		if clearsFloor(conn.principal, subject.Kind, floor) {
 			continue
 		}
 		if !conn.claimTerminal() {
@@ -489,23 +487,44 @@ func (w *RevocationWatcher) notice(room string) (RevokedEvent, bool) {
 	return notice, ok
 }
 
+// clearsFloor reports whether a connection's token is still at or above a principal's floor.
+//
+// A `device` floor is compared with the token's `dze` (#869) and every other with its `aze`:
+// a device room holds user connections, whose `aze` is the *user's* epoch and says nothing about
+// the device. A connection with no epoch for the kind never clears a floor, matching the token
+// rule.
+func clearsFloor(principal auth.Principal, kind lifecycle.Kind, floor int64) bool {
+	epoch := principal.Aze
+	if kind == lifecycle.KindDevice {
+		epoch = principal.DeviceAze
+	}
+	return epoch != nil && *epoch >= floor
+}
+
 // roomForSubject maps an outbox subject onto the room its connections hold, and reports whether
 // it has one at all.
 //
 // A switch rather than a string concatenation, and the same reasoning as auth.lifecycleSubject:
-// a kind this relay does not seat -- `device`, `workspace`, `workspace_project` -- must produce
-// *no room*, not `device:<id>`, and certainly not a `user:<id>` built from an id out of a
-// different namespace.
+// a kind this relay does not seat -- `workspace`, `workspace_project` -- must produce *no room*,
+// and certainly not a `user:<id>` built from an id out of a different namespace. A `device` is
+// seated (#869): a user connection whose token names a device also holds that device's room.
 func roomForSubject(subject lifecycle.Subject) (string, bool) {
 	switch subject.Kind {
 	case lifecycle.KindUser:
 		return "user:" + subject.ID, true
 	case lifecycle.KindMachine:
 		return "uplink:" + subject.ID, true
+	case lifecycle.KindDevice:
+		return deviceRoom(subject.ID), true
 	default:
 		return "", false
 	}
 }
+
+// deviceRoom is the room a device-bound user connection holds besides `user:<id>` (#869), so a
+// device revocation can drop that device's sockets and no others. Named once, for the reason
+// principalRoom is.
+func deviceRoom(deviceID string) string { return "device:" + deviceID }
 
 // RevocationStatus is what an operator can learn about the watcher without a database round
 // trip. Diagnostics only: nothing authorization-affecting is decided from it, because the floor

@@ -27,9 +27,10 @@ import {
   type CadreThinkingData,
   type CadreTimeDividerData,
 } from "./convert.js";
-import { LOG_LEVELS, type LogLevel } from "./levels.js";
+import { type LogLevel } from "./levels.js";
 import { dataPartName } from "./rounds.js";
 import { PLAN_MARK, planProgress } from "./board.js";
+import { FOCUS_RING, FOCUS_RING_ROW } from "../ui/focus.js";
 
 /**
  * Renderers for every part the converter emits (spec §8.1).
@@ -89,9 +90,6 @@ import { PLAN_MARK, planProgress } from "./board.js";
 function partName(type: `data-${string}`): string {
   return type.slice("data-".length);
 }
-
-/** Longer payloads start collapsed. Same threshold the hand-written transcript used. */
-const DETAIL_THRESHOLD = 200;
 
 /**
  * The measure a bubble wraps at: **the pane it is in, less a gutter.**
@@ -272,7 +270,8 @@ function Disclosure({
         */
         {...(trailing ? { "aria-labelledby": labelId } : {})}
         className={cn(
-          "cursor-pointer break-words",
+          "cursor-pointer break-words rounded-sm",
+          FOCUS_RING_ROW,
           // **Two declarations because two engines**, not because either is a guess. A `<summary>` is
           // `display: list-item`, so `list-style: none` is what suppresses its marker in Firefox and
           // in current Chromium; older WebKit draws the triangle through a `::-webkit-details-marker`
@@ -592,7 +591,10 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text }) => {
       className={cn(
         BUBBLE,
         "rounded-tr-sm",
-        mine ? "bg-primary text-primary-foreground" : "bg-primary/25 text-foreground",
+        // `--ring` is the primary colour in every built-in theme, so a focus ring on a link inside
+        // this bubble drew primary on primary: none. Inside it the ring is the bubble's own text
+        // colour, which the theme already measures against the fill.
+        mine ? "bg-primary text-primary-foreground [--ring:var(--primary-foreground)]" : "bg-primary/25 text-foreground",
       )}
     >
       {/*
@@ -634,7 +636,8 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text }) => {
           onClick={() => setExpanded((open) => !open)}
           className={cn(
             MEASURE,
-            "truncate px-1 text-xs font-medium text-muted-foreground underline underline-offset-2 hover:text-foreground",
+            "truncate rounded-sm px-1 text-xs font-medium text-muted-foreground underline underline-offset-2 hover:text-foreground",
+            FOCUS_RING,
           )}
         >
           {/* Counted in code points, not UTF-16 units: an emoji is one character to the person
@@ -795,6 +798,17 @@ export function TranscriptToolCall({
         )}
       </span>
       {/*
+        A failure in words, outside the truncated argument, so it is never cut and never carried by
+        the dot's colour alone -- the run above says "something failed", and this says which call.
+        `aria-hidden`: the toggle's name already carries the status (the `sr-only` span), and this
+        would say it a second time.
+      */}
+      {failed && !running ? (
+        <span aria-hidden data-tool-failed className="shrink-0 text-xs text-destructive">
+          {status}
+        </span>
+      ) : null}
+      {/*
         The marker is what carries "there is more here" now that a closed call shows no output at
         all. Without it a call with a kilobyte of result and one with none look identical, and the
         only way to find out is to click every row.
@@ -916,7 +930,7 @@ function Toggle({
       */
       {...(open ? { "aria-controls": bodyId } : {})}
       ref={buttonRef}
-      className="flex shrink-0 items-start gap-1.5 text-left hover:opacity-80"
+      className={`flex min-w-0 max-w-full items-start gap-1.5 rounded-sm text-left [overflow-wrap:anywhere] hover:bg-accent/60 ${FOCUS_RING_ROW}`}
       onClick={onToggle}
     >
       {children}
@@ -1119,7 +1133,15 @@ function MachineryRow({
 function translateLine(t: TFunction, entry: LogLine): string {
   if (entry.values === undefined && entry.keyValues === undefined) return t(entry.key);
   const resolved: Record<string, string> = { ...entry.values };
-  for (const [name, key] of Object.entries(entry.keyValues ?? {})) resolved[name] = t(key);
+  for (const [name, value] of Object.entries(entry.keyValues ?? {})) {
+    resolved[name] =
+      typeof value === "string"
+        ? t(value)
+        : (t as unknown as (key: MessageKey, values: Record<string, string>) => string)(
+            value.key,
+            value.values,
+          );
+  }
   return (t as unknown as (key: MessageKey, values: Record<string, string>) => string)(
     entry.key,
     resolved,
@@ -1130,8 +1152,10 @@ const LEVEL_CLASS: Readonly<Record<LogLevel, string>> = {
   error: "font-medium text-destructive",
   warn: "text-warn",
   info: "text-muted-foreground",
-  debug: "text-muted-foreground opacity-70",
-  trace: "text-muted-foreground opacity-70",
+  // Muted, not faded: `opacity-70` on muted ink measured 2.7:1 on the light surfaces. The level
+  // label, the order and the quieter default level already say these are the chatty ones.
+  debug: "text-muted-foreground",
+  trace: "text-muted-foreground",
 };
 
 /**
@@ -1283,12 +1307,12 @@ const ThinkingPart: DataMessagePartComponent<CadreThinkingData> = ({ data }) => 
         type="button"
         aria-expanded={open}
         aria-controls={bodyId}
-        className="flex w-full items-center gap-1.5 text-left hover:opacity-80"
+        className={`flex w-full items-center gap-1.5 rounded-sm text-left hover:text-foreground ${FOCUS_RING_ROW}`}
         onClick={() => setOpen((was) => !was)}
       >
         <span aria-hidden>{"✻"}</span>
         <span className="font-medium">{t("session.transcript.thinking")}</span>
-        {meta === undefined ? null : <span className="opacity-70">{meta}</span>}
+        {meta === undefined ? null : <span className="text-muted-foreground">{meta}</span>}
       </button>
       {/* `line-clamp-3` is what bounds it, and it has to come off when the reader expands, or the
           clamp keeps winning over the taller content. */}
@@ -1340,7 +1364,8 @@ const PlanPart: DataMessagePartComponent<CadrePlanData> = (props) => {
           // and the wire carries no entry identity at all - that absence is why a plan is a
           // replacement rather than a delta in the first place.
           key={`${index}:${entry.content}`}
-          className={entry.status === "completed" ? "line-through opacity-60" : undefined}
+          // Struck through and muted, not faded: opacity on muted ink fell to 2.3:1.
+          className={entry.status === "completed" ? "text-muted-foreground line-through" : undefined}
         >
           {`[${PLAN_MARK[entry.status] ?? "?"}] ${entry.content}${entry.priority === "high" ? " (high)" : ""}`}
         </div>

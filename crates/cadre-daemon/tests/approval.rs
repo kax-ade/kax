@@ -17,7 +17,10 @@ use common::{ctx, quiet_ctx, Harness, HarnessOptions, Sink};
 use serde_json::json;
 
 fn request(id: &str, tool: &str) -> (EventKind, serde_json::Value) {
-    (EventKind::PermissionRequest, json!({ "requestId": id, "tool": tool }))
+    (
+        EventKind::PermissionRequest,
+        json!({ "requestId": id, "tool": tool }),
+    )
 }
 
 fn decide(
@@ -37,7 +40,12 @@ fn decide(
 }
 
 fn allow_once(request_id: &str, user_id: &str) -> ClientCommand {
-    decide(request_id, user_id, PermissionDecisionDecision::Allow, PermissionDecisionScope::Once)
+    decide(
+        request_id,
+        user_id,
+        PermissionDecisionDecision::Allow,
+        PermissionDecisionScope::Once,
+    )
 }
 
 async fn two_open_requests() -> Harness {
@@ -49,7 +57,8 @@ async fn two_open_requests() -> Harness {
         keep_open: true,
         ..HarnessOptions::default()
     });
-    h.spawn(&quiet_ctx("c-owner", Some(("u-owner", "Owner")))).await;
+    h.spawn(&quiet_ctx("c-owner", Some(("u-owner", "Owner"))))
+        .await;
     h
 }
 
@@ -66,7 +75,12 @@ fn resolved(h: &Harness) -> Vec<serde_json::Value> {
 #[tokio::test]
 async fn emits_an_attributed_approval_resolved_using_the_context_identity() {
     let h = two_open_requests().await;
-    h.manager.handle(allow_once("r-1", "u-1"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
+    h.manager
+        .handle(
+            allow_once("r-1", "u-1"),
+            &quiet_ctx("c-1", Some(("u-1", "Alice"))),
+        )
+        .await;
     assert_eq!(
         resolved(&h).pop().unwrap(),
         json!({ "requestId": "r-1", "userId": "u-1", "name": "Alice", "decision": "allow", "scope": "once" })
@@ -78,7 +92,12 @@ async fn falls_back_to_the_command_user_id_as_the_name_when_no_identity_is_prese
     let h = two_open_requests().await;
     h.manager
         .handle(
-            decide("r-2", "u-9", PermissionDecisionDecision::Deny, PermissionDecisionScope::Once),
+            decide(
+                "r-2",
+                "u-9",
+                PermissionDecisionDecision::Deny,
+                PermissionDecisionScope::Once,
+            ),
             &quiet_ctx("c-9", None),
         )
         .await;
@@ -95,16 +114,24 @@ async fn refuses_a_decision_for_a_request_id_the_agent_never_raised() {
     let h = two_open_requests().await;
     let replies = Sink::new();
     h.manager
-        .handle(allow_once("made-up", "u-1"), &ctx("c-1", Some(("u-1", "Alice")), &replies))
+        .handle(
+            allow_once("made-up", "u-1"),
+            &ctx("c-1", Some(("u-1", "Alice")), &replies),
+        )
         .await;
     // No attributed audit record for a question nobody asked.
     assert!(resolved(&h).is_empty());
     assert!(
-        replies.error_text().contains("no permission request made-up is awaiting a decision"),
+        replies
+            .error_text()
+            .contains("no permission request made-up is awaiting a decision"),
         "got: {}",
         replies.error_text()
     );
-    assert!(h.adapter.decisions().is_empty(), "and nothing reached the agent");
+    assert!(
+        h.adapter.decisions().is_empty(),
+        "and nothing reached the agent"
+    );
 }
 
 #[tokio::test]
@@ -123,10 +150,20 @@ async fn refuses_a_second_decision_on_a_resolved_request_id_silently() {
 #[tokio::test]
 async fn ignores_a_second_decision_from_a_different_user_first_wins() {
     let h = two_open_requests().await;
-    h.manager.handle(allow_once("r-1", "u-1"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
     h.manager
         .handle(
-            decide("r-1", "u-2", PermissionDecisionDecision::Deny, PermissionDecisionScope::Once),
+            allow_once("r-1", "u-1"),
+            &quiet_ctx("c-1", Some(("u-1", "Alice"))),
+        )
+        .await;
+    h.manager
+        .handle(
+            decide(
+                "r-1",
+                "u-2",
+                PermissionDecisionDecision::Deny,
+                PermissionDecisionScope::Once,
+            ),
             &quiet_ctx("c-2", Some(("u-2", "Bob"))),
         )
         .await;
@@ -149,17 +186,29 @@ async fn refuses_session_scope_for_an_agent_that_cannot_persist_a_rule() {
     let replies = Sink::new();
     h.manager
         .handle(
-            decide("r-1", "u-1", PermissionDecisionDecision::Allow, PermissionDecisionScope::Session),
+            decide(
+                "r-1",
+                "u-1",
+                PermissionDecisionDecision::Allow,
+                PermissionDecisionScope::Session,
+            ),
             &ctx("c-1", Some(("u-1", "Alice")), &replies),
         )
         .await;
-    assert!(replies.error_text().contains("cannot persist an approval rule"));
+    assert!(replies
+        .error_text()
+        .contains("cannot persist an approval rule"));
     // Named the way out, rather than only the refusal.
     assert!(replies.error_text().contains("Resend with scope"));
     assert!(resolved(&h).is_empty());
 
     // ...and the request is untouched, so the resend the message asks for works.
-    h.manager.handle(allow_once("r-1", "u-1"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
+    h.manager
+        .handle(
+            allow_once("r-1", "u-1"),
+            &quiet_ctx("c-1", Some(("u-1", "Alice"))),
+        )
+        .await;
     assert_eq!(resolved(&h).len(), 1);
 }
 
@@ -181,8 +230,12 @@ async fn leaves_an_unknown_request_id_to_the_path_that_can_explain_it() {
             &ctx("c-1", Some(("u-1", "Alice")), &replies),
         )
         .await;
-    assert!(replies.error_text().contains("no permission request r-never is awaiting a decision"));
-    assert!(!replies.error_text().contains("cannot persist an approval rule"));
+    assert!(replies
+        .error_text()
+        .contains("no permission request r-never is awaiting a decision"));
+    assert!(!replies
+        .error_text()
+        .contains("cannot persist an approval rule"));
     assert!(resolved(&h).is_empty());
 }
 
@@ -194,10 +247,16 @@ async fn accepts_session_scope_from_an_agent_that_persists_rules() {
         session_scoped_approvals: true,
         ..HarnessOptions::default()
     });
-    h.spawn(&quiet_ctx("c-owner", Some(("u-owner", "Owner")))).await;
+    h.spawn(&quiet_ctx("c-owner", Some(("u-owner", "Owner"))))
+        .await;
     h.manager
         .handle(
-            decide("r-1", "u-1", PermissionDecisionDecision::Allow, PermissionDecisionScope::Session),
+            decide(
+                "r-1",
+                "u-1",
+                PermissionDecisionDecision::Allow,
+                PermissionDecisionScope::Session,
+            ),
             &quiet_ctx("c-1", Some(("u-1", "Alice"))),
         )
         .await;
@@ -227,31 +286,48 @@ async fn the_session_scope_pre_check_asks_about_the_request_not_the_session() {
         session_scoped_request_prefix: Some("scoped-".to_string()),
         ..HarnessOptions::default()
     });
-    h.spawn(&quiet_ctx("c-owner", Some(("u-owner", "Owner")))).await;
+    h.spawn(&quiet_ctx("c-owner", Some(("u-owner", "Owner"))))
+        .await;
 
     let refused = Sink::new();
     h.manager
         .handle(
-            decide("plain-1", "u-1", PermissionDecisionDecision::Allow, PermissionDecisionScope::Session),
+            decide(
+                "plain-1",
+                "u-1",
+                PermissionDecisionDecision::Allow,
+                PermissionDecisionScope::Session,
+            ),
             &ctx("c-1", Some(("u-1", "Alice")), &refused),
         )
         .await;
     h.settle().await;
     assert!(
-        refused.error_text().contains("cannot persist an approval rule"),
+        refused
+            .error_text()
+            .contains("cannot persist an approval rule"),
         "{}",
         refused.error_text()
     );
 
     h.manager
         .handle(
-            decide("scoped-1", "u-1", PermissionDecisionDecision::Allow, PermissionDecisionScope::Session),
+            decide(
+                "scoped-1",
+                "u-1",
+                PermissionDecisionDecision::Allow,
+                PermissionDecisionScope::Session,
+            ),
             &quiet_ctx("c-1", Some(("u-1", "Alice"))),
         )
         .await;
     h.settle().await;
     let delivered = h.adapter.decisions();
-    assert_eq!(delivered.len(), 1, "only the request that can honour it reached the agent");
+    assert_eq!(
+        delivered.len(),
+        1,
+        "only the request that can honour it reached the agent"
+    );
     assert_eq!(delivered[0].request_id, "scoped-1");
     assert_eq!(delivered[0].scope, PermissionDecisionScope::Session);
 }
@@ -261,7 +337,12 @@ async fn the_session_scope_pre_check_asks_about_the_request_not_the_session() {
 #[tokio::test]
 async fn the_decider_is_handed_to_the_agent() {
     let h = two_open_requests().await;
-    h.manager.handle(allow_once("r-1", "u-1"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
+    h.manager
+        .handle(
+            allow_once("r-1", "u-1"),
+            &quiet_ctx("c-1", Some(("u-1", "Alice"))),
+        )
+        .await;
     h.settle().await;
     let by = h.adapter.decisions().pop().unwrap().by.unwrap();
     assert_eq!((by.user_id.as_str(), by.name.as_str()), ("u-1", "Alice"));
@@ -281,7 +362,8 @@ async fn withdraws_open_requests_when_the_agent_ends_and_refuses_a_later_decisio
         keep_open: false,
         ..HarnessOptions::default()
     });
-    h.spawn(&quiet_ctx("c-owner", Some(("u-owner", "Owner")))).await;
+    h.spawn(&quiet_ctx("c-owner", Some(("u-owner", "Owner"))))
+        .await;
     h.settle().await;
 
     let withdrawn: Vec<serde_json::Value> = h
@@ -301,9 +383,14 @@ async fn withdraws_open_requests_when_the_agent_ends_and_refuses_a_later_decisio
 
     let replies = Sink::new();
     h.manager
-        .handle(allow_once("r-1", "u-1"), &ctx("c-1", Some(("u-1", "Alice")), &replies))
+        .handle(
+            allow_once("r-1", "u-1"),
+            &ctx("c-1", Some(("u-1", "Alice")), &replies),
+        )
         .await;
-    assert!(replies.error_text().contains("no permission request r-1 is awaiting a decision"));
+    assert!(replies
+        .error_text()
+        .contains("no permission request r-1 is awaiting a decision"));
     // The audit trail stays honest: nothing claims Alice approved a call no agent ever received.
     assert!(resolved(&h).is_empty());
     assert!(h.adapter.decisions().is_empty());
@@ -317,9 +404,13 @@ async fn says_nothing_when_a_session_ends_with_no_open_request() {
         keep_open: false,
         ..HarnessOptions::default()
     });
-    h.spawn(&quiet_ctx("c-owner", Some(("u-owner", "Owner")))).await;
+    h.spawn(&quiet_ctx("c-owner", Some(("u-owner", "Owner"))))
+        .await;
     h.settle().await;
-    assert!(h.out.session_events(EventKind::PermissionWithdrawn).is_empty());
+    assert!(h
+        .out
+        .session_events(EventKind::PermissionWithdrawn)
+        .is_empty());
 }
 
 /// **The no-identity rule is enforced, not merely intended.** A withdrawal must stay
@@ -337,7 +428,8 @@ async fn strips_an_identity_an_adapter_put_on_a_permission_withdrawn() {
         )],
         ..HarnessOptions::default()
     });
-    h.spawn(&quiet_ctx("c-owner", Some(("u-owner", "Owner")))).await;
+    h.spawn(&quiet_ctx("c-owner", Some(("u-owner", "Owner"))))
+        .await;
     h.settle().await;
     let withdrawn = h.out.session_events(EventKind::PermissionWithdrawn);
     assert_eq!(withdrawn.len(), 1);
@@ -366,8 +458,14 @@ async fn withdraws_the_request_instead_of_re_opening_it_on_a_dead_session() {
         stall: Some(gate.clone()),
         ..HarnessOptions::default()
     });
-    h.spawn(&quiet_ctx("c-owner", Some(("u-owner", "Owner")))).await;
-    h.manager.handle(allow_once("r-1", "u-1"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
+    h.spawn(&quiet_ctx("c-owner", Some(("u-owner", "Owner"))))
+        .await;
+    h.manager
+        .handle(
+            allow_once("r-1", "u-1"),
+            &quiet_ctx("c-1", Some(("u-1", "Alice"))),
+        )
+        .await;
     h.settle().await;
     assert_eq!(resolved(&h).len(), 1);
 
@@ -375,7 +473,9 @@ async fn withdraws_the_request_instead_of_re_opening_it_on_a_dead_session() {
     h.adapter.last_session().unwrap().stop().await.unwrap();
     h.settle().await;
     assert!(
-        h.out.session_events(EventKind::PermissionWithdrawn).is_empty(),
+        h.out
+            .session_events(EventKind::PermissionWithdrawn)
+            .is_empty(),
         "nothing to sweep: the sweep only sees the pending ledger, which this id left"
     );
 
@@ -397,7 +497,9 @@ async fn withdraws_the_request_instead_of_re_opening_it_on_a_dead_session() {
         })]
     );
     assert!(
-        h.out.error_text().contains("the agent it was meant for is gone"),
+        h.out
+            .error_text()
+            .contains("the agent it was meant for is gone"),
         "the correction says the request is gone, not that it is still pending: {}",
         h.out.error_text()
     );
@@ -407,9 +509,14 @@ async fn withdraws_the_request_instead_of_re_opening_it_on_a_dead_session() {
     let replies = Sink::new();
     h.out.clear();
     h.manager
-        .handle(allow_once("r-1", "u-2"), &ctx("c-2", Some(("u-2", "Bob")), &replies))
+        .handle(
+            allow_once("r-1", "u-2"),
+            &ctx("c-2", Some(("u-2", "Bob")), &replies),
+        )
         .await;
-    assert!(replies.error_text().contains("no permission request r-1 is awaiting a decision"));
+    assert!(replies
+        .error_text()
+        .contains("no permission request r-1 is awaiting a decision"));
     assert!(resolved(&h).is_empty());
 }
 
@@ -421,12 +528,21 @@ async fn still_re_opens_the_request_when_the_agent_merely_refused_the_decision()
         respond_permission_error: Some("app-server closed".to_string()),
         ..HarnessOptions::default()
     });
-    h.spawn(&quiet_ctx("c-owner", Some(("u-owner", "Owner")))).await;
-    h.manager.handle(allow_once("r-1", "u-1"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
+    h.spawn(&quiet_ctx("c-owner", Some(("u-owner", "Owner"))))
+        .await;
+    h.manager
+        .handle(
+            allow_once("r-1", "u-1"),
+            &quiet_ctx("c-1", Some(("u-1", "Alice"))),
+        )
+        .await;
     h.settle().await;
     // The optimistic claim went out...
     assert_eq!(resolved(&h).len(), 1);
-    assert!(h.out.session_events(EventKind::PermissionWithdrawn).is_empty());
+    assert!(h
+        .out
+        .session_events(EventKind::PermissionWithdrawn)
+        .is_empty());
     // ...and was then retracted where it was made, rather than left standing.
     assert!(
         h.out
@@ -441,7 +557,12 @@ async fn still_re_opens_the_request_when_the_agent_merely_refused_the_decision()
     h.out.clear();
     h.manager
         .handle(
-            decide("r-1", "u-2", PermissionDecisionDecision::Deny, PermissionDecisionScope::Once),
+            decide(
+                "r-1",
+                "u-2",
+                PermissionDecisionDecision::Deny,
+                PermissionDecisionScope::Once,
+            ),
             &quiet_ctx("c-2", Some(("u-2", "Bob"))),
         )
         .await;
@@ -460,12 +581,27 @@ async fn puts_the_retraction_in_the_numbered_stream_after_the_claim() {
         respond_permission_error: Some("app-server closed".to_string()),
         ..HarnessOptions::default()
     });
-    h.spawn(&quiet_ctx("c-owner", Some(("u-owner", "Owner")))).await;
-    h.manager.handle(allow_once("r-1", "u-1"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
+    h.spawn(&quiet_ctx("c-owner", Some(("u-owner", "Owner"))))
+        .await;
+    h.manager
+        .handle(
+            allow_once("r-1", "u-1"),
+            &quiet_ctx("c-1", Some(("u-1", "Alice"))),
+        )
+        .await;
     h.settle().await;
-    let claim = h.out.session_events(EventKind::ApprovalResolved).pop().unwrap();
+    let claim = h
+        .out
+        .session_events(EventKind::ApprovalResolved)
+        .pop()
+        .unwrap();
     let retraction = h.out.session_events(EventKind::Error).pop().unwrap();
-    assert!(retraction.seq > claim.seq, "claim seq {}, retraction seq {}", claim.seq, retraction.seq);
+    assert!(
+        retraction.seq > claim.seq,
+        "claim seq {}, retraction seq {}",
+        claim.seq,
+        retraction.seq
+    );
     assert_ne!(retraction.seq, cadre_daemon::manager::OUT_OF_BAND_SEQ);
 
     // The decisive part: a client attaching afterwards replays both, not just the false claim.
@@ -480,6 +616,9 @@ async fn puts_the_retraction_in_the_numbered_stream_after_the_claim() {
             &ctx("c-late", Some(("u-c", "Carol")), &replayed),
         )
         .await;
-    assert_eq!(replayed.session_events(EventKind::ApprovalResolved).len(), 1);
+    assert_eq!(
+        replayed.session_events(EventKind::ApprovalResolved).len(),
+        1
+    );
     assert_eq!(replayed.session_events(EventKind::Error).len(), 1);
 }

@@ -60,8 +60,8 @@
 //! place both halves of this boundary can share one reducer.
 //!
 //! What belongs *here* is the direction the machine cannot infer. Three of the five operations
-//! move a session's lifecycle and no event reports them: an `interrupt` produces no notification
-//! from either vendor, a `stop` may kill the process before it says anything, and a `send` is the
+//! move a session's lifecycle and no event reports them: an `interrupt` may produce no notification
+//! from a vendor, a `stop` may kill the process before it says anything, and a `send` is the
 //! only evidence a turn was submitted at all on a `pty` binding, where the transcript is the sole
 //! witness and may never be written. [`AgentOperation::lifecycle_input`] is that mapping, and it
 //! is an exhaustive match for the same reason `spec` is: a sixth operation must not be able to
@@ -257,7 +257,9 @@ impl<'a> AgentOperation<'a> {
                 correlation: OperationCorrelation::Turn,
                 capability: None,
             },
-            Self::RespondPermission { request_id, scope, .. } => OperationSpec {
+            Self::RespondPermission {
+                request_id, scope, ..
+            } => OperationSpec {
                 name: "respond_permission",
                 correlation: OperationCorrelation::Request,
                 // Only a session-scoped answer needs anything of the session. `Once` is
@@ -384,7 +386,10 @@ mod tests {
             scope: ApprovalScope,
             _by: Option<&ApprovalDecider>,
         ) -> Result<(), AdapterError> {
-            self.calls.lock().unwrap().push(format!("respond:{request_id}:{allow}:{scope:?}"));
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("respond:{request_id}:{allow}:{scope:?}"));
             Ok(())
         }
         async fn stop(&self) -> Result<(), AdapterError> {
@@ -400,7 +405,10 @@ mod tests {
     }
 
     fn decider() -> ApprovalDecider {
-        ApprovalDecider { user_id: "u1".into(), name: "Alice".into() }
+        ApprovalDecider {
+            user_id: "u1".into(),
+            name: "Alice".into(),
+        }
     }
 
     /// The direction-and-correlation table, asserted rather than described. A new operation
@@ -409,7 +417,11 @@ mod tests {
     fn every_operation_states_its_correlation() {
         let by = decider();
         let cases: Vec<(AgentOperation<'_>, OperationCorrelation, &str)> = vec![
-            (AgentOperation::Send { text: "hi" }, OperationCorrelation::Turn, "send"),
+            (
+                AgentOperation::Send { text: "hi" },
+                OperationCorrelation::Turn,
+                "send",
+            ),
             (
                 AgentOperation::RespondPermission {
                     request_id: "r1",
@@ -420,8 +432,16 @@ mod tests {
                 OperationCorrelation::Request,
                 "respond_permission",
             ),
-            (AgentOperation::Interrupt, OperationCorrelation::Turn, "interrupt"),
-            (AgentOperation::SetModel { model: "m" }, OperationCorrelation::Session, "set_model"),
+            (
+                AgentOperation::Interrupt,
+                OperationCorrelation::Turn,
+                "interrupt",
+            ),
+            (
+                AgentOperation::SetModel { model: "m" },
+                OperationCorrelation::Session,
+                "set_model",
+            ),
             (AgentOperation::Stop, OperationCorrelation::Session, "stop"),
         ];
         for (operation, correlation, name) in cases {
@@ -451,7 +471,10 @@ mod tests {
             by: Some(&by),
         };
         let cases: Vec<(AgentOperation<'_>, lifecycle::Operation<'_>)> = vec![
-            (AgentOperation::Send { text: "hi" }, lifecycle::Operation::Send),
+            (
+                AgentOperation::Send { text: "hi" },
+                lifecycle::Operation::Send,
+            ),
             (
                 respond(ApprovalScope::Once),
                 lifecycle::Operation::RespondPermission { request_id: "r-1" },
@@ -461,11 +484,19 @@ mod tests {
                 lifecycle::Operation::RespondPermission { request_id: "r-1" },
             ),
             (AgentOperation::Interrupt, lifecycle::Operation::Interrupt),
-            (AgentOperation::SetModel { model: "m" }, lifecycle::Operation::SetModel),
+            (
+                AgentOperation::SetModel { model: "m" },
+                lifecycle::Operation::SetModel,
+            ),
             (AgentOperation::Stop, lifecycle::Operation::Stop),
         ];
         for (operation, expected) in &cases {
-            assert_eq!(operation.lifecycle_input(), *expected, "{}", operation.spec().name);
+            assert_eq!(
+                operation.lifecycle_input(),
+                *expected,
+                "{}",
+                operation.spec().name
+            );
         }
 
         // The consequences, from a session with a turn in progress.
@@ -475,8 +506,16 @@ mod tests {
             assert_eq!(machine.state(), &SessionActivityState::Running);
             machine.apply(LifecycleInput::Operation(operation.lifecycle_input()))
         };
-        assert_eq!(started(&AgentOperation::Send { text: "again" }), None, "already running");
-        assert_eq!(started(&AgentOperation::SetModel { model: "m" }), None, "a T0 is not a turn");
+        assert_eq!(
+            started(&AgentOperation::Send { text: "again" }),
+            None,
+            "already running"
+        );
+        assert_eq!(
+            started(&AgentOperation::SetModel { model: "m" }),
+            None,
+            "a T0 is not a turn"
+        );
         assert_eq!(
             started(&AgentOperation::Interrupt).and_then(|u| u.stop_reason),
             Some(StopReason::Cancelled),
@@ -511,7 +550,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_session_scoped_answer_is_refused_before_the_agent_is_asked() {
-        let session = Recorder { scoped: false, ..Recorder::default() };
+        let session = Recorder {
+            scoped: false,
+            ..Recorder::default()
+        };
         let by = decider();
         let error = session
             .apply(AgentOperation::RespondPermission {
@@ -530,7 +572,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_once_scoped_answer_needs_no_capability_and_reaches_the_agent() {
-        let session = Recorder { scoped: false, ..Recorder::default() };
+        let session = Recorder {
+            scoped: false,
+            ..Recorder::default()
+        };
         session
             .apply(AgentOperation::RespondPermission {
                 request_id: "r1",
@@ -540,12 +585,18 @@ mod tests {
             })
             .await
             .expect("`once` is answerable by every adapter that can answer at all");
-        assert_eq!(session.calls.lock().unwrap().as_slice(), ["respond:r1:false:Once"]);
+        assert_eq!(
+            session.calls.lock().unwrap().as_slice(),
+            ["respond:r1:false:Once"]
+        );
     }
 
     #[tokio::test]
     async fn a_capable_session_gets_the_session_scoped_answer_through() {
-        let session = Recorder { scoped: true, ..Recorder::default() };
+        let session = Recorder {
+            scoped: true,
+            ..Recorder::default()
+        };
         session
             .apply(AgentOperation::RespondPermission {
                 request_id: "r1",
@@ -555,18 +606,26 @@ mod tests {
             })
             .await
             .expect("advertised, so it must be sent");
-        assert_eq!(session.calls.lock().unwrap().as_slice(), ["respond:r1:true:Session"]);
+        assert_eq!(
+            session.calls.lock().unwrap().as_slice(),
+            ["respond:r1:true:Session"]
+        );
     }
 
     #[tokio::test]
     async fn dispatch_reaches_the_method_each_operation_names() {
         let session = Recorder::default();
-        session.apply(AgentOperation::Send { text: "hello" }).await.unwrap();
-        session.apply(AgentOperation::Interrupt).await.unwrap();
+        session
+            .apply(AgentOperation::Send { text: "hello" })
+            .await
+            .unwrap();
+        session.apply(AgentOperation::Interrupt).await.unwrap_err();
         session.apply(AgentOperation::Stop).await.unwrap();
-        // `interrupt` defaults to `Ok(())` and records nothing, which is the documented
-        // "there was no turn to stop" outcome rather than a refusal.
-        assert_eq!(session.calls.lock().unwrap().as_slice(), ["send:hello", "stop"]);
+        // An adapter without an interrupt implementation refuses rather than claiming it stopped.
+        assert_eq!(
+            session.calls.lock().unwrap().as_slice(),
+            ["send:hello", "stop"]
+        );
     }
 
     #[tokio::test]
@@ -576,7 +635,10 @@ mod tests {
             .apply(AgentOperation::SetModel { model: "opus" })
             .await
             .expect_err("the default `set_model` refuses");
-        assert!(error.to_string().contains("change model in place"), "{error}");
+        assert!(
+            error.to_string().contains("change model in place"),
+            "{error}"
+        );
     }
 
     /// A driver that answers `SessionScopedApprovals` **per request** — the affordance Spec C
@@ -604,7 +666,10 @@ mod tests {
             scope: ApprovalScope,
             _by: Option<&ApprovalDecider>,
         ) -> Result<(), AdapterError> {
-            self.calls.lock().unwrap().push(format!("respond:{request_id}:{scope:?}"));
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("respond:{request_id}:{scope:?}"));
             Ok(())
         }
         async fn stop(&self) -> Result<(), AdapterError> {
@@ -631,9 +696,14 @@ mod tests {
             scope: ApprovalScope::Session,
             by: None,
         };
-        session.apply(scoped("item/commandExecution:1")).await.expect("this dialect can");
-        let error =
-            session.apply(scoped("execCommandApproval:2")).await.expect_err("this one cannot");
+        session
+            .apply(scoped("item/commandExecution:1"))
+            .await
+            .expect("this dialect can");
+        let error = session
+            .apply(scoped("execCommandApproval:2"))
+            .await
+            .expect_err("this one cannot");
         assert!(error.to_string().contains("standing permission"), "{error}");
         assert_eq!(
             session.calls.lock().unwrap().as_slice(),

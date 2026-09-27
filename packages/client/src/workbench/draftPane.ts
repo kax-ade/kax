@@ -12,8 +12,8 @@
  * Two properties make that safe rather than a hack:
  *
  * - **The prefix cannot collide with a session id.** Session ids are minted by the daemon as
- *   `s-<uuid>`/vendor ids and never contain a colon; `PENDING_LOCAL_MACHINE_ID` uses the same trick
- *   for the same reason. So `draftPaneMachineId` is a total function on real session ids: it answers
+ *   `s-<uuid>`/vendor ids and never contain a colon. So `draftPaneMachineId` is a total function on
+ *   real session ids: it answers
  *   `undefined` for every one of them.
  * - **A draft id never reaches the wire.** `Controller.openSession` refuses to attach one and
  *   nothing puts one in `activeSessionId`, so the daemon is never asked about a session that does

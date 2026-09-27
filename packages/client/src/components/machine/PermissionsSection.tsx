@@ -12,7 +12,11 @@ import {
 } from "../../relay/permissions.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { UserCard } from "../UserCard.js";
+import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "../relayOffline.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
+import { Switch } from "../ui/switch.js";
+import { Button } from "../ui/button.js";
+import { SECTION_LABEL } from "../ui/typography.js";
 
 /**
  * Who may use this machine: a grid of workspace roles, and a list of people.
@@ -49,6 +53,17 @@ export function PermissionsSection({
   const [notOwner, setNotOwner] = useState(false);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  /**
+   * Every write on this page is a relay HTTP call (`relay/permissions.ts`), so an outage locks the
+   * lot — folded into one value rather than added to each control, so a control added later cannot
+   * be the one that was forgotten.
+   *
+   * `busy` is the other half and stays: a write in flight and an unreachable relay both mean "not
+   * now", and the tooltip below distinguishes them.
+   */
+  const relayOffline = useRelayOffline();
+  const locked = busy || relayOffline;
+  const lockTitle = relayOffline ? t(RELAY_OFFLINE_TOOLTIP) : undefined;
 
   const reload = useCallback(async () => {
     if (!server) return;
@@ -107,22 +122,23 @@ export function PermissionsSection({
   if (error !== undefined && !permissions) {
     return (
       <div className="flex flex-col items-start gap-2 text-sm">
-        <p className="text-destructive">{t("machine.permissions.loadFailed", { message: error })}</p>
-        <button
+        <p role="alert" className="text-xs text-destructive">{t("machine.permissions.loadFailed", { message: error })}</p>
+        <Button
           type="button"
-          className="rounded-md bg-accent px-2 py-1 text-xs hover:opacity-90"
+          size="xs"
+          variant="outline"
           onClick={() => {
             setError(undefined);
             void reload();
           }}
         >
           {t("machine.permissions.retry")}
-        </button>
+        </Button>
       </div>
     );
   }
   if (!permissions) {
-    return <p className="text-sm text-muted-foreground">{t("machine.permissions.loading")}</p>;
+    return <p role="status" className="text-xs text-muted-foreground">{t("machine.permissions.loading")}</p>;
   }
 
   const inWorkspace = permissions.workspaceId !== null;
@@ -134,7 +150,7 @@ export function PermissionsSection({
       </p>
 
       {error ? (
-        <p aria-label="permissions error" className="text-xs text-destructive">
+        <p role="alert" aria-label="permissions error" className="text-xs text-destructive">
           {error}
         </p>
       ) : null}
@@ -152,28 +168,31 @@ export function PermissionsSection({
         machine row instead of something `MaxPermission` could raise.
       */}
       <section className="grid gap-2">
-        <h3 className="text-sm font-medium">{t("machine.sharing.heading")}</h3>
+        <h3 className={SECTION_LABEL}>{t("machine.sharing.heading")}</h3>
         <p className="text-xs text-muted-foreground">
           {t("machine.sharing.lead", { machine: machineName })}
         </p>
-        <label className="flex items-center gap-2 rounded-md bg-background px-2 py-1.5">
-          <input
-            type="checkbox"
+        {/* A `Switch`, as every other immediate on/off setting is (mirroring, relay-only): the
+            write happens on the flip, with no Save, which is what a switch says and a bare native
+            checkbox in the operating system's colours did not. */}
+        <label className="flex items-center gap-2 rounded-md bg-background px-2 py-1.5" title={lockTitle}>
+          <Switch
             checked={permissions.shared}
-            disabled={busy}
-            onChange={(event) =>
+            disabled={locked}
+            aria-label={t("machine.sharing.label")}
+            onCheckedChange={(checked) =>
               void run(() =>
                 writeMachineSharing(
                   server.relayUrl,
                   { userId: server.userId, publicKey: server.publicKey, secretKey: server.secretKey },
                   machineId,
-                  event.target.checked,
+                  checked,
                   fetchImpl,
                 ),
               )
             }
           />
-          <span className="text-sm">{t("machine.sharing.label")}</span>
+          <span className="text-sm" aria-hidden>{t("machine.sharing.label")}</span>
         </label>
         {/* The consequence, spelled out beside the control -- the same reason the people list prints
             `effective` next to each grant. "Not shared" alone does not tell an owner that the roles
@@ -184,7 +203,7 @@ export function PermissionsSection({
       </section>
 
       <section className="grid gap-2">
-        <h3 className="text-sm font-medium">{t("machine.permissions.rolesHeading")}</h3>
+        <h3 className={SECTION_LABEL}>{t("machine.permissions.rolesHeading")}</h3>
         <p className="text-xs text-muted-foreground">
           {t(inWorkspace ? "machine.permissions.rolesLead" : "machine.permissions.rolesNoWorkspace")}
         </p>
@@ -198,7 +217,8 @@ export function PermissionsSection({
                 // Disabled rather than hidden when the machine is in no workspace: the grid is real
                 // and is what the machine would use if it were ever moved into one, so showing it
                 // greyed says more than an empty space.
-                disabled={busy || !inWorkspace}
+                disabled={locked || !inWorkspace}
+                title={lockTitle}
                 options={PERMISSIONS}
                 onChange={(next) =>
                   void run(() =>
@@ -218,7 +238,7 @@ export function PermissionsSection({
       </section>
 
       <section className="grid gap-2">
-        <h3 className="text-sm font-medium">{t("machine.permissions.peopleHeading")}</h3>
+        <h3 className={SECTION_LABEL}>{t("machine.permissions.peopleHeading")}</h3>
         <p className="text-xs text-muted-foreground">{t("machine.permissions.peopleLead")}</p>
         {permissions.users.length === 0 ? (
           <p className="text-sm text-muted-foreground">{t("machine.permissions.peopleEmpty")}</p>
@@ -241,7 +261,7 @@ export function PermissionsSection({
                       {user.displayName}
                     </span>
                   </UserCard>
-                  <span className="block truncate text-[10px] text-muted-foreground">
+                  <span className="block truncate text-2xs text-muted-foreground">
                     {user.workspaceRole === null
                       ? t("machine.permissions.notAMember")
                       : t(WORKSPACE_ROLE_LABELS[user.workspaceRole])}
@@ -250,7 +270,8 @@ export function PermissionsSection({
                 <PermissionSelect
                   label={t("machine.permissions.personAria", { name: user.displayName })}
                   value={user.grant ?? "inherit"}
-                  disabled={busy}
+                  disabled={locked}
+                  title={lockTitle}
                   options={SETTINGS}
                   onChange={(next) =>
                     void run(() =>
@@ -316,12 +337,15 @@ function PermissionSelect<T extends MachinePermissionSetting>({
   value,
   options,
   disabled,
+  title,
   onChange,
 }: {
   label: string;
   value: T;
   options: readonly T[];
   disabled: boolean;
+  /** Why it is disabled, when there is a reason worth hovering for. */
+  title?: string;
   onChange: (next: T) => void;
 }) {
   const t = useT();
@@ -330,7 +354,9 @@ function PermissionSelect<T extends MachinePermissionSetting>({
       {/* `size="xs"`: one row of the grid is a role, a permission and nothing else, so the control
           is the inline kind rather than a form field. The wire values are the enum and never move;
           only `PERMISSION_LABELS` is translated. */}
-      <SelectTrigger size="xs" className="shrink-0 disabled:opacity-60" aria-label={label}>
+      {/* On the trigger, not the root: `Select` is not a DOM element, so a `title` handed to it
+          would land nowhere. */}
+      <SelectTrigger size="xs" className="shrink-0 disabled:opacity-60" aria-label={label} title={title}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>

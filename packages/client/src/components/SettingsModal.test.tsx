@@ -75,20 +75,31 @@ describe("SettingsModal", () => {
       "this machine's configuration".
     */
     const rail = [...document.querySelectorAll("[aria-label='settings sections'] button")].map((b) => b.textContent);
-    expect(rail).toEqual(["Engine", "General", "Claude", "Codex", "Gemini", "Node.js", "Appearance", "Keybindings", "Account", "About"]);
+    // Gemini carries its Experimental chip inside the row (#752), so the row's text includes it.
+    expect(rail).toEqual(["Engine", "General", "Claude", "Codex", "Gemini Experimental", "Node.js", "Appearance", "Keybindings", "Account", "Experiments", "About"]);
     expect(screen.getByText("This machine").tagName).not.toBe("BUTTON");
     expect(screen.getByText("Providers").tagName).not.toBe("BUTTON");
     // And the grouped pages are announced as a group, so the nesting is not only visual.
     const group = document.querySelector("[aria-label='settings sections'] [role='group']");
-    expect([...(group?.querySelectorAll("button") ?? [])].map((b) => b.textContent)).toEqual(["Engine", "General", "Claude", "Codex", "Gemini", "Node.js"]);
+    expect([...(group?.querySelectorAll("button") ?? [])].map((b) => b.textContent)).toEqual(["Engine", "General", "Claude", "Codex", "Gemini Experimental", "Node.js"]);
 
     fireEvent.click(screen.getByRole("button", { name: "Appearance" }));
     expect(screen.getByLabelText("theme")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Experiments" }));
+    expect(screen.getByRole("switch", { name: "turn lock experiment" })).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "About" }));
     expect(screen.getByText("CADRE")).toBeDefined();
   });
 
   /** The person's name is gone (design 2026-09-06 D4): it set an identity nobody reads. */
+  // One rail recipe for all three settings surfaces: the selected row steps out of the accent rail
+  // to the window surface. This dialog used to draw it accent-on-accent, unlike its two siblings.
+  it("marks the selected rail row with the shared rail state", () => {
+    renderModal(true);
+    const current = document.querySelector("[aria-label='settings sections'] [aria-current='page']");
+    expect(current?.className).toContain("bg-background");
+  });
+
   it("offers no display-name field anywhere in the dialog", () => {
     renderModal(true);
     expect(screen.queryByLabelText("display name")).toBeNull();
@@ -188,7 +199,7 @@ describe("SettingsModal", () => {
     expect(shownSection()).toBe("Codex");
     expect(screen.getByText("This machine › Providers › Codex")).toBeDefined();
     expect(await screen.findByLabelText("how Codex sessions authenticate")).toBeDefined();
-    fireEvent.click(screen.getByRole("button", { name: "Gemini" }));
+    fireEvent.click(screen.getByRole("button", { name: "Gemini Experimental" }));
     fireEvent.click(screen.getByRole("button", { name: "Claude" }));
     expect(await screen.findByLabelText("how Claude sessions authenticate")).toBeDefined();
     // One element for the group, so one read -- the rule `MachineSettingsPage` keeps, kept here.

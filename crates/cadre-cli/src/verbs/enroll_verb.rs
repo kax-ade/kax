@@ -53,11 +53,27 @@ pub struct Scope {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EnrollmentCommand {
-    InviteCreate { role: String, uses: i64, ttl_seconds: i64, name: String, scope: Scope },
-    InviteList { scope: Scope },
-    InviteRevoke { key_id: String, scope: Scope },
-    WorkspacesList { scope: Scope },
-    WorkspacesCreate { name: String, scope: Scope },
+    InviteCreate {
+        role: String,
+        uses: i64,
+        ttl_seconds: i64,
+        name: String,
+        scope: Scope,
+    },
+    InviteList {
+        scope: Scope,
+    },
+    InviteRevoke {
+        key_id: String,
+        scope: Scope,
+    },
+    WorkspacesList {
+        scope: Scope,
+    },
+    WorkspacesCreate {
+        name: String,
+        scope: Scope,
+    },
 }
 
 impl EnrollmentCommand {
@@ -134,7 +150,9 @@ pub fn parse_invite_args(args: &InviteArgs) -> Result<EnrollmentCommand, String>
                     .to_string(),
             );
         }
-        return Ok(EnrollmentCommand::InviteList { scope: scope(args.json) });
+        return Ok(EnrollmentCommand::InviteList {
+            scope: scope(args.json),
+        });
     }
     if verb == Some("revoke") {
         let Some(key_id) = extra else {
@@ -159,7 +177,9 @@ pub fn parse_invite_args(args: &InviteArgs) -> Result<EnrollmentCommand, String>
         });
     }
     if let Some(verb) = verb.filter(|verb| *verb != "create") {
-        return Err(format!("unknown invite verb: {verb} (expected create, list or revoke)"));
+        return Err(format!(
+            "unknown invite verb: {verb} (expected create, list or revoke)"
+        ));
     }
     if let Some(extra) = extra {
         return Err(format!("unexpected argument {extra}"));
@@ -225,7 +245,11 @@ pub fn parse_workspaces_args(args: &WorkspacesArgs) -> Result<EnrollmentCommand,
     let extra = args.positionals.get(2);
     let Some(verb) = verb else {
         return Ok(EnrollmentCommand::WorkspacesList {
-            scope: Scope { workspace: None, url, json: args.json },
+            scope: Scope {
+                workspace: None,
+                url,
+                json: args.json,
+            },
         });
     };
     if verb != "create" {
@@ -239,7 +263,11 @@ pub fn parse_workspaces_args(args: &WorkspacesArgs) -> Result<EnrollmentCommand,
     }
     Ok(EnrollmentCommand::WorkspacesCreate {
         name: name.to_string(),
-        scope: Scope { workspace: None, url, json: false },
+        scope: Scope {
+            workspace: None,
+            url,
+            json: false,
+        },
     })
 }
 
@@ -317,7 +345,11 @@ pub async fn run_enrollment_command(
                 let spent = format!(
                     "{}/{}",
                     key.uses,
-                    if key.max_uses == 0 { "unlimited".to_string() } else { key.max_uses.to_string() }
+                    if key.max_uses == 0 {
+                        "unlimited".to_string()
+                    } else {
+                        key.max_uses.to_string()
+                    }
                 );
                 // Minter and creation time are here because revocation is by key id: an admin who
                 // has lost the terminal that printed a key needs some way to tell several live ones
@@ -344,7 +376,13 @@ pub async fn run_enrollment_command(
             ));
             Ok(())
         }
-        EnrollmentCommand::InviteCreate { role, uses, ttl_seconds, name, .. } => {
+        EnrollmentCommand::InviteCreate {
+            role,
+            uses,
+            ttl_seconds,
+            name,
+            ..
+        } => {
             let minted = mint_auth_key(
                 session,
                 &MintOptions {
@@ -433,7 +471,11 @@ async fn run_parsed(parsed: &EnrollmentCommand) -> u8 {
             return 1;
         }
     };
-    let relay_url = parsed.scope().url.clone().unwrap_or_else(|| user.relay_url.clone());
+    let relay_url = parsed
+        .scope()
+        .url
+        .clone()
+        .unwrap_or_else(|| user.relay_url.clone());
     let http: Arc<dyn cadre_archive::HttpTransport> =
         Arc::new(cadred::http::DaemonHttpTransport::default());
     // The user's own credential: every route below is user-scoped. See `ps_verb` for why
@@ -451,7 +493,11 @@ async fn run_parsed(parsed: &EnrollmentCommand) -> u8 {
         Ok(token) => token,
         Err(err) => return report_error(&err.to_string()),
     };
-    let session = RelaySession { relay_url, token, http };
+    let session = RelaySession {
+        relay_url,
+        token,
+        http,
+    };
     match run_enrollment_command(parsed, &session, &mut |line| println!("{line}")).await {
         Ok(()) => 0,
         Err(message) => report_error(&message),
@@ -528,6 +574,9 @@ pub fn configured_binding_infos(bindings: &[cadred::paths::Binding]) -> Vec<Daem
             } else {
                 Some(binding.workspace_id.clone())
             },
+            // Configured, not carried: only a running uplink has refused anything.
+            trust_alerts: None,
+            relay_refresh_error: None,
         })
         .collect()
 }
@@ -559,6 +608,7 @@ mod tests {
             secret_key: "sk-must-never-be-printed".to_string(),
             workspace_id: workspace.to_string(),
             account_id: String::new(),
+            owner_recovery_public_key: String::new(),
         }
     }
 
@@ -569,14 +619,14 @@ mod tests {
     fn a_binding_prints_its_id_relay_workspace_and_machine_in_that_order() {
         let lines = binding_lines(&[binding(
             "7d5c485b3b89",
-            "http://192.0.2.110:8799",
+            "http://192.0.2.31:8799",
             "cmsxn5v050005gd2nwjj0gxts",
             "cmsxn6jue0007o41aetza1vay",
         )]);
 
         let expected = [
             "7d5c485b3b89",
-            "http://192.0.2.110:8799",
+            "http://192.0.2.31:8799",
             "cmsxn5v050005gd2nwjj0gxts",
             "cmsxn6jue0007o41aetza1vay",
         ]
@@ -611,7 +661,8 @@ mod tests {
     /// matches nothing — turning the one binding that serves everything into one that serves nothing.
     #[test]
     fn an_unscoped_binding_reaches_the_wire_with_no_workspace_at_all() {
-        let infos = super::configured_binding_infos(&[binding("b", "http://relay.test", "", "m-1")]);
+        let infos =
+            super::configured_binding_infos(&[binding("b", "http://relay.test", "", "m-1")]);
 
         assert_eq!(infos[0].workspace_id, None);
         let json = serde_json::to_string(&infos).expect("serializes");
@@ -625,10 +676,15 @@ mod tests {
     fn the_secret_key_is_never_printed() {
         let lines = binding_lines(&[binding("b", "http://relay.test", "w", "m")]);
         assert!(
-            !lines.iter().any(|line| line.contains("sk-must-never-be-printed")),
+            !lines
+                .iter()
+                .any(|line| line.contains("sk-must-never-be-printed")),
             "{lines:?}"
         );
-        assert!(!lines.iter().any(|line| line.contains("pk")), "nor the public key: {lines:?}");
+        assert!(
+            !lines.iter().any(|line| line.contains("pk")),
+            "nor the public key: {lines:?}"
+        );
     }
 
     /// **Nothing on stdout for no bindings**, as `cli.ts` had it. The sentence a human wants is on
@@ -648,7 +704,10 @@ mod tests {
             binding("b2", "http://two.test", "w2", "m2"),
         ]);
         assert_eq!(lines.len(), 2);
-        assert!(lines[0].contains("one.test") && lines[1].contains("two.test"), "{lines:?}");
+        assert!(
+            lines[0].contains("one.test") && lines[1].contains("two.test"),
+            "{lines:?}"
+        );
     }
 
     use super::*;
@@ -733,7 +792,10 @@ mod tests {
     /// credential's scope, role and lifetime.
     #[test]
     fn a_repeated_flag_is_refused_and_names_both_values() {
-        let args = InviteArgs { role: strings(&["member", "admin"]), ..invite_args(&[]) };
+        let args = InviteArgs {
+            role: strings(&["member", "admin"]),
+            ..invite_args(&[])
+        };
         assert_eq!(
             parse_invite_args(&args).expect_err("repeated"),
             "--role was given 2 times; pass it once (values: member, admin)"
@@ -745,18 +807,26 @@ mod tests {
             role: strings(&["member", "admin"]),
             ..invite_args(&[])
         };
-        assert!(parse_invite_args(&both).expect_err("both").starts_with("--workspace was given"));
+        assert!(parse_invite_args(&both)
+            .expect_err("both")
+            .starts_with("--workspace was given"));
     }
 
     /// `--role owner` gets its own sentence, because the reason is the interesting part.
     #[test]
     fn the_owner_role_is_refused_with_the_reason_rather_than_the_list() {
-        let owner = InviteArgs { role: strings(&["owner"]), ..invite_args(&[]) };
+        let owner = InviteArgs {
+            role: strings(&["owner"]),
+            ..invite_args(&[])
+        };
         assert_eq!(
             parse_invite_args(&owner).expect_err("owner"),
             "--role owner is refused: a workspace has one owner, and an enrollment key handed over in chat must not be able to claim it"
         );
-        let nonsense = InviteArgs { role: strings(&["wizard"]), ..invite_args(&[]) };
+        let nonsense = InviteArgs {
+            role: strings(&["wizard"]),
+            ..invite_args(&[])
+        };
         assert_eq!(
             parse_invite_args(&nonsense).expect_err("wizard"),
             "--role must be admin, member, viewer"
@@ -767,7 +837,10 @@ mod tests {
     /// must not be the one that mints a standing secret.
     #[test]
     fn uses_must_be_a_whole_number_in_range() {
-        let uses = |raw: &str| InviteArgs { uses: strings(&[raw]), ..invite_args(&[]) };
+        let uses = |raw: &str| InviteArgs {
+            uses: strings(&[raw]),
+            ..invite_args(&[])
+        };
         assert_eq!(
             parse_invite_args(&uses("0")).expect_err("zero"),
             "--uses must be at least 1 (got 0); an enrollment key with no use limit is a standing secret"
@@ -785,8 +858,9 @@ mod tests {
                 "{bad}"
             );
         }
-        let EnrollmentCommand::InviteCreate { uses: at_the_bound, .. } =
-            parse_invite_args(&uses("2147483647")).expect("the bound itself")
+        let EnrollmentCommand::InviteCreate {
+            uses: at_the_bound, ..
+        } = parse_invite_args(&uses("2147483647")).expect("the bound itself")
         else {
             panic!("not a mint")
         };
@@ -796,7 +870,10 @@ mod tests {
     /// `parseTtlSeconds`' refusal reaches the caller as a usage error rather than being swallowed.
     #[test]
     fn a_bad_ttl_is_reported_in_parse_ttl_seconds_own_words() {
-        let args = InviteArgs { ttl: strings(&["31d"]), ..invite_args(&[]) };
+        let args = InviteArgs {
+            ttl: strings(&["31d"]),
+            ..invite_args(&[])
+        };
         assert_eq!(
             parse_invite_args(&args).expect_err("31d"),
             "--ttl must not exceed 2592000s (30d); an enrollment key is a bearer secret"
@@ -808,10 +885,34 @@ mod tests {
     fn list_and_revoke_refuse_the_flags_that_only_mean_something_to_a_mint() {
         for verb in ["list", "revoke"] {
             for (flag, args) in [
-                ("role", InviteArgs { role: strings(&["admin"]), ..invite_args(&[verb, "k-1"]) }),
-                ("uses", InviteArgs { uses: strings(&["2"]), ..invite_args(&[verb, "k-1"]) }),
-                ("ttl", InviteArgs { ttl: strings(&["5m"]), ..invite_args(&[verb, "k-1"]) }),
-                ("name", InviteArgs { name: strings(&["x"]), ..invite_args(&[verb, "k-1"]) }),
+                (
+                    "role",
+                    InviteArgs {
+                        role: strings(&["admin"]),
+                        ..invite_args(&[verb, "k-1"])
+                    },
+                ),
+                (
+                    "uses",
+                    InviteArgs {
+                        uses: strings(&["2"]),
+                        ..invite_args(&[verb, "k-1"])
+                    },
+                ),
+                (
+                    "ttl",
+                    InviteArgs {
+                        ttl: strings(&["5m"]),
+                        ..invite_args(&[verb, "k-1"])
+                    },
+                ),
+                (
+                    "name",
+                    InviteArgs {
+                        name: strings(&["x"]),
+                        ..invite_args(&[verb, "k-1"])
+                    },
+                ),
             ] {
                 assert_eq!(
                     parse_invite_args(&args).expect_err(flag),
@@ -825,7 +926,9 @@ mod tests {
     fn invite_list_takes_no_positional_and_invite_revoke_takes_exactly_one() {
         assert_eq!(
             parse_invite_args(&invite_args(&["list"])).expect("list"),
-            EnrollmentCommand::InviteList { scope: Scope::default() }
+            EnrollmentCommand::InviteList {
+                scope: Scope::default()
+            }
         );
         assert_eq!(
             parse_invite_args(&invite_args(&["list", "extra"])).expect_err("extra"),
@@ -833,7 +936,10 @@ mod tests {
         );
         assert_eq!(
             parse_invite_args(&invite_args(&["revoke", "k-1"])).expect("revoke"),
-            EnrollmentCommand::InviteRevoke { key_id: "k-1".into(), scope: Scope::default() }
+            EnrollmentCommand::InviteRevoke {
+                key_id: "k-1".into(),
+                scope: Scope::default()
+            }
         );
         assert_eq!(
             parse_invite_args(&invite_args(&["revoke"])).expect_err("no key"),
@@ -843,7 +949,10 @@ mod tests {
             parse_invite_args(&invite_args(&["revoke", "k-1", "k-2"])).expect_err("two keys"),
             "cadre invite revoke takes one key id"
         );
-        let json_revoke = InviteArgs { json: true, ..invite_args(&["revoke", "k-1"]) };
+        let json_revoke = InviteArgs {
+            json: true,
+            ..invite_args(&["revoke", "k-1"])
+        };
         assert_eq!(
             parse_invite_args(&json_revoke).expect_err("--json"),
             "cadre invite revoke has no --json output; it either revokes the key or fails"
@@ -866,32 +975,48 @@ mod tests {
     fn workspaces_defaults_to_list_and_create_needs_exactly_one_name() {
         assert_eq!(
             parse_workspaces_args(&workspaces_args(&[])).expect("list"),
-            EnrollmentCommand::WorkspacesList { scope: Scope::default() }
+            EnrollmentCommand::WorkspacesList {
+                scope: Scope::default()
+            }
         );
-        let json = WorkspacesArgs { json: true, ..workspaces_args(&[]) };
+        let json = WorkspacesArgs {
+            json: true,
+            ..workspaces_args(&[])
+        };
         assert_eq!(
             parse_workspaces_args(&json).expect("list --json"),
             EnrollmentCommand::WorkspacesList {
-                scope: Scope { workspace: None, url: None, json: true }
+                scope: Scope {
+                    workspace: None,
+                    url: None,
+                    json: true
+                }
             }
         );
         assert_eq!(
             parse_workspaces_args(&workspaces_args(&["create", "Dev"])).expect("create"),
-            EnrollmentCommand::WorkspacesCreate { name: "Dev".into(), scope: Scope::default() }
+            EnrollmentCommand::WorkspacesCreate {
+                name: "Dev".into(),
+                scope: Scope::default()
+            }
         );
         assert_eq!(
             parse_workspaces_args(&workspaces_args(&["create"])).expect_err("no name"),
             "usage: cadre workspaces create <name> [--url <relay-url>]"
         );
         assert_eq!(
-            parse_workspaces_args(&workspaces_args(&["create", "Dev", "extra"])).expect_err("extra"),
+            parse_workspaces_args(&workspaces_args(&["create", "Dev", "extra"]))
+                .expect_err("extra"),
             "usage: cadre workspaces create <name> [--url <relay-url>]"
         );
         assert_eq!(
             parse_workspaces_args(&workspaces_args(&["list"])).expect_err("list"),
             "unknown workspaces verb: list (expected create)"
         );
-        let json_create = WorkspacesArgs { json: true, ..workspaces_args(&["create", "Dev"]) };
+        let json_create = WorkspacesArgs {
+            json: true,
+            ..workspaces_args(&["create", "Dev"])
+        };
         assert_eq!(
             parse_workspaces_args(&json_create).expect_err("--json"),
             "cadre workspaces create has no --json output; use `cadre workspaces --json` to read the result"
@@ -906,20 +1031,29 @@ mod tests {
     }
 
     /// The stub from [`super::super::invite`]'s tests, once more: a table of `"<METHOD> <path>"`.
-    struct StubRelay(Vec<(&'static str, u16, serde_json::Value)>, Mutex<Vec<String>>);
+    struct StubRelay(
+        Vec<(&'static str, u16, serde_json::Value)>,
+        Mutex<Vec<String>>,
+    );
 
     #[async_trait]
     impl HttpTransport for StubRelay {
         async fn send(&self, request: HttpRequest) -> cadre_archive::Result<HttpResponse> {
-            let key =
-                format!("{} {}", request.method, request.url.replace("http://relay.test", ""));
+            let key = format!(
+                "{} {}",
+                request.method,
+                request.url.replace("http://relay.test", "")
+            );
             self.1.lock().expect("calls").push(key.clone());
             let (_, status, body) = self
                 .0
                 .iter()
                 .find(|(route, _, _)| *route == key)
                 .unwrap_or_else(|| panic!("unexpected request: {key}"));
-            Ok(HttpResponse { status: *status, body: serde_json::to_vec(body).expect("body") })
+            Ok(HttpResponse {
+                status: *status,
+                body: serde_json::to_vec(body).expect("body"),
+            })
         }
     }
 
@@ -958,7 +1092,11 @@ mod tests {
             "createdAt": "2026-08-16T00:00:00.000Z",
         });
         let session = stub_session(vec![
-            ("GET /workspaces", 200, serde_json::json!([workspace_row("w-1", "Dev", "owner")])),
+            (
+                "GET /workspaces",
+                200,
+                serde_json::json!([workspace_row("w-1", "Dev", "owner")]),
+            ),
             (
                 "POST /workspaces/w-1/auth-keys",
                 200,
@@ -991,13 +1129,20 @@ mod tests {
             uses: 1,
             ttl_seconds: 3600,
             name: "bob-laptop".into(),
-            scope: Scope { workspace: None, url: None, json: true },
+            scope: Scope {
+                workspace: None,
+                url: None,
+                json: true,
+            },
         };
         let printed = lines(&json, &session).await.expect("mint --json");
         assert_eq!(printed.len(), 1);
         let payload: serde_json::Value = serde_json::from_str(&printed[0]).expect("json");
         assert_eq!(payload["authKey"], "raw-secret");
-        assert_eq!(payload["info"], info, "the relay's own row, not a re-encoding of it");
+        assert_eq!(
+            payload["info"], info,
+            "the relay's own row, not a re-encoding of it"
+        );
         assert_eq!(
             payload["enrollCommand"],
             "cadre login http://relay.test --key raw-secret --name <machine-name>"
@@ -1015,7 +1160,11 @@ mod tests {
             })
         };
         let session = stub_session(vec![
-            ("GET /workspaces", 200, serde_json::json!([workspace_row("w-1", "Dev", "owner")])),
+            (
+                "GET /workspaces",
+                200,
+                serde_json::json!([workspace_row("w-1", "Dev", "owner")]),
+            ),
             (
                 "GET /workspaces/w-1/auth-keys",
                 200,
@@ -1040,7 +1189,11 @@ mod tests {
     #[tokio::test]
     async fn an_empty_key_listing_still_names_the_workspace_it_looked_in() {
         let session = stub_session(vec![
-            ("GET /workspaces", 200, serde_json::json!([workspace_row("w-1", "Dev", "owner")])),
+            (
+                "GET /workspaces",
+                200,
+                serde_json::json!([workspace_row("w-1", "Dev", "owner")]),
+            ),
             ("GET /workspaces/w-1/auth-keys", 200, serde_json::json!([])),
         ]);
         assert_eq!(
@@ -1057,8 +1210,16 @@ mod tests {
     #[tokio::test]
     async fn revoking_names_the_key_the_workspace_and_what_it_can_no_longer_do() {
         let session = stub_session(vec![
-            ("GET /workspaces", 200, serde_json::json!([workspace_row("w-1", "Dev", "owner")])),
-            ("DELETE /workspaces/w-1/auth-keys/k-1", 200, serde_json::json!({ "ok": true })),
+            (
+                "GET /workspaces",
+                200,
+                serde_json::json!([workspace_row("w-1", "Dev", "owner")]),
+            ),
+            (
+                "DELETE /workspaces/w-1/auth-keys/k-1",
+                200,
+                serde_json::json!({ "ok": true }),
+            ),
         ]);
         assert_eq!(
             lines(
@@ -1085,17 +1246,27 @@ mod tests {
             ]),
         )]);
         assert_eq!(
-            lines(&EnrollmentCommand::WorkspacesList { scope: Scope::default() }, &session)
-                .await
-                .expect("list"),
+            lines(
+                &EnrollmentCommand::WorkspacesList {
+                    scope: Scope::default()
+                },
+                &session
+            )
+            .await
+            .expect("list"),
             vec!["w-1  Dev  owner", "w-2  Ops  viewer"]
         );
 
         let empty = stub_session(vec![("GET /workspaces", 200, serde_json::json!([]))]);
         assert_eq!(
-            lines(&EnrollmentCommand::WorkspacesList { scope: Scope::default() }, &empty)
-                .await
-                .expect("empty"),
+            lines(
+                &EnrollmentCommand::WorkspacesList {
+                    scope: Scope::default()
+                },
+                &empty
+            )
+            .await
+            .expect("empty"),
             vec!["(none) - create one with `cadre workspaces create <name>`"]
         );
     }
@@ -1105,12 +1276,26 @@ mod tests {
     #[tokio::test]
     async fn workspaces_json_prints_the_relays_rows_including_fields_this_build_does_not_know() {
         let mut row = workspace_row("w-1", "Dev", "owner");
-        row.as_object_mut().expect("object").insert("somethingNew".into(), serde_json::json!(1));
-        let session = stub_session(vec![("GET /workspaces", 200, serde_json::json!([row.clone()]))]);
-        let printed =
-            lines(&EnrollmentCommand::WorkspacesList { scope: Scope { workspace: None, url: None, json: true } }, &session)
-                .await
-                .expect("json");
+        row.as_object_mut()
+            .expect("object")
+            .insert("somethingNew".into(), serde_json::json!(1));
+        let session = stub_session(vec![(
+            "GET /workspaces",
+            200,
+            serde_json::json!([row.clone()]),
+        )]);
+        let printed = lines(
+            &EnrollmentCommand::WorkspacesList {
+                scope: Scope {
+                    workspace: None,
+                    url: None,
+                    json: true,
+                },
+            },
+            &session,
+        )
+        .await
+        .expect("json");
         assert_eq!(printed.len(), 1);
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&printed[0]).expect("json"),

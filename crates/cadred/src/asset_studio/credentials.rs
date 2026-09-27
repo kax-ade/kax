@@ -45,9 +45,13 @@ impl StudioCredentials {
     /// named by `credentialProfile`; then the environment variable of that name.
     #[must_use]
     pub fn resolve(&self, profile: &str) -> Option<String> {
-        crate::paths::plugin_secret(self.providers.state_dir(), super::router::ASSET_STUDIO_PLUGIN_ID, "apiKey")
-            .or_else(|| self.providers.active_credential(profile))
-            .or_else(|| self.env.var(profile))
+        crate::paths::plugin_secret(
+            self.providers.state_dir(),
+            super::router::ASSET_STUDIO_PLUGIN_ID,
+            "apiKey",
+        )
+        .or_else(|| self.providers.active_credential(profile))
+        .or_else(|| self.env.var(profile))
     }
 }
 
@@ -75,10 +79,15 @@ mod tests {
         crate::paths::write_plugin_secrets(
             &dir,
             super::super::router::ASSET_STUDIO_PLUGIN_ID,
-            &[("apiKey".to_string(), Some("sk-plugin".to_string()))].into_iter().collect(),
+            &[("apiKey".to_string(), Some("sk-plugin".to_string()))]
+                .into_iter()
+                .collect(),
         )
         .expect("secrets written");
-        assert_eq!(credentials.resolve("OPENAI_API_KEY").as_deref(), Some("sk-plugin"));
+        assert_eq!(
+            credentials.resolve("OPENAI_API_KEY").as_deref(),
+            Some("sk-plugin")
+        );
         // An empty profile name used to short-circuit to None; the plugin's own key does not need one.
         assert_eq!(credentials.resolve("").as_deref(), Some("sk-plugin"));
     }

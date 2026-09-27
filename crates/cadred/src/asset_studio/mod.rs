@@ -31,11 +31,19 @@ pub type StudioResult<T> = Result<T, StudioError>;
 
 impl StudioError {
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self { code: code.into(), message: message.into(), recoverable: false, denial: None }
+        Self {
+            code: code.into(),
+            message: message.into(),
+            recoverable: false,
+            denial: None,
+        }
     }
 
     pub fn recoverable(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self { recoverable: true, ..Self::new(code, message) }
+        Self {
+            recoverable: true,
+            ..Self::new(code, message)
+        }
     }
 
     pub fn denied(reason: &str, message: &str) -> Self {

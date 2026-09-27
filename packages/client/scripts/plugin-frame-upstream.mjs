@@ -9,7 +9,7 @@
 // that moves or adds a call site fails the build here instead of shipping a button that does nothing.
 const PATCHES = {
   // `dsh-game-asset-studio/client`
-  "asset-studio": [
+  "cadre.asset-studio": [
     // `createProject` and `renameCurrent`: both `async () => { const name = window.prompt(…` already.
     { from: /const name = window\.prompt\(/g, to: "const name = await __cadreDialogs.prompt(", count: 2 },
     // `archiveCurrent`, already async.
@@ -22,7 +22,7 @@ const PATCHES = {
     },
   ],
   // `ui-studio/client`
-  "ui-studio": [
+  "cadre.ui-studio": [
     // `createBlank`, a `useCallback(async () => …)`: the name of a new blank layout.
     { from: /window\.prompt\("Layout name", "New screen"\)/g, to: '(await __cadreDialogs.prompt("Layout name", "New screen"))', count: 1 },
     // `exportDesign`, `async (send) => …`: replacing a non-empty composer draft. The frame's draft is
@@ -34,9 +34,9 @@ const PATCHES = {
     },
   ],
   // `pbr-render/client`: the engine and every fetch are supplied by CADRE's byte bridge.
-  "3d-previewer": [
+  "cadre.3d-previewer": [
     {
-      from: /function loadThree\(\) \{\n      const url =/g,
+      from: /function loadThree\(\) \{\n {6}const url =/g,
       to: "function loadThree() {\n      if (window.__PBRRenderAssets__?.THREE) return Promise.resolve(window.__PBRRenderAssets__);\n      const url =",
       count: 1,
     },
@@ -53,8 +53,23 @@ const PATCHES = {
  * @param {string} source the upstream client script, verbatim
  */
 export function patchUpstream(frame, source) {
-  const patches = PATCHES[frame];
+  const patches = PATCHES[frame === "cadre.gear-zero-assets" ? "cadre.3d-previewer" : frame]?.slice();
   if (patches === undefined) throw new Error(`plugin frame: no upstream patch table for ${frame}`);
+  if (frame === "cadre.gear-zero-assets") patches.push({
+    // FBXLoader resolves the model before embedded textures finish decoding.
+    from: / {10}const fbx = await new FBXLoader\(\)\.loadAsync\(url\);\n {10}root = fbx;/g,
+    to: `          const manager = new THREE.LoadingManager();
+          const texturesReady = new Promise(resolve => { manager.onLoad = resolve; cleanupTasks.push(resolve); });
+          manager.onError = resource => failedResources.add(/^(blob:|data:)/.test(resource) ? "embedded image" : resource.split("/").pop() || resource);
+          const fbx = await new FBXLoader(manager).loadAsync(url);
+          root = fbx;
+          await texturesReady;`,
+    count: 1,
+  }, {
+    from: / {6}onResize\(\);\n\n {6}} catch/g,
+    to: "      onResize();\n      container._pbrSnapshot = () => { renderer.setPixelRatio(1); renderer.setSize(320, 240, false); camera.aspect = 4 / 3; root.updateMatrixWorld(true); root.traverse(object => { if (object.isSkinnedMesh) { object.computeBoundingBox(); object.computeBoundingSphere(); } }); frameScene(THREE, camera, controls, root); renderer.render(scene, camera); return renderer.domElement.toDataURL(\"image/png\"); };\n      cleanupTasks.push(() => { delete container._pbrSnapshot; renderer.forceContextLoss(); });\n\n      } catch",
+    count: 1,
+  });
   let out = source;
   for (const { from, to, count } of patches) {
     const seen = [...out.matchAll(from)].length;

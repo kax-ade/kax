@@ -29,7 +29,10 @@ pub struct DiskCommandCache {
 impl DiskCommandCache {
     #[must_use]
     pub fn new(home: PathBuf) -> Self {
-        Self { home, entries: Mutex::new(HashMap::new()) }
+        Self {
+            home,
+            entries: Mutex::new(HashMap::new()),
+        }
     }
 
     /// The list, reading disk on a blocking thread when the cache is cold or stale.
@@ -40,17 +43,25 @@ impl DiskCommandCache {
         let list = if vendor == Vendor::Claude {
             let home = self.home.clone();
             let dir = PathBuf::from(cwd);
-            tokio::task::spawn_blocking(move || read_claude(&home, &dir)).await.unwrap_or_default()
+            tokio::task::spawn_blocking(move || read_claude(&home, &dir))
+                .await
+                .unwrap_or_default()
         } else {
             Vec::new()
         };
-        let mut entries = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         entries.insert((vendor, cwd.to_string()), (Instant::now(), list.clone()));
         list
     }
 
     fn fresh(&self, vendor: Vendor, cwd: &str) -> Option<Vec<SlashCommand>> {
-        let entries = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         entries
             .get(&(vendor, cwd.to_string()))
             .filter(|(at, _)| at.elapsed() < TTL)
@@ -74,10 +85,14 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let cwd = tempfile::tempdir().unwrap();
         let cache = DiskCommandCache::new(home.path().to_path_buf());
-        let first = cache.get(Vendor::Claude, &cwd.path().to_string_lossy()).await;
+        let first = cache
+            .get(Vendor::Claude, &cwd.path().to_string_lossy())
+            .await;
         std::fs::create_dir_all(cwd.path().join(".claude/commands")).unwrap();
         std::fs::write(cwd.path().join(".claude/commands/late.md"), "").unwrap();
-        let second = cache.get(Vendor::Claude, &cwd.path().to_string_lossy()).await;
+        let second = cache
+            .get(Vendor::Claude, &cwd.path().to_string_lossy())
+            .await;
         assert_eq!(first.len(), second.len());
         assert!(!second.iter().any(|c| c.name == "late"));
     }
@@ -89,6 +104,9 @@ mod tests {
         let cache = DiskCommandCache::new(home.path().to_path_buf());
         assert!(cache.get(Vendor::Codex, "/x").await.is_empty());
         assert!(cache.get(Vendor::Gemini, "/x").await.is_empty());
-        assert!(!cache.get(Vendor::Claude, "/x").await.is_empty(), "the built-ins are always there");
+        assert!(
+            !cache.get(Vendor::Claude, "/x").await.is_empty(),
+            "the built-ins are always there"
+        );
     }
 }

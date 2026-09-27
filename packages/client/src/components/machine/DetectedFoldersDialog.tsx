@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { normalizePath } from "../machine-overview.js";
 import { relativeTime, type DiscoveredFolder } from "../session-list.js";
@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "../ui/input.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 import { arrangeDetected, type DetectedGroup, type DetectedSort } from "./detectedFolders.js";
+import { EYEBROW } from "../ui/typography.js";
 
 const SORTS: readonly { value: DetectedSort; labelKey: MessageKey }[] = [
   { value: "sessions", labelKey: "machine.folders.sortSessions" },
@@ -60,8 +61,20 @@ export function DetectedFoldersDialog({
   notice,
   onAdd,
   onClose,
+  title,
+  lead,
+  actions,
 }: {
   machineName: string;
+  /**
+   * The heading and lead, when the list is offered for something other than registering a folder --
+   * the local workspace's "add folder to project" (#914) reuses this whole dialog, filter, sort,
+   * grouping and per-row Add included, rather than growing a second list of folders.
+   */
+  title?: string;
+  lead?: string;
+  /** Beside Done: that dialog's Browse… for a folder no session has run in. */
+  actions?: ReactNode;
   /** This machine's unclaimed folders, already filtered to it. */
   folders: readonly DiscoveredFolder[];
   /** Whether Add may be offered at all -- the same gate as every control on the page. */
@@ -87,8 +100,8 @@ export function DetectedFoldersDialog({
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent showCloseButton={false} className="max-w-2xl">
         <DialogHeader className="space-y-1 text-left">
-          <DialogTitle className="text-sm">{t("machine.folders.detectedTitle", { machine: machineName })}</DialogTitle>
-          <DialogDescription className="text-xs">{t("machine.folders.detectedLead")}</DialogDescription>
+          <DialogTitle>{title ?? t("machine.folders.detectedTitle", { machine: machineName })}</DialogTitle>
+          <DialogDescription className="text-xs">{lead ?? t("machine.folders.detectedLead")}</DialogDescription>
         </DialogHeader>
 
         <div className="flex flex-col gap-2 text-sm">
@@ -101,7 +114,7 @@ export function DetectedFoldersDialog({
             <Input
               autoFocus
               data-testid="detected-filter"
-              className="h-8 min-w-[12rem] flex-1 text-xs"
+              className="h-8 min-w-[12rem] flex-1 text-xs md:text-xs"
               spellCheck={false}
               autoComplete="off"
               aria-label={t("machine.folders.filterAria")}
@@ -135,7 +148,8 @@ export function DetectedFoldersDialog({
             A real height, so the dialog is the same size with three folders and thirty and the
             toolbar above never moves. `scrollbar-monaco` like the page body around it.
           */}
-          <div className="scrollbar-monaco max-h-[50vh] min-h-[10rem] overflow-y-auto">
+          {/* A fixed height, so filtering does not shrink and re-centre the dialog under the field being typed in. */}
+          <div className="scrollbar-monaco h-[50vh] min-h-[10rem] overflow-y-auto">
             {shown === 0 ? (
               // Two empty states, because they are two facts: the list ran out (every row was
               // added in this visit), or the filter matched nothing in a list that is still there.
@@ -150,8 +164,9 @@ export function DetectedFoldersDialog({
                   {rows.key === "" ? null : (
                     // `h3`: the dialog's own title is Radix's `h2`, and a heading two levels down
                     // from it would read as a skipped level in the outline.
-                    <h3 className="flex items-baseline gap-2 px-1 pt-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                      <span className="break-all">{rows.key}</span>
+                    <h3 className={`${EYEBROW} flex items-baseline gap-2 px-1 pt-1`}>
+                      {/* A path: its own case and spacing, in the path face, not the eyebrow's caps. */}
+                      <span className="break-all font-mono text-xs normal-case tracking-normal">{rows.key}</span>
                       <span className="shrink-0 font-normal normal-case tabular-nums">
                         {t("machine.folders.folderCount", { count: rows.folders.length })}
                       </span>
@@ -168,9 +183,9 @@ export function DetectedFoldersDialog({
                           {/* `name`, which is also what the Name sort and the filter read, so the
                               three cannot disagree about what a row is called. */}
                           <span className="block truncate font-medium">{folder.name}</span>
-                          <span className="block break-all text-[10px] text-muted-foreground">{folder.path}</span>
+                          <span className="block break-all font-mono text-xs text-muted-foreground">{folder.path}</span>
                         </span>
-                        <span className="shrink-0 text-right text-[10px] tabular-nums text-muted-foreground">
+                        <span className="shrink-0 text-right text-2xs tabular-nums text-muted-foreground">
                           <span className="block">{t("machine.folders.sessionCount", { count: folder.sessionCount })}</span>
                           {when === "" ? null : <span className="block">{t("machine.folders.lastUsed", { when })}</span>}
                         </span>
@@ -199,10 +214,13 @@ export function DetectedFoldersDialog({
           ) : null}
 
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[10px] tabular-nums text-muted-foreground">
+            <span className="text-2xs tabular-nums text-muted-foreground">
               {t("machine.folders.folderCount", { count: folders.length })}
             </span>
-            <Button variant="ghost" onClick={onClose}>{t("machine.folders.done")}</Button>
+            <span className="flex items-center gap-2">
+              {actions}
+              <Button variant="ghost" onClick={onClose}>{t("machine.folders.done")}</Button>
+            </span>
           </div>
         </div>
       </DialogContent>

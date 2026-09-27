@@ -97,7 +97,7 @@ type Transport interface {
 // # This writes a live credential to the log, on purpose
 //
 // Stated rather than left to be discovered, because it is exactly what it looks like: the body of
-// a verification mail is `…/auth/verify?token=<raw token>`, and anyone who can read this log can
+// a verification mail is `…/verify?token=<raw token>`, and anyone who can read this log can
 // redeem that link for the next 24 hours and confirm somebody else's address. It is the relay's
 // behaviour and it is the *point* of a transport whose job is to print the mail — a version that
 // redacted the token would be a console transport that cannot be used to complete a signup, which

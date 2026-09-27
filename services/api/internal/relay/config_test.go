@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/ratelimit"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
 )
 
 // envMap turns a map into the reader LoadConfig takes, so a test never touches -- or depends
@@ -297,7 +297,7 @@ func baseEnvWithStorage(t *testing.T, extra map[string]string) map[string]string
 		EnvJWKSFile:    writeJWKS(t, oneKey),
 		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
 		EnvS3AccessKey: "key",
-		EnvS3Secret:    "secret",
+		EnvS3Secret:    "s3-test-secret-0123456789",
 		EnvS3Bucket:    "cadre-archives",
 	}
 	for name, value := range extra {
@@ -557,7 +557,7 @@ func TestLoadConfigDoesNotEchoAnUnparseableJWKSURL(t *testing.T) {
 	t.Parallel()
 	_, err := LoadConfig(envMap(map[string]string{
 		EnvIssuer:      "cadre-api",
-		EnvJWKSURL:     "https://user:hunter2@example.com/.well-known/jwks.json",
+		EnvJWKSURL:     "https://user:hunter2@exa\x7fmple.com/.well-known/jwks.json",
 		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
 	}))
 	if err == nil {
@@ -565,5 +565,159 @@ func TestLoadConfigDoesNotEchoAnUnparseableJWKSURL(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "hunter2") {
 		t.Errorf("the refusal reproduced the credential from the URL: %v", err)
+	}
+}
+
+// ---- the WebSocket connection cap (sockets.go, #747) ----
+
+// A relay that configures nothing still bounds its sockets: the WebSocket ingress is exempt from
+// the request limiter, so these defaults are the only bound on an anonymous caller holding
+// sockets open.
+func TestLoadConfigDefaultsTheConnectionCap(t *testing.T) {
+	t.Parallel()
+	cfg, err := LoadConfig(envMap(rateLimitEnv(t)))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	want := SocketLimits{
+		PendingPerClient: DefaultMaxPendingSocketsPerClient,
+		PerClient:        DefaultMaxSocketsPerClient,
+		Total:            DefaultMaxSockets,
+	}
+	if cfg.Sockets != want {
+		t.Errorf("sockets %+v, want %+v", cfg.Sockets, want)
+	}
+}
+
+func TestLoadConfigReadsTheConnectionCap(t *testing.T) {
+	t.Parallel()
+	env := rateLimitEnv(t)
+	env[EnvMaxPendingSocketsPerIP] = "4"
+	env[EnvMaxSocketsPerIP] = "40"
+	env[EnvMaxSockets] = "400"
+	cfg, err := LoadConfig(envMap(env))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.Sockets != (SocketLimits{PendingPerClient: 4, PerClient: 40, Total: 400}) {
+		t.Errorf("sockets %+v, want 4/40/400", cfg.Sockets)
+	}
+}
+
+// Each cap is a positive number: "unlimited" has no spelling, and a cap above the one that
+// contains it is a configuration nobody means -- the tighter bound would silently be the only one
+// in force.
+func TestLoadConfigRefusesAnUnusableConnectionCap(t *testing.T) {
+	t.Parallel()
+	for name, values := range map[string]map[string]string{
+		"a zero pending cap":    {EnvMaxPendingSocketsPerIP: "0"},
+		"a word":                {EnvMaxSocketsPerIP: "lots"},
+		"a negative node cap":   {EnvMaxSockets: "-1"},
+		"pending above per-ip":  {EnvMaxPendingSocketsPerIP: "10", EnvMaxSocketsPerIP: "5"},
+		"per-ip above the node": {EnvMaxSocketsPerIP: "100", EnvMaxSockets: "50"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := rateLimitEnv(t)
+			for key, value := range values {
+				env[key] = value
+			}
+			_, err := LoadConfig(envMap(env))
+			if err == nil {
+				t.Fatalf("%v was accepted", values)
+			}
+			if !strings.Contains(err.Error(), "CADRE_RELAY_MAX_") {
+				t.Errorf("error %q does not name the variable", err)
+			}
+		})
+	}
+}
+
+// Tightening one bound alone must work: an unset inner bound is clamped to an explicit outer one
+// rather than failing boot on a default the operator never chose.
+func TestTighteningOneConnectionCapAloneClampsTheOthers(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		want SocketLimits
+	}{
+		"only the node ceiling": {
+			env:  map[string]string{EnvMaxSockets: "100"},
+			want: SocketLimits{PendingPerClient: DefaultMaxPendingSocketsPerClient, PerClient: 100, Total: 100},
+		},
+		"only the per-address cap": {
+			env:  map[string]string{EnvMaxSocketsPerIP: "16"},
+			want: SocketLimits{PendingPerClient: 16, PerClient: 16, Total: DefaultMaxSockets},
+		},
+		"a tiny node": {
+			env:  map[string]string{EnvMaxSockets: "8"},
+			want: SocketLimits{PendingPerClient: 8, PerClient: 8, Total: 8},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := rateLimitEnv(t)
+			for key, value := range tc.env {
+				env[key] = value
+			}
+			cfg, err := LoadConfig(envMap(env))
+			if err != nil {
+				t.Fatalf("LoadConfig refused %v: %v", tc.env, err)
+			}
+			if cfg.Sockets != tc.want {
+				t.Errorf("sockets %+v, want %+v", cfg.Sockets, tc.want)
+			}
+		})
+	}
+}
+
+// #748: cadre-relay refuses the same placeholder and weak secrets cadre-api does, plus the TURN
+// secret only it reads. The refusal names the variable and never quotes the value.
+func TestLoadConfigRefusesPlaceholderAndWeakSecrets(t *testing.T) {
+	const strong = "3f9c2a7be41d0856c3b9e27f10a4d6c85b2e9f7a1c3d0e4b6a8f2c5d7e9b1a30"
+	base := func() map[string]string {
+		return map[string]string{
+			EnvIssuer:      "cadre-api",
+			EnvJWKSFile:    writeJWKS(t, oneKey),
+			EnvDatabaseURL: "postgresql://cadre:" + strong + "@postgres:5432/cadre",
+		}
+	}
+	cases := []struct {
+		name   string
+		set    map[string]string
+		leak   string
+		refuse string
+	}{
+		{"example postgres password", map[string]string{EnvDatabaseURL: "postgresql://cadre:change-me@postgres:5432/cadre"}, "change-me", EnvDatabaseURL},
+		{"example turn secret", map[string]string{EnvTurnURL: "turn:turn.example.com:3478", EnvTurnSecret: "CHANGE_ME_openssl_rand_hex_32"}, "CHANGE_ME", EnvTurnSecret},
+		{"short turn secret", map[string]string{EnvTurnURL: "turn:turn.example.com:3478", EnvTurnSecret: "s3cret-but-short"}, "s3cret", EnvTurnSecret},
+		{"example s3 secret", map[string]string{EnvS3AccessKey: "cadre-access", EnvS3Secret: "cadre-dev-secret-please-change", EnvS3Bucket: "cadre-archives"}, "please-change", EnvS3Secret},
+		{"weak redis password", map[string]string{EnvRedisURL: "redis://:redis@redis:6379"}, ":redis@", EnvRedisURL},
+		{"keyword/value DSN", map[string]string{EnvDatabaseURL: "host=db.remote user=cadre password=change-me dbname=cadre"}, "change-me", EnvDatabaseURL},
+		{"weak epoch database password", map[string]string{EnvEpochURL: "postgresql://cadre:hunter2@epoch.internal:5432/cadre"}, "hunter2", EnvEpochURL},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := base()
+			for k, v := range tc.set {
+				env[k] = v
+			}
+			_, err := LoadConfig(envMap(env))
+			if err == nil {
+				t.Fatalf("LoadConfig accepted %v", tc.set)
+			}
+			if !strings.Contains(err.Error(), tc.refuse) {
+				t.Errorf("the refusal does not name %s: %v", tc.refuse, err)
+			}
+			if strings.Contains(strings.ToLower(err.Error()), strings.ToLower(tc.leak)) {
+				t.Errorf("the refusal quotes the secret: %v", err)
+			}
+		})
+	}
+
+	env := base()
+	env[EnvTurnURL], env[EnvTurnSecret] = "turn:turn.example.com:3478", strong
+	env[EnvRedisURL] = "redis://:" + strong + "@redis:6379"
+	env[EnvS3AccessKey], env[EnvS3Secret], env[EnvS3Bucket] = "cadre-access", strong, "cadre-archives"
+	if _, err := LoadConfig(envMap(env)); err != nil {
+		t.Fatalf("LoadConfig refused generated secrets: %v", err)
 	}
 }

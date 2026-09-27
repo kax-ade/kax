@@ -15,7 +15,7 @@ import {
 const IDENTITY: PluginIdentity = {
   machineId: "machine-1",
   sessionId: "session-1",
-  pluginId: "asset-studio",
+  pluginId: "cadre.asset-studio",
   contributionId: "studio-service",
   instanceId: "tab-7",
 };
@@ -107,7 +107,7 @@ describe("PluginClient", () => {
     expect(command).toEqual({
       type: "plugin.call",
       context: { machineId: "machine-1", sessionId: "session-1" },
-      pluginId: "asset-studio",
+      pluginId: "cadre.asset-studio",
       contributionId: "studio-service",
       instanceId: "tab-7",
       method: "assets.list",
@@ -126,7 +126,7 @@ describe("PluginClient", () => {
     const client = new PluginClient(fake.engine);
     const stateless: PluginIdentity = {
       machineId: "machine-1",
-      pluginId: "asset-studio",
+      pluginId: "cadre.asset-studio",
       contributionId: "studio-service",
     };
 

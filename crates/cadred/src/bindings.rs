@@ -200,7 +200,8 @@ impl BindingUplinks {
     /// Aborting the watch task is not enough on its own: a `reconcile` already inside the lock would
     /// still insert after `stop()` took its snapshot, so the flag is what closes that window.
     pub fn stop_accepting(&self) {
-        self.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.stopping
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// `<config_dir>/bindings`.
@@ -247,6 +248,14 @@ impl BindingUplinks {
                 machine_id: entry.binding.machine_id.clone(),
                 workspace_id: (!entry.binding.workspace_id.is_empty())
                     .then(|| entry.binding.workspace_id.clone()),
+                // Owner-only by construction: `daemon.info` is answered over the loopback socket and
+                // never to a relayed caller, which matters here because the relay is what these
+                // lines are about.
+                trust_alerts: Some(entry.forwarder.trust_alerts())
+                    .filter(|lines| !lines.is_empty()),
+                // The same owner-only channel, for the same reason: a relay that keeps refusing
+                // this machine's owner and share reads is one the owner must hear about from here.
+                relay_refresh_error: entry.forwarder.relay_refresh_error(),
             })
             .collect();
         // A `HashMap` has no order and `daemon.info` is compared by clients; sorted by id, which is
@@ -324,11 +333,17 @@ impl BindingUplinks {
             let (forwarder, state) = self.start_one(&binding);
             active.insert(
                 binding.binding_id.clone(),
-                Active { binding: binding.clone(), forwarder, state },
+                Active {
+                    binding: binding.clone(),
+                    forwarder,
+                    state,
+                },
             );
             // Held while the map is locked so two concurrent reconciles cannot both decide they are
             // the first binding and disagree about which.
-            self.deps.default_binding.claim_if_unset(&binding.binding_id);
+            self.deps
+                .default_binding
+                .claim_if_unset(&binding.binding_id);
             drop(active);
             started.push(binding.binding_id);
         }
@@ -351,7 +366,11 @@ impl BindingUplinks {
     /// uplink.
     fn retry_failed(&self) {
         use std::sync::atomic::Ordering::SeqCst;
-        let due: Vec<(String, Arc<cadre_forwarder::RelayForwarder>, Arc<std::sync::atomic::AtomicU8>)> = {
+        let due: Vec<(
+            String,
+            Arc<cadre_forwarder::RelayForwarder>,
+            Arc<std::sync::atomic::AtomicU8>,
+        )> = {
             let active = self.active.lock().expect("uplinks mutex poisoned");
             if self.stopping.load(SeqCst) {
                 return;
@@ -361,10 +380,21 @@ impl BindingUplinks {
                 .filter(|(_, entry)| {
                     entry
                         .state
-                        .compare_exchange(start_state::FAILED, start_state::STARTING, SeqCst, SeqCst)
+                        .compare_exchange(
+                            start_state::FAILED,
+                            start_state::STARTING,
+                            SeqCst,
+                            SeqCst,
+                        )
                         .is_ok()
                 })
-                .map(|(id, entry)| (id.clone(), Arc::clone(&entry.forwarder), Arc::clone(&entry.state)))
+                .map(|(id, entry)| {
+                    (
+                        id.clone(),
+                        Arc::clone(&entry.forwarder),
+                        Arc::clone(&entry.state),
+                    )
+                })
                 .collect()
         };
         for (binding_id, forwarder, state) in due {
@@ -379,7 +409,10 @@ impl BindingUplinks {
     fn start_one(
         &self,
         binding: &Binding,
-    ) -> (Arc<cadre_forwarder::RelayForwarder>, Arc<std::sync::atomic::AtomicU8>) {
+    ) -> (
+        Arc<cadre_forwarder::RelayForwarder>,
+        Arc<std::sync::atomic::AtomicU8>,
+    ) {
         // The whole chain, in one function, so a test can build the same one this line does --
         // including the wrappers that answer `fs.*` and the nine `project.*`/`worktree.*` commands.
         // A layer missing from it is not a refusal but silence: `SessionManager::handle` ends in
@@ -398,15 +431,25 @@ impl BindingUplinks {
             Arc::clone(&self.deps.history),
             Arc::clone(&self.deps.plugins),
         );
-        let options = crate::daemon::forwarder_options(
+        let mut options = crate::daemon::forwarder_options(
             binding,
             host,
             Arc::clone(&self.deps.http),
             Arc::clone(&self.deps.session_keys),
         );
+        // A file per binding, so an account root pinned on first use survives a restart (issue
+        // #924). Held in memory only, a restart would re-pin whatever the relay reported next --
+        // which is the moment a pin exists to make not matter.
+        options.root_pins = Some(Arc::new(cadre_forwarder::FileRootPins::new(
+            crate::paths::root_pins_path(&self.config_dir, &binding.binding_id),
+        )));
         let forwarder = Arc::new(cadre_forwarder::RelayForwarder::new(options));
         let state = Arc::new(std::sync::atomic::AtomicU8::new(start_state::STARTING));
-        spawn_start(Arc::clone(&forwarder), Arc::clone(&state), binding.binding_id.clone());
+        spawn_start(
+            Arc::clone(&forwarder),
+            Arc::clone(&state),
+            binding.binding_id.clone(),
+        );
         (forwarder, state)
     }
 
@@ -453,7 +496,10 @@ impl BindingUplinks {
                         // Trailing-edge debounce: wait for it to stop happening, then act once. The
                         // loop ends on the timeout (quiet for `WATCH_DEBOUNCE`) or on the channel
                         // closing, which are the two `Err`/`None` cases `while let` collapses.
-                        while let Ok(Some(())) = tokio::time::timeout(WATCH_DEBOUNCE, rx.recv()).await {}
+                        while let Ok(Some(())) =
+                            tokio::time::timeout(WATCH_DEBOUNCE, rx.recv()).await
+                        {
+                        }
                     }
                     Err(_) => {
                         /*
@@ -517,7 +563,10 @@ fn spawn_start(
 ///
 /// Non-recursive: bindings are one flat directory of `<id>.json` files, and a recursive watch here
 /// would only add events this cannot act on. `None` on failure, which the sweep then covers.
-fn arm(dir: &Path, tx: &tokio::sync::mpsc::UnboundedSender<()>) -> Option<notify::RecommendedWatcher> {
+fn arm(
+    dir: &Path,
+    tx: &tokio::sync::mpsc::UnboundedSender<()>,
+) -> Option<notify::RecommendedWatcher> {
     use notify::Watcher as _;
     // Before the watch, not after: `notify` refuses a path that does not exist, and `bindings/` does
     // not exist until something enrols. `append_binding` creates it too, so this races nothing.
@@ -536,7 +585,9 @@ fn arm(dir: &Path, tx: &tokio::sync::mpsc::UnboundedSender<()>) -> Option<notify
         }
     })
     .ok()?;
-    watcher.watch(dir, notify::RecursiveMode::NonRecursive).ok()?;
+    watcher
+        .watch(dir, notify::RecursiveMode::NonRecursive)
+        .ok()?;
     Some(watcher)
 }
 
@@ -597,6 +648,7 @@ mod tests {
             secret_key: "sk".to_string(),
             workspace_id: "w-1".to_string(),
             account_id: "acct-1".to_string(),
+            owner_recovery_public_key: String::new(),
         }
     }
 
@@ -631,7 +683,10 @@ mod tests {
             UplinkDeps {
                 // A private one per test: nothing here drives a plugin command, and a shared one
                 // would leak a roster revision between tests.
-                plugins: Arc::new(crate::plugins::PluginsShared::new(config_dir, manager.clone())),
+                plugins: Arc::new(crate::plugins::PluginsShared::new(
+                    config_dir,
+                    manager.clone(),
+                )),
                 manager,
                 registry,
                 search,
@@ -677,7 +732,10 @@ mod tests {
         // Boot: nothing configured, so nothing is carried.
         assert_eq!(uplinks.reconcile(), Vec::<String>::new());
         assert_eq!(uplinks.len(), 0);
-        assert!(uplinks.binding_infos().is_empty(), "daemon.info reports no uplink");
+        assert!(
+            uplinks.binding_infos().is_empty(),
+            "daemon.info reports no uplink"
+        );
 
         // A `cadre machine add` lands.
         write(&dir, &binding("b1", "m-1"));
@@ -685,7 +743,10 @@ mod tests {
         assert_eq!(uplinks.reconcile(), vec!["b1".to_string()]);
         assert_eq!(uplinks.len(), 1);
         assert_eq!(
-            uplinks.binding_infos().first().map(|info| info.machine_id.clone()),
+            uplinks
+                .binding_infos()
+                .first()
+                .map(|info| info.machine_id.clone()),
             Some("m-1".to_string()),
             "daemon.info must report the new uplink, or the app's pending row never clears"
         );
@@ -704,8 +765,16 @@ mod tests {
         assert_eq!(uplinks.reconcile(), vec!["b1".to_string()]);
         let first = Arc::as_ptr(&uplinks.forwarders()[0]);
 
-        assert_eq!(uplinks.reconcile(), Vec::<String>::new(), "nothing new to start");
-        assert_eq!(uplinks.len(), 1, "one uplink per binding id, however often we reconcile");
+        assert_eq!(
+            uplinks.reconcile(),
+            Vec::<String>::new(),
+            "nothing new to start"
+        );
+        assert_eq!(
+            uplinks.len(),
+            1,
+            "one uplink per binding id, however often we reconcile"
+        );
         assert_eq!(uplinks.binding_infos().len(), 1);
         assert_eq!(
             Arc::as_ptr(&uplinks.forwarders()[0]),
@@ -740,7 +809,11 @@ mod tests {
     async fn the_first_binding_to_arrive_becomes_the_default_for_local_spawns() {
         let dir = temp_dir("default-binding");
         let uplinks = uplinks(&dir);
-        assert_eq!(uplinks.deps.default_binding.get(), None, "no relay, no attribution");
+        assert_eq!(
+            uplinks.deps.default_binding.get(),
+            None,
+            "no relay, no attribution"
+        );
 
         write(&dir, &binding("b1", "m-1"));
         uplinks.reconcile();
@@ -812,8 +885,15 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
 
-        assert!(uplinks.retry_count() >= 1, "a failed first connection was never retried");
-        assert_eq!(uplinks.len(), 1, "and it is still the one uplink, not a second");
+        assert!(
+            uplinks.retry_count() >= 1,
+            "a failed first connection was never retried"
+        );
+        assert_eq!(
+            uplinks.len(),
+            1,
+            "and it is still the one uplink, not a second"
+        );
         assert_eq!(
             Arc::as_ptr(&uplinks.forwarders()[0]),
             first,
@@ -838,7 +918,14 @@ mod tests {
         write(&dir, &binding("b1", "m-1"));
         write(&dir, &binding("b2", "m-2"));
 
-        assert_eq!(uplinks.reconcile(), vec!["b1".to_string(), "b2".to_string()]);
-        assert_eq!(uplinks.len(), 2, "an existing uplink is never withdrawn by a reconcile");
+        assert_eq!(
+            uplinks.reconcile(),
+            vec!["b1".to_string(), "b2".to_string()]
+        );
+        assert_eq!(
+            uplinks.len(),
+            2,
+            "an existing uplink is never withdrawn by a reconcile"
+        );
     }
 }

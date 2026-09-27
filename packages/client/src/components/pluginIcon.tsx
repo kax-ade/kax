@@ -23,7 +23,7 @@
  * drew unmounts or changes, and a read that resolves after that mints nothing.
  */
 import { useEffect, useState } from "react";
-import { AppWindow, Cog, LayoutPanelLeft, Paintbrush, Puzzle, createLucideIcon, type LucideIcon } from "lucide-react";
+import { LibraryBig, RefreshCw, HandHelping, AppWindow, Cog, LayoutPanelLeft, Paintbrush, Puzzle, createLucideIcon, type LucideIcon } from "lucide-react";
 import type { MachinePluginStateMsg, PluginIconGlyphMsg, PluginIconToneMsg, PluginManifestMsg } from "@cadre/protocol";
 import { readPluginAsset } from "../workbench/pluginAssets.js";
 import { cn } from "../lib/utils.js";
@@ -34,6 +34,9 @@ import { cn } from "../lib/utils.js";
  * its own, and a manifest cannot bring its own artwork through this path.
  */
 const glyphs: Readonly<Record<PluginIconGlyphMsg, LucideIcon>> = {
+  library: LibraryBig,
+  sync: RefreshCw,
+  help: HandHelping,
   canvas: createLucideIcon("StudioCanvas", [
     ["rect", { x: "4", y: "3", width: "15", height: "15", rx: "2", key: "canvas" }],
     ["path", { d: "M2 8v12a2 2 0 0 0 2 2h12M7 14l3-4 3 3 2-2 4 5", key: "layers" }],
@@ -94,21 +97,33 @@ export function pluginTone(manifest: PluginManifestMsg): string {
  * already here, and a package's icon file cannot override art the manifest chose. `"file"` needs a
  * machine to read from, so a roster entry with no `machineId` in hand falls back to the kind.
  */
-function iconSource(plugin: Pick<MachinePluginStateMsg, "manifest" | "iconFile">, machineId: string | undefined): "glyph" | "file" | "kind" {
+function iconSource(
+  plugin: Pick<MachinePluginStateMsg, "manifest" | "iconFile">,
+  machineId: string | undefined,
+  src: string | undefined,
+): "glyph" | "file" | "url" | "kind" {
   const named = plugin.manifest.icon?.glyph;
   if (named && named in glyphs) return "glyph";
+  if (src !== undefined) return "url";
   return plugin.iconFile !== undefined && machineId !== undefined ? "file" : "kind";
 }
 
 /**
- * A `blob:` URL for the package's icon file, or `undefined` while it is being read, when this entry
- * does not draw from a file, or when the read failed -- the caller draws a glyph in every one of
- * those. `iconFile` is `undefined` unless {@link iconSource} said `"file"`, so a manifest with its
- * own glyph asks the machine for nothing.
+ * A `blob:` URL for the package's icon file, and whether the read has finished either way.
+ *
+ * `url` is `undefined` while the bytes are in flight, when this entry does not draw from a file, and
+ * when the read failed -- the caller draws a glyph in every one of those. `settled` is what tells
+ * those apart: a glyph is drawn for a pending read *and* for a failed one, so without it the two are
+ * indistinguishable from outside, and anything waiting for artwork to stop changing (a screenshot
+ * capture) would wait out its deadline on a package whose icon will never arrive.
+ *
+ * `iconFile` is `undefined` unless {@link iconSource} said `"file"`, so a manifest with its own glyph
+ * asks the machine for nothing.
  */
-function usePluginIconUrl(machineId: string | undefined, plugin: Pick<MachinePluginStateMsg, "manifest">, iconFile: string | undefined): string | undefined {
+function usePluginIconUrl(machineId: string | undefined, plugin: Pick<MachinePluginStateMsg, "manifest">, iconFile: string | undefined): { url: string | undefined; settled: boolean } {
   const { id, version } = plugin.manifest;
   const [url, setUrl] = useState<string>();
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     if (iconFile === undefined || machineId === undefined) return;
     let live = true;
@@ -117,23 +132,45 @@ function usePluginIconUrl(machineId: string | undefined, plugin: Pick<MachinePlu
       if (!live) return;
       minted = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: iconFile.endsWith(".svg") ? "image/svg+xml" : "image/png" }));
       setUrl(minted);
-    }, () => { /* the glyph stays; the cache has evicted the failure, so the next mount retries */ });
+    }, () => {
+      // The glyph stays; the cache has evicted the failure, so the next mount retries.
+      if (live) setFailed(true);
+    });
     return () => {
       live = false;
       if (minted !== undefined) URL.revokeObjectURL(minted);
       setUrl(undefined);
+      setFailed(false);
     };
   }, [machineId, id, version, iconFile]);
-  return url;
+  return { url, settled: url !== undefined || failed };
 }
 
-/** Shared artwork for sidebar shortcuts, installed tiles, catalogue cards and details. */
-export function PluginIcon({ machineId, plugin, className }: { machineId?: string; plugin: Pick<MachinePluginStateMsg, "manifest" | "iconFile">; className?: string }) {
-  const source = iconSource(plugin, machineId);
-  const url = usePluginIconUrl(machineId, plugin, source === "file" ? plugin.iconFile : undefined);
+/**
+ * Shared artwork for sidebar shortcuts, installed tiles, catalogue cards and details.
+ *
+ * `src` is the fourth caller: a **catalog row**, whose plugin is on no machine yet, so there is no
+ * `iconFile` to read and no manifest glyph to know about. It is a `blob:` URL its caller minted from
+ * bytes it fetched and typed (`registryClient.readCatalogIcon`) -- never a registry URL handed
+ * straight to an `<img>`, which the shipped `img-src 'self' data: blob:` would block anyway. It sits
+ * where the package's icon file sits in the order, and behind the manifest's own glyph for that
+ * source's reason: art this build already has is never fetched.
+ */
+export function PluginIcon({ machineId, plugin, className, src }: { machineId?: string; plugin: Pick<MachinePluginStateMsg, "manifest" | "iconFile">; className?: string; src?: string }) {
+  const source = iconSource(plugin, machineId, src);
+  const fromFile = usePluginIconUrl(machineId, plugin, source === "file" ? plugin.iconFile : undefined);
+  // A supplied URL is already in hand, so it is settled the moment it exists; the file path is the
+  // only one with a read to wait for.
+  const { url, settled } = source === "url" ? { url: src, settled: true } : fromFile;
   const [broken, setBroken] = useState<string>();
   const Icon = pluginIcon(plugin);
-  return <span aria-hidden className={cn(
+  // Which source actually drew, once it is known. Only `"pending"` ever changes on its own, so a
+  // capture that waits for no `"pending"` to remain waits for exactly as long as it must -- rather
+  // than for a `blob:` image that a glyph-drawn roster is never going to mint.
+  const drawn = source === "glyph" || source === "kind"
+    ? source
+    : !settled ? "pending" : url !== undefined && broken !== url ? source : "failed";
+  return <span aria-hidden data-cadre-icon={drawn} className={cn(
     "flex shrink-0 items-center justify-center overflow-hidden rounded-xl bg-gradient-to-br text-white shadow-sm ring-1 ring-inset ring-black/10 dark:ring-white/20",
     pluginTone(plugin.manifest), className,
   )}>

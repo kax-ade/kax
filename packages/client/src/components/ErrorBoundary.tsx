@@ -22,6 +22,11 @@ import { Component, type ErrorInfo, type ReactNode } from "react";
 // A class component, so the bound standalone `t` rather than the `useT` hook. An error boundary
 // that does not re-render on a language change is an acceptable trade for one that cannot use hooks.
 import { t } from "../i18n/index.js";
+import { APP_BUILD, BUILD_VERSION } from "../platform/buildVersion.js";
+import { buildDiagnostics, describeServerRequests } from "../diagnostics/bundle.js";
+import { clientTransportLog } from "../diagnostics/clientLog.js";
+import { CopyDiagnostics } from "./CopyDiagnostics.js";
+import { Button } from "./ui/button.js";
 
 export interface ErrorBoundaryProps {
   children: ReactNode;
@@ -55,6 +60,32 @@ export function describeError(error: unknown): string {
   }
 }
 
+/**
+ * The diagnostics bundle a render failure can offer (#750). Built only from what needs no provider:
+ * the root boundary sits outside all of them, so the store, the platform and the local daemon are
+ * out of reach here. The bundle says where to get the daemon log instead.
+ */
+function boundaryDiagnostics(label: string, error: unknown): string {
+  return buildDiagnostics({
+    appVersion: BUILD_VERSION,
+    appBuild: APP_BUILD,
+    engine: null,
+    engineNote: t("misc.diagnostics.engineFromBoundary"),
+    platform: typeof navigator === "undefined" ? "unknown" : `${navigator.platform} — ${navigator.userAgent}`,
+    relayUrls: [],
+    transportMode: undefined,
+    transportLog: clientTransportLog(),
+    daemonLog: null,
+    daemonLogNote: t("misc.diagnostics.logUnavailable"),
+    lastServerRequestId: describeServerRequests(),
+    error: {
+      label,
+      message: error instanceof Error && error.stack ? `${describeError(error)}\n${error.stack}` : describeError(error),
+    },
+    now: new Date(),
+  });
+}
+
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   override state: ErrorBoundaryState = { failed: false, error: undefined };
 
@@ -82,7 +113,9 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       <div
         role="alert"
         aria-label={t("misc.errorBoundary.failedAria", { label })}
-        className="flex h-full min-h-0 min-w-0 flex-col items-center justify-center gap-3 bg-background px-6 py-8 text-center"
+        // Scrolls and centres only what fits, like the other empty and failed panes: opening the
+        // diagnostics preview below adds a 256px editor, which used to be clipped in a short pane.
+        className="flex h-full min-h-0 min-w-0 flex-col items-center gap-3 overflow-y-auto bg-background px-6 py-8 text-center scrollbar-monaco [&>*:first-child]:mt-auto [&>*:last-child]:mb-auto"
       >
         <p className="text-sm font-medium text-foreground">{t("misc.errorBoundary.failed", { label })}</p>
         {/*
@@ -90,22 +123,23 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           costs a bug report its one piece of evidence.
         */}
         <p className="max-w-xl break-words font-mono text-xs text-destructive">{describeError(error)}</p>
-        <div className="flex items-center gap-2">
-          <button
+        <div className="flex flex-wrap items-start justify-center gap-2">
+          <Button
             type="button"
-            className="h-control rounded-md px-3 text-sm hover:bg-accent"
+            variant="ghost" className="h-control px-3"
             onClick={this.retry}
           >
             {t("misc.errorBoundary.tryAgain")}
-          </button>
+          </Button>
+          <CopyDiagnostics build={() => boundaryDiagnostics(label, error)} />
           {this.props.offerReload ? (
-            <button
+            <Button
               type="button"
-              className="h-control rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:opacity-90"
+              variant="default" className="h-control px-3"
               onClick={() => window.location.reload()}
             >
               {t("misc.errorBoundary.reload")}
-            </button>
+            </Button>
           ) : null}
         </div>
       </div>

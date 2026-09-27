@@ -216,7 +216,10 @@ impl AdapterRegistry {
             match availability {
                 AdapterAvailability::Available => {
                     reasons_by_vendor[slot].1 = None;
-                    let entry = MachineCapability { vendor, mode: mode_of(adapter.as_ref()) };
+                    let entry = MachineCapability {
+                        vendor,
+                        mode: mode_of(adapter.as_ref()),
+                    };
                     modes.insert(
                         format!("{}:{}", vendor_str(entry.vendor), mode_str(entry.mode)),
                         entry,
@@ -259,7 +262,10 @@ impl AdapterRegistry {
             match reasons {
                 None => capabilities.push(vendor),
                 Some(reasons) => {
-                    unavailable.push(VendorUnavailable { vendor, reason: reasons.join(" ") });
+                    unavailable.push(VendorUnavailable {
+                        vendor,
+                        reason: reasons.join(" "),
+                    });
                 }
             }
         }
@@ -287,7 +293,11 @@ impl AdapterRegistry {
     }
 
     #[must_use]
-    pub fn resolve(&self, vendor: Vendor, adapter_id: Option<&str>) -> Option<Arc<dyn AgentAdapter>> {
+    pub fn resolve(
+        &self,
+        vendor: Vendor,
+        adapter_id: Option<&str>,
+    ) -> Option<Arc<dyn AgentAdapter>> {
         let id = adapter_id.unwrap_or_else(|| default_adapter_id(vendor));
         self.by_id
             .iter()
@@ -311,8 +321,14 @@ impl AdapterRegistry {
     pub fn supported_adapters(&self) -> Vec<MachineCapability> {
         let mut modes: BTreeMap<String, MachineCapability> = BTreeMap::new();
         for (_, adapter) in &self.by_id {
-            let entry = MachineCapability { vendor: adapter.vendor(), mode: mode_of(adapter.as_ref()) };
-            modes.insert(format!("{}:{}", vendor_str(entry.vendor), mode_str(entry.mode)), entry);
+            let entry = MachineCapability {
+                vendor: adapter.vendor(),
+                mode: mode_of(adapter.as_ref()),
+            };
+            modes.insert(
+                format!("{}:{}", vendor_str(entry.vendor), mode_str(entry.mode)),
+                entry,
+            );
         }
         sort_capabilities(modes.into_values().collect())
     }

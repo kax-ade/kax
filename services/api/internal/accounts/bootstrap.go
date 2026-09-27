@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/cuid"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/cuid"
 )
 
 /*
@@ -179,6 +179,11 @@ func (s *Session) BootstrapAdmin(ctx context.Context, publicKey, displayName str
 		deviceID, userID, publicKey); err != nil {
 		if isUniqueViolation(err, "Device_publicKey_key") {
 			return "", ErrBootstrapRaced
+		}
+		if isUniqueViolation(err, PrincipalKeyDisjointConstraint) {
+			// #871: the configured admin key is a machine's. Seeding it as a device would make
+			// that machine's signature authenticate as the admin, so it is refused outright.
+			return "", ErrPublicKeyIsMachine
 		}
 		return "", fmt.Errorf("accounts: enrolling the bootstrap admin's device: %w", err)
 	}

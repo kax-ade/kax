@@ -86,7 +86,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cadre_archive::HttpTransport;
-use cadre_crypto::{box_open, convert_public_key, convert_secret_key, secretbox_open, secretbox_seal, Sealed};
+use cadre_crypto::{
+    box_open, convert_public_key, convert_secret_key, secretbox_open, secretbox_seal, Sealed,
+};
 use cadre_protocol::generated::{
     BinaryEnvelope, BinaryFrameHeader, ClientCommand, DaemonEvent, FrameScope, KeyGrant, Presence,
     RelayFrame,
@@ -104,8 +106,8 @@ use cadre_transport::session_transport::{
 };
 use cadre_transport::ClientError;
 use cadre_webrtc::chunking::{
-    chunk_binary_frame, chunk_text_frame, exceeds_message_limit, frame_may_exceed, is_transport_chunk,
-    is_transport_text, text_from_frame, BinaryChunkReassembler, ChunkOptions,
+    chunk_binary_frame, chunk_text_frame, exceeds_message_limit, frame_may_exceed,
+    is_transport_chunk, is_transport_text, text_from_frame, BinaryChunkReassembler, ChunkOptions,
     ChunkReassemblerLimits, SealedFrameShape, MAX_DATACHANNEL_MESSAGE_BYTES,
 };
 use serde_json::Value;
@@ -221,6 +223,13 @@ pub struct RelayTransportClientOptions {
     /// no out-of-band copy of the key has nothing to check against and refusing to work at all
     /// would be worse than the boundary it documents.
     pub pinned_machine_public_key: Option<String>,
+    /// Trust-on-first-use pins for a machine with no out-of-band key (issue #876): the first grant
+    /// that opens pins its sender, and every later grant must come from that key. A machine's key
+    /// never changes under the same id -- enrolment refuses a key that is already enrolled, and a
+    /// re-enrolled host is a new machine -- so a different sender is a substitution. An explicit
+    /// [`Self::pinned_machine_public_key`] wins and is never written here. `relay-client.ts`'s
+    /// `machineKeyPins`.
+    pub machine_key_pins: Option<Arc<dyn MachineKeyPinStore>>,
     /// Whether this client is pinned to the relay for IP privacy. Reported by
     /// [`SessionTransport::transport_info`]; with no data path here, nothing branches on it.
     pub relay_only: bool,
@@ -267,9 +276,174 @@ impl RelayTransportClientOptions {
             identity,
             http,
             pinned_machine_public_key: None,
+            machine_key_pins: None,
             relay_only: false,
             log: None,
             relay_client: None,
+        }
+    }
+}
+
+/// Where [`RelayTransportClientOptions::machine_key_pins`] keeps what it has trusted.
+pub trait MachineKeyPinStore: Send + Sync {
+    /// The key first trusted for this machine, if any.
+    fn get(&self, machine_id: &str) -> Option<String>;
+    /// Trust `public_key` for this machine unless a key is already trusted, and answer the key that
+    /// is trusted now -- the one just stored, or the one that was already there. One step, so two
+    /// processes establishing a pin at once agree on one winner and the loser is refused rather than
+    /// installed. Never replaces an existing pin.
+    ///
+    /// `None` is "cannot decide right now" -- another process holds the pin file -- and the grant
+    /// that asked is refused; the next one asks again.
+    fn trust(&self, machine_id: &str, public_key: &str) -> Option<String>;
+}
+
+/// A [`MachineKeyPinStore`] in one JSON file, `{ relayUrl: { machineId: publicKey } }` -- the CLI's
+/// `known_machines.json`, which is to machines what `known_hosts` is to SSH servers.
+///
+/// Every read and write tolerates a file that is missing, unreadable or corrupt: pinning is a
+/// defence, not a precondition for connecting, and a lost file costs the pins and nothing else --
+/// the next connect trusts on first use again, which is where a fresh install starts. A pin set in
+/// a session whose write failed is still held in memory for that session.
+#[derive(Debug)]
+pub struct FileMachineKeyPins {
+    path: std::path::PathBuf,
+    relay_url: String,
+    memory: Mutex<HashMap<String, String>>,
+}
+
+impl FileMachineKeyPins {
+    /// Pins for machines behind `relay_url`, kept in `path`.
+    #[must_use]
+    pub fn new(path: impl Into<std::path::PathBuf>, relay_url: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            relay_url: relay_url.into(),
+            memory: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn read(&self) -> serde_json::Map<String, Value> {
+        std::fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|value| value.as_object().cloned())
+            .unwrap_or_default()
+    }
+}
+
+impl MachineKeyPinStore for FileMachineKeyPins {
+    fn get(&self, machine_id: &str) -> Option<String> {
+        self.read()
+            .get(&self.relay_url)
+            .and_then(|pins| pins.get(machine_id))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| {
+                self.memory
+                    .lock()
+                    .expect("pin memory mutex poisoned")
+                    .get(machine_id)
+                    .cloned()
+            })
+    }
+
+    fn trust(&self, machine_id: &str, public_key: &str) -> Option<String> {
+        if let Some(existing) = self.get(machine_id) {
+            return Some(existing);
+        }
+        // Read, decide and write under an OS advisory lock on a sibling file, so two processes
+        // pinning at once agree on one winner: the second finds the first's pin on its re-read. The
+        // kernel releases the lock when its holder exits, so nothing is ever left stale.
+        let lock = match std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(self.path.with_extension("json.lock"))
+        {
+            Ok(file) => file,
+            // No usable state directory: the pin file lives in the same one, so nothing can be
+            // recorded there by anybody, and refusing every grant for it would leave the CLI unable
+            // to read any machine at all. This session's memory is the only store there is, first
+            // write wins within it, and the downgrade is said.
+            Err(err) => {
+                eprintln!(
+                    "[cadre:relay] cannot open {}.lock ({err}); machine key pins hold for this \
+                     session only",
+                    self.path.display()
+                );
+                return Some(self.remember_first(machine_id, public_key));
+            }
+        };
+        let deadline = std::time::Instant::now() + PIN_LOCK_BUDGET;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                // Somebody else is deciding and has not finished: this grant is refused rather than
+                // trusted on a guess, and the next one asks again.
+                Err(_) => return None,
+            }
+        }
+        let mut all = self.read();
+        let entry = all
+            .entry(self.relay_url.clone())
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        let trusted = match entry.as_object_mut() {
+            None => public_key.to_owned(),
+            Some(pins) => {
+                if let Some(raced) = pins.get(machine_id).and_then(Value::as_str) {
+                    raced.to_owned()
+                } else {
+                    pins.insert(machine_id.to_owned(), Value::String(public_key.to_owned()));
+                    self.write(&Value::Object(all));
+                    public_key.to_owned()
+                }
+            }
+        };
+        let _ = lock.unlock();
+        self.memory
+            .lock()
+            .expect("pin memory mutex poisoned")
+            .insert(machine_id.to_owned(), trusted.clone());
+        Some(trusted)
+    }
+}
+
+/// How long [`FileMachineKeyPins::trust`] waits for another process to finish recording a pin.
+const PIN_LOCK_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl FileMachineKeyPins {
+    /// Insert-if-absent in memory, answering whichever key is held after it.
+    fn remember_first(&self, machine_id: &str, public_key: &str) -> String {
+        self.memory
+            .lock()
+            .expect("pin memory mutex poisoned")
+            .entry(machine_id.to_owned())
+            .or_insert_with(|| public_key.to_owned())
+            .clone()
+    }
+
+    /// Written to a file of its own and renamed over, so a crash mid-write cannot leave half a file
+    /// that would read as "no pins", and no two writes ever share a temporary file.
+    fn write(&self, all: &Value) {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let Ok(text) = serde_json::to_string_pretty(all) else {
+            return;
+        };
+        let temp = self.path.with_extension(format!(
+            "json.{}.{}.tmp",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
+        if std::fs::write(&temp, text).is_err() || std::fs::rename(&temp, &self.path).is_err() {
+            let _ = std::fs::remove_file(&temp);
+            eprintln!(
+                "[cadre:relay] could not record a machine key pin in {}; it holds for this session only",
+                self.path.display()
+            );
         }
     }
 }
@@ -316,16 +490,35 @@ struct Inner {
     machine_id: String,
     identity: RelayIdentity,
     pinned: Option<String>,
+    /// See [`RelayTransportClientOptions::machine_key_pins`].
+    pins: Option<Arc<dyn MachineKeyPinStore>>,
+    /// Offered keys whose mismatch has been announced, so a substituted batch warns once per key.
+    reported_key_changes: Mutex<std::collections::HashSet<String>>,
     relay_only: bool,
     log: LogSink,
     rest: RelayRest,
     relay_client_options: RelayClientOptions,
-    /// The bearer the REST calls beside the socket carry. Refreshed on every mint, so a reconnect
-    /// after a long outage does not leave `/machines/:id/keys` presenting an expired credential.
-    token: Mutex<String>,
     client: Mutex<Option<RelayClient>>,
     machine_key: Mutex<Option<String>>,
     session_keys: Mutex<HashMap<String, String>>,
+    /// The key each scope held before its latest grant replaced it, tried on inbound frames only
+    /// (issue #870). A revocation rotates every scope key, and a reply already queued on a data
+    /// channel under the old key can arrive after the new grant. Nothing is sealed under these.
+    previous_machine_key: Mutex<Option<String>>,
+    previous_session_keys: Mutex<HashMap<String, String>>,
+    /// Orders pushed grants against REST fetches (issue #870). A fetch already in flight when a
+    /// rotated grant was pushed can return the rows as they stood before it, and applying them would
+    /// put back the old key -- the one a revoked user holds -- and demote the new one to the inbound
+    /// fallback, where it keeps frames opening and so hides the rollback. Each scope records the
+    /// tick of its last push, and a fetch that began before it skips that scope. The mutex is held
+    /// across the check *and* the install. Keyed by [`Self::miss_key`].
+    ///
+    /// A fetch overtaken by *another fetch* is handled without any ordering, which client-side
+    /// request order could not give anyway: a fetched key equal to the one the scope's current key
+    /// replaced is a rollback and is ignored (see `is_rollback`). Keys are random, so a genuinely
+    /// newer grant never carries the previous key.
+    grant_clock: AtomicU64,
+    applied_at: Mutex<HashMap<String, u64>>,
     handlers: Arc<Mutex<Handlers>>,
     next_handler_id: AtomicU64,
     close_announced: AtomicBool,
@@ -399,8 +592,10 @@ impl RelayTransportClient {
             // The token source below mints a fresh credential per attempt, which is exactly the
             // condition `ReconnectPolicy::retry_unauthorized`'s documentation names for turning it
             // on: an expired token then heals itself instead of ending the connection.
-            defaults.reconnect =
-                ReconnectPolicy { retry_unauthorized: true, ..ReconnectPolicy::default() };
+            defaults.reconnect = ReconnectPolicy {
+                retry_unauthorized: true,
+                ..ReconnectPolicy::default()
+            };
             defaults
         });
         let log: LogSink = options
@@ -412,14 +607,19 @@ impl RelayTransportClient {
                 machine_id: options.machine_id,
                 identity: options.identity,
                 pinned: options.pinned_machine_public_key,
+                pins: options.machine_key_pins,
+                reported_key_changes: Mutex::new(std::collections::HashSet::new()),
                 relay_only: options.relay_only,
                 log,
                 rest,
                 relay_client_options,
-                token: Mutex::new(String::new()),
                 client: Mutex::new(None),
                 machine_key: Mutex::new(None),
                 session_keys: Mutex::new(HashMap::new()),
+                previous_machine_key: Mutex::new(None),
+                previous_session_keys: Mutex::new(HashMap::new()),
+                grant_clock: AtomicU64::new(0),
+                applied_at: Mutex::new(HashMap::new()),
                 handlers: Arc::new(Mutex::new(Handlers::default())),
                 next_handler_id: AtomicU64::new(0),
                 close_announced: AtomicBool::new(false),
@@ -441,7 +641,12 @@ impl RelayTransportClient {
     /// module docs on `org`.
     pub fn on_relay_event(self: &Arc<Self>, handler: RelayEventHandler) -> Subscription {
         let id = self.inner.next_handler_id.fetch_add(1, Ordering::Relaxed);
-        self.inner.handlers.lock().expect("handler mutex poisoned").relay.push((id, handler));
+        self.inner
+            .handlers
+            .lock()
+            .expect("handler mutex poisoned")
+            .relay
+            .push((id, handler));
         self.unsubscriber(id, |handlers| &mut handlers.relay)
     }
 
@@ -449,7 +654,24 @@ impl RelayTransportClient {
     /// grants have not arrived (or were refused by the pin), and it can neither send nor read.
     #[must_use]
     pub fn has_machine_key(&self) -> bool {
-        self.inner.machine_key.lock().expect("machine key mutex poisoned").is_some()
+        self.inner
+            .machine_key
+            .lock()
+            .expect("machine key mutex poisoned")
+            .is_some()
+    }
+
+    /// Whether this client holds the key for one session's scope. Diagnostic, like
+    /// [`Self::has_machine_key`]: a session-scoped command sent without it is dropped (and a
+    /// re-fetch begins), so a test about what happens *after* the key is in hand has to wait for
+    /// this rather than for the machine's own key store.
+    #[must_use]
+    pub fn has_session_key(&self, session_id: &str) -> bool {
+        self.inner
+            .session_keys
+            .lock()
+            .expect("session key mutex poisoned")
+            .contains_key(session_id)
     }
 
     // ------------------------------------------------------------------ outbound
@@ -476,9 +698,14 @@ impl RelayTransportClient {
     /// A `binary.frame` carries its routing in the header rather than at the top level, and a
     /// headerless one is machine-scoped — the same rule, read one field further in.
     fn scope_of(value: &Value) -> (FrameScope, Option<String>) {
-        let kind = value.get("type").and_then(Value::as_str).unwrap_or_default();
+        let kind = value
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let session_id = if kind == BinaryEnvelope::TYPE {
-            value.get("header").and_then(|header| header.get("sessionId"))
+            value
+                .get("header")
+                .and_then(|header| header.get("sessionId"))
         } else {
             value.get("sessionId")
         }
@@ -543,9 +770,13 @@ impl RelayTransportClient {
         if scope != FrameScope::Session {
             return false;
         }
-        let Some(session_id) = session_id else { return false };
+        let Some(session_id) = session_id else {
+            return false;
+        };
         let mut joining = self.inner.joining.lock().expect("joining mutex poisoned");
-        let Some(held) = joining.get_mut(&session_id) else { return false };
+        let Some(held) = joining.get_mut(&session_id) else {
+            return false;
+        };
         if held.frames.len() >= MAX_HELD_FRAMES {
             // The gate closes a window bounded by one relay ack timeout, so a caller that produced
             // this many frames inside it is not the case it exists for. Sent rather than discarded:
@@ -588,7 +819,9 @@ impl RelayTransportClient {
     /// that discarded held frames in silence would be no fix at all.
     fn flush_joined(&self, session_id: &str) {
         let mut joining = self.inner.joining.lock().expect("joining mutex poisoned");
-        let Some(held) = joining.remove(session_id) else { return };
+        let Some(held) = joining.remove(session_id) else {
+            return;
+        };
         let mut lost = 0usize;
         for value in &held.frames {
             if !self.emit_frame_now(value) {
@@ -669,9 +902,12 @@ impl RelayTransportClient {
 
     fn key_for(&self, scope: FrameScope, session_id: Option<&str>) -> Option<String> {
         match scope {
-            FrameScope::Machine => {
-                self.inner.machine_key.lock().expect("machine key mutex poisoned").clone()
-            }
+            FrameScope::Machine => self
+                .inner
+                .machine_key
+                .lock()
+                .expect("machine key mutex poisoned")
+                .clone(),
             FrameScope::Session => self
                 .inner
                 .session_keys
@@ -702,13 +938,18 @@ impl RelayTransportClient {
 
     /// [`Self::emit_frame`] with the join gate already answered — the path the flush takes.
     fn emit_frame_now(&self, value: &Value) -> bool {
-        let Some(client) = self.client() else { return false };
+        let Some(client) = self.client() else {
+            return false;
+        };
         let (scope, session_id) = Self::scope_of(value);
         // The session key when it is held; the machine key for an attach that would otherwise be
         // discarded forever. See [`MACHINE_KEY_FALLBACK_COMMAND`] - this is the only place the
         // fallback applies, and it changes nothing about how the frame is routed.
         let resolved = self.key_for(scope, session_id.as_deref()).or_else(|| {
-            let kind = value.get("type").and_then(Value::as_str).unwrap_or_default();
+            let kind = value
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             if scope == FrameScope::Session && kind == MACHINE_KEY_FALLBACK_COMMAND {
                 self.key_for(FrameScope::Machine, None)
             } else {
@@ -734,7 +975,10 @@ impl RelayTransportClient {
                      client holds no {scope} key yet. Re-fetching grants; if this repeats, the key \
                      grants the machine published cannot be opened by this device's identity. \
                      Further drops on this {scope} scope are not repeated.",
-                    kind = value.get("type").and_then(Value::as_str).unwrap_or("unknown"),
+                    kind = value
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown"),
                     machine = self.inner.machine_id,
                     session = session_id
                         .as_deref()
@@ -768,7 +1012,9 @@ impl RelayTransportClient {
         // a multi-MB command would be a second full-size string on a path that is already holding
         // the sealed copy of it.
         let body = value.to_string();
-        let Ok(sealed) = secretbox_seal(&body, key) else { return false };
+        let Ok(sealed) = secretbox_seal(&body, key) else {
+            return false;
+        };
         let frame = RelayFrame {
             ciphertext: sealed.ciphertext,
             machine_id: self.inner.machine_id.clone(),
@@ -806,7 +1052,10 @@ impl RelayTransportClient {
                         return true;
                     }
                     self.refuse_oversized(
-                        value.get("type").and_then(Value::as_str).unwrap_or("unknown"),
+                        value
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown"),
                         wire.len(),
                     );
                     return false;
@@ -817,7 +1066,9 @@ impl RelayTransportClient {
             // `send_frame`'s own size refusal is unreachable from here — the branch above already
             // measured against the same budget — so this is a closed driver, which is the one case
             // the TypeScript answers by having no socket at all.
-            self.log(&format!("[cadre:relay] the relay client refused a frame: {err}"));
+            self.log(&format!(
+                "[cadre:relay] the relay client refused a frame: {err}"
+            ));
             return false;
         }
         true
@@ -842,7 +1093,9 @@ impl RelayTransportClient {
         if is_transport_chunk(&envelope.header) {
             return false;
         }
-        let Some(payload) = base64_decode(&envelope.payload_b64) else { return false };
+        let Some(payload) = base64_decode(&envelope.payload_b64) else {
+            return false;
+        };
         let Some(chunks) = chunk_binary_frame(&envelope.header, &payload, &ChunkOptions::default())
         else {
             return false;
@@ -862,7 +1115,9 @@ impl RelayTransportClient {
     /// the caller could usefully do differently.
     fn emit_group(&self, client: &RelayClient, chunks: &[BinaryEnvelope], key: &str) -> bool {
         for (index, chunk) in chunks.iter().enumerate() {
-            let Ok(chunk_value) = serde_json::to_value(chunk) else { continue };
+            let Ok(chunk_value) = serde_json::to_value(chunk) else {
+                continue;
+            };
             if !self.emit_sealed(client, &chunk_value, key) {
                 self.log(&format!(
                     "[cadre:relay] chunk {index} of {} did not leave; the group this transfer was \
@@ -933,8 +1188,28 @@ impl RelayTransportClient {
             self.refetch_once();
             return;
         };
-        let sealed = Sealed { nonce: frame.nonce.clone(), ciphertext: frame.ciphertext.clone() };
-        let Some(plain) = secretbox_open(&sealed, &key) else {
+        let sealed = Sealed {
+            nonce: frame.nonce.clone(),
+            ciphertext: frame.ciphertext.clone(),
+        };
+        let previous = match frame.scope {
+            FrameScope::Machine => self
+                .inner
+                .previous_machine_key
+                .lock()
+                .expect("previous machine key mutex poisoned")
+                .clone(),
+            FrameScope::Session => self
+                .inner
+                .previous_session_keys
+                .lock()
+                .expect("previous session key mutex poisoned")
+                .get(frame.session_id.as_deref().unwrap_or_default())
+                .cloned(),
+        };
+        let opened = secretbox_open(&sealed, &key)
+            .or_else(|| previous.and_then(|previous| secretbox_open(&sealed, &previous)));
+        let Some(plain) = opened else {
             // **A key that does not open the frame is a rotated key, not a missing one**, and the two
             // were treated as though only one existed: the branch above re-fetches grants, while a key
             // that no longer works returned in silence — no log, no re-fetch, deaf for the life of the
@@ -980,16 +1255,24 @@ impl RelayTransportClient {
         // boundary's whole contract (`packages/protocol/src/envelope.ts` is a `safeParse`, and
         // `decodeDaemonFrame` turns a failure into `null`). A newer daemon's event type therefore
         // costs a hung request, not a broken connection.
-        let Some(event) = decode_daemon_frame(&plain) else { return };
+        let Some(event) = decode_daemon_frame(&plain) else {
+            return;
+        };
         let DaemonEvent::BinaryEnvelope(envelope) = event else {
             self.emit_event(&event);
             return;
         };
-        let Some(binary) = from_binary_envelope(envelope) else { return };
+        let Some(binary) = from_binary_envelope(envelope) else {
+            return;
+        };
         // A frame that was never split passes straight through; a chunk is held until its group is
         // whole, then dispatched as the frame it was before the transport divided it (§7.11).
         let complete = {
-            let mut reassembler = self.inner.reassembler.lock().expect("reassembler mutex poisoned");
+            let mut reassembler = self
+                .inner
+                .reassembler
+                .lock()
+                .expect("reassembler mutex poisoned");
             reassembler.accept(binary)
         };
         let Some(complete) = complete else { return };
@@ -998,8 +1281,12 @@ impl RelayTransportClient {
         // place — and a `binary.frame` inside one is refused rather than unwrapped, so a text
         // carrier cannot be used to smuggle a second layer past the never-nested rule.
         if is_transport_text(&complete.header) {
-            let Some(text) = text_from_frame(&complete) else { return };
-            let Some(inner) = decode_daemon_frame(&text) else { return };
+            let Some(text) = text_from_frame(&complete) else {
+                return;
+            };
+            let Some(inner) = decode_daemon_frame(&text) else {
+                return;
+            };
             if matches!(inner, DaemonEvent::BinaryEnvelope(_)) {
                 return;
             }
@@ -1007,6 +1294,40 @@ impl RelayTransportClient {
             return;
         }
         self.emit_binary(&complete);
+    }
+
+    /// Whether a fetched grant carries exactly the key its scope's current key replaced -- a stale
+    /// fetch trying to roll a rotation back (issue #870). See `Inner::applied_at`.
+    fn is_rollback(&self, grant: &KeyGrant) -> bool {
+        let previous = match grant.scope {
+            FrameScope::Machine => self
+                .inner
+                .previous_machine_key
+                .lock()
+                .expect("previous machine key mutex poisoned")
+                .clone(),
+            FrameScope::Session => self
+                .inner
+                .previous_session_keys
+                .lock()
+                .expect("previous session key mutex poisoned")
+                .get(grant.session_id.as_deref().unwrap_or_default())
+                .cloned(),
+        };
+        let Some(previous) = previous else {
+            return false;
+        };
+        let Some(sender_curve) = convert_public_key(&grant.sender_public_key) else {
+            return false;
+        };
+        let Ok(recipient_curve) = convert_secret_key(&self.inner.identity.secret_key) else {
+            return false;
+        };
+        let sealed = Sealed {
+            nonce: grant.nonce.clone(),
+            ciphertext: grant.boxed_key.clone(),
+        };
+        box_open(&sealed, &sender_curve, &recipient_curve).is_some_and(|key| key == previous)
     }
 
     /// Unwrap one key grant, or refuse it.
@@ -1024,27 +1345,21 @@ impl RelayTransportClient {
     /// *other* machine's box in every batch, and it will never open. Which box is which is only
     /// decidable over the whole batch: see [`Self::fetch_grants`].
     fn accept_grant(&self, grant: &KeyGrant) -> bool {
-        if let Some(pinned) = &self.inner.pinned {
-            if grant.sender_public_key != *pinned {
-                // Loud, not silent. Every other drop in this file is an ordinary race — a grant
-                // still in flight, a frame that arrived before its key. This one is not recoverable
-                // by retrying and means either a misconfigured pin or a relay attempting to
-                // interpose, and a session that simply never renders with no line anywhere is
-                // indistinguishable from a bug in the transport.
-                self.log(&format!(
-                    "[cadre:relay] refused a {scope} key grant for machine={machine}{session}: it \
-                     is sealed by a key this client has not pinned. Either the pinned machine key \
-                     is stale (re-pair) or the relay substituted its own.",
-                    scope = describe_scope(grant.scope),
-                    machine = grant.machine_id,
-                    session = grant
-                        .session_id
-                        .as_deref()
-                        .map_or_else(String::new, |id| format!(" session={id}")),
-                ));
-                return false;
-            }
+        // Another machine's grant, or one for somebody else: never this client's to open, pin or
+        // install. `key.grant` is pushed to the grantee's user room, which every one of their machine
+        // transports shares, so this is the ordinary case for a fan-out rather than a hostile one --
+        // and without it one machine's key would be pinned, and its keys filed, under another.
+        if grant.machine_id != self.inner.machine_id
+            || grant.grantee_user_id != self.inner.identity.user_id
+        {
+            return false;
         }
+        let pinned = self.inner.pinned.clone().or_else(|| {
+            self.inner
+                .pins
+                .as_ref()
+                .and_then(|pins| pins.get(&self.inner.machine_id))
+        });
         let Some(sender_curve) = convert_public_key(&grant.sender_public_key) else {
             self.log(&format!(
                 "[cadre:relay] refused a {} key grant from machine={}: its senderPublicKey is not \
@@ -1061,8 +1376,26 @@ impl RelayTransportClient {
             );
             return false;
         };
-        let sealed = Sealed { nonce: grant.nonce.clone(), ciphertext: grant.boxed_key.clone() };
-        let Some(key) = box_open(&sealed, &sender_curve, &recipient_curve) else {
+        let sealed = Sealed {
+            nonce: grant.nonce.clone(),
+            ciphertext: grant.boxed_key.clone(),
+        };
+        let opened = box_open(&sealed, &sender_curve, &recipient_curve);
+        if let Some(pinned) = &pinned {
+            if grant.sender_public_key != *pinned {
+                // A row that does not open was never addressed to this identity -- a fork's own
+                // deposit, sealed *to* the machine, or another device's box (#180) -- and is dropped
+                // as quietly as any other. One that opens is a key sealed to us by somebody other
+                // than the machine we trust: a substitution, or a wrong pin. Loud, because it is not
+                // recoverable by retrying and a session that simply never renders is
+                // indistinguishable from a transport bug.
+                if opened.is_some() {
+                    self.report_pin_mismatch(grant, pinned);
+                }
+                return false;
+            }
+        }
+        let Some(key) = opened else {
             // Not reported here, and that is the change issue #180 forced. The caller decides:
             // [`Self::fetch_grants`] reports a scope only when *nothing* in the batch opened it,
             // and a live push reports only an unstamped grant, which is the one-box-per-user case
@@ -1072,16 +1405,43 @@ impl RelayTransportClient {
             // reader to ignore the line that matters.
             return false;
         };
+        // Trust on first use (issue #876): the first sender whose grant opens is the machine's key --
+        // unless another process established a different one first, which then wins.
+        if pinned.is_none() {
+            if let Some(pins) = &self.inner.pins {
+                match pins.trust(&self.inner.machine_id, &grant.sender_public_key) {
+                    Some(trusted) if trusted == grant.sender_public_key => {}
+                    Some(trusted) => {
+                        self.report_pin_mismatch(grant, &trusted);
+                        return false;
+                    }
+                    // Undecided: another process is recording this machine's pin. Refused for now;
+                    // the next grant or re-fetch asks again.
+                    None => return false,
+                }
+            }
+        }
         match grant.scope {
             FrameScope::Machine => {
-                let mut held = self.inner.machine_key.lock().expect("machine key mutex poisoned");
+                let mut held = self
+                    .inner
+                    .machine_key
+                    .lock()
+                    .expect("machine key mutex poisoned");
                 // Only a *different* key retires the report. A refresh that hands back the same stale
                 // key has not fixed anything, and clearing on it would let the next unopenable frame
                 // log and re-fetch again — the storm the guard above exists to stop, reintroduced from
                 // the other end. (Raised by an independent review.)
                 let changed = held.as_deref() != Some(key.as_str());
-                *held = Some(key);
+                let replaced = if changed { held.replace(key) } else { None };
                 drop(held);
+                if let Some(replaced) = replaced {
+                    *self
+                        .inner
+                        .previous_machine_key
+                        .lock()
+                        .expect("previous machine key mutex poisoned") = Some(replaced);
+                }
                 self.clear_reported_miss(FrameScope::Machine, None);
                 if changed {
                     self.clear_reported_unopenable(FrameScope::Machine, None);
@@ -1090,12 +1450,26 @@ impl RelayTransportClient {
             FrameScope::Session => {
                 if let Some(session_id) = grant.session_id.clone() {
                     self.clear_reported_miss(FrameScope::Session, Some(&session_id));
-                    let mut keys =
-                        self.inner.session_keys.lock().expect("session key mutex poisoned");
+                    let mut keys = self
+                        .inner
+                        .session_keys
+                        .lock()
+                        .expect("session key mutex poisoned");
                     // As above: same key, same problem, so the report stands.
                     let changed = keys.get(&session_id).map(String::as_str) != Some(key.as_str());
-                    keys.insert(session_id.clone(), key);
+                    let replaced = if changed {
+                        keys.insert(session_id.clone(), key)
+                    } else {
+                        None
+                    };
                     drop(keys);
+                    if let Some(replaced) = replaced {
+                        self.inner
+                            .previous_session_keys
+                            .lock()
+                            .expect("previous session key mutex poisoned")
+                            .insert(session_id.clone(), replaced);
+                    }
                     if changed {
                         self.clear_reported_unopenable(FrameScope::Session, Some(&session_id));
                     }
@@ -1103,6 +1477,37 @@ impl RelayTransportClient {
             }
         }
         true
+    }
+
+    /// A grant this identity could open, from a key other than the pinned one (issue #876).
+    fn report_pin_mismatch(&self, grant: &KeyGrant, pinned: &str) {
+        let first = self
+            .inner
+            .reported_key_changes
+            .lock()
+            .expect("reported key change mutex poisoned")
+            .insert(grant.sender_public_key.clone());
+        self.log(&format!(
+            "[cadre:relay] refused a {scope} key grant for machine={machine}{session}: it is sealed \
+             by a key this client has not pinned. Either the pinned machine key is wrong or the \
+             relay substituted its own.",
+            scope = describe_scope(grant.scope),
+            machine = grant.machine_id,
+            session = grant
+                .session_id
+                .as_deref()
+                .map_or_else(String::new, |id| format!(" session={id}")),
+        ));
+        if first {
+            self.log(&format!(
+                "[cadre:relay] WARNING: machine {machine} is using a different key than this client \
+                 trusted (pinned {pinned}, offered {offered}). A machine's key never changes, so the \
+                 relay may be substituting its own; nothing sealed by the new key was accepted. If \
+                 the machine was set up again it appears as a new machine.",
+                machine = grant.machine_id,
+                offered = grant.sender_public_key,
+            ));
+        }
     }
 
     /// The **#177 line**: this grant will not open, and nothing else in its batch did either.
@@ -1119,7 +1524,10 @@ impl RelayTransportClient {
              identity is the one the relay serves for this user.",
             describe_scope(grant.scope),
             grant.machine_id,
-            grant.session_id.as_deref().map_or_else(String::new, |id| format!(" session={id}")),
+            grant
+                .session_id
+                .as_deref()
+                .map_or_else(String::new, |id| format!(" session={id}")),
             grant.grantee_user_id,
         ));
     }
@@ -1156,7 +1564,11 @@ impl RelayTransportClient {
              serves for this user.",
             machine = self.inner.machine_id,
             count = sessions.len(),
-            more = if rest == 0 { String::new() } else { format!(" and {rest} more") },
+            more = if rest == 0 {
+                String::new()
+            } else {
+                format!(" and {rest} more")
+            },
         ));
     }
 
@@ -1191,13 +1603,16 @@ impl RelayTransportClient {
 
     /// `GET /machines/:id/keys`, and accept everything that unwraps.
     async fn fetch_grants(&self) {
-        let token = self.inner.token.lock().expect("token mutex poisoned").clone();
-        let grants = match self.inner.rest.key_grants(&token).await {
+        let started = self.inner.grant_clock.fetch_add(1, Ordering::SeqCst) + 1;
+        // No token here: `RelayRest` presents its shared one, replaced before it expires and once on
+        // a `401`. A re-fetch on a key miss can run long after the connect that minted the last one.
+        let grants = match self.inner.rest.key_grants().await {
             Ok(grants) => grants,
             Err(err) => {
-                // `key_grants` turns every status refusal into an empty list, so reaching here means
-                // the request did not happen at all — which is worth a line, because the connection
-                // it was made beside is up.
+                // `key_grants` turns every other status refusal into an empty list, so reaching here
+                // means the request did not happen, no token could be minted, or the relay kept
+                // refusing this principal after a fresh one — each worth a line, because the
+                // connection it was made beside is up.
                 self.log(&format!("[cadre:relay] could not fetch key grants: {err}"));
                 return;
             }
@@ -1215,7 +1630,20 @@ impl RelayTransportClient {
         let mut failed: Vec<&KeyGrant> = Vec::new();
         for grant in &grants {
             let scope_key = Self::miss_key(grant.scope, grant.session_id.as_deref());
-            if self.accept_grant(grant) {
+            // Checked and installed under one lock. See `Inner::applied_at`.
+            let applied = self
+                .inner
+                .applied_at
+                .lock()
+                .expect("applied-at mutex poisoned");
+            if applied.get(&scope_key).is_some_and(|at| *at > started) || self.is_rollback(grant) {
+                drop(applied);
+                opened.insert(scope_key);
+                continue;
+            }
+            let accepted = self.accept_grant(grant);
+            drop(applied);
+            if accepted {
                 opened.insert(scope_key);
             } else {
                 failed.push(grant);
@@ -1337,7 +1765,9 @@ impl RelayTransportClient {
                 | RelayEvent::Terminal { .. }
                 | RelayEvent::Signal(_) => {}
                 RelayEvent::Malformed { name } => {
-                    self.log(&format!("[cadre:relay] dropped a malformed `{name}` from the relay"));
+                    self.log(&format!(
+                        "[cadre:relay] dropped a malformed `{name}` from the relay"
+                    ));
                 }
             }
         }
@@ -1378,7 +1808,21 @@ impl RelayTransportClient {
                 // against. A stamped one is one of a set, and the set does not arrive together --
                 // the relay pushes each grant as the machine publishes it -- so it is left to the
                 // batch fetch, which the miss on the next frame or command provokes.
-                if !self.accept_grant(&grant) && grant.grantee_device_id.is_none() {
+                let accepted = {
+                    let mut applied = self
+                        .inner
+                        .applied_at
+                        .lock()
+                        .expect("applied-at mutex poisoned");
+                    let accepted = self.accept_grant(&grant);
+                    if accepted {
+                        let at = self.inner.grant_clock.fetch_add(1, Ordering::SeqCst) + 1;
+                        applied
+                            .insert(Self::miss_key(grant.scope, grant.session_id.as_deref()), at);
+                    }
+                    accepted
+                };
+                if !accepted && grant.grantee_device_id.is_none() {
                     self.report_unopenable(&grant);
                 }
             }
@@ -1484,7 +1928,11 @@ impl RelayTransportClient {
     }
 
     fn client(&self) -> Option<RelayClient> {
-        self.inner.client.lock().expect("client mutex poisoned").clone()
+        self.inner
+            .client
+            .lock()
+            .expect("client mutex poisoned")
+            .clone()
     }
 
     fn log(&self, line: &str) {
@@ -1530,22 +1978,19 @@ impl SessionTransport for RelayTransportClient {
                 url: self.inner.rest.relay_url().to_owned(),
                 detail,
             };
-            // One authentication per connect. The token is kept because the REST call beside this
-            // socket (`/machines/:id/keys`) carries it as a bearer, and it is refreshed on every
-            // mint so a reconnect after a long outage does not leave that call presenting an
-            // expired credential either.
+            // One authentication per connect. Minting through `RelayRest` also makes it the token
+            // the REST call beside this socket (`/machines/:id/keys`) presents, until it is due for
+            // replacement.
             let token = self
                 .inner
                 .rest
                 .authenticate()
                 .await
                 .map_err(|err| refused(err.to_string()))?;
-            *self.inner.token.lock().expect("token mutex poisoned") = token.clone();
 
             let tokens = MintedOnce {
                 minted: Mutex::new(Some(token)),
                 rest: self.inner.rest.clone(),
-                cached: Arc::clone(&self.inner),
             };
             let (client, _principal, events) =
                 RelayClient::connect(self.inner.relay_client_options.clone(), tokens)
@@ -1587,7 +2032,9 @@ impl SessionTransport for RelayTransportClient {
     }
 
     fn send(&self, command: &ClientCommand) {
-        let Ok(value) = serde_json::to_value(command) else { return };
+        let Ok(value) = serde_json::to_value(command) else {
+            return;
+        };
         if let ClientCommand::SessionAttach(attach) = command {
             let Some(client) = self.client() else { return };
             let me = self.clone();
@@ -1672,19 +2119,34 @@ impl SessionTransport for RelayTransportClient {
 
     fn on_event(&self, handler: EventHandler) -> Subscription {
         let id = self.inner.next_handler_id.fetch_add(1, Ordering::Relaxed);
-        self.inner.handlers.lock().expect("handler mutex poisoned").events.push((id, handler));
+        self.inner
+            .handlers
+            .lock()
+            .expect("handler mutex poisoned")
+            .events
+            .push((id, handler));
         self.unsubscriber(id, |handlers| &mut handlers.events)
     }
 
     fn on_close(&self, handler: CloseHandler) -> Subscription {
         let id = self.inner.next_handler_id.fetch_add(1, Ordering::Relaxed);
-        self.inner.handlers.lock().expect("handler mutex poisoned").close.push((id, handler));
+        self.inner
+            .handlers
+            .lock()
+            .expect("handler mutex poisoned")
+            .close
+            .push((id, handler));
         self.unsubscriber(id, |handlers| &mut handlers.close)
     }
 
     fn on_binary(&self, handler: BinaryHandler) -> Option<Subscription> {
         let id = self.inner.next_handler_id.fetch_add(1, Ordering::Relaxed);
-        self.inner.handlers.lock().expect("handler mutex poisoned").binary.push((id, handler));
+        self.inner
+            .handlers
+            .lock()
+            .expect("handler mutex poisoned")
+            .binary
+            .push((id, handler));
         Some(self.unsubscriber(id, |handlers| &mut handlers.binary))
     }
 
@@ -1693,14 +2155,19 @@ impl SessionTransport for RelayTransportClient {
             return false;
         }
         let envelope = to_binary_envelope(header.clone(), payload);
-        let Ok(value) = serde_json::to_value(&envelope) else { return false };
+        let Ok(value) = serde_json::to_value(&envelope) else {
+            return false;
+        };
         self.emit_frame(&value)
     }
 
     fn transport_info(&self) -> TransportInfo {
         // Always `Relay`: this transport has no data path, so there is no state in which `P2p`
         // would be true. See the module docs.
-        TransportInfo { mode: TransportMode::Relay, relay_only: self.inner.relay_only }
+        TransportInfo {
+            mode: TransportMode::Relay,
+            relay_only: self.inner.relay_only,
+        }
     }
 
     /// **True, and issue #181 is this line.** A session's events are broadcast to `session:<id>`
@@ -1735,8 +2202,17 @@ impl SessionTransport for RelayTransportClient {
             self.inner.close_announced.store(true, Ordering::SeqCst);
             // Half-assembled transfers must not outlive the transport: a group id is unique only
             // within one sender, and the next connection's sender numbers from zero.
-            self.inner.reassembler.lock().expect("reassembler mutex poisoned").reset();
-            let client = self.inner.client.lock().expect("client mutex poisoned").take();
+            self.inner
+                .reassembler
+                .lock()
+                .expect("reassembler mutex poisoned")
+                .reset();
+            let client = self
+                .inner
+                .client
+                .lock()
+                .expect("client mutex poisoned")
+                .take();
             if let Some(client) = client {
                 client.close().await;
             }
@@ -1748,13 +2224,11 @@ impl SessionTransport for RelayTransportClient {
 /// attempt, then mint a fresh one per attempt after that.
 ///
 /// The first-attempt reuse is `relay-client.ts`'s, and its comment says why: authenticating twice in
-/// a row to open one connection is two extra round trips on every client start. Every later mint is
-/// cached where the REST calls read it, because a reconnect after an outage longer than the token
-/// TTL is exactly the case where the token from the first connect no longer works.
+/// a row to open one connection is two extra round trips on every client start. Every later mint
+/// goes through the same `RelayRest` the REST calls use, so it becomes their token too.
 struct MintedOnce {
     minted: Mutex<Option<String>>,
     rest: RelayRest,
-    cached: Arc<Inner>,
 }
 
 impl std::fmt::Debug for MintedOnce {
@@ -1766,19 +2240,27 @@ impl std::fmt::Debug for MintedOnce {
 #[async_trait::async_trait]
 impl TokenSource for MintedOnce {
     async fn token(&self) -> Result<String, String> {
-        if let Some(token) = self.minted.lock().expect("minted token mutex poisoned").take() {
+        if let Some(token) = self
+            .minted
+            .lock()
+            .expect("minted token mutex poisoned")
+            .take()
+        {
             return Ok(token);
         }
-        let token = self.rest.authenticate().await.map_err(|err| err.to_string())?;
-        *self.cached.token.lock().expect("token mutex poisoned") = token.clone();
-        Ok(token)
+        self.rest
+            .authenticate()
+            .await
+            .map_err(|err| err.to_string())
     }
 
     /// The possession proof (#153), delegated to the same `RelayRest` that mints the token — which
     /// is where the machine key already lives. A machine uplink is challenged on every connection,
     /// so this runs as often as `token` does.
     async fn prove_possession(&self, nonce: &str) -> Result<cadre_relay_client::Proof, String> {
-        self.rest.prove_possession(nonce).map_err(|err| err.to_string())
+        self.rest
+            .prove_possession(nonce)
+            .map_err(|err| err.to_string())
     }
 }
 
@@ -1792,8 +2274,14 @@ mod tests {
     fn the_scope_is_read_from_the_command_or_from_a_binary_header() {
         let scope = |value: serde_json::Value| RelayTransportClient::scope_of(&value);
 
-        assert_eq!(scope(serde_json::json!({"type":"session.list"})), (FrameScope::Machine, None));
-        assert_eq!(scope(serde_json::json!({"type":"client.hello"})), (FrameScope::Machine, None));
+        assert_eq!(
+            scope(serde_json::json!({"type":"session.list"})),
+            (FrameScope::Machine, None)
+        );
+        assert_eq!(
+            scope(serde_json::json!({"type":"client.hello"})),
+            (FrameScope::Machine, None)
+        );
         assert_eq!(
             scope(serde_json::json!({"type":"session.spawn","machineId":"m-1"})),
             (FrameScope::Machine, None)
@@ -1836,7 +2324,11 @@ mod tests {
             serde_json::json!({"type":"daemon.info"}),
         ] {
             let kind = sessionless["type"].as_str().unwrap().to_owned();
-            assert_eq!(scope(sessionless), (FrameScope::Machine, None), "{kind} names no session");
+            assert_eq!(
+                scope(sessionless),
+                (FrameScope::Machine, None),
+                "{kind} names no session"
+            );
         }
     }
 }

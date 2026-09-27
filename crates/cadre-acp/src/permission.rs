@@ -100,11 +100,14 @@ pub fn select(
     scope: ApprovalScope,
 ) -> Result<Selection, SelectionRefusal> {
     let first = |kind: PermissionOptionKind| {
-        options.iter().find(|option| option.kind == kind).map(|option| Selection {
-            option_id: option.option_id.clone(),
-            kind,
-            widened: false,
-        })
+        options
+            .iter()
+            .find(|option| option.kind == kind)
+            .map(|option| Selection {
+                option_id: option.option_id.clone(),
+                kind,
+                widened: false,
+            })
     };
     if allow {
         let (wanted, kind) = match scope {
@@ -124,7 +127,9 @@ pub fn select(
                 ..selection
             })
         })
-        .ok_or(SelectionRefusal::NoSuchOption { wanted: "\"reject\"" })
+        .ok_or(SelectionRefusal::NoSuchOption {
+            wanted: "\"reject\"",
+        })
 }
 
 /// Can *this* request honour `scope: session` — i.e. did the agent offer an `allow_always`?
@@ -136,7 +141,9 @@ pub fn select(
 /// option set being the agent's to define".
 #[must_use]
 pub fn offers_session_scope(options: &[PermissionOption]) -> bool {
-    options.iter().any(|option| option.kind == PermissionOptionKind::AllowAlways)
+    options
+        .iter()
+        .any(|option| option.kind == PermissionOptionKind::AllowAlways)
 }
 
 /// The offered options as CADRE's `permission_request` payload carries them.
@@ -182,9 +189,30 @@ mod tests {
     #[test]
     fn each_cadre_decision_picks_the_option_that_means_it() {
         let menu = full_menu();
-        assert_eq!(select(&menu, true, ApprovalScope::Once).unwrap().option_id.0.as_ref(), "a1");
-        assert_eq!(select(&menu, true, ApprovalScope::Session).unwrap().option_id.0.as_ref(), "a2");
-        assert_eq!(select(&menu, false, ApprovalScope::Once).unwrap().option_id.0.as_ref(), "r1");
+        assert_eq!(
+            select(&menu, true, ApprovalScope::Once)
+                .unwrap()
+                .option_id
+                .0
+                .as_ref(),
+            "a1"
+        );
+        assert_eq!(
+            select(&menu, true, ApprovalScope::Session)
+                .unwrap()
+                .option_id
+                .0
+                .as_ref(),
+            "a2"
+        );
+        assert_eq!(
+            select(&menu, false, ApprovalScope::Once)
+                .unwrap()
+                .option_id
+                .0
+                .as_ref(),
+            "r1"
+        );
     }
 
     /// **The `deny` × `session` cell.** CADRE's model allows it; ACP has `reject_always`. It is
@@ -206,7 +234,10 @@ mod tests {
         ];
         let selected = select(&menu, false, ApprovalScope::Once).unwrap();
         assert_eq!(selected.option_id.0.as_ref(), "r2");
-        assert!(selected.widened, "a broader refusal than the human chose must be recorded");
+        assert!(
+            selected.widened,
+            "a broader refusal than the human chose must be recorded"
+        );
     }
 
     /// **No downgrade in the other direction.** This is the whole reason the capability is
@@ -220,8 +251,17 @@ mod tests {
             option("r1", PermissionOptionKind::RejectOnce),
         ];
         let refusal = select(&menu, true, ApprovalScope::Session).expect_err("nothing means this");
-        assert_eq!(refusal, SelectionRefusal::NoSuchOption { wanted: "\"allow and remember\"" });
-        assert!(refusal.message().contains("the agent's to define"), "{}", refusal.message());
+        assert_eq!(
+            refusal,
+            SelectionRefusal::NoSuchOption {
+                wanted: "\"allow and remember\""
+            }
+        );
+        assert!(
+            refusal.message().contains("the agent's to define"),
+            "{}",
+            refusal.message()
+        );
         // …and the same menu answers `once` perfectly well, so the refusal is about the scope and
         // not about the request.
         assert!(select(&menu, true, ApprovalScope::Once).is_ok());
@@ -230,9 +270,11 @@ mod tests {
     /// An agent may offer an empty menu — the schema requires the array, not its contents.
     #[test]
     fn an_empty_menu_refuses_every_decision_rather_than_panicking() {
-        for (allow, scope) in
-            [(true, ApprovalScope::Once), (true, ApprovalScope::Session), (false, ApprovalScope::Once)]
-        {
+        for (allow, scope) in [
+            (true, ApprovalScope::Once),
+            (true, ApprovalScope::Session),
+            (false, ApprovalScope::Once),
+        ] {
             assert!(select(&[], allow, scope).is_err());
         }
     }
@@ -246,7 +288,11 @@ mod tests {
             option("also-allow-once", PermissionOptionKind::AllowOnce),
         ];
         assert_eq!(
-            select(&menu, true, ApprovalScope::Once).unwrap().option_id.0.as_ref(),
+            select(&menu, true, ApprovalScope::Once)
+                .unwrap()
+                .option_id
+                .0
+                .as_ref(),
             "second-choice"
         );
     }
@@ -255,7 +301,10 @@ mod tests {
     #[test]
     fn the_session_scope_capability_is_a_property_of_the_request_not_the_session() {
         assert!(offers_session_scope(&full_menu()));
-        assert!(!offers_session_scope(&[option("a1", PermissionOptionKind::AllowOnce)]));
+        assert!(!offers_session_scope(&[option(
+            "a1",
+            PermissionOptionKind::AllowOnce
+        )]));
         assert!(!offers_session_scope(&[]));
     }
 

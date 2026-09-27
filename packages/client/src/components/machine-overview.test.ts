@@ -124,6 +124,17 @@ function sessionIn(sessionId: string, machineId: string, projectId?: string) {
 }
 
 describe("grouping sessions by project", () => {
+  it("retains declared projects before the machine project roster arrives", () => {
+    const groups = groupSessionsByMachine(
+      [machine("studio", true)],
+      [sessionIn("s-first", "studio", "p-api"), sessionIn("s-second", "studio", "p-api")],
+      [],
+    );
+    expect(groups[0]!.projects).toHaveLength(1);
+    expect(groups[0]!.projects[0]!.projectId).toBe("p-api");
+    expect(groups[0]!.projects[0]!.sessions).toHaveLength(2);
+  });
+
   it("splits a machine's sessions by project instead of one flat list", () => {
     const groups = groupSessionsByMachine(
       [machine("studio", true)],

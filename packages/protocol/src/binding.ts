@@ -206,6 +206,29 @@ export const MachineModel = z.object({
 export type MachineModel = z.infer<typeof MachineModel>;
 
 /**
+ * **One model a person added by hand, as a write** — an id and, optionally, what to call it.
+ *
+ * The write counterpart of the `custom`-sourced {@link MachineModel}, and the reason the name is
+ * here at all: a harvested model arrives with a `label` a picker shows, and a hand-added id had
+ * none, so the daemon filled `label` with the id and `claude-fable-5-1` rendered as a bare slug
+ * beside "Sonnet 5".
+ *
+ * `name` is optional because an id is a perfectly good thing to call a model, and requiring one
+ * would make an add form refuse a paste. It is stored beside the id in `~/.cadre/config.json` and
+ * read back as {@link MachineModel.label}, so one rendering path serves both kinds of row.
+ *
+ * See {@link MachineModelsWriteCmd.models} for how this reaches the daemon and why it did not
+ * simply widen `ids`.
+ */
+export const CustomModelInput = z.object({
+  /** Exactly what a spawn sends as its `model`. */
+  id: z.string().min(1),
+  /** What a picker shows. Absent means the id is the label. */
+  name: z.string().min(1).optional(),
+});
+export type CustomModelInput = z.infer<typeof CustomModelInput>;
+
+/**
  * The model advertisement field, spelled once and shared by the three messages that carry it:
  * `daemon.info.result` (local), `uplink.hello` (daemon -> relay) and `MachineInfo` (relay -> client).
  *
@@ -753,6 +776,226 @@ export const ProviderSettingsFile = z.object({
 });
 export type ProviderSettingsFile = z.infer<typeof ProviderSettingsFile>;
 
+/**
+ * **How a machine is told which program to launch for a vendor** — the Providers page's first
+ * section, picked the way an auth mode is picked.
+ *
+ * - `auto` — search `PATH` for the vendor's command, **ignoring** `CADRE_*_PATH`, so the choice
+ *   means what it says rather than silently deferring to a variable the person may not know is set.
+ * - `path` — one absolute path the owner chose, stored in `~/.cadre/config.json` beside the Node
+ *   path. Not `providers.json`: a path is not a secret, and that file's compare-and-swap guards
+ *   credentials, which this must not be able to refuse or be refused by.
+ * - `env` — the daemon's own `CADRE_CLAUDE_PATH` / `CADRE_CODEX_PATH` / `CADRE_GEMINI_PATH`, and
+ *   *only* that: an unset variable is reported as nothing found rather than falling back to `PATH`.
+ *
+ * Nothing stored reports as `env` when that variable is set and `auto` otherwise, which is exactly
+ * what the resolver did before the choice existed — so a machine nobody configured behaves as it
+ * always has. Open, so a newer daemon's method reaches an older client as a word it can name.
+ */
+export const PROVIDER_EXECUTABLE_METHODS = ["auto", "path", "env"] as const;
+export const ProviderExecutableMethod = openEnum(PROVIDER_EXECUTABLE_METHODS);
+export type ProviderExecutableMethod = OpenEnum<(typeof PROVIDER_EXECUTABLE_METHODS)[number]>;
+
+/**
+ * **Whether the program the method found is one a session can be started with.**
+ *
+ * The acceptance rule is deliberately **one-sided: it never refuses a genuine CLI, and it may pass
+ * something that is not one.** Every refusal is a condition a real vendor CLI cannot fail:
+ *
+ * - `missing` — the method found nothing: no such file, not executable, not absolute, the variable
+ *   unset, or no command on `PATH`.
+ * - `rejected` — the file is there but the OS will not run it as a program, or it ran and exited
+ *   non-zero on its own account (not the shell's 126/127, which is a missing interpreter). Every
+ *   Claude Code, Codex and Gemini CLI answers `--version` with success, so nothing genuine lands
+ *   here.
+ * - `checking` — found, and `--version` has not been read yet. Transient: the daemon is running it
+ *   in the background and a re-read shortly will say more. **Accepted**, like everything below.
+ * - `unverified` — found, but `--version` took too long, could not be run for a reason that says
+ *   nothing about the program, or printed no version number. **Accepted**: a slow first run or a
+ *   reworded banner is not evidence of a wrong program, and refusing on it would break the
+ *   one-sided rule.
+ * - `ok` — found, and `--version` printed a version.
+ *
+ * *Which* program it is — "is this really Claude Code?" — is reported as
+ * {@link ProviderExecutable.warning} and never as a refusal. The product name in the banner and
+ * the file name are good evidence when present and weak evidence when absent (Gemini prints a bare
+ * version; a person may rename a binary or point at a wrapper), so they can raise a flag but must
+ * not make the call.
+ */
+export const PROVIDER_EXECUTABLE_STATES = ["ok", "checking", "unverified", "rejected", "missing"] as const;
+export const ProviderExecutableState = openEnum(PROVIDER_EXECUTABLE_STATES);
+export type ProviderExecutableState = OpenEnum<(typeof PROVIDER_EXECUTABLE_STATES)[number]>;
+
+/**
+ * **Which program this machine would launch for a vendor, and which build of it.**
+ *
+ * # Why it is a wire field and not a client-side guess
+ *
+ * Because the client cannot know either half. The path is the resolver's answer — `CADRE_CLAUDE_PATH`
+ * outranks a `PATH` walk, a version manager may put a shim in front, and on Windows the same name
+ * resolves differently per `PATHEXT` entry — and the version is a `--version` call on that path.
+ * Both live in the daemon, both were already measured there
+ * (`cadre_adapter::availability::AvailabilityProbe` memoises the path;
+ * `cadre_adapter::version::VersionProbe` memoises the version on the pair *(path, size+mtime)*), and
+ * neither had any way to reach a reader.
+ *
+ * # Why a reader needs it
+ *
+ * It is the fact that turns "claude is broken" into "claude moved", which is the entire argument
+ * `cadre_adapter::version`'s header makes. On this page specifically it answers two questions the
+ * rest of it cannot: *which* of the several `claude` installations on this box is CADRE using, and
+ * is the model list I am looking at from the build I just upgraded to. `claude` **updates itself in
+ * place**, so the second question is asked far more often than it looks.
+ *
+ * # Absence, and the two kinds of it
+ *
+ * The whole object absent means **this daemon does not report it** — an older build, the same
+ * contract {@link MachineProvider.settingsFile} keeps. A daemon that does report it sends the object
+ * even when the vendor is not installed, with {@link ProviderExecutable.detail} carrying the
+ * resolver's own sentence; "nothing is installed here, and here is what was looked for" is a strictly
+ * better answer than silence, and it is the same reasoning `VendorUnavailable` is built on.
+ *
+ * **Never a credential.** A path and a version string are not secrets, and nothing else is carried.
+ */
+export const ProviderExecutable = z.object({
+  /**
+   * The program that would be launched — absolute where it was resolved, and otherwise the bare
+   * name the OS is left to find (which is `codex`'s last resort and cannot be made absolute).
+   *
+   * Absent when the vendor could not be resolved at all, in which case {@link detail} says why.
+   */
+  path: z.string().min(1).optional(),
+  /** The `major.minor.patch` read out of `--version`. Absent when none could be read. */
+  version: z.string().optional(),
+  /**
+   * The `--version` line verbatim, which carries more than the number — `claude` names the product
+   * in it. Absent when the probe could not run the binary.
+   */
+  raw: z.string().optional(),
+  /**
+   * Why there is no path or no version: the resolver's failure message, or the reason `--version`
+   * could not be read. Absent when there is nothing to explain.
+   */
+  detail: z.string().optional(),
+  /**
+   * The method in effect — see {@link ProviderExecutableMethod}. Absent from a daemon older than the
+   * choice, which only ever searched, so a client reads absence as `auto` with no way to change it.
+   */
+  method: ProviderExecutableMethod.optional(),
+  /** The stored path for `path`, echoed whether or not it works so the field can be corrected. */
+  configuredPath: z.string().optional(),
+  /** The variable `env` reads — `CADRE_CLAUDE_PATH` and its siblings. Always sent by a new daemon. */
+  envVar: z.string().optional(),
+  /** That variable's value in the daemon's environment. Absent when it is unset. Not a secret. */
+  envValue: z.string().optional(),
+  /**
+   * Whether a session can be started with what was found — see {@link ProviderExecutableState}.
+   * Absent from an older daemon, in which case a client falls back to "found iff `path` is set".
+   */
+  state: ProviderExecutableState.optional(),
+  /**
+   * An **advisory** doubt about the program's identity: neither its `--version` banner nor its file
+   * name names the vendor. Shown beside an accepted program, never a reason to refuse one.
+   */
+  warning: z.string().optional(),
+  /**
+   * What to send back as `expectedVersion` on {@link MachineProviderExecutableWriteCmd}. Not
+   * `version`, which is the vendor's build number on this same object.
+   */
+  configVersion: z.string().optional(),
+});
+export type ProviderExecutable = z.infer<typeof ProviderExecutable>;
+
+/**
+ * Where a vendor's **verification** stands: has a real turn against the resolved route succeeded?
+ *
+ * `unprobed` is a member rather than an absent object, and that distinction is the whole
+ * backward-compatibility story. A daemon that supports probing always reports one of these, so
+ * *absent* means exactly one thing — this daemon is older than the feature and no verdict is ever
+ * coming. A client may therefore disable a control on `unprobed` (a probe is being asked for right
+ * now and will settle in seconds) while leaving it enabled on an absent object, instead of bricking
+ * every machine running a daemon that predates the field.
+ */
+export const PROVIDER_PROBE_STATES = [
+  /** Never asked, or the cached verdict was invalidated by an input change. */
+  "unprobed",
+  /** A turn is in flight. Never persisted: a daemon that dies mid-probe comes back `unprobed`. */
+  "probing",
+  /** A turn completed and the vendor answered. */
+  "pass",
+  /** The turn did not complete. {@link ProviderProbe.error} carries the vendor's own words. */
+  "fail",
+] as const;
+export const ProviderProbeState = openEnum(PROVIDER_PROBE_STATES);
+export type ProviderProbeState = OpenEnum<(typeof PROVIDER_PROBE_STATES)[number]>;
+
+/**
+ * **Whether this vendor can actually complete a turn on this machine**, proved by spending one.
+ *
+ * # Why nothing that already exists answers this
+ *
+ * Four things look like they do and none of them does. `AvailabilityProbe` answers *is the binary on
+ * PATH*; `VersionProbe` answers *what `--version` prints*; {@link ProviderReference} answers *the
+ * vendor's files name an account*; and `discovery.rs` — the closest — sends one `GET /models` and its
+ * own header says "Not a validation". So a stale OAuth session, a revoked key and a dead proxy in
+ * `ANTHROPIC_BASE_URL` all read as ready everywhere in CADRE and fail at the first real turn, with
+ * the vendor's raw error, in a chat the reader had just started.
+ *
+ * # What a `pass` claims
+ *
+ * That the route {@link route} names authenticated and the vendor produced an assistant reply — no
+ * more. It is **not** a claim about a model id: `set_model` answers success for ids no endpoint
+ * serves, which is what {@link ProviderProfile.models} and the endpoint discovery command exist for.
+ *
+ * # Why it can be trusted to agree with a spawn
+ *
+ * The probe resolves its environment by calling the same `ProvidersStore::session_env` a spawn calls,
+ * and drives the same SDK for each vendor. A probe that read those fields a second time could pass
+ * while spawning still failed, which is the one outcome that would make this field worse than
+ * nothing.
+ *
+ * **Never a credential.** A route name, a timestamp, an opaque key and the vendor's error text. The
+ * cache key is derived from whether a token env var is *present*, never from its value — see the
+ * daemon-side note, because a key derived from a secret is a secret at rest for no benefit.
+ */
+export const ProviderProbe = z.object({
+  state: ProviderProbeState,
+  /**
+   * Which of `cli` | `settings-file` | `profile` actually answered — the mode as *resolved*, which
+   * can differ from {@link MachineProvider.mode} when the selected one has nothing behind it.
+   */
+  route: ProviderAuthMode,
+  /** When the verdict was reached. Absent while `unprobed`. */
+  checkedAt: z.string().optional(),
+  /**
+   * Why it failed, **in the vendor's own words**. Composing a CADRE sentence here would throw away
+   * the one thing that tells a person what to fix.
+   *
+   * Bounded by the daemon, because it is the one field here whose content comes from a process CADRE
+   * does not control.
+   */
+  error: z.string().optional(),
+});
+
+/**
+ * **There is deliberately no `key` field.**
+ *
+ * The daemon caches each verdict against a digest of what decided it, and an early draft put that
+ * digest here so a reader could see *that* the world had moved. It is off the wire because of what
+ * the digest has to cover: a **rotated credential must invalidate its own verdict**, and the only
+ * input that moves when a profile's key is replaced while its id, name and endpoint stay put is the
+ * token itself. `providerVersions` cannot help — `paths::provider_config_version` excludes token
+ * values on purpose, because *that* token is handed to every viewer of a shared machine and a digest
+ * over a secret sent to a non-owner is an offline oracle against which a guess can be checked.
+ *
+ * So the probe's digest covers the token and never leaves the daemon. On the machine itself it adds
+ * no exposure at all: it lives beside `providers.json`, which holds the same token in plaintext, so
+ * anyone who can read the digest can already read the secret. Raised by an independent review, which
+ * was right that presence-only could not invalidate a rotation — and the answer was to move the
+ * digest rather than to weaken it.
+ */
+export type ProviderProbe = z.infer<typeof ProviderProbe>;
+
 /** One vendor's whole provider configuration on one machine: how it authenticates, and with what. */
 export const MachineProvider = z.object({
   vendor: Vendor,
@@ -767,6 +1010,20 @@ export const MachineProvider = z.object({
    * file for this vendor (gemini) or when the daemon is older than the field.
    */
   settingsFile: ProviderSettingsFile.optional(),
+  /**
+   * Which program this machine would launch for this vendor, and which build of it. Absent when the
+   * daemon is older than the field — see {@link ProviderExecutable} on why the object is still sent
+   * for a vendor that is not installed.
+   */
+  executable: ProviderExecutable.optional(),
+  /**
+   * Whether a real turn has proved this vendor works here.
+   *
+   * **Absent means the daemon predates probing**, and a client must read that as "no verdict is
+   * coming" rather than as a failure — see {@link ProviderProbe} on why `unprobed` is a member
+   * instead of this object being dropped.
+   */
+  probe: ProviderProbe.optional(),
 });
 export type MachineProvider = z.infer<typeof MachineProvider>;
 
@@ -937,6 +1194,38 @@ const VENDOR_SETS_MODEL: Record<Vendor, boolean> = {
  */
 export function vendorCanSetModel(vendor: Vendor | undefined): boolean {
   return vendor === undefined ? false : VENDOR_SETS_MODEL[vendor];
+}
+
+/**
+ * Which vendors can be asked for their MCP roster *again*, on a session that is already running.
+ *
+ * Declared here for the same reason {@link VENDOR_SETS_MODEL} is: it mirrors a capability the
+ * adapter expresses by having the method (`AgentSession::refresh_mcp`), and a client deciding which
+ * affordance to draw needs the answer before the click rather than as a refusal after it.
+ *
+ * - `codex` has `mcpServerStatus/list`, which its driver already calls when a server finishes
+ *   starting. Asking again costs one request.
+ * - `claude` reports its roster once, on the `init` frame, and the SDK's control surface
+ *   (`crates/cadre-claude-sdk/src/wire.rs`) has no subtype that would ask for another. The only way
+ *   to learn anything new about a claude session's MCP servers is to start the process again.
+ *
+ * A re-query is **not** a reconnect on either vendor: it reports where the servers stand, and a
+ * server that failed at startup is still failed. What reconnects is {@link RebindTarget.restart}.
+ */
+const VENDOR_REQUERIES_MCP: Record<Vendor, boolean> = {
+  claude: false,
+  codex: true,
+  gemini: false,
+};
+
+/**
+ * Can this vendor's MCP roster be re-queried on a live session? See {@link VENDOR_REQUERIES_MCP}.
+ *
+ * `undefined` answers `false`, as {@link vendorCanSetModel} does: a session this build cannot name
+ * the vendor of is one whose capabilities it is guessing at.
+ */
+export function vendorCanRequeryMcp(vendor: Vendor | undefined): boolean {
+  return vendor === undefined ? false : VENDOR_REQUERIES_MCP[vendor];
 }
 
 /**
@@ -1285,6 +1574,14 @@ export const RESERVED_CLI_FLAGS: Record<Vendor, readonly string[]> = {
     // leaving the session looking entirely ordinary. That is the same failure `--settings` and
     // `--` are reserved against, reached through a flag that was not.
     "--bare",
+    // The SDK path's approval gate by name (#893): prompts reach CADRE through
+    // `--permission-prompt-tool stdio`, and a second one in `cliArgs` could route them to any other
+    // handler while the resolved mode still reads `default`. Not measured; reserved fail-closed
+    // because it is CADRE's own plumbing. `crates/cadre-protocol/src/binding.rs` carries the rest.
+    "--permission-prompt-tool",
+    // `claude --help` (2.1.280): --safe-mode disables hooks, and only policy settings still apply;
+    // CADRE's pty gate is a `--settings` hook. Read off the help text, not measured (#893).
+    "--safe-mode",
     "--",
   ],
   codex: [],
@@ -1384,6 +1681,11 @@ export function reservedCliFlag(vendor: Vendor, args: Record<string, unknown> | 
  * `conversationId` to continue a durable conversation, `session.rebind` to move one), which the
  * message names so a refused caller is redirected rather than stopped.
  */
+/** Claude's reserved flags that guard the approval gate rather than conversation identity. */
+const CLAUDE_GATE_FLAGS: readonly string[] = [
+  "--settings", "--setting-sources", "--bare", "--permission-prompt-tool", "--safe-mode", "--",
+];
+
 export function reservedCliFlagRefusal(flag: string, vendor: Vendor): string {
   // Gemini's reservations are the *approval-gate* class, not the identity class, so the identity
   // sentence below would be a false explanation — there is no `gemini` flag that joins an existing
@@ -1396,6 +1698,13 @@ export function reservedCliFlagRefusal(flag: string, vendor: Vendor): string {
       + "exactly like a session that needed no approvals. Approvals are the daemon's to arbitrate; "
       + "if you want them relaxed, relax them in CADRE where the decision is recorded against a "
       + "person.";
+  }
+  // Claude's gate-class entries likewise: naming a conversation would be a false explanation (#893).
+  if (vendor === "claude" && CLAUDE_GATE_FLAGS.includes(flag)) {
+    return `${flag} is reserved by the daemon and cannot be passed in args.cliArgs: CADRE's approval `
+      + "gate depends on it, and passing it would let tool calls run without that gate asking anyone "
+      + "while the session looks ordinary. Approvals are the daemon's to arbitrate; if you want them "
+      + "relaxed, choose a permission mode in CADRE, where the decision is recorded.";
   }
   return `${flag} is reserved by the daemon and cannot be passed in args.cliArgs: it decides which `
     + `${vendor} conversation the process joins, and cliArgs is appended after the identity the `
@@ -1440,21 +1749,17 @@ export function reservedCliFlagRefusal(flag: string, vendor: Vendor): string {
  *   changeable by rebind, so a rule keyed on the mode a session happens to start in is a rule that
  *   stops holding the moment somebody switches.
  *
- * Codex is empty, and again as a finding rather than an omission: none of the `args` keys the only
- * codex driver reads — `codex-app-server`, since `codex-sdk` was retired — can switch persistence
- * off. It reads `resumeThreadId` and nothing else, and starts a thread from `cwd`,
- * `approvalPolicy` and an optional `model`, so there is no key here to reserve. What a user's own
- * `~/.codex/config.toml` does is outside this table's reach either way.
+ * Codex also reserves `persistSession: false`: the adapter maps this internal probe option to
+ * `thread/start.ephemeral`. Ordinary sessions must keep their transcript for resume and archive.
  *
- * Gemini is empty for a *third* reason, which is worth separating from Codex's. There is no option
- * intake to smuggle into at all: the ACP client adapter does not spread unmodelled `args` keys into
+ * Gemini has no option intake to smuggle into: the ACP client adapter does not spread args into
  * anything — it builds a `session/new` request out of `cwd` and `mcpServers` and drops the rest —
  * so the second escape hatch this table guards does not exist for it. If that ever changes, this
  * row is where the change has to be answered.
  */
 const RESERVED_ARG_VALUES: Record<Vendor, Readonly<Record<string, (value: unknown) => boolean>>> = {
   claude: { persistSession: (value) => value === false },
-  codex: {},
+  codex: { persistSession: (value) => value === false },
   gemini: {},
 };
 
@@ -1578,6 +1883,19 @@ export const RebindTarget = z.object({
   /** Terminal size for the resulting binding (§7.3). Only meaningful when it ends up in `pty`. */
   cols: TerminalAxis.optional(),
   rows: TerminalAxis.optional(),
+  /**
+   * Restart the agent on the binding it already has. Priced **T1** by {@link rebindTier}.
+   *
+   * Every other field of this target describes a *difference*, and a rebind that describes no
+   * difference is priced `null` and does nothing — which leaves "start this process again" with no
+   * way to be said. That is the one thing a caller wants when an MCP server failed to connect: the
+   * config is re-read and the servers are launched again by the act of starting the CLI, and no
+   * vendor exposes a narrower way to reach it (see {@link VENDOR_REQUERIES_MCP}).
+   *
+   * `false` is not "do not restart" — it is indistinguishable from the field being absent, because
+   * the other fields decide the tier on their own. Only `true` adds anything.
+   */
+  restart: z.boolean().optional(),
 });
 export type RebindTarget = z.infer<typeof RebindTarget>;
 
@@ -1644,6 +1962,15 @@ export function rebindTier(
   // Charged only when the resulting binding is a PTY. An `sdk` binding has no terminal, and
   // restarting an agent because a client volunteered its pane size would be a restart for nothing.
   if ((to.mode ?? from.mode) === "pty" && sizeChanged(from, to)) bump("T1");
+  /*
+    The one target that is priced for what it *does* rather than for what it changes.
+
+    A restart on the same binding is a restart — the process dies and the conversation resumes on a
+    new one — so it costs exactly what every other T1 costs, and `acceptTier` makes the caller say
+    so first. Pricing it lower because "nothing changed" would be the silent toggle §4.2 forbids,
+    read backwards: the binding is identical afterwards, and the agent was still killed.
+  */
+  if (to.restart === true) bump("T1");
   return tier;
 }
 

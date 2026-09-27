@@ -101,7 +101,9 @@ pub struct DaemonLock {
 impl std::fmt::Debug for DaemonLock {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Never the token: this type reaches a debug log.
-        f.debug_struct("DaemonLock").field("path", &self.path).finish_non_exhaustive()
+        f.debug_struct("DaemonLock")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
     }
 }
 
@@ -132,7 +134,10 @@ impl DaemonLock {
     /// direction. The TypeScript unlinks unconditionally; this is a deliberate divergence and one of
     /// the few in this crate.
     pub fn release(&self) {
-        if self.released.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        if self
+            .released
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
             return;
         }
         let mine = self.record.lock().expect("lock record").nonce.clone();
@@ -157,14 +162,19 @@ impl Drop for DaemonLock {
 }
 
 fn write_record(path: &Path, record: &LockRecord) -> std::io::Result<()> {
-    let body = format!("{}\n", serde_json::to_string_pretty(record).expect("a struct of scalars"));
+    let body = format!(
+        "{}\n",
+        serde_json::to_string_pretty(record).expect("a struct of scalars")
+    );
     std::fs::write(path, body)
 }
 
 #[must_use]
 pub fn read_lock_record(state_dir: &Path) -> Option<LockRecord> {
     let raw = std::fs::read_to_string(crate::paths::lock_path(state_dir)).ok()?;
-    serde_json::from_str::<LockRecord>(&raw).ok().filter(|record| record.schema == LOCK_SCHEMA)
+    serde_json::from_str::<LockRecord>(&raw)
+        .ok()
+        .filter(|record| record.schema == LOCK_SCHEMA)
 }
 
 /// `live` means refuse to start; `stale` means reap the lock.
@@ -190,7 +200,11 @@ async fn classify_holder_with(
         return HolderState::Stale;
     }
     if record.port > 0
-        && probe(format!("ws://127.0.0.1:{}", record.port), record.nonce.clone()).await
+        && probe(
+            format!("ws://127.0.0.1:{}", record.port),
+            record.nonce.clone(),
+        )
+        .await
     {
         return HolderState::Live;
     }
@@ -227,7 +241,9 @@ fn probe_daemon_info(url: String, nonce: String) -> futures::future::BoxFuture<'
     Box::pin(async move {
         let client = cadre_transport::TransportClient::new(
             url,
-            cadre_transport::TransportClientOptions { connect_timeout_ms: PROBE_TIMEOUT_MS },
+            cadre_transport::TransportClientOptions {
+                connect_timeout_ms: PROBE_TIMEOUT_MS,
+            },
         );
         let (tx, rx) = tokio::sync::oneshot::channel();
         let tx = Arc::new(Mutex::new(Some(tx)));
@@ -244,11 +260,15 @@ fn probe_daemon_info(url: String, nonce: String) -> futures::future::BoxFuture<'
         if client.connect().await.is_err() {
             return false;
         }
-        client.send(&cadre_protocol::generated::ClientCommand::DaemonInfoCmd(DaemonInfoCmd {
-            r#type: DaemonInfoCmd::TYPE.to_string(),
-        }));
-        let answered =
-            tokio::time::timeout(Duration::from_millis(PROBE_TIMEOUT_MS), rx).await.ok().and_then(Result::ok);
+        client.send(&cadre_protocol::generated::ClientCommand::DaemonInfoCmd(
+            DaemonInfoCmd {
+                r#type: DaemonInfoCmd::TYPE.to_string(),
+            },
+        ));
+        let answered = tokio::time::timeout(Duration::from_millis(PROBE_TIMEOUT_MS), rx)
+            .await
+            .ok()
+            .and_then(Result::ok);
         client.close().await;
         answered.as_deref() == Some(nonce.as_str())
     })
@@ -276,8 +296,10 @@ pub struct AcquireOptions {
 /// [`LockError::Held`] when another daemon holds it — with the holder's pid and port in the
 /// message, because "already running" without them is an error a user cannot act on.
 pub async fn acquire(options: &AcquireOptions) -> Result<DaemonLock, LockError> {
-    crate::paths::ensure_state_dir(&options.state_dir)
-        .map_err(|source| LockError::Io { path: options.state_dir.clone(), source })?;
+    crate::paths::ensure_state_dir(&options.state_dir).map_err(|source| LockError::Io {
+        path: options.state_dir.clone(),
+        source,
+    })?;
     let path = crate::paths::lock_path(&options.state_dir);
     let record = LockRecord {
         schema: LOCK_SCHEMA,
@@ -334,14 +356,22 @@ fn try_create(path: &Path, record: &LockRecord) -> Result<bool, LockError> {
     }
     match options.open(path) {
         Ok(mut file) => {
-            let body =
-                format!("{}\n", serde_json::to_string_pretty(record).expect("a struct of scalars"));
+            let body = format!(
+                "{}\n",
+                serde_json::to_string_pretty(record).expect("a struct of scalars")
+            );
             file.write_all(body.as_bytes())
-                .map_err(|source| LockError::Io { path: path.to_path_buf(), source })?;
+                .map_err(|source| LockError::Io {
+                    path: path.to_path_buf(),
+                    source,
+                })?;
             Ok(true)
         }
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-        Err(source) => Err(LockError::Io { path: path.to_path_buf(), source }),
+        Err(source) => Err(LockError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
     }
 }
 
@@ -431,7 +461,8 @@ mod tests {
         // a decode stricter than the original would return `None`, which `acquire` treats as stale
         // and **reaps**, silently stealing a lock the Node daemon is still honouring.
         let planted = r#"{"schema":1,"pid":1,"port":7878,"nonce":"n","startedAt":"not-a-date","startedBy":"foreground","token":"t"}"#;
-        let record: LockRecord = serde_json::from_str(planted).expect("the record must still parse");
+        let record: LockRecord =
+            serde_json::from_str(planted).expect("the record must still parse");
         assert_eq!(record.started_at, "not-a-date");
 
         // …and the branch it feeds is the TypeScript's: undatable means live, not stale, however
@@ -457,13 +488,20 @@ mod tests {
         };
         // This process is the holder, so `is_alive` is true for real and the grace window applies.
         let first = acquire(&options).await.expect("first acquire");
-        let err = acquire(&options).await.expect_err("second acquire must be refused");
+        let err = acquire(&options)
+            .await
+            .expect_err("second acquire must be refused");
         let message = err.to_string();
-        assert!(message.contains(&std::process::id().to_string()), "{message}");
+        assert!(
+            message.contains(&std::process::id().to_string()),
+            "{message}"
+        );
         assert!(message.contains("7878"), "{message}");
         drop(first);
         // …and once released, the directory is free again.
-        acquire(&options).await.expect("third acquire after release");
+        acquire(&options)
+            .await
+            .expect("third acquire after release");
     }
 
     #[tokio::test]
@@ -471,8 +509,11 @@ mod tests {
         let dir = temp_dir("stale");
         // pid 0 is never a live user process on either platform, and the record is old enough to
         // be outside the grace window.
-        let stale =
-            record(0, 7878, (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339());
+        let stale = record(
+            0,
+            7878,
+            (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339(),
+        );
         write_record(&crate::paths::lock_path(&dir), &stale).expect("plant");
         let lock = acquire(&AcquireOptions {
             state_dir: dir.clone(),
@@ -485,7 +526,10 @@ mod tests {
         .await
         .expect("stale lock must be reaped");
         assert_eq!(lock.record().nonce, "fresh");
-        assert_eq!(read_lock_record(&dir).expect("record").pid, std::process::id());
+        assert_eq!(
+            read_lock_record(&dir).expect("record").pid,
+            std::process::id()
+        );
     }
 
     #[tokio::test]
@@ -509,12 +553,17 @@ mod tests {
         // The successor, planted directly: acquiring it for real would need the first one to be
         // classified stale, which needs a dead pid, which this process is not.
         let successor = record(std::process::id(), 4242, chrono::Utc::now().to_rfc3339());
-        let successor = LockRecord { nonce: "second".into(), ..successor };
+        let successor = LockRecord {
+            nonce: "second".into(),
+            ..successor
+        };
         write_record(&path, &successor).expect("plant successor");
 
         first.release();
         assert_eq!(
-            read_lock_record(&dir).expect("the successor's lock must survive").nonce,
+            read_lock_record(&dir)
+                .expect("the successor's lock must survive")
+                .nonce,
             "second"
         );
     }

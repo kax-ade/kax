@@ -128,14 +128,23 @@ async fn run_turn(
     env: std::collections::BTreeMap<String, String>,
     model: Option<String>,
 ) -> (Outcome, Vec<String>) {
-    let opts = dm::SpawnOptions { cwd: cwd.display().to_string(), model, env, ..Default::default() };
+    let opts = dm::SpawnOptions {
+        cwd: cwd.display().to_string(),
+        model,
+        env,
+        ..Default::default()
+    };
     let started = match adapter.start(opts).await {
         Ok(started) => started,
         // A spawn that never happened is a refusal too — an unresolvable executable, say. Reported
         // rather than panicked so the caller decides whether it was the expected one.
         Err(err) => return (Outcome::Refused, vec![err.to_string()]),
     };
-    started.session.send(PROMPT).await.expect("the prompt reached the CLI");
+    started
+        .session
+        .send(PROMPT)
+        .await
+        .expect("the prompt reached the CLI");
 
     let mut events = started.events;
     let mut notes = Vec::new();
@@ -169,7 +178,10 @@ async fn run_turn(
 }
 
 fn text_of(data: &serde_json::Value, key: &str) -> String {
-    data.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_string()
+    data.get(key)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// The one thing every turn here is asked to do. A single word, no tools, so no approval gate is
@@ -242,7 +254,11 @@ async fn a_stored_profile_is_the_only_credential_a_session_needs() {
     // **The ambient credentials go away.** Everything from here on has exactly one place to get an
     // endpoint and a token from, which is the profile. Safe to mutate the process environment
     // because this file holds a single test, so nothing else is reading it concurrently.
-    for name in ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY"] {
+    for name in [
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_API_KEY",
+    ] {
         std::env::remove_var(name);
     }
     assert!(
@@ -256,15 +272,20 @@ async fn a_stored_profile_is_the_only_credential_a_session_needs() {
     std::fs::create_dir_all(&cwd).expect("a working directory for the session");
 
     // ---- 1. The profile authenticates. ---------------------------------------------------
-    let good = BridgedAdapter::new(claude_adapter(), true)
-        .with_providers(store_with(&root.join("state-good"), &base_url, &token));
+    let good = BridgedAdapter::new(claude_adapter(), true).with_providers(store_with(
+        &root.join("state-good"),
+        &base_url,
+        &token,
+    ));
     let (outcome, notes) = run_turn(&good, &cwd, TURN_BUDGET, BTreeMap::new(), Some(model())).await;
     assert_eq!(
         outcome,
         Outcome::Answered,
         "a session started from a stored profile did not complete a turn: {notes:?}"
     );
-    println!("PASS (1/4): a turn completed with the profile as the only credential CADRE supplied.");
+    println!(
+        "PASS (1/4): a turn completed with the profile as the only credential CADRE supplied."
+    );
 
     // ---- 2. The same profile with a wrong token does not. ---------------------------------
     //
@@ -279,7 +300,8 @@ async fn a_stored_profile_is_the_only_credential_a_session_needs() {
         &base_url,
         "sk-cadre-deliberately-invalid",
     ));
-    let (outcome, notes) = run_turn(&bad, &cwd, REFUSAL_BUDGET, BTreeMap::new(), Some(model())).await;
+    let (outcome, notes) =
+        run_turn(&bad, &cwd, REFUSAL_BUDGET, BTreeMap::new(), Some(model())).await;
     assert_eq!(
         outcome,
         Outcome::Refused,
@@ -298,7 +320,14 @@ async fn a_stored_profile_is_the_only_credential_a_session_needs() {
         "http://127.0.0.1:1",
         &token,
     ));
-    let (outcome, notes) = run_turn(&unreachable, &cwd, REFUSAL_BUDGET, BTreeMap::new(), Some(model())).await;
+    let (outcome, notes) = run_turn(
+        &unreachable,
+        &cwd,
+        REFUSAL_BUDGET,
+        BTreeMap::new(),
+        Some(model()),
+    )
+    .await;
     assert_eq!(
         outcome,
         Outcome::Refused,
@@ -327,7 +356,9 @@ async fn a_stored_profile_is_the_only_credential_a_session_needs() {
         Outcome::Answered,
         "a session with no active profile did not run on the vendor's own login: {notes:?}"
     );
-    println!("PASS (4/4): with no profile, nothing is injected and the vendor's own login is used.");
+    println!(
+        "PASS (4/4): with no profile, nothing is injected and the vendor's own login is used."
+    );
 
     settings_file_half(&root, &cwd, &base_url, &token).await;
     codex_half(&root, &cwd).await;
@@ -362,15 +393,21 @@ async fn settings_file_half(
     token: &str,
 ) {
     // ---- 1. A settings file authenticates a session. --------------------------------------
-    let good = BridgedAdapter::new(claude_adapter(), true)
-        .with_providers(settings_file_store(&root.join("sf-good"), base_url, token, false));
+    let good = BridgedAdapter::new(claude_adapter(), true).with_providers(settings_file_store(
+        &root.join("sf-good"),
+        base_url,
+        token,
+        false,
+    ));
     let (outcome, notes) = run_turn(&good, cwd, TURN_BUDGET, BTreeMap::new(), Some(model())).await;
     assert_eq!(
         outcome,
         Outcome::Answered,
         "a session in settings-file mode did not complete a turn: {notes:?}"
     );
-    println!("PASS (file 1/3): the vendor's own settings file supplied the endpoint and credential.");
+    println!(
+        "PASS (file 1/3): the vendor's own settings file supplied the endpoint and credential."
+    );
 
     // ---- 2. …and it is the file's token that did it. --------------------------------------
     let bad = BridgedAdapter::new(claude_adapter(), true).with_providers(settings_file_store(
@@ -379,7 +416,8 @@ async fn settings_file_half(
         "sk-cadre-deliberately-invalid",
         false,
     ));
-    let (outcome, notes) = run_turn(&bad, cwd, REFUSAL_BUDGET, BTreeMap::new(), Some(model())).await;
+    let (outcome, notes) =
+        run_turn(&bad, cwd, REFUSAL_BUDGET, BTreeMap::new(), Some(model())).await;
     assert_eq!(
         outcome,
         Outcome::Refused,
@@ -430,7 +468,13 @@ fn settings_file_store(
 
     let store = ProvidersStore::with_home(dir.join("state"), &home);
     store
-        .set(Vendor::Claude, &ProviderAuthMode::SettingsFile, None, &[], None)
+        .set(
+            Vendor::Claude,
+            &ProviderAuthMode::SettingsFile,
+            None,
+            &[],
+            None,
+        )
         .expect("the mode was written to the temporary state dir");
     Arc::new(store)
 }
@@ -451,7 +495,11 @@ async fn run_tool_turn(adapter: &BridgedAdapter, cwd: &std::path::Path) -> (bool
         Ok(started) => started,
         Err(err) => return (false, vec![format!("the session never started: {err}")]),
     };
-    started.session.send(TOOL_PROMPT).await.expect("the prompt reached the CLI");
+    started
+        .session
+        .send(TOOL_PROMPT)
+        .await
+        .expect("the prompt reached the CLI");
 
     let mut events = started.events;
     let mut notes = Vec::new();
@@ -467,7 +515,10 @@ async fn run_tool_turn(adapter: &BridgedAdapter, cwd: &std::path::Path) -> (bool
                 // The session ended without ever reaching a tool: inconclusive rather than a pass,
                 // so it is reported as a failure and the notes say why.
                 EventKind::Status if text_of(&event.data, "phase") == "exited" => {
-                    notes.push(format!("exited before any tool: {}", text_of(&event.data, "detail")));
+                    notes.push(format!(
+                        "exited before any tool: {}",
+                        text_of(&event.data, "detail")
+                    ));
                     return false;
                 }
                 other => notes.push(format!("[{other:?}] {}", event.data)),
@@ -487,7 +538,8 @@ async fn run_tool_turn(adapter: &BridgedAdapter, cwd: &std::path::Path) -> (bool
 
 /// A prompt that needs one tool and nothing else. `Write` is the tool the original measurement used
 /// — it is the one an ambient `bypassPermissions` approved without asking.
-const TOOL_PROMPT: &str = "Create a file called cadre-gate-probe.txt containing the single word ok. \
+const TOOL_PROMPT: &str =
+    "Create a file called cadre-gate-probe.txt containing the single word ok. \
                            Use the Write tool. Do not ask me anything first.";
 
 /// **The second vendor, and the one whose failure is unambiguous.**
@@ -509,7 +561,8 @@ async fn codex_half(root: &std::path::Path, cwd: &std::path::Path) {
         println!("SKIPPED (codex): no OPENAI_API_KEY in ~/.codex/auth.json.");
         return;
     };
-    if ad::codex::resolve_codex_app_server_command(&ad::path_search::PathSearchDeps::host()).is_err()
+    if ad::codex::resolve_codex_app_server_command(&ad::path_search::PathSearchDeps::host())
+        .is_err()
     {
         println!("SKIPPED (codex): no `codex` executable on this machine.");
         return;
@@ -517,8 +570,10 @@ async fn codex_half(root: &std::path::Path, cwd: &std::path::Path) {
     // The state this machine is in with nothing configured: the variable codex asks for is unset.
     // Asserted rather than assumed, because if it *were* set the case below would prove nothing.
     if std::env::var_os("OPENAI_API_KEY").is_some() {
-        println!("SKIPPED (codex): OPENAI_API_KEY is already in this environment, so a profile \
-                  could not be shown to be what supplied it.");
+        println!(
+            "SKIPPED (codex): OPENAI_API_KEY is already in this environment, so a profile \
+                  could not be shown to be what supplied it."
+        );
         return;
     }
 
@@ -540,7 +595,12 @@ async fn codex_half(root: &std::path::Path, cwd: &std::path::Path) {
         Arc::new(ad::codex_app_server::CodexAppServerAdapter::new()) as Arc<dyn ad::AgentAdapter>,
         false,
     )
-    .with_providers(store_for(Vendor::Codex, &root.join("state-codex"), None, &key));
+    .with_providers(store_for(
+        Vendor::Codex,
+        &root.join("state-codex"),
+        None,
+        &key,
+    ));
     let (outcome, notes) = run_turn(&with_profile, cwd, TURN_BUDGET, BTreeMap::new(), None).await;
     assert_eq!(
         outcome,
@@ -576,7 +636,13 @@ async fn codex_half(root: &std::path::Path, cwd: &std::path::Path) {
 fn codex_settings_file_store(dir: &std::path::Path) -> Arc<ProvidersStore> {
     let store = ProvidersStore::new(dir);
     store
-        .set(Vendor::Codex, &ProviderAuthMode::SettingsFile, None, &[], None)
+        .set(
+            Vendor::Codex,
+            &ProviderAuthMode::SettingsFile,
+            None,
+            &[],
+            None,
+        )
         .expect("the mode was written to the temporary state dir");
     Arc::new(store)
 }
@@ -584,7 +650,9 @@ fn codex_settings_file_store(dir: &std::path::Path) -> Arc<ProvidersStore> {
 /// `~/.codex/auth.json`'s `OPENAI_API_KEY`, which is where codex keeps it and where app-server mode
 /// does **not** look. Read, never printed.
 fn codex_api_key() -> Option<String> {
-    let path = cadre_daemon_support::home::home_dir().join(".codex").join("auth.json");
+    let path = cadre_daemon_support::home::home_dir()
+        .join(".codex")
+        .join("auth.json");
     let raw = std::fs::read_to_string(path).ok()?;
     let value = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
     let key = value.get("OPENAI_API_KEY")?.as_str()?.trim().to_string();
@@ -606,7 +674,10 @@ fn codex_api_key() -> Option<String> {
 /// establishes was itself a review finding.
 #[test]
 fn a_stored_token_reaches_no_second_file_under_the_state_dir() {
-    let root = std::env::temp_dir().join(format!("cadred-live-provider-hygiene-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!(
+        "cadred-live-provider-hygiene-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&root);
     let secret = "sk-cadre-hygiene-probe";
     let store = ProvidersStore::new(&root);
@@ -632,12 +703,17 @@ fn a_stored_token_reaches_no_second_file_under_the_state_dir() {
     let mut carrying = Vec::new();
     let mut stack = vec![root.clone()];
     while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).expect("the state dir is readable").flatten() {
+        for entry in std::fs::read_dir(&dir)
+            .expect("the state dir is readable")
+            .flatten()
+        {
             let path = entry.path();
             if path.is_dir() {
                 stack.push(path);
             } else if std::fs::read(&path).is_ok_and(|bytes| {
-                bytes.windows(secret.len()).any(|window| window == secret.as_bytes())
+                bytes
+                    .windows(secret.len())
+                    .any(|window| window == secret.as_bytes())
             }) {
                 carrying.push(path);
             }

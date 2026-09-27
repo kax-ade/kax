@@ -68,19 +68,22 @@ jobs:
       CARGO_INCREMENTAL: '0'
       CARGO_TERM_COLOR: always
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+        with:
+          # Self-hosted runners sharing a home must not replace each other's pnpm executable.
+          dest: ${{ runner.temp }}/pnpm-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
 
       # Node 22, the `engines.node` floor, exactly as `ci.yml` does. The app itself no longer needs
       # it - `cadre_exec` runs the native binary and nothing else - but pnpm, the workspace build and
       # the Tauri CLI all do.
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '22'
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
         with:
           toolchain: '1.96.0'
 
@@ -117,32 +120,26 @@ jobs:
         working-directory: crates
         run: cargo build -p cadre-cli --release --locked
 
+      # The relay this distribution offers on the first step of sign-in, from the one file that
+      # names it (packages/client/distribution.env, which documents the value and how to switch
+      # it). Unset, the option is hidden rather than shown pointing at nothing
+      # (src/platform/officialRelay.ts). Loaded here rather than set in vite.config.ts on
+      # purpose: this workflow is the boundary between "a build" and "our distribution", and a
+      # fork building its own installer gets the empty default. Only `KEY=value` lines are
+      # taken, and scripts/check-official-relay-url.mjs keeps any workflow from spelling the URL
+      # itself.
+      - name: Load the distribution settings
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -E '^CADRE_OFFICIAL_RELAY_URL=' packages/client/distribution.env | tee -a "$GITHUB_ENV"
+
       # Produces `bundle/msi/*.msi` and `bundle/nsis/*-setup.exe`, because `bundle.targets` is "all".
       # `build.rs` fails a release build outright if the `cadre` sidecar is missing or is the
       # zero-byte placeholder, so an installer that would ship nothing for the app to run cannot get
       # past this step.
       - name: Build installer
         run: pnpm --filter @cadre/client tauri build
-        env:
-          # The relay this distribution offers on the first step of sign-in. Unset, the option is
-          # hidden rather than shown pointing at nothing (src/platform/officialRelay.ts), which is
-          # what every installer built before this line did: a first-run user met an empty box and
-          # no way to know what to type.
-          #
-          # Set **here** rather than in vite.config.ts on purpose. This workflow is the boundary
-          # between "a build" and "our distribution", and a fork building its own installer should
-          # get the empty default, not a button pointing at our servers.
-          #
-          # `https://` explicitly: `probeRelay` refuses cleartext to anything but loopback, so a
-          # bare host would be normalised to https anyway and a literal `http://` would be refused
-          # outright. Spelling it out keeps the address on screen equal to the one contacted.
-          #
-          # Was `https://cadre.alayalab.ai` until 2026-08-30, which had **no A record** -
-          # so every installer built while that value stood shipped the exact failure the
-          # option exists to prevent, only louder: a prominent first-run button that
-          # resolves to nothing. Verify this name resolves before changing it again; no
-          # test can, because a test that made a DNS query would fail offline and in CI.
-          CADRE_OFFICIAL_RELAY_URL: https://cadre.tc-imba.com
 
       # `/S` is NSIS's silent switch and `/NCRC` skips a CRC pass over an installer we just built.
       # No `/D=`: the default `currentUser` location is what a teammate double-clicking this gets,
@@ -228,7 +225,7 @@ jobs:
       # Unsigned, and deliberately so for Preview: code signing and notarization are out of scope
       # (teammates click through SmartScreen). Keep that in mind before pointing anyone at these.
       - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: gear-cadre-windows-unsigned
           path: |

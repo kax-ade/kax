@@ -1,19 +1,32 @@
+import { bundledPluginManifests } from "../../workbench/pluginFrames.js";
+import { usePlatform } from "../../platform/context.js";
+import { loopbackTokenSource } from "../../daemon/loopbackToken.js";
+import { createLocalPluginController, routePluginControllerByMachine } from "./localPluginController.js";
+import { isWritable, machineAccessState, useMachineManageable, useMachineWritable } from "../MachinePermissionIcon.js";
+import type { Controller } from "../../store/controller.js";
+import { usePluginWidgetPrefs } from "../PluginWidgetLayer.js";
+import { setPluginWidgetHidden } from "../../workbench/pluginWidgets.js";
 import { PluginIcon } from "../pluginIcon.js";
 import { useChatListModel } from "../use-chat-list.js";
 import { pluginProjectTargets } from "../PluginSidebar.js";
 import { contributionOffered, contributionScope, isPluginInstalled } from "../../workbench/pluginScope.js";
 import { contributionAvailability, openPlugin, type PluginUnavailableReason } from "../openPlugin.js";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
-  Puzzle,
+  CircleCheck,
+  Loader2,
   Search,
   Settings2,
   ShieldCheck,
-  Sparkles,
 } from "lucide-react";
-import type { MachinePluginStateMsg, PluginSettingFieldMsg } from "@cadre/protocol";
-import { useController, useSessionState, useStoreApi } from "../../react/context.js";
+import type {
+  MachinePluginStateMsg,
+  PluginCatalogEntryMsg,
+  PluginInstallRequestMsg,
+  PluginSettingFieldMsg,
+} from "@cadre/protocol";
+import { AppProvider, useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { selectLocalMachineId } from "../../store/context.js";
 import { useLocale, useT, type MessageKey } from "../../i18n/index.js";
 import { Input } from "../ui/input.js";
@@ -22,7 +35,6 @@ import { cn } from "../../lib/utils.js";
 import { pluginThemeOf } from "../../theme/pluginThemes.js";
 import { selectAvailableThemes } from "../../theme/availableThemes.js";
 import type { Theme } from "../../theme/schema.js";
-import { isWritable, machineAccessState, useMachineManageable, useMachineWritable } from "../MachinePermissionIcon.js";
 import { Button } from "../ui/button.js";
 import {
   itemForValue,
@@ -43,8 +55,22 @@ import {
   DialogTitle,
 } from "../ui/dialog.js";
 import { closeWorkspacePage, getWorkspaceRoute, openMachineSettings } from "./route.js";
+import { PAGE_TITLE, SECTION_LABEL, EYEBROW } from "../ui/typography.js";
+import { PluginInstallDialog, type PluginInstallDetails } from "./PluginInstallDialog.js";
+import { PluginCatalogList, type CatalogState } from "./PluginCatalogList.js";
+import { canInstallFromFile, parseInstallUrl, type InstallUrlRefusal } from "./pluginInstallSources.js";
+import { pickPluginArchive } from "../../tauri/pluginArchive.js";
+import { hasTauriBridge } from "../../store/credentials.js";
+import { createRegistryClient, type RegistryClient } from "../../plugins/registryClient.js";
+import { shouldCheckCatalog } from "../../plugins/catalogCheck.js";
+import { updatesFor, type PluginUpdate } from "../../plugins/pluginUpdates.js";
+import { BUILD_VERSION } from "../../platform/buildVersion.js";
+import { useLocalDaemonControls } from "../../daemon/context.js";
 
 type PluginState = MachinePluginStateMsg;
+const appOnly = (plugin: PluginState) => plugin.manifest.contributions.every((item) => item.kind === "theme" || contributionScope(plugin.manifest, item.id)?.min === "app");
+const APP_CATALOG: readonly PluginState[] = bundledPluginManifests().map((manifest) => ({ manifest, enabled: false })).filter(appOnly);
+type PluginAction = "install" | "uninstall" | "enable" | "disable";
 type Contribution = PluginState["manifest"]["contributions"][number];
 
 const KIND_KEYS: Record<Contribution["kind"], MessageKey> = {
@@ -56,8 +82,8 @@ const KIND_KEYS: Record<Contribution["kind"], MessageKey> = {
 
 /** Why the Store could not open a plugin, in the reader's words. */
 const REFUSAL_KEYS = {
-  "disabled-on-machine": "workspace.pluginStore.refusedDisabled",
   "not-installed": "workspace.pluginStore.refusedNotInstalled",
+  "disabled-on-machine": "workspace.pluginStore.refusedDisabled",
   "machine-offline": "workspace.pluginStore.refusedOffline",
   "machine-unknown": "workspace.pluginStore.refusedOffline",
   "level-out-of-range": "workspace.pluginStore.refusedNoProject",
@@ -76,7 +102,7 @@ function contributionName(contribution: Contribution): string {
 }
 
 /**
- * The provenance badge a tile or card wears, or `undefined` for none.
+ * The provenance badge a card wears, or `undefined` for none.
  *
  * Only the sources a person can *do* something about are named: `bundled` ships with the app and
  * cannot be uninstalled; `url` and `path` were put there by hand, outside any registry, and are
@@ -98,7 +124,7 @@ function SourceBadge({ plugin }: { plugin: PluginState }) {
   const key = sourceBadgeKey(plugin);
   if (key === undefined) return null;
   return (
-    <span data-testid="plugin-source-badge" className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-[10px] text-muted-foreground">
+    <span data-testid="plugin-source-badge" className="mt-1 mr-1 inline-flex rounded-full bg-accent px-1.5 py-0.5 text-2xs text-muted-foreground">
       {t(key)}
     </span>
   );
@@ -237,7 +263,7 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
               setValues((current) => ({ ...current, [field.key]: valueForItem(next) }))
             }
           >
-            <SelectTrigger id={id} size="sm" className="w-full bg-background">
+            <SelectTrigger id={id} size="sm" className="w-full">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -263,7 +289,7 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
             id={id}
             type="password"
             autoComplete="off"
-            className="h-8 text-xs"
+            className="h-8 text-xs md:text-xs"
             value={secretDrafts[field.key] ?? ""}
             placeholder={isSet ? "••••••••" : field.placeholder}
             disabled={disabled}
@@ -296,7 +322,7 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
         <span className="font-medium">{label}</span>
         <Input
           id={id}
-          className="h-8 text-xs"
+          className="h-8 text-xs md:text-xs"
           value={values[field.key] ?? ""}
           placeholder={field.placeholder}
           disabled={disabled}
@@ -309,7 +335,7 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
 
   return (
     <section aria-labelledby="plugin-store-settings">
-      <h3 id="plugin-store-settings" className="flex items-center gap-2 text-sm font-medium">
+      <h3 id="plugin-store-settings" className={`${EYEBROW} flex items-center gap-2`}>
         <Settings2 className="h-4 w-4 text-muted-foreground" aria-hidden />
         {t("workspace.pluginStore.settings")}
       </h3>
@@ -323,10 +349,11 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
         {fields.map(control)}
         {!writable ? <p className="text-xs text-muted-foreground">{t("workspace.pluginStore.settingsReadOnly")}</p> : null}
         <div className="flex items-center gap-3">
-          <Button type="submit" size="sm" disabled={disabled}>
+          <Button type="submit" size="sm" disabled={disabled} className="shrink-0">
             {phase === "saving" ? t("workspace.pluginStore.settingsSaving") : t("workspace.pluginStore.settingsSave")}
           </Button>
-          <span role="status" className={cn("text-xs", phase === "saveFailed" || phase === "readFailed" ? "text-destructive" : "text-muted-foreground")}>
+          {/* A flex item carrying a plugin's or daemon's words: it may shrink and break anywhere. */}
+          <span role="status" className={cn("min-w-0 flex-1 text-xs [overflow-wrap:anywhere]", phase === "saveFailed" || phase === "readFailed" ? "text-destructive" : "text-muted-foreground")}>
             {phase === "loading" ? t("workspace.pluginStore.settingsLoading") : null}
             {phase === "saved" ? t("workspace.pluginStore.settingsSaved") : null}
             {phase === "readFailed" ? t("workspace.pluginStore.settingsReadFailed", { message: message ?? "" }) : null}
@@ -339,33 +366,113 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
 }
 
 
-/** A section heading in the store: the title on the left, an optional aside on the right, a rule under both. */
+/** A section heading in the store: the title on the left, an optional aside on the right. */
 function SectionHeading({ id, title, aside }: { id: string; title: string; aside?: string }) {
   return (
-    <div className="flex items-baseline justify-between gap-3 border-b border-border pb-2">
-      <h3 id={id} className="min-w-0 break-words text-base font-semibold">{title}</h3>
+    <div className="flex items-baseline justify-between gap-3">
+      <h3 id={id} className={`min-w-0 break-words ${SECTION_LABEL}`}>{title}</h3>
       {aside ? <span className="shrink-0 text-xs text-muted-foreground">{aside}</span> : null}
     </div>
   );
 }
 
+function WidgetVisibility({ pluginId, contributionId, title }: { pluginId: string; contributionId: string; title: string }) {
+  const prefs = usePluginWidgetPrefs(pluginId, contributionId);
+  // A 24px box to hit, not the 13px native square alone.
+  return <label className="inline-flex min-h-6 min-w-6 cursor-pointer items-center justify-center">
+    <input type="checkbox" aria-label={title} checked={!prefs.hidden}
+      onChange={(event) => setPluginWidgetHidden(pluginId, contributionId, !event.target.checked)} />
+  </label>;
+}
+
 const KIND_ORDER: readonly Contribution["kind"][] = ["editor", "widget", "theme", "service"];
 type KindFilter = Contribution["kind"] | "all";
 
+/** Why a pasted URL was refused, in the reader's words. Reported beside the box, never sent. */
+const URL_REFUSAL_KEYS = {
+  empty: "workspace.pluginStore.packageUrlEmpty",
+  unparsable: "workspace.pluginStore.packageUrlUnparsable",
+  scheme: "workspace.pluginStore.packageUrlScheme",
+  tooLong: "workspace.pluginStore.packageUrlTooLong",
+} as const satisfies Record<InstallUrlRefusal, MessageKey>;
+
 /**
- * The bundled-plugin catalog. Installation deliberately remains the daemon's existing enable bit.
+ * What a pending *delete* is about. Three shapes because the command takes two forms and one of
+ * those forms means two different things to a person:
  *
- * Laid out the way a plugin marketplace reads: a title and a search box, the installed plugins as a
- * strip of labelled tiles, a type filter, then responsive cards with full names and separate actions.
- * The roster the daemon reports *is* the catalog -- every manifest it
- * knows is one this build bundles -- so there is one list, and an installed plugin appears both in
- * the strip and, with its Open/Uninstall actions, in its row.
+ * - `package` -- an installed package, removed by the id it provides.
+ * - `revert` -- the same command against a package that shadows a bundled twin, which is why the
+ *   confirmation says the bundled version comes back rather than that the plugin goes away.
+ * - `directory` -- a *Not loaded* row, which has no id to name it by. The directory is root-relative
+ *   (`hello-frame/1.0.0`), which is all the daemon ever sends and all it accepts.
  */
-export function PluginStorePage({
-  preferredMachineId,
-}: {
+type DeleteTarget =
+  | { kind: "package" | "revert"; pluginId: string; pluginName: string }
+  | { kind: "directory"; directory: string };
+
+/**
+ * A registry to talk to instead of the one the setting names.
+ *
+ * The **only** seam this page has for the network, and it exists because the alternative is worse:
+ * a scenario or a unit test that stubbed the ambient `fetch` would be stubbing the whole page's
+ * network, including the daemon transport, to reach one client. Nothing in the app passes it.
+ */
+type RegistrySeam = { registryClientForTests?: RegistryClient };
+
+/**
+ * The bundled-plugin catalog with independent installation and enablement.
+ *
+ * A searchable card catalog with contribution and installation filters. Installation and
+ * settings are local to this app; machine-dependent enablement uses the local daemon.
+ */
+export function PluginStorePage({ preferredMachineId, registryClientForTests }: { preferredMachineId?: string } & RegistrySeam) {
+  const contextId = useSessionState((s) => s.active.contextId);
+  return contextId === "local"
+    ? <PluginStoreContent preferredMachineId={preferredMachineId} registryClientForTests={registryClientForTests} />
+    : <SharedWorkspacePluginStore preferredMachineId={preferredMachineId} registryClientForTests={registryClientForTests} />;
+}
+
+function SharedWorkspacePluginStore({ preferredMachineId, registryClientForTests }: { preferredMachineId?: string } & RegistrySeam) {
+  const store = useStoreApi();
+  const base = useController();
+  const platform = usePlatform();
+  const t = useT();
+  const [controller, setController] = useState<Controller>();
+  const [error, setError] = useState<string>();
+  const [attempt, setAttempt] = useState(0);
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    let active = true;
+    const local = createLocalPluginController(store, base, undefined, loopbackTokenSource(platform.localDaemon));
+    setError(undefined);
+    setReady(false);
+    // Both connections, chosen per machine. Handing the local one to the whole page is what bound
+    // the Store to this box and cost a remote session its editors -- see the note on the router.
+    setController(routePluginControllerByMachine(base, local.controller, () => local.machineId()));
+    void local.load().then(() => { if (active) setReady(true); })
+      .catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : String(reason)); });
+    return () => { active = false; local.dispose(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the platform is fixed for the app's life (`main.tsx` builds it once); a scenario's inline stub would restart the Store on every render
+  }, [store, base, attempt]);
+  if (!controller) return <p role="status" className="p-6">{t("workspace.pluginStore.loading")}</p>;
+  return <AppProvider value={{ store, controller }}>
+    <PluginStoreContent
+      preferredMachineId={preferredMachineId}
+      registryClientForTests={registryClientForTests}
+      localUnavailable={!ready}
+      localError={error}
+      retryLocal={() => setAttempt((value) => value + 1)}
+    />
+  </AppProvider>;
+}
+
+function PluginStoreContent({ preferredMachineId, registryClientForTests, localUnavailable = false, localError, retryLocal }: RegistrySeam & {
   preferredMachineId?: string;
-}) {
+  /** The independent local connection is not ready. Says nothing about any other machine. */
+  localUnavailable?: boolean;
+  localError?: string;
+  retryLocal?: () => void;
+} = {}) {
   const t = useT();
   const controller = useController();
   const store = useStoreApi();
@@ -374,63 +481,189 @@ export function PluginStorePage({
   const localMachineId = useSessionState(selectLocalMachineId);
   const activeSessionId = useSessionState((s) => s.activeSessionId);
   const activeSession = useSessionState((s) => activeSessionId ? s.sessions.get(activeSessionId) : undefined);
-  const installedSet = useSessionState((s) => s.installedPlugins);
   /*
-    Whose plugins this page is about. The route's machine when it named one (a machine's settings
-    page opened the store *for that machine*); else the active session's, because a plugin is
-    opened for a session and the session lives somewhere; else the local machine. Any machine the
-    active context knows is addressable: the daemon answers plugin commands under the caller's share
-    role and the transport routes them by machine, so this page no longer has a "local only" card.
+    Two rosters, each selected as the stable reference the store replaces on change and merged in
+    render. Merging inside a selector would mint a new Map per call, which `useSyncExternalStore`
+    reads as a snapshot that never settles.
   */
-  const [chosenMachineId, setChosenMachineId] = useState<string>();
-  // The roster map itself -- a stable reference the store replaces on change -- so everything
-  // derived below is derived in render rather than by selectors that mint a new value per call
-  // (which `useSyncExternalStore` would read as a snapshot that never settles).
-  const machineRows = useSessionState((s) => s.machines);
+  const activeRows = useSessionState((s) => s.machines);
+  const localRows = useSessionState((s) => s.contexts.get("local")?.machines);
   const contextId = useSessionState((s) => s.active.contextId);
+  const [chosenMachineId, setChosenMachineId] = useState<string>();
+  /*
+    Whose plugins this page is about, over the union of the two rosters.
+
+    The union is what lets this page do both of its jobs. A relay workspace does not list the
+    reader's own machine, so without the local roster somebody in a shared workspace could not
+    manage plugins here (#643); without the active one the page cannot be about the machine a
+    session actually runs on (#682). On an id both rosters carry -- this box, shared into a relay
+    the reader is also in -- the active context's row wins: that is the context an open resolves
+    through, so its roster and its permissions are the truthful ones.
+  */
+  // Built rather than spread so both halves of the rule hold at once: the active row *wins* a
+  // shared id, and the active machines still come *first*, which is what makes the last-resort
+  // `machineIds[0]` and the picker's order stable rather than dependent on which map was spread.
+  const machineRows = new Map(activeRows);
+  for (const [id, row] of localRows ?? []) if (!machineRows.has(id)) machineRows.set(id, row);
   const machineIds = [...machineRows.keys()];
   const known = (id: string | undefined) => (id !== undefined && machineRows.has(id) ? id : undefined);
-  // A machine picked on this page beats the route's, which beats the session's, which beats this
-  // box; with none of those, the first online machine the context lists -- and the picker in the
-  // header is how a reader with several moves off it.
-  const machineId = known(chosenMachineId) ?? known(preferredMachineId) ?? known(activeSession?.machineId) ?? known(localMachineId)
-    ?? [...machineRows.values()].find((row) => row.online !== false)?.machineId ?? machineIds[0];
+  // A machine picked on this page beats the route's (a machine's settings page opens the store
+  // *for that machine*), which beats the session's, because a plugin is opened for a session and
+  // the session lives somewhere; then this box, then the first machine in reach that is awake.
+  // Every candidate resolves to a **key** of `machineRows`, including this last-resort one, which
+  // is why it reads the entry rather than the row's own `machineId`. The picker's items come from
+  // the same keys, and a Radix select handed a value no item carries does not merely display it
+  // wrong -- it clears the value and reports the clear as an edit (`ui/select.tsx`).
+  // With no chat in front, a shared workspace's active project names a machine as surely as a chat
+  // would -- when its checkouts all live on one. Only there: in the local context it is this box.
+  const projectMachines = [...new Set(projectTargets.map((target) => target.machineId))];
+  const projectMachineId = contextId !== "local" && projectMachines.length === 1 ? projectMachines[0] : undefined;
+  const machineId = known(chosenMachineId) ?? known(preferredMachineId) ?? known(activeSession?.machineId)
+    ?? known(projectMachineId) ?? known(localMachineId)
+    ?? [...machineRows].find(([, row]) => row.online !== false)?.[0] ?? machineIds[0];
   const machine = machineId ? machineRows.get(machineId) : undefined;
-  const plugins = machine?.plugins;
+  const isThisBox = machineId !== undefined && machineId === localMachineId;
+  /*
+    The local connection's troubles belong to the local machine and to nothing else.
+
+    Conflating them is the other half of #682: `offline` used to fold `unavailable` in, so a relay
+    context with no local daemon painted an "Offline" badge over a remote machine that was up, and
+    stood a page-level "could not be loaded" alert over a catalog that had loaded fine.
+  */
+  const unavailable = localUnavailable && isThisBox;
+  const connectionError = isThisBox ? localError : undefined;
+  const plugins = machine?.plugins ?? APP_CATALOG;
+  /*
+    Whether an app-level plugin can be installed *here*. App-level plugins run in this window, not
+    on any machine, so one only a remote roster advertises is one this build cannot run -- listing
+    it is honest, offering to install it is not. Machine plugins install on the page's machine and
+    are gated on `writable` instead.
+  */
+  const localCatalog = localMachineId === undefined ? undefined : localRows?.get(localMachineId)?.plugins;
+  // The catalog is a parameter so a click can pass the store's current one rather than this paint's.
+  const installableHere = (plugin: PluginState, catalog = localCatalog) => !appOnly(plugin)
+    || APP_CATALOG.some((local) => local.manifest.id === plugin.manifest.id)
+    || (catalog ?? []).some((local) => local.manifest.id === plugin.manifest.id);
   // Which Node the daemon would run a service with, from its last `machine.node.result`. Absent
   // until the read below lands; absent never reads as "no Node".
   const nodeRuntime = machine?.nodeRuntime;
-  const offline = machine?.online === false;
   /*
-    Who may install: this box's owner is always its owner; on a remote machine the daemon refuses
-    anyone but the machine's owner (`RelayPluginsHost`: any role reads, `Owner` writes), and of the
-    relay's two verdicts `manage` is the one that tracks that, not `write` -- a workspace member
-    writes to the machine's sessions and may not reconfigure the machine. An honest UI, not the
-    enforcement: the daemon still says no to a button this gets wrong.
+    **Whether this page's commands for this machine travel over the local socket.**
+
+    True only for this box seen from a shared workspace, which is exactly when
+    `SharedWorkspacePluginStore` is mounted. In the local context there is no bridge and the roster
+    row is the authority as it always was.
+  */
+  const bridgedHere = contextId !== "local" && isThisBox;
+  /*
+    Reachable for *management*, which is a different question from reachable over the relay.
+
+    A relay's roster row for the reader's own box reports what the relay can see, and the relay is
+    not the path this page takes to it -- a stale or absent presence record there would otherwise
+    paint an "Offline" badge over a machine whose daemon is answering on `daemonUrl`, and disable
+    every control with it. Same argument as `writable` below; opening is the one thing that really
+    does go over the relay, and it is gated on `openable` instead.
+  */
+  const offline = machine === undefined || (bridgedHere ? unavailable : machine.online === false);
+  /*
+    Who may change this machine's roster -- gated on **the route the command takes**, not on a
+    relay's verdict about a machine it does not speak for.
+
+    Three cases, because there are three routes. This box's writes go over the independent local
+    connection, so the only question is whether that connection is up; the daemon on the other end
+    enforces the rest. A relayed machine's writes need `manage` rather than `write`: the daemon
+    refuses anyone but the machine's owner (`crates/cadred/src/plugins.rs`: any role reads, `Owner`
+    writes), and of the relay's two verdicts `manage` is the one that tracks that -- a workspace
+    member writes to the machine's sessions and may not reconfigure the machine. With no relay in
+    the picture at all, there is nobody to ask and the local daemon decides.
+
+    **Asking `useMachineWritable` for this box would be wrong in a way no test here catches.** The
+    relay never lists the reader's own machine, so `machineAccessState(undefined, true, "loaded")`
+    is `"unknown"` and `isWritable("unknown")` is false -- managing this box from a shared
+    workspace, which is the whole of #643, would lock the moment `GET /machines/access` answered.
+    An honest UI, not the enforcement: the daemon still says no to a button this gets wrong.
   */
   const writableHere = useMachineWritable(machineId ?? "");
   const manageable = useMachineManageable(machineId ?? "");
-  const isThisBox = machineId !== undefined && machineId === localMachineId;
-  const writable = isThisBox ? writableHere : manageable;
+  const relayScoped = useSessionState((s) => s.relayScoped);
+  const writable = machineId !== undefined
+    && (bridgedHere ? !unavailable : relayScoped ? manageable : writableHere);
+  /*
+    Opening resolves through the active context (`openPlugin` reads `state.machines`), so a machine
+    only this box's roster knows can be managed from here but never opened on -- and a machine the
+    relay says is down cannot be opened on either, however well the local socket is doing.
+  */
+  const activeRow = machineId === undefined ? undefined : activeRows.get(machineId);
+  const openable = activeRow !== undefined && activeRow.online !== false;
   const themeId = useSessionState((s) => s.themeId);
   const setThemeId = useSessionState((s) => s.setThemeId);
   const fonts = useSessionState((s) => s.fonts);
   const setFonts = useSessionState((s) => s.setFonts);
   const availableThemes = useSessionState(selectAvailableThemes);
+  const installedSet = useSessionState((s) => s.installedPlugins);
+  const disabledAppPlugins = useSessionState((s) => s.disabledAppPlugins);
+  const isInstalled = (plugin: PluginState) => isPluginInstalled(installedSet, plugin.manifest.id);
+  const isEnabled = (plugin: PluginState) => appOnly(plugin) ? !disabledAppPlugins?.includes(plugin.manifest.id) : plugin.enabled;
+
 
   const [error, setError] = useState<string>();
+  const [pendingActions, setPendingActions] = useState<ReadonlyMap<string, PluginAction>>(() => new Map());
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const [selectedId, setSelectedId] = useState<string>();
   const [query, setQuery] = useState("");
+  const [installedOnly, setInstalledOnly] = useState(false);
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
+  /*
+    The package layer's own state. All of it is about *files on a machine* and none of it touches
+    the app-wide installed set -- except at the one point `addPackage` records it, which is what
+    keeps an added package from being installed, enabled and offered nowhere.
+  */
+  /** The source a confirmation is open for; `undefined` means no dialog. */
+  const [pendingSource, setPendingSource] = useState<PluginInstallRequestMsg>();
+  /**
+   * What the registry said about that source, for a `registry` one. Set together with
+   * `pendingSource` and cleared with it, because a name from one plugin's version document over
+   * another plugin's source line would be the one thing this dialog must never do.
+   */
+  const [pendingDetails, setPendingDetails] = useState<PluginInstallDetails>();
+  /** The inline URL prompt: `undefined` when closed, the draft (possibly empty) when open. */
+  const [urlDraft, setUrlDraft] = useState<string>();
+  /** A URL this page refused. Reported beside the box, because it never reached the daemon. */
+  const [urlProblem, setUrlProblem] = useState<InstallUrlRefusal>();
+  const [pendingDelete, setPendingDelete] = useState<DeleteTarget>();
+  /** An install on the wire. Page-level rather than per-plugin: before the daemon answers there is no id. */
+  const [adding, setAdding] = useState(false);
   const searchBox = useRef<HTMLInputElement>(null);
   const generation = useRef(0);
 
   const read = useCallback(() => {
     setBusyIds(new Set());
-    if (!machineId || offline) return;
+    setPendingActions(new Map());
+    /*
+      And the package layer's own in-flight state, for `busyIds`' reason and one more.
+
+      Both are cleared by the *generation* guard on the way out of `addPackage` / `deletePackage`, so
+      an operation whose page has since changed machine deliberately leaves them alone -- which means
+      nothing else would ever put them back, and the Add buttons would stay disabled for the life of
+      the page behind an install nobody can report the end of. This is where they come back.
+
+      A confirmation that is still open goes with them. `pendingSource` and `pendingDelete` carry no
+      machine, and `addPackage` sends to whichever machine the page is showing *now*: a person who
+      opened "Add from file…" for one machine, switched the machine picker, and pressed Add would have
+      sent that machine's local path to a different one -- against a dialog that named the first by
+      name. Closing it is the honest answer; the source is one click away again.
+    */
+    setAdding(false);
+    setPendingSource(undefined);
+    setPendingDetails(undefined);
+    setPendingDelete(undefined);
+    setUrlDraft(undefined);
+    setUrlProblem(undefined);
     const mine = ++generation.current;
     setError(undefined);
+    // `unavailable` is this box's own connection, so this skips the read only for the machine that
+    // connection serves -- a relayed machine answers over the workspace's controller regardless.
+    if (!machineId || offline || unavailable) return;
     void controller.readMachinePlugins(machineId).catch((reason: unknown) => {
       if (generation.current !== mine) return;
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -439,7 +672,7 @@ export function PluginStorePage({
     // on. The answer lands in the store (`setMachineNodeRuntime`), not here; a daemon that predates
     // the command answers nothing, and the card then says nothing about Node either.
     void controller.readMachineNode(machineId).catch(() => undefined);
-  }, [controller, machineId, offline]);
+  }, [controller, machineId, offline, unavailable]);
 
   useEffect(() => {
     read();
@@ -447,6 +680,83 @@ export function PluginStorePage({
       generation.current += 1;
     };
   }, [read]);
+
+  /*
+    The registry half of this page, and every rule about *when* it may speak.
+
+    The client is memoised on the URL rather than on the store's identity, because a new client per
+    render would restart every icon read below it. `registryClientForTests` is the seam the scenarios
+    and the unit tests use; nothing in the app passes it, so the shipped page always builds its own
+    from the setting.
+  */
+  const registryUrl = useSessionState((s) => s.registryUrl);
+  const catalogSnapshot = useSessionState((s) => s.pluginCatalog);
+  const catalogCheckedAt = useSessionState((s) => s.pluginCatalogCheckedAt);
+  const setPluginCatalog = useSessionState((s) => s.setPluginCatalog);
+  const setPluginUpdateCount = useSessionState((s) => s.setPluginUpdateCount);
+  const registry: RegistryClient | undefined = useMemo(
+    () => (registryClientForTests ?? (registryUrl === "" ? undefined : createRegistryClient(registryUrl))),
+    [registryClientForTests, registryUrl],
+  );
+  /**
+   * The version `engines.cadre` is matched against — **or `undefined`, which is often the honest
+   * answer.**
+   *
+   * Nothing on the wire carries a daemon's version: `MachineInfo` has no such field, so for a
+   * machine across a relay this client genuinely does not know, and `enginesAdmit` treats absence as
+   * "no objection" rather than as an exclusion. That direction is chosen: the alternative hides a
+   * release the remote daemon could have run, with a row saying it needs a newer CADRE than the one
+   * it is about to be installed on.
+   *
+   * For **this** box there are two answers and the better one is asked for first. The local daemon
+   * probe reports the running process's own `cadreVersion` (`daemon.info`), which is the real
+   * subject of the question; `BUILD_VERSION` is the fallback, and a reasonable one because the app
+   * bundles the `cadre` binary as a sidecar built from the same tree. The probe is inert outside a
+   * `LocalDaemonProvider` — the web build, every scenario, every unit test — which is exactly when
+   * the fallback applies.
+   */
+  const localDaemon = useLocalDaemonControls();
+  const daemonVersion = isThisBox ? localDaemon.status?.info?.cadreVersion ?? BUILD_VERSION : undefined;
+
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  /**
+   * Which base this mount has already started a read for.
+   *
+   * The second half of the anti-storm rule, and the half `shouldCheckCatalog` cannot supply: the
+   * predicate is a function of *landed* state, so between starting a request and its answer arriving
+   * it still says yes. `StrictMode` — which this app really does mount under (`main.tsx`) —
+   * double-invokes every effect, so without this the first open of the Store is two requests.
+   *
+   * A ref rather than state, because changing it must not re-render, and it is deliberately **not**
+   * cleared on cleanup: clearing it is what would let StrictMode's second invocation through.
+   */
+  const catalogAsked = useRef<string>();
+
+  /**
+   * The catalog read, and the **only** place one is started.
+   *
+   * Two guards, and neither replaces the other. `shouldCheckCatalog` bounds the rate across mounts
+   * and relaunches from state that is stored (see that function for the four cases); `catalogAsked`
+   * bounds it *within* a mount, where nothing has landed yet.
+   *
+   * The read is **not** aborted on unmount, unlike the roster read above. Its answer is app-level
+   * state — the snapshot every later open reuses and the badge the nav draws with the Store closed —
+   * so a read that has already left is one whose result is wanted whether or not this page is still
+   * on screen. Its ten-second deadline lives inside the client, so nothing here can hang.
+   */
+  useEffect(() => {
+    if (registry === undefined) return;
+    if (catalogAsked.current === registryUrl) return;
+    if (!shouldCheckCatalog(catalogSnapshot, catalogCheckedAt, registryUrl, Date.now())) return;
+    catalogAsked.current = registryUrl;
+    setCatalogLoading(true);
+    void registry.searchCatalog({}).then((result) => {
+      setCatalogLoading(false);
+      setPluginCatalog(result.ok
+        ? { registryUrl, ok: true, entries: result.value.entries }
+        : { registryUrl, ok: false, error: result.error });
+    });
+  }, [registry, catalogSnapshot, catalogCheckedAt, registryUrl, setPluginCatalog]);
 
   /*
     A roster that arrived by any route clears a failed read.
@@ -458,54 +768,67 @@ export function PluginStorePage({
     through `read`. The roster's arrival is the evidence the failure is stale.
   */
   useEffect(() => {
-    if (plugins !== undefined) setError(undefined);
-  }, [plugins]);
+    if (machine?.plugins !== undefined) setError(undefined);
+  }, [machine?.plugins]);
 
-  /** Whether the viewer may change this machine's roster right now, from the store's enforcing inputs. */
-  function machineWritableNow(current: ReturnType<typeof store.getState>): boolean {
-    if (!machineId) return false;
-    return machineId === selectLocalMachineId(current)
-      ? isWritable(machineAccessState(current.machineAccess.get(machineId), current.relayScoped, current.machineAccessStatus))
-      : current.machineManage.has(machineId);
-  }
-
-  /** A plugin any machine has a say in: one with a contribution bound deeper than `app`. */
-  function machineScoped(plugin: PluginState): boolean {
-    return plugin.manifest.contributions.some((contribution) => contribution.kind !== "theme"
-      && contributionScope(plugin.manifest, contribution.id)?.min !== "app");
+  /** One machine's row as this page sees it: the active context's, else this box's. See the union above. */
+  function machineRowNow(current: ReturnType<typeof store.getState>, id: string) {
+    return current.machines.get(id) ?? current.contexts.get("local")?.machines.get(id);
   }
 
   /**
-   * Turn one plugin on or off on this machine -- the per-machine layer, which the daemon enforces
-   * under the caller's share role. A context, permission or liveness update can land between the
-   * last paint and this event, so the enforcing inputs are re-read before a stale control can put a
-   * command on the wire: the same context this page chose its machine in (another relay may list a
-   * machine under the same id), the machine still known and online, and this viewer still allowed.
+   * Whether the viewer may change this machine's roster **right now**, from the store's enforcing
+   * inputs rather than from the last paint.
+   *
+   * A context, permission or liveness update can land between the paint and the click, so this is
+   * re-read before a stale control can put a command on the wire: the machine still allowed, and
+   * for this box its connection still up. The caller checks the context separately, because a
+   * relay may list a machine under an id another one also uses.
    */
-  async function setEnabledOnMachine(pluginId: string, enabled: boolean): Promise<boolean> {
+  function machineWritableNow(current: ReturnType<typeof store.getState>): boolean {
     if (!machineId) return false;
+    if (current.active.contextId !== "local" && machineId === selectLocalMachineId(current)) return !unavailable;
+    return current.relayScoped
+      ? current.machineManage.has(machineId)
+      : isWritable(machineAccessState(current.machineAccess.get(machineId), current.relayScoped, current.machineAccessStatus));
+  }
+
+  async function setInstalled(pluginId: string, enabled: boolean, installed = enabled) {
     const current = store.getState();
-    const currentMachine = current.machines.get(machineId);
-    const currentPlugin = currentMachine?.plugins?.find((plugin) => plugin.manifest.id === pluginId);
-    if (
-      current.active.contextId !== contextId
-      || !currentMachine
-      || currentMachine.online === false
-      || !machineWritableNow(current)
-      || !currentPlugin
-      || currentPlugin.enabled === enabled
-    ) return false;
+    if (current.active.contextId !== contextId) return;
+    const currentPlugin = machineId ? machineRowNow(current, machineId)?.plugins?.find((plugin) => plugin.manifest.id === pluginId) : undefined;
+    const actionablePlugin = currentPlugin ?? APP_CATALOG.find((plugin) => plugin.manifest.id === pluginId);
+    if (!installed) {
+      current.setPluginInstalled(pluginId, false);
+      return;
+    }
+    if (!actionablePlugin) return;
+    if (appOnly(actionablePlugin)) {
+      const localNow = selectLocalMachineId(current);
+      if (!installableHere(actionablePlugin, localNow === undefined ? undefined : current.contexts.get("local")?.machines.get(localNow)?.plugins)) return;
+      if (!isPluginInstalled(current.installedPlugins, pluginId)) current.setPluginInstalled(pluginId, true);
+      store.getState().setAppPluginEnabled(pluginId, enabled);
+      return;
+    }
+    // Liveness follows the route, as `offline` does: this box's writes go over the local socket, so
+    // the relay's presence record for it is not the one to ask -- `machineWritableNow` already
+    // asked that connection.
+    const bridgedNow = current.active.contextId !== "local" && machineId === selectLocalMachineId(current);
+    if (!currentPlugin || !machineId || !machineWritableNow(current)
+      || (!bridgedNow && machineRowNow(current, machineId)?.online === false)) return;
+    const action: PluginAction = !enabled ? "disable" : isInstalled(currentPlugin) ? "enable" : "install";
     const mine = generation.current;
+    setPendingActions((current) => new Map(current).set(pluginId, action));
     setBusyIds((current) => new Set(current).add(pluginId));
     setError(undefined);
     try {
-      await controller.setMachinePluginEnabled(machineId, pluginId, enabled);
-      return true;
+      if (currentPlugin.enabled !== enabled) await controller.setMachinePluginEnabled(machineId, pluginId, enabled);
+      if (generation.current === mine && store.getState().active.contextId === contextId) store.getState().setPluginInstalled(pluginId, true);
     } catch (reason) {
       if (generation.current === mine) setError(reason instanceof Error ? reason.message : String(reason));
-      return false;
     } finally {
       if (generation.current === mine) {
+        setPendingActions((current) => { const next = new Map(current); next.delete(pluginId); return next; });
         setBusyIds((current) => {
           const next = new Set(current);
           next.delete(pluginId);
@@ -516,25 +839,211 @@ export function PluginStorePage({
   }
 
   /**
-   * Install or uninstall app-wide -- the layer that decides whether a plugin is offered anywhere
-   * (spec §3, D5). Installing a machine-scoped plugin that is off on this machine also turns it on
-   * here, when this viewer may, so one click yields a working plugin; the app layer is recorded
-   * only once that write has landed, so nothing reads as installed before it is. Uninstalling
-   * touches no machine: the daemon's bit stays as it was for the day the plugin is reinstalled.
+   * Put a package on this machine, and then make it *offerable*.
+   *
+   * The second half is the part that is easy to leave out and impossible to diagnose afterwards. The
+   * daemon's install sets its own per-machine enable bit; whether a contribution is offered anywhere
+   * is the **app-wide** record (`installedPlugins`, spec §3, D5), and nothing on the daemon side
+   * writes that. An install that skipped it would leave the package installed, enabled, and offered
+   * by no surface in the product -- which reads exactly like an install that silently failed.
+   *
+   * Which id to record is the daemon's own answer (`installed.pluginId`), not a guess: nobody in
+   * this window has opened the archive, so only the machine that unpacked it knows which plugin was
+   * inside. This used to be worked out by difference -- whatever the roster now held that it did not
+   * before -- which was a heuristic standing in for a fact the daemon already had.
+   *
+   * It records that id **whatever the prior state was**, which is the part the difference could not
+   * express. A record made by difference is an inference; a person clicking *Add from file…* or
+   * *Add from URL…* is an explicit request for that package to be usable, and the answer to "was
+   * this id already recorded" does not change what the click meant. The case that settles it:
+   * sideloading a newer version of a **bundled** plugin the person had uninstalled app-wide. The id
+   * was in the roster all along as the bundled copy, so no difference names it -- the package lands,
+   * the machine bit is set, the newer version shadows the bundled one, and *nothing anywhere offers
+   * it*. No visible change at all, which reads exactly like an install that silently failed.
+   *
+   * An *uninstall* is still the app layer's own verb and is untouched by this: the rule is about
+   * what an explicit add means, not about an add outranking a later removal.
    */
-  async function setInstalled(plugin: PluginState, installed: boolean) {
-    const pluginId = plugin.manifest.id;
-    if (!installed) {
-      store.getState().setPluginInstalled(pluginId, false);
+  async function addPackage(source: PluginInstallRequestMsg) {
+    // The context this page chose its machine in, re-read before the send rather than only after the
+    // answer: another relay may list a machine under the same id, and a confirmation pressed after
+    // the context moved would put a package on a different person's machine. `read` closes an open
+    // confirmation on a machine change; this covers the change `read` cannot see.
+    if (!machineId || store.getState().active.contextId !== contextId || !machineWritableNow(store.getState())) return;
+    setPendingSource(undefined);
+    setPendingDetails(undefined);
+    const mine = generation.current;
+    setAdding(true);
+    setError(undefined);
+    try {
+      const snapshot = await controller.installMachinePlugin(machineId, source);
+      if (generation.current !== mine || store.getState().active.contextId !== contextId) return;
+      // Absent only from a daemon that predates the field. Nothing is recorded then, rather than a
+      // guess: the roster is the whole machine's, and the wrong id recorded here offers a plugin the
+      // person did not add.
+      if (snapshot.installed) store.getState().setPluginInstalled(snapshot.installed.pluginId, true);
+    } catch (reason) {
+      if (generation.current === mine) setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      if (generation.current === mine) setAdding(false);
+    }
+  }
+
+  /**
+   * *Get* a catalog row, or *Update* an installed one. One function, because they are one command:
+   * the same `registry` source, the same confirmation, the same install.
+   *
+   * The **version document is read first**, and that is not only so the dialog has a name and a
+   * digest to show. It is the one check available before anything is fetched that the release being
+   * offered really exists at that version — a catalog page can be a minute stale, and a row whose
+   * version was yanked in between should say so here rather than as a daemon error after the
+   * confirmation.
+   *
+   * Nothing installs from this: it opens the confirmation, and `addPackage` is what sends.
+   */
+  async function getFromRegistry(entry: PluginCatalogEntryMsg, version: string) {
+    if (registry === undefined || !machineId || store.getState().active.contextId !== contextId) return;
+    // The base this read is about, captured so the check after the await compares like with like.
+    const base = registryUrl;
+    const mine = generation.current;
+    setBusyIds((current) => new Set(current).add(entry.id));
+    setError(undefined);
+    try {
+      const result = await registry.readCatalogVersion(entry.id, version);
+      if (generation.current !== mine) return;
+      /*
+        The Registry URL is a setting, and this read is not instant.
+
+        `generation` covers unmount and a machine change; it says nothing about the *registry* being
+        replaced while a version document was in flight. Without this check the old registry's answer
+        would open a confirmation naming a base the user has since moved away from, and pressing Add
+        would install from it. Raised by an independent review.
+      */
+      if (store.getState().registryUrl !== base) return;
+      if (!result.ok) {
+        setError(result.error.message);
+        return;
+      }
+      /*
+        The registry's own answer about the id it was asked for. A document naming another plugin (or
+        another version) is one this page must not turn into a confirmation: the dialog would name
+        one package and the daemon would fetch what it was asked for, which is exactly the pairing a
+        confirmation exists to make impossible. The daemon checks this again on its side (plan 3
+        task 10) -- twice, because neither end being wrong is the property, not either one.
+      */
+      if (result.value.id !== entry.id || result.value.version !== version
+        // The *manifest* too, and not only the document's own two fields. They are what the daemon
+        // reads and what the package becomes once it lands, so a document whose envelope agrees and
+        // whose manifest does not is the same substitution wearing a different hat. Added by an
+        // independent review; the daemon checks both halves as well (install.rs), which is the
+        // point — neither end being wrong is the property.
+        || result.value.manifest.id !== entry.id || result.value.manifest.version !== version) {
+        setError(t("workspace.pluginStore.catalogMismatch", { plugin: entry.displayName }));
+        return;
+      }
+      /*
+        A yanked release is still *downloadable* by exact version — that is what keeps an existing
+        install working (§4.3) — but it is withdrawn, and not offering a new one is the whole
+        purpose of yanking it. The catalog list cannot know: it is fetched at most once a day, so
+        the version it names may have been withdrawn since. This document is the first thing that
+        says so, and it said so and was ignored. Raised by an independent review.
+      */
+      if (result.value.yanked) {
+        setError(t("workspace.pluginStore.catalogYanked", { plugin: entry.displayName, version }));
+        return;
+      }
+      /*
+        And a release with no archive at all is nothing to confirm. The daemon refuses it after the
+        confirmation, which is the wrong side of the dialog to learn it on.
+      */
+      if (result.value.assets.length === 0) {
+        setError(t("workspace.pluginStore.catalogNoAsset", { plugin: entry.displayName, version }));
+        return;
+      }
+      // Only for a release that ships one archive; see `PluginInstallDetails`.
+      const only = result.value.assets.length === 1 ? result.value.assets[0] : undefined;
+      setPendingDetails({
+        name: entry.displayName,
+        publisher: entry.publisher,
+        version,
+        ...(only === undefined ? {} : { sha256: only.sha256 }),
+      });
+      setPendingSource({ kind: "registry", registry: base, pluginId: entry.id, version });
+    } finally {
+      if (generation.current === mine) {
+        setBusyIds((current) => {
+          const next = new Set(current);
+          next.delete(entry.id);
+          return next;
+        });
+      }
+    }
+  }
+
+  /**
+   * Ask the host for an archive path and, if one came back, confirm it. Nothing here reads the file.
+   *
+   * The `catch` is load-bearing rather than defensive. `pickPluginArchive` resolves `null` for the
+   * two ordinary "nothing to do" answers -- a dismissed dialog, a window with no host -- so a
+   * *rejection* is the host itself failing to open a dialog, which is exactly the case a person needs
+   * told: without this the promise rejects into `void`, the button does nothing at all, and the only
+   * trace is an unhandled rejection in a console they do not have.
+   */
+  async function chooseArchive() {
+    const mine = generation.current;
+    try {
+      const path = await pickPluginArchive();
+      if (path !== null && generation.current === mine) setPendingSource({ kind: "path", path });
+    } catch (reason) {
+      if (generation.current === mine) setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  }
+
+  /** Validate the pasted URL and open the confirmation, or report inline and send nothing. */
+  function submitUrl() {
+    const parsed = parseInstallUrl(urlDraft ?? "");
+    if (!parsed.ok) {
+      setUrlProblem(parsed.reason);
       return;
     }
-    const current = store.getState();
-    const currentPlugin = machineId ? current.machines.get(machineId)?.plugins?.find((p) => p.manifest.id === pluginId) : undefined;
-    const needsMachine = machineScoped(plugin) && currentPlugin !== undefined && !currentPlugin.enabled
-      && current.machines.get(machineId ?? "")?.online !== false && machineWritableNow(current);
-    if (needsMachine && !(await setEnabledOnMachine(pluginId, true))) return;
-    if (store.getState().active.contextId !== contextId) return;
-    store.getState().setPluginInstalled(pluginId, true);
+    setUrlDraft(undefined);
+    setUrlProblem(undefined);
+    setPendingSource({ kind: "url", url: parsed.url });
+  }
+
+  /**
+   * Take a package off this machine. One call for all three buttons, because they are one command:
+   * *Delete package*, *Revert to bundled* (the same delete, whose effect is that the bundled twin
+   * loads again) and *Delete* on a *Not loaded* row.
+   *
+   * The daemon's refusals are shown rather than swallowed -- notably its "delete it by id instead"
+   * for a directory `installed.json` still names, which is advice the reader can act on and which
+   * would be invisible if this reported only that something went wrong.
+   */
+  async function deletePackage(target: DeleteTarget) {
+    // Re-read for `addPackage`'s reason, and it matters more here: this one deletes.
+    if (!machineId || store.getState().active.contextId !== contextId || !machineWritableNow(store.getState())) return;
+    setPendingDelete(undefined);
+    const mine = generation.current;
+    const busyKey = target.kind === "directory" ? target.directory : target.pluginId;
+    setBusyIds((current) => new Set(current).add(busyKey));
+    setError(undefined);
+    try {
+      await controller.uninstallMachinePlugin(
+        machineId,
+        target.kind === "directory" ? { directory: target.directory } : { pluginId: target.pluginId },
+      );
+    } catch (reason) {
+      if (generation.current === mine) setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      if (generation.current === mine) {
+        setBusyIds((current) => {
+          const next = new Set(current);
+          next.delete(busyKey);
+          return next;
+        });
+      }
+    }
   }
 
   /**
@@ -549,7 +1058,12 @@ export function PluginStorePage({
     setBusyIds((current) => new Set(current).add(plugin.manifest.id));
     setError(undefined);
     const action = { pluginId: plugin.manifest.id, contributionId: editor.id, title: editor.title };
-    const known = activeSession?.machineId === machineId
+    // The store replaces the project sidebar: project-capable tools must survive chat switches.
+    const projectKey = store.getState().activeProjectKey;
+    const hasProject = contributionOffered(plugin, editor.id, "project", store.getState().installedPlugins)
+      && projectTargets.some((target) => target.machineId === machineId
+        && contributionAvailability(store.getState(), action, { machineId, workspacePath: target.workspacePath }) === undefined);
+    const known = contributionScope(plugin.manifest, editor.id)?.max !== "machine" && !hasProject && activeSession?.machineId === machineId
       ? { machineId, workspacePath: activeSession.cwd || undefined, sessionId: activeSession.sessionId }
       : { machineId };
     try {
@@ -557,7 +1071,9 @@ export function PluginStorePage({
         contextId,
         projects: projectTargets.filter((target) => target.machineId === machineId),
         // The reader left this page, or the chat this open was for is no longer the one in front of them.
-        stillWanted: (state) => getWorkspaceRoute() === requestedFrom && (known.sessionId === undefined || state.activeSessionId === known.sessionId),
+        stillWanted: (state) => getWorkspaceRoute() === requestedFrom
+          && (!hasProject || state.activeProjectKey === projectKey)
+          && (known.sessionId === undefined || state.activeSessionId === known.sessionId),
       });
       if (getWorkspaceRoute() !== requestedFrom) return;
       if (outcome === "opened") closeWorkspacePage();
@@ -602,7 +1118,7 @@ export function PluginStorePage({
    * button's claim true; it also covers a contribution the client's own schema refused.
    */
   function offeredTheme(plugin: PluginState, contribution: Extract<Contribution, { kind: "theme" }>): Theme | undefined {
-    if (!isPluginInstalled(installedSet, plugin.manifest.id)) return undefined;
+    if (!isInstalled(plugin) || !isEnabled(plugin)) return undefined;
     const theme = pluginThemeOf(plugin.manifest.id, contribution);
     if (!theme) return undefined;
     return availableThemes.find((candidate) => candidate.id === theme.id && candidate.author === plugin.manifest.id)
@@ -614,15 +1130,20 @@ export function PluginStorePage({
   // packages this build ships and the ones a person installed (`crates/cadred/src/plugins/packages.rs`
   // reads both) -- so the roster *is* the catalog. An allowlist here once hid Desktop Pet from the
   // only page that can turn a plugin on. The directories it found and could *not* load are listed
-  // apart, below the installed strip.
+  // apart, above the catalog.
   const catalogPlugins = plugins ?? [];
   const selected = catalogPlugins.find((plugin) => plugin.manifest.id === selectedId);
-  const isInstalled = (plugin: PluginState) => isPluginInstalled(installedSet, plugin.manifest.id);
   const installedPlugins = catalogPlugins.filter(isInstalled);
-  // Orthogonal to the strip above it: that one lists what is *installed* (the app layer), this one
-  // lists package directories the daemon found and could not load at all, so there is nothing to
+  // Orthogonal to the installed filter: that one is about what is *installed* (the app layer), this
+  // one lists package directories the daemon found and could not load at all, so there is nothing to
   // install or enable. Provenance and enablement are different questions about the same package.
   const notLoaded = machine?.pluginsBroken ?? [];
+  // Plugin ids the daemon says it is still installing. Absent on a daemon that predates installs,
+  // which reads as none -- the same way `pluginsBroken` absent reads as nothing broken.
+  const installingIds = new Set(machine?.pluginsInstalling ?? []);
+  // A path names a file on the machine that reads it, so this is offered for the local box only, and
+  // only where there is a host to open a native dialog.
+  const canAddFile = canInstallFromFile(isThisBox, hasTauriBridge());
 
   // The filter offers only the kinds the catalog actually has, in a fixed order, so a build with
   // no theme plugin does not show a "Theme" pill that can only ever empty the list. A chosen kind
@@ -633,7 +1154,52 @@ export function PluginStorePage({
   );
   const activeKind: KindFilter = kindFilter !== "all" && kinds.includes(kindFilter) ? kindFilter : "all";
   const needle = query.trim().toLocaleLowerCase();
+
+  /*
+    The catalog, as this render sees it. A snapshot read from **another** registry counts as nothing
+    known: the setting changed and the effect above is about to replace it, and offering *Get*
+    against the previous registry's rows in the meantime would install from a base the user has
+    moved away from.
+  */
+  const currentCatalog = catalogSnapshot?.registryUrl === registryUrl ? catalogSnapshot : undefined;
+  const catalogEntries = currentCatalog?.ok === true ? currentCatalog.entries : [];
+  /*
+    Filtered **here**, not by asking the registry again with `?q=`.
+
+    The search box is a keystroke stream; a request per keystroke is the loop the once-a-day rule
+    exists to prevent, and it would put the catalog into a loading state on every character while a
+    reader watched. One page is what a catalog of this size is, and the box already filters the
+    machine's own list the same way.
+  */
+  const visibleCatalog = needle.length === 0
+    ? catalogEntries
+    : catalogEntries.filter((entry) => [entry.displayName, entry.id, entry.publisher, entry.description ?? ""]
+      .join("\n").toLocaleLowerCase().includes(needle));
+  const catalogState: CatalogState = registry === undefined
+    ? { kind: "idle" }
+    : catalogLoading
+      ? { kind: "loading" }
+      : currentCatalog === undefined
+        ? { kind: "idle" }
+        : currentCatalog.ok
+          ? { kind: "ready", entries: visibleCatalog }
+          : { kind: "failed", error: currentCatalog.error };
+
+  /*
+    Which installed packages the registry has something newer for -- and the count the workspace
+    nav badges, which is why it is written to the store rather than kept here: the nav is drawn
+    whether or not this page is mounted.
+
+    **Nothing here installs.** `updatesFor` answers a question; a person pressing Update is what
+    sends anything.
+  */
+  const updates = updatesFor(catalogPlugins, catalogEntries, daemonVersion);
+  const updateFor = new Map<string, PluginUpdate>(updates.map((update) => [update.pluginId, update]));
+  useEffect(() => {
+    setPluginUpdateCount(updates.length);
+  }, [updates.length, setPluginUpdateCount]);
   const visiblePlugins = catalogPlugins.filter((plugin) => {
+    if (installedOnly && !isInstalled(plugin)) return false;
     if (activeKind !== "all" && !plugin.manifest.contributions.some((c) => c.kind === activeKind)) return false;
     if (needle.length === 0) return true;
     const haystack = [
@@ -646,28 +1212,7 @@ export function PluginStorePage({
     return haystack.includes(needle);
   });
 
-  if (!machineId || !machine) {
-    return <p className="p-6 text-sm text-muted-foreground">{t("workspace.pluginStore.noMachine")}</p>;
-  }
-
-  const machineName = machine.name || machineId;
-
-  if (plugins === undefined && !offline && error === undefined) {
-    return <p className="p-6 text-sm text-muted-foreground">{t("workspace.pluginStore.loading")}</p>;
-  }
-
-  if (plugins === undefined && error !== undefined) {
-    return (
-      <div className="grid justify-items-start gap-3 p-6 text-sm">
-        <p role="alert" className="text-destructive">{t("workspace.pluginStore.loadFailed", { message: error })}</p>
-        <Button size="sm" variant="outline" onClick={read}>{t("workspace.pluginStore.retry")}</Button>
-      </div>
-    );
-  }
-
-  if (plugins === undefined) {
-    return <p className="p-6 text-sm text-muted-foreground">{t("workspace.pluginStore.offline", { machine: machineName })}</p>;
-  }
+  const machineName = machine?.name || machineId || t("workspace.home.thisMachine");
 
   const editorOf = (plugin: PluginState) => plugin.manifest.contributions.find(
     (contribution): contribution is Extract<Contribution, { kind: "editor" }> => contribution.kind === "editor",
@@ -679,85 +1224,167 @@ export function PluginStorePage({
     && plugin.manifest.contributions.some((contribution) => contribution.kind === "service" && (contribution.runtime ?? "node") === "node");
 
   const actionButtons = (plugin: PluginState) => {
-    const editor = editorOf(plugin);
-    const busy = busyIds.has(plugin.manifest.id);
+    const editors = plugin.manifest.contributions.filter((c): c is Extract<Contribution, { kind: "editor" }> => c.kind === "editor");
+    const editor = editors[0];
+    const zeroPlugin = ["cadre.gear-zero-sync", "cadre.gear-zero-help"].includes(plugin.manifest.id);
+    /*
+      Two kinds of busy, and they must not be confused. `appBusy` is a command *this page* has in
+      flight for the plugin -- the app-wide record, or the machine's enable bit -- and it is what
+      renames the Install/Uninstall button to say so. `installingHere` is the daemon writing a
+      package's files, which disables every action on the card (none of them can be honoured until
+      the files are there) but must **not** relabel the app-layer button: an install in progress
+      once read "Uninstalling…" because both were folded into one flag.
+    */
+    const installingHere = installingIds.has(plugin.manifest.id);
+    const appBusy = busyIds.has(plugin.manifest.id);
+    const update = updateFor.get(plugin.manifest.id);
+    const busy = appBusy || installingHere;
+    const locallyAvailable = installableHere(plugin);
     const installed = isInstalled(plugin);
-    const pendingKey = installed
-      ? "workspace.pluginStore.uninstalling"
-      : "workspace.pluginStore.installing";
-    const actionLabel = busy
-      ? t(pendingKey)
-      : t(installed ? "workspace.pluginStore.uninstall" : "workspace.pluginStore.install");
-    const actionAria = busy
-      ? t(
-        installed ? "workspace.pluginStore.statusUninstalling" : "workspace.pluginStore.statusInstalling",
-        { plugin: plugin.manifest.name },
-      )
-      : t(
-        installed ? "workspace.pluginStore.uninstallAria" : "workspace.pluginStore.installAria",
-        { plugin: plugin.manifest.name },
-      );
-    // The second layer, for a plugin a machine has a say in: on or off on *this* machine, once
-    // installed. The daemon enforces it under the share role; the button only asks.
-    const machineSwitch = installed && machineScoped(plugin) ? (
-      <Button size="sm" variant={plugin.enabled ? "ghost" : "outline"} disabled={!writable || offline || busy}
-        aria-pressed={plugin.enabled}
-        aria-label={t(plugin.enabled ? "workspace.pluginStore.disableOnAria" : "workspace.pluginStore.enableOnAria", { plugin: plugin.manifest.name, machine: machineName })}
-        onClick={() => void setEnabledOnMachine(plugin.manifest.id, !plugin.enabled)}>
-        {t(plugin.enabled ? "workspace.pluginStore.enabledOn" : "workspace.pluginStore.disabledOn", { machine: machineName })}
-      </Button>
-    ) : null;
+    const pending = pendingActions.get(plugin.manifest.id);
+    const action = installed ? "uninstall" : "install";
+    const waiting = appBusy && (pending === action || pending === undefined);
+    const actionLabel = t(waiting
+      ? installed ? "workspace.pluginStore.uninstalling" : "workspace.pluginStore.installing"
+      : installed ? "workspace.pluginStore.uninstall" : "workspace.pluginStore.install");
+    const actionAria = t(waiting
+      ? installed ? "workspace.pluginStore.statusUninstalling" : "workspace.pluginStore.statusInstalling"
+      : installed ? "workspace.pluginStore.uninstallAria" : "workspace.pluginStore.installAria",
+      { plugin: plugin.manifest.name });
     // Offerable from where this page stands: with the active chat (session level), or for one of
     // the active project's checkouts on this machine (project level) -- the resolver asks which.
     const state = store.getState();
-    const sessionMatches = activeSession?.machineId === machineId;
-    const withChat = machineId !== undefined && sessionMatches && editor !== undefined && contributionOffered(plugin, editor.id, "session", state.installedPlugins)
-      && contributionAvailability(state, { pluginId: plugin.manifest.id, contributionId: editor.id, title: editor.title },
-        { machineId, workspacePath: activeSession.cwd || undefined, sessionId: activeSession.sessionId }) === undefined;
-    const forProject = machineId !== undefined && editor !== undefined && contributionOffered(plugin, editor.id, "project", state.installedPlugins)
-      && projectTargets.some((target) => target.machineId === machineId && contributionAvailability(state,
-        { pluginId: plugin.manifest.id, contributionId: editor.id, title: editor.title }, { machineId, workspacePath: target.workspacePath }) === undefined);
-    const canOpen = !busy && editor !== undefined && (withChat || forProject);
+    const sessionMatches = activeSession !== undefined && activeSession.machineId === machineId;
+    // Opening goes over the active context, so it needs that context's row for this machine, up.
+    const canOpen = openable && !offline && !busy;
+    const openButtons = editors.map((entry) => {
+      // Help delivery is opened from the accepted task's local project.
+      if (plugin.manifest.id === "cadre.gear-zero-help" && entry.id === "cadre.gear-zero-help.delivery") return null;
+      const action = { pluginId: plugin.manifest.id, contributionId: entry.id, title: entry.title };
+      const offered = (level: "machine" | "project" | "session") => contributionOffered(plugin, entry.id, level, state.installedPlugins);
+      const withChat = machineId !== undefined && sessionMatches && offered("session")
+        && contributionAvailability(state, action, { machineId, workspacePath: activeSession.cwd || undefined, sessionId: activeSession.sessionId }) === undefined;
+      const forProject = machineId !== undefined && offered("project")
+        && projectTargets.some((target) => target.machineId === machineId && contributionAvailability(state, action, { machineId, workspacePath: target.workspacePath }) === undefined);
+      const forMachine = machineId !== undefined && offered("machine")
+        && contributionAvailability(state, action, { machineId }) === undefined;
+      if (!canOpen || !(withChat || forProject || forMachine)) return null;
+      return <Button key={entry.id} size="sm" variant="default" className="h-7 rounded-full px-3 text-xs"
+        aria-label={zeroPlugin ? `Open ${plugin.manifest.name}` : t("workspace.pluginStore.openAria", { plugin: editors.length > 1 ? entry.title : plugin.manifest.name })}
+        onClick={() => void openEditor(plugin, entry)}>
+        {zeroPlugin ? "Open" : editors.length > 1 ? entry.title : t("workspace.pluginStore.open")}
+      </Button>;
+    });
+    /*
+      The **package** layer, and the third kind of control on a card: files on this machine, which is
+      not the same question as either install or enable.
+
+      *Revert to bundled* and *Delete package* are one command (`uninstall { pluginId }`) under two
+      names, because deleting the installed copy of an id this build also ships means the bundled twin
+      loads again -- so `shadowed` decides which sentence is true, and it wins when both could be
+      drawn. A `bundled` package offers neither: the daemon refuses to delete out of its own install
+      tree. So does a roster with no `installed` at all, which is a daemon that predates packages and
+      therefore cannot be asked. An app-level entry drawn from this build's own manifests with no
+      machine behind it has no `installed` either, so it offers neither.
+
+      `shadowed` alone decides it, and **not** the app-wide `installed` flag: whether a plugin is
+      offered anywhere has nothing to do with which files a delete would leave behind.
+    */
+    const packageAction = plugin.shadowed !== undefined
+      ? { kind: "revert" as const, label: "workspace.pluginStore.packageRevert" as const, aria: "workspace.pluginStore.packageRevertAria" as const }
+      : plugin.installed !== undefined && plugin.installed.source !== "bundled"
+        ? { kind: "package" as const, label: "workspace.pluginStore.packageDelete" as const, aria: "workspace.pluginStore.packageDeleteAria" as const }
+        : undefined;
     return (
       <>
-        {canOpen ? (
-          <Button size="sm" aria-label={t("workspace.pluginStore.openAria", { plugin: plugin.manifest.name })}
-            onClick={() => void openEditor(plugin, editor)}>
-            {t("workspace.pluginStore.open")}
+        {installingHere ? (
+          <span
+            role="status"
+            aria-label={t("workspace.pluginStore.packageAddingAria", { plugin: plugin.manifest.name, machine: machineName })}
+            className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+          >
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+            {t("workspace.pluginStore.packageAdding")}
+          </span>
+        ) : null}
+        {openButtons}
+        {/*
+          The registry has a newer version this daemon can run. The same `registry` install path a
+          catalog row's *Get* takes, confirmation and all -- an update replaces software that is
+          running, so it is not a quieter operation than an install and must not have a quieter
+          dialog. Gated on the same writes as the package buttons.
+        */}
+        {update ? (
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 rounded-full px-3 text-xs"
+            disabled={!writable || offline || busy}
+            aria-label={t("workspace.pluginStore.catalogUpdateAria", { plugin: plugin.manifest.name, version: update.to })}
+            onClick={() => void getFromRegistry(update.entry, update.to)}
+          >
+            {t("workspace.pluginStore.catalogUpdate", { version: update.to })}
           </Button>
         ) : null}
-        {machineSwitch}
         <Button
           size="sm"
-          variant={installed ? "ghost" : "outline"}
-          disabled={busy}
+          variant={installed ? "secondary" : "default"}
+          className={cn("h-7 rounded-full px-3 text-xs", installed && "shadow-none")}
+          disabled={busy || (!installed && (!locallyAvailable || (!appOnly(plugin) && (!writable || offline))))}
           aria-label={actionAria}
           aria-busy={busy}
-          onClick={() => void setInstalled(plugin, !installed)}
+          onClick={() => void setInstalled(plugin.manifest.id, !installed)}
         >
           {actionLabel}
         </Button>
+        {installed && (!isEnabled(plugin) || editor === undefined) ? (
+          <Button size="sm" variant={isEnabled(plugin) ? "secondary" : "default"}
+            className={cn("h-7 rounded-full px-3 text-xs", isEnabled(plugin) && "shadow-none")}
+            disabled={busy || !locallyAvailable || (!appOnly(plugin) && (!writable || offline))}
+            aria-busy={appBusy && (pending === "disable" || pending === "enable")}
+            aria-label={t(isEnabled(plugin) ? "workspace.pluginStore.disableAria" : "workspace.pluginStore.enableAria", { plugin: plugin.manifest.name })}
+            onClick={() => void setInstalled(plugin.manifest.id, !isEnabled(plugin), true)}>
+            {t(appBusy && (pending === "disable" || pending === "enable")
+              ? isEnabled(plugin) ? "workspace.pluginStore.disabling" : "workspace.pluginStore.enabling"
+              : isEnabled(plugin) ? "workspace.pluginStore.disable" : "workspace.pluginStore.enable")}
+          </Button>
+        ) : null}
+        {packageAction ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 rounded-full px-3 text-xs text-destructive hover:text-destructive"
+            disabled={!writable || offline || busy}
+            aria-label={t(packageAction.aria, { plugin: plugin.manifest.name })}
+            onClick={() => setPendingDelete({ kind: packageAction.kind, pluginId: plugin.manifest.id, pluginName: plugin.manifest.name })}
+          >
+            {t(packageAction.label)}
+          </Button>
+        ) : null}
       </>
     );
   };
 
   const statusText = (plugin: PluginState) => t(
     busyIds.has(plugin.manifest.id)
-      ? isInstalled(plugin)
+      ? pendingActions.get(plugin.manifest.id) === "disable"
+        ? "workspace.pluginStore.disabling"
+        : pendingActions.get(plugin.manifest.id) === "enable"
+          ? "workspace.pluginStore.enabling"
+          : isInstalled(plugin)
         ? "workspace.pluginStore.statusUninstalling"
         : "workspace.pluginStore.statusInstalling"
-      : isInstalled(plugin)
-        ? "workspace.pluginStore.statusInstalled"
-        : "workspace.pluginStore.statusNotInstalled",
+      : !isInstalled(plugin) ? "workspace.pluginStore.statusNotInstalled"
+        : isEnabled(plugin) ? "workspace.pluginStore.statusInstalled" : "workspace.pluginStore.statusDisabled",
     { plugin: plugin.manifest.name },
   );
 
   return (
-    <div className="scrollbar-monaco h-full overflow-y-auto px-4 py-6 sm:px-8 sm:py-8">
-      <div className="mx-auto grid max-w-4xl gap-7">
-        <header className="grid gap-1">
+    <div className="scrollbar-monaco h-full overflow-y-auto bg-card px-6 py-5 sm:px-12 sm:py-6">
+      <div className="mx-auto grid max-w-4xl">
+        <header className="grid gap-4">
           <div className="flex flex-wrap items-center gap-3">
-            <h2 className="text-2xl font-semibold tracking-tight">{t("workspace.pluginStore.title")}</h2>
+            <h2 className={PAGE_TITLE}>{t("workspace.page.pluginsTitle")}</h2>
             {offline ? (
               <span className="rounded-full bg-accent px-2 py-0.5 text-xs text-muted-foreground">
                 {t("workspace.pluginStore.offlineBadge")}
@@ -765,79 +1392,135 @@ export function PluginStorePage({
             ) : null}
           </div>
           <p className="text-sm text-muted-foreground">{t("workspace.pluginStore.lead", { machine: machineName })}</p>
-          {/* Several machines in this context: say which one this page is about, and let the reader
-              change it. One machine needs no picker -- the lead already names it. */}
+          {/* Several machines in reach: say which one this page is about, and let the reader change
+              it. One machine needs no picker -- the lead already names it. Values are encoded
+              because a machine id is an opaque string and `NOTHING_ITEM` is the bare "none"; see
+              `ui/select.tsx`. */}
           {machineIds.length > 1 ? (
-            <div className="flex items-center gap-2 pt-1">
+            <div className="flex items-center gap-2">
               <span className="text-xs text-muted-foreground">{t("workspace.pluginStore.machinePicker")}</span>
-              <Select value={machineId} onValueChange={(next) => setChosenMachineId(next)}>
-                <SelectTrigger aria-label={t("workspace.pluginStore.machinePickerAria")} className="h-8 w-56"><SelectValue /></SelectTrigger>
+              <Select
+                value={machineId === undefined ? NOTHING_ITEM : itemForValue(machineId)}
+                onValueChange={(next) => setChosenMachineId(valueForItem(next))}
+              >
+                <SelectTrigger aria-label={t("workspace.pluginStore.machinePickerAria")} size="sm" className="w-56">
+                  <SelectValue />
+                </SelectTrigger>
                 <SelectContent>
                   {machineIds.map((id) => (
-                    <SelectItem key={id} value={id}>{machineRows.get(id)?.name || id}</SelectItem>
+                    <SelectItem key={id} value={itemForValue(id)}>{machineRows.get(id)?.name || id}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </div>
           ) : null}
           {offline ? <p className="text-xs text-muted-foreground">{t("workspace.pluginStore.offline", { machine: machineName })}</p> : null}
-          {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
+          {error || connectionError ? (
+            <div className="grid justify-items-start gap-3">
+              <p role="alert" className="text-xs text-destructive">{t("workspace.pluginStore.loadFailed", { message: connectionError ?? error })}</p>
+              <Button size="sm" variant="outline" onClick={connectionError ? retryLocal : read}>{t("workspace.pluginStore.retry")}</Button>
+            </div>
+          ) : null}
+          {plugins === undefined && !offline && error === undefined ? <p role="status" className="text-sm text-muted-foreground">{t("workspace.pluginStore.loading")}</p> : null}
         </header>
 
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
-          <Input
-            ref={searchBox}
-            type="search"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={t("workspace.pluginStore.searchPlaceholder")}
-            aria-label={t("workspace.pluginStore.searchPlaceholder")}
-            className="h-11 rounded-full pl-11 pr-4 text-sm"
-          />
+        {plugins !== undefined ? <>
+        <div className="flex flex-col items-start gap-5 py-5">
+          <div role="group" aria-label={t("workspace.pluginStore.filterAria")} className="flex flex-wrap gap-x-1.5 gap-y-3">
+            {(["all", ...kinds] as const).map((kind) => (
+              <button key={kind} type="button" aria-pressed={!installedOnly && activeKind === kind}
+                className={cn("rounded-full border px-3 py-1 text-xs transition-colors", FOCUS_RING,
+                  !installedOnly && activeKind === kind ? "border-foreground bg-foreground text-background" : "border-border hover:bg-accent")}
+                onClick={() => { setKindFilter(kind); setInstalledOnly(false); }}>
+                {kind === "all" ? t("workspace.pluginStore.filterAll") : t(KIND_KEYS[kind])}
+              </button>
+            ))}
+            <button type="button" aria-pressed={installedOnly}
+              className={cn("inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition-colors", FOCUS_RING,
+                installedOnly ? "border-foreground bg-foreground text-background" : "border-border hover:bg-accent")}
+              onClick={() => { setInstalledOnly(true); setKindFilter("all"); }}>
+              <CircleCheck className="h-3.5 w-3.5" aria-hidden />{t("workspace.pluginStore.installed")} {"·"}
+              <span className="opacity-60">{installedPlugins.length}</span>
+            </button>
+          </div>
+          <div className="flex w-full flex-wrap items-center gap-2">
+            <div className="relative w-56 max-w-full">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
+              <Input ref={searchBox} type="search" value={query} onChange={(event) => setQuery(event.target.value)}
+                placeholder={t("workspace.pluginStore.searchPlaceholder")} aria-label={t("workspace.pluginStore.searchPlaceholder")}
+                className="h-8 rounded-full pl-8 pr-3 text-xs md:text-xs" />
+            </div>
+            {/* Drawn only where a picked path would mean something: the local box, in a window with a
+                host to open a native dialog. See `canInstallFromFile`. */}
+            {canAddFile ? (
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8 rounded-full px-3 text-xs"
+                disabled={!writable || offline || adding}
+                aria-label={t("workspace.pluginStore.packageAddFromFileAria")}
+                onClick={() => void chooseArchive()}
+              >
+                {t("workspace.pluginStore.packageAddFromFile")}
+              </Button>
+            ) : null}
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8 rounded-full px-3 text-xs"
+              disabled={!writable || offline || adding}
+              aria-label={t("workspace.pluginStore.packageAddFromUrlAria")}
+              onClick={() => { setUrlDraft(""); setUrlProblem(undefined); }}
+            >
+              {t("workspace.pluginStore.packageAddFromUrl")}
+            </Button>
+          </div>
+          {/* The inline prompt, and the inline refusal: a URL this page cannot accept never reaches
+              the daemon, so its reason belongs beside the box rather than on the page's error line. */}
+          {urlDraft !== undefined ? (
+            <form
+              className="grid w-full gap-1.5 rounded-xl border border-border bg-card p-3"
+              onSubmit={(event) => { event.preventDefault(); submitUrl(); }}
+            >
+              <label className="text-xs font-medium" htmlFor="plugin-store-package-url">
+                {t("workspace.pluginStore.packageUrlLabel")}
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  id="plugin-store-package-url"
+                  className="h-8 min-w-0 flex-1 basis-56 text-xs md:text-xs"
+                  value={urlDraft}
+                  placeholder={t("workspace.pluginStore.packageUrlPlaceholder")}
+                  onChange={(event) => { setUrlDraft(event.target.value); setUrlProblem(undefined); }}
+                />
+                <Button type="submit" size="sm">{t("workspace.pluginStore.packageUrlSubmit")}</Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => { setUrlDraft(undefined); setUrlProblem(undefined); }}
+                >
+                  {t("workspace.pluginStore.packageUrlCancel")}
+                </Button>
+              </div>
+              {urlProblem ? (
+                <p role="alert" className="text-xs text-destructive">{t(URL_REFUSAL_KEYS[urlProblem])}</p>
+              ) : null}
+            </form>
+          ) : null}
         </div>
-
-        <section aria-labelledby="plugin-store-installed" className="grid gap-4">
-          <SectionHeading
-            id="plugin-store-installed"
-            title={t("workspace.pluginStore.installedSection")}
-            aside={installedPlugins.length > 0
-              ? t("workspace.pluginStore.installedCount", { count: installedPlugins.length })
-              : undefined}
-          />
-          {installedPlugins.length === 0 ? (
-            <p className="rounded-xl border border-dashed border-border px-4 py-5 text-center text-sm text-muted-foreground">
-              {t("workspace.pluginStore.installedNone")}
-            </p>
-          ) : (
-            <ul className="flex flex-wrap gap-2">
-              {installedPlugins.map((plugin) => (
-                <li key={plugin.manifest.id}>
-                  <button
-                    type="button"
-                    title={plugin.manifest.name}
-                    aria-label={t("workspace.pluginStore.installedTileAria", { plugin: plugin.manifest.name })}
-                    className={cn("flex h-full w-28 flex-col items-center gap-2 rounded-xl px-2 py-2 text-center transition-colors hover:bg-accent", FOCUS_RING)}
-                    onClick={() => setSelectedId(plugin.manifest.id)}
-                  >
-                    <PluginIcon machineId={machineId} plugin={plugin} className="h-12 w-12" />
-                    <span className="w-full text-xs font-medium leading-snug [overflow-wrap:anywhere]">{plugin.manifest.name}</span>
-                    <SourceBadge plugin={plugin} />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-
         {/*
           What the daemon found and refused. Directory and reason verbatim, in monospace, because
-          both are the daemon's own words about a path on its disk -- the reader's next move is to
-          open that directory, and a paraphrase would cost them the exact file name in the reason.
-          No action yet: Uninstall for a broken directory arrives with the install command.
+          both are the daemon's own words about one package -- a paraphrase would cost the reader the
+          exact file name in the reason. The directory is **root-relative** (`<id>/<version>`, or a
+          bundled package's own directory name), never the machine's absolute path: the daemon does
+          not send one, because a roster is readable by a collaborator who has no business knowing
+          the owner's user name or checkout layout. It is also exactly what
+          `machine.plugins.uninstall` takes as its `directory`, which is how the Delete on each row
+          removes one.
         */}
         {notLoaded.length > 0 ? (
-          <section aria-labelledby="plugin-store-not-loaded" className="grid gap-4">
+          <section aria-labelledby="plugin-store-not-loaded" className="grid gap-3 pb-3">
             <SectionHeading
               id="plugin-store-not-loaded"
               title={t("workspace.pluginStore.notLoaded")}
@@ -848,36 +1531,28 @@ export function PluginStorePage({
                 <li key={entry.directory} className="grid gap-1 rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-xs">
                   <code className="break-all font-mono font-medium">{entry.directory}</code>
                   <code className="break-words font-mono text-muted-foreground">{entry.reason}</code>
+                  {/* Removed by *directory*, because a package the daemon could not read has no id to
+                      name it by. The daemon refuses a directory `installed.json` still names, telling
+                      the reader to delete by id instead -- a refusal this page shows rather than
+                      swallows, since it is advice they can act on. */}
+                  <div className="pt-1">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2.5 text-xs text-destructive hover:text-destructive"
+                      disabled={!writable || offline || busyIds.has(entry.directory)}
+                      aria-label={t("workspace.pluginStore.packageDeleteDirectoryAria", { directory: entry.directory })}
+                      onClick={() => setPendingDelete({ kind: "directory", directory: entry.directory })}
+                    >
+                      {t("workspace.pluginStore.packageDeleteDirectory")}
+                    </Button>
+                  </div>
                 </li>
               ))}
             </ul>
           </section>
         ) : null}
-
-        <section aria-labelledby="plugin-store-catalog" className="grid gap-4">
-          {kinds.length > 1 ? (
-            <div role="group" aria-label={t("workspace.pluginStore.filterAria")} className="flex flex-wrap gap-1">
-              {(["all", ...kinds] as const).map((kind) => {
-                const active = activeKind === kind;
-                return (
-                  <button
-                    key={kind}
-                    type="button"
-                    aria-pressed={active}
-                    className={cn(
-                      "rounded-lg px-3 py-1.5 text-sm transition-colors",
-                      FOCUS_RING,
-                      active ? "bg-accent font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
-                    )}
-                    onClick={() => setKindFilter(kind)}
-                  >
-                    {kind === "all" ? t("workspace.pluginStore.filterAll") : t(KIND_KEYS[kind])}
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-
+        <section aria-labelledby="plugin-store-catalog" className="grid gap-3 pt-3">
           <SectionHeading
             id="plugin-store-catalog"
             title={t("workspace.pluginStore.catalogSection")}
@@ -902,6 +1577,7 @@ export function PluginStorePage({
                 variant="ghost"
                 onClick={() => {
                   setQuery("");
+                  setInstalledOnly(false);
                   setKindFilter("all");
                   searchBox.current?.focus();
                 }}
@@ -910,7 +1586,7 @@ export function PluginStorePage({
               </Button>
             </div>
           ) : (
-            <ul className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr))]" aria-label={t("workspace.page.pluginsTitle")}>
+            <ul className="grid gap-x-8 gap-y-0 [grid-template-columns:repeat(auto-fit,minmax(min(100%,max(13rem,calc(50%_-_1rem))),1fr))]" aria-label={t("workspace.page.pluginsTitle")}>
               {visiblePlugins.map((plugin) => {
                 const availability = offline
                   ? t("workspace.pluginStore.offlineBadge")
@@ -918,29 +1594,17 @@ export function PluginStorePage({
                     ? t("workspace.pluginStore.unavailable")
                     : undefined;
                 return (
-                  <li key={plugin.manifest.id} className="flex min-w-0 flex-col gap-4 rounded-2xl border border-border/60 bg-card p-4">
+                  <li key={plugin.manifest.id} className="flex min-w-0 flex-col gap-3 border-b border-border/60 py-6">
                     <span className="sr-only" role="status" aria-live="polite">{statusText(plugin)}</span>
                     <button
                       type="button"
-                      className={cn("flex min-w-0 items-start gap-3 rounded-lg text-left", FOCUS_RING)}
+                      className={cn("flex min-w-0 flex-1 items-start gap-3 rounded-lg text-left", FOCUS_RING)}
                       aria-label={t("workspace.pluginStore.details", { plugin: plugin.manifest.name })}
                       onClick={() => setSelectedId(plugin.manifest.id)}
                     >
-                      <PluginIcon machineId={machineId} plugin={plugin} className="h-12 w-12" />
-                      <span className="min-w-0 flex-1">
+                      <PluginIcon machineId={machineId} plugin={plugin} className="h-14 w-14" />
+                      <span className="min-w-0 w-full flex-1">
                         <span className="block text-base font-semibold leading-snug [overflow-wrap:anywhere]">{plugin.manifest.name}</span>
-                        <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
-                          {isInstalled(plugin) ? (
-                            <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
-                              <Check className="h-3 w-3" aria-hidden />
-                              <span>{t("workspace.pluginStore.installed")}</span>
-                            </span>
-                          ) : null}
-                          <SourceBadge plugin={plugin} />
-                          {availability ? (
-                            <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-[10px] text-muted-foreground">{availability}</span>
-                          ) : null}
-                        </span>
                         {/* Its own line, not a badge beside the name: the name row is already the
                             first thing to give way, and a notice that costs the plugin its name is
                             a notice about the wrong thing. */}
@@ -948,25 +1612,36 @@ export function PluginStorePage({
                           <span
                             role="note"
                             aria-label={t("workspace.pluginStore.needsNodeAria", { plugin: plugin.manifest.name })}
-                            className="mt-0.5 block text-[10px] text-destructive"
+                            className="mt-0.5 block text-xs text-destructive"
                           >
                             {t("workspace.pluginStore.needsNode")}
                           </span>
                         ) : null}
                         {plugin.manifest.description ? (
-                          <span className="mt-2 block text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{plugin.manifest.description}</span>
+                          <span className="mt-1 line-clamp-2 text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{plugin.manifest.description}</span>
+                        ) : null}
+                        <SourceBadge plugin={plugin} />
+                        {availability ? (
+                          <span className="mt-1 inline-flex rounded-full bg-accent px-1.5 py-0.5 text-2xs text-muted-foreground">{availability}</span>
                         ) : null}
                       </span>
                     </button>
-                    <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border/50 pt-3">
-                      {needsNode(plugin) ? (
+                    {/* Buttons wrap their own label, as in the drawer footer: `flex-wrap` only moves whole
+                        buttons, and a long contribution title in this indented column would
+                        otherwise run past the card. */}
+                    <div className="mt-auto flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 pl-[4.25rem] [&>button]:h-auto [&>button]:min-h-7 [&>button]:max-w-full [&>button]:whitespace-normal [&>button]:[overflow-wrap:anywhere]">
+                      {/* The note above is worth saying about any machine; the button is not. That
+                          page reads the runtime over the *ambient* controller, so for a machine
+                          only this box's roster knows it would open on a `machine.node.read` the
+                          active transport cannot route. A dead end is worse than no button. */}
+                      {needsNode(plugin) && openable ? (
                         <Button
                           size="sm"
                           variant="outline"
                           aria-label={t("workspace.pluginStore.setUpNodeAria")}
                           // Where the runtime is configured: the machine's own Node.js page, for
                           // this box as for any other (design 2026-09-07 §D5).
-                          onClick={() => openMachineSettings({ machineId, machineName, section: "node" })}
+                          onClick={() => { if (machineId) openMachineSettings({ machineId, machineName, section: "node" }); }}
                         >
                           {t("workspace.pluginStore.setUpNode")}
                         </Button>
@@ -979,7 +1654,67 @@ export function PluginStorePage({
             </ul>
           )}
         </section>
+
+        {/*
+          The registry's catalog, last, because it is the only list on this page that is not a fact
+          about the machine: everything above is what the daemon has, this is what a service the
+          user configured says it could have. It is also the only one that can be *missing*, and
+          putting it here means a registry that is down costs a quiet line at the bottom rather than
+          anything the reader came for.
+        */}
+        <PluginCatalogList
+          state={catalogState}
+          client={registry}
+          daemonVersion={daemonVersion}
+          installed={catalogPlugins}
+          busyIds={busyIds}
+          disabled={!writable || offline || adding}
+          query={query}
+          onGet={(entry) => void getFromRegistry(entry, entry.latest.version)}
+        />
+        </> : null}
       </div>
+
+      {/* Every add goes through this, file, URL and registry alike: one place says what installing a
+          package grants, so there is no second route that could stop saying it. */}
+      {pendingSource ? (
+        <PluginInstallDialog
+          source={pendingSource}
+          machineName={machineName}
+          {...(pendingDetails === undefined ? {} : { details: pendingDetails })}
+          onConfirm={(source) => void addPackage(source)}
+          onCancel={() => { setPendingSource(undefined); setPendingDetails(undefined); }}
+        />
+      ) : null}
+
+      {/* And every delete goes through this one. Three sentences, one command -- see `DeleteTarget`. */}
+      <Dialog open={pendingDelete !== undefined} onOpenChange={(open) => { if (!open) setPendingDelete(undefined); }}>
+        {pendingDelete ? (
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>
+                {t(pendingDelete.kind === "revert" ? "workspace.pluginStore.packageRevertTitle" : "workspace.pluginStore.packageDeleteTitle")}
+              </DialogTitle>
+              <DialogDescription className="[overflow-wrap:anywhere]">
+                {pendingDelete.kind === "directory"
+                  ? t("workspace.pluginStore.packageDeleteDirectoryBody", { directory: pendingDelete.directory, machine: machineName })
+                  : t(
+                    pendingDelete.kind === "revert" ? "workspace.pluginStore.packageRevertBody" : "workspace.pluginStore.packageDeleteBody",
+                    { plugin: pendingDelete.pluginName, machine: machineName },
+                  )}
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter className="flex-wrap">
+              <Button size="sm" variant="outline" onClick={() => setPendingDelete(undefined)}>
+                {t("workspace.pluginStore.packageDeleteCancel")}
+              </Button>
+              <Button size="sm" variant="destructive" onClick={() => void deletePackage(pendingDelete)}>
+                {t("workspace.pluginStore.packageDeleteConfirm")}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        ) : null}
+      </Dialog>
 
       <Dialog open={selected !== undefined} onOpenChange={(open) => { if (!open) setSelectedId(undefined); }}>
         {selected ? (
@@ -990,9 +1725,9 @@ export function PluginStorePage({
               <DialogDescription>{selected.manifest.description}</DialogDescription>
               <div className="flex flex-wrap gap-1.5 pt-2 text-xs">
                 <span className="rounded-full bg-accent px-2 py-1">{t("workspace.pluginStore.official")}</span>
-                {selected.enabled ? (
+                {isInstalled(selected) ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-accent px-2 py-1">
-                    <Check className="h-3 w-3" aria-hidden />{t("workspace.pluginStore.installed")}
+                    <Check className="h-3 w-3" aria-hidden />{t(isEnabled(selected) ? "workspace.pluginStore.installed" : "workspace.pluginStore.disabled")}
                   </span>
                 ) : null}
                 <span className="rounded-full bg-accent px-2 py-1">
@@ -1003,7 +1738,7 @@ export function PluginStorePage({
 
             <div className="grid gap-5 p-5">
               <section aria-labelledby="plugin-store-permissions">
-                <h3 id="plugin-store-permissions" className="flex items-center gap-2 text-sm font-medium">
+                <h3 id="plugin-store-permissions" className={`${EYEBROW} flex items-center gap-2`}>
                   <ShieldCheck className="h-4 w-4 text-muted-foreground" aria-hidden />
                   {t("workspace.pluginStore.permissions")}
                 </h3>
@@ -1020,12 +1755,12 @@ export function PluginStorePage({
                 )}
               </section>
 
-              {(selected.manifest.settings?.length ?? 0) > 0 ? (
+              {machineId && (selected.manifest.settings?.length ?? 0) > 0 ? (
                 <PluginSettingsForm machineId={machineId} plugin={selected} writable={writable && !offline} />
               ) : null}
 
               <section aria-labelledby="plugin-store-contributions">
-                <h3 id="plugin-store-contributions" className="text-sm font-medium">{t("workspace.pluginStore.contributions")}</h3>
+                <h3 id="plugin-store-contributions" className={EYEBROW}>{t("workspace.pluginStore.contributions")}</h3>
                 <ul className="mt-2 grid gap-2">
                   {selected.manifest.contributions.map((contribution) => {
                     const theme = contribution.kind === "theme" ? offeredTheme(selected, contribution) : undefined;
@@ -1035,6 +1770,9 @@ export function PluginStorePage({
                         <span className="min-w-0 truncate">{contributionName(contribution)}</span>
                         <span className="flex shrink-0 items-center gap-2">
                           <span className="text-muted-foreground">{t(KIND_KEYS[contribution.kind])}</span>
+                          {isInstalled(selected) && isEnabled(selected) && contribution.kind === "widget" ? (
+                            <WidgetVisibility pluginId={selected.manifest.id} contributionId={contribution.id} title={contributionName(contribution)} />
+                          ) : null}
                           {theme ? (
                             <Button
                               size="sm"
@@ -1056,12 +1794,13 @@ export function PluginStorePage({
 
               {selected.enabled
                 && editorOf(selected) !== undefined
+                && editorOf(selected)?.scope.min !== "machine"
                 && activeSession?.machineId !== machineId ? (
                   <p className="text-xs text-muted-foreground">{t("workspace.pluginStore.openHint", { machine: machineName })}</p>
                 ) : null}
             </div>
 
-            <DialogFooter className={cn("mt-auto border-t border-border p-5", selected.enabled && "justify-between")}>
+            <DialogFooter className={cn("mt-auto flex-wrap border-t border-border p-5 [&>button]:h-auto [&>button]:min-h-8 [&>button]:max-w-full [&>button]:whitespace-normal", isEnabled(selected) && "justify-between")}>
               {actionButtons(selected)}
             </DialogFooter>
           </DialogContent>

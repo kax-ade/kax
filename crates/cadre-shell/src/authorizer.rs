@@ -121,7 +121,10 @@ impl ShellRequester {
     /// case the locality check exists for and the one a test must be able to write in one line.
     #[must_use]
     pub fn remote(connection_id: impl Into<String>, user_id: impl Into<String>) -> Self {
-        Self { local: false, ..Self::local(connection_id, user_id) }
+        Self {
+            local: false,
+            ..Self::local(connection_id, user_id)
+        }
     }
 
     /// The principal this requester is, if it named one.
@@ -150,7 +153,8 @@ pub struct ShellAuthorizerDeps {
 
 impl std::fmt::Debug for ShellAuthorizerDeps {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ShellAuthorizerDeps").finish_non_exhaustive()
+        f.debug_struct("ShellAuthorizerDeps")
+            .finish_non_exhaustive()
     }
 }
 
@@ -190,24 +194,34 @@ impl ShellDecision {
 #[must_use]
 pub fn authorize_shell(requester: &ShellRequester, deps: &ShellAuthorizerDeps) -> ShellDecision {
     if (deps.is_elevated)() {
-        return ShellDecision::Denied { reason: ShellDenialReason::Elevated };
+        return ShellDecision::Denied {
+            reason: ShellDenialReason::Elevated,
+        };
     }
     // An anonymous caller cannot own anything, and ownership is the whole basis of every later
     // check. This is not "authentication" in a strong sense — the id is asserted on a direct
     // connection — but an *absent* id would make every terminal on the machine belong to the same
     // nobody. An empty string is the same absence wearing a value's clothes.
     let Some(principal) = requester.principal().filter(|id| !id.is_empty()) else {
-        return ShellDecision::Denied { reason: ShellDenialReason::NoIdentity };
+        return ShellDecision::Denied {
+            reason: ShellDenialReason::NoIdentity,
+        };
     };
     if !requester.local {
-        return ShellDecision::Denied { reason: ShellDenialReason::NotLocal };
+        return ShellDecision::Denied {
+            reason: ShellDenialReason::NotLocal,
+        };
     }
     // `collaborator` is deliberately not enough. §4: a shell is a real escalation *for a
     // collaborator*, which is precisely who must not have one.
     if (deps.role_for)(requester) != Some(Role::Owner) {
-        return ShellDecision::Denied { reason: ShellDenialReason::Role };
+        return ShellDecision::Denied {
+            reason: ShellDenialReason::Role,
+        };
     }
-    ShellDecision::Allowed { principal: principal.to_string() }
+    ShellDecision::Allowed {
+        principal: principal.to_string(),
+    }
 }
 
 /// Does this authorized principal own this particular terminal?
@@ -238,7 +252,12 @@ mod tests {
             &ShellRequester::local("c1", "u-owner"),
             &deps(Some(Role::Owner), false),
         );
-        assert_eq!(decision, ShellDecision::Allowed { principal: "u-owner".to_string() });
+        assert_eq!(
+            decision,
+            ShellDecision::Allowed {
+                principal: "u-owner".to_string()
+            }
+        );
     }
 
     #[test]
@@ -247,12 +266,19 @@ mod tests {
             &ShellRequester::local("c1", "u-collab"),
             &deps(Some(Role::Collaborator), false),
         );
-        assert_eq!(decision, ShellDecision::Denied { reason: ShellDenialReason::Role });
+        assert_eq!(
+            decision,
+            ShellDecision::Denied {
+                reason: ShellDenialReason::Role
+            }
+        );
         // …and an observer, and a principal with no grant at all.
         for role in [Some(Role::Observer), None] {
             assert_eq!(
                 authorize_shell(&ShellRequester::local("c1", "u"), &deps(role, false)),
-                ShellDecision::Denied { reason: ShellDenialReason::Role }
+                ShellDecision::Denied {
+                    reason: ShellDenialReason::Role
+                }
             );
         }
     }
@@ -265,7 +291,12 @@ mod tests {
             &ShellRequester::remote("relay:m1:u-owner", "u-owner"),
             &deps(Some(Role::Owner), false),
         );
-        assert_eq!(decision, ShellDecision::Denied { reason: ShellDenialReason::NotLocal });
+        assert_eq!(
+            decision,
+            ShellDecision::Denied {
+                reason: ShellDenialReason::NotLocal
+            }
+        );
     }
 
     #[test]
@@ -277,17 +308,24 @@ mod tests {
         };
         assert_eq!(
             authorize_shell(&anonymous, &deps(Some(Role::Owner), false)),
-            ShellDecision::Denied { reason: ShellDenialReason::NoIdentity }
+            ShellDecision::Denied {
+                reason: ShellDenialReason::NoIdentity
+            }
         );
         // An empty id would otherwise make every terminal on the machine belong to one nobody, and
         // `owns_terminal("", "")` would then be true for every caller that sent no name.
         let empty = ShellRequester {
-            identity: Some(CallerIdentity { user_id: String::new(), name: "x".to_string() }),
+            identity: Some(CallerIdentity {
+                user_id: String::new(),
+                name: "x".to_string(),
+            }),
             ..anonymous
         };
         assert_eq!(
             authorize_shell(&empty, &deps(Some(Role::Owner), false)),
-            ShellDecision::Denied { reason: ShellDenialReason::NoIdentity }
+            ShellDecision::Denied {
+                reason: ShellDenialReason::NoIdentity
+            }
         );
     }
 
@@ -296,11 +334,16 @@ mod tests {
         // A caller that is *also* anonymous, remote and unroled still hears "elevated": that is the
         // ordering decision, and it is deliberate — elevation is a property of this daemon, while
         // the other three describe the caller's own connection or this machine's share table.
-        let nobody =
-            ShellRequester { connection_id: "c1".to_string(), identity: None, local: false };
+        let nobody = ShellRequester {
+            connection_id: "c1".to_string(),
+            identity: None,
+            local: false,
+        };
         assert_eq!(
             authorize_shell(&nobody, &deps(None, true)),
-            ShellDecision::Denied { reason: ShellDenialReason::Elevated }
+            ShellDecision::Denied {
+                reason: ShellDenialReason::Elevated
+            }
         );
     }
 

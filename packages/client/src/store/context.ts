@@ -14,10 +14,15 @@ import type {
   VendorUnavailable,
   Viewer,
   WorkspaceRole,
+  WorkspaceTrustMode,
   WorktreeInfo,
   WorktreeStatus,
 } from "@cadre/protocol";
 import type { TransportInfo } from "@cadre/transport/client";
+// One rule for "are these the same relay", shared with the enrolment surfaces: a binding stores
+// whatever URL the enrolment used and a membership stores whatever it was saved with, so comparing
+// them raw is how one box gets treated as two machines.
+import { sameRelay } from "../daemon/enrolment.js";
 
 /**
  * What `session.history` has fetched for one session, and where the next page starts.
@@ -48,6 +53,22 @@ export interface SessionHistorySlice {
 }
 
 export type ConnectionState = "disconnected" | "connecting" | "connected" | "reconnecting" | "error";
+/**
+ * Whether the **relay** behind a context can be reached — a different question from
+ * {@link ConnectionState}, which is about the transport engine.
+ *
+ * The two came apart because a fan-out reports `connected` the instant its pool is built
+ * (`MultiMachineTransport.connect()` is a no-op, and members join afterwards), so a relay workspace
+ * whose relay was down showed a green dot for the life of the window while every command it sent was
+ * dropped. This is the axis the offline bar, the snapshot seeding and the relay-only gating read;
+ * `connection` keeps saying what the engine is doing.
+ *
+ * `unknown` is the initial value and is deliberately not a synonym for `offline`: a boot that put the
+ * bar up for the length of one HTTP round trip would show it on every launch. Only the relay registry
+ * writes this - it is the one per-relay component that holds both halves of the answer, an HTTP
+ * snapshot and a long-lived socket (`relay/registry.ts`).
+ */
+export type RelayReachability = "unknown" | "online" | "offline";
 /**
  * The key a context is pooled under: `"local"`, or a {@link JoinedServer.serverId}.
  *
@@ -91,6 +112,8 @@ export interface MachinePluginCapability {
   supportedLevels?: PluginScopeLevelMsg[];
   /** Package directories the daemon found and refused, each with its reason. See `MachineRow.pluginsBroken`. */
   broken?: readonly MachinePluginBrokenMsg[];
+  /** Plugin ids with an install still running. See `MachineRow.pluginsInstalling`. */
+  installing?: readonly string[];
 }
 
 export type MachineRow = MachineInfo & {
@@ -107,6 +130,15 @@ export type MachineRow = MachineInfo & {
    * a roster lands; empty when every directory loaded.
    */
   pluginsBroken?: readonly MachinePluginBrokenMsg[];
+  /**
+   * Plugin ids the daemon still has an install running for, from the same result as `plugins`. What
+   * the Store draws a spinner against, with that plugin's actions disabled.
+   *
+   * Goes with `plugins` in every direction, including *away*: a roster that is cleared clears this
+   * too, because a machine whose connection dropped mid-install would otherwise keep a spinner
+   * turning forever against an install nobody can report the end of.
+   */
+  pluginsInstalling?: readonly string[];
   pluginsError?: string;
   /**
    * Which Node the daemon would run a plugin service with, from the last `machine.node.result`
@@ -166,6 +198,31 @@ export interface RelayContext {
   orgStale?: boolean;
   connection: ConnectionState;
   connectionError?: string;
+  /** See {@link RelayReachability}. `"unknown"` for the local context, which has no relay. */
+  relayReachability: RelayReachability;
+  /**
+   * Epoch ms of the **first** `offline` in the current outage; cleared on `online`.
+   *
+   * Stamped once rather than per event, because the registry socket reports a failure per backoff
+   * attempt and re-stamping would make an outage look like it started seconds ago however long it
+   * has really been running.
+   */
+  relayOfflineSince?: number;
+  /**
+   * Machines in {@link machines} that came from a **persisted snapshot**, or that were live until the
+   * relay went away — either way, rows nothing can confirm right now.
+   *
+   * A seeded row is a report rather than an offer: its capabilities are as old as the snapshot, there
+   * is no owner to ask, and the fan-out must not dial it (there is no relay to dial through). Cleared
+   * wholesale by `setMachines`, because a live roster supersedes every seeded fact in one answer —
+   * and a machine still absent from that answer is *gone*, which a row-by-row merge could not say.
+   *
+   * Deliberately not in `CONTEXT_MAPS`: it is a `Set`, and that list's copy-on-read builds a `Map`.
+   * Replaced wholesale by its writers, exactly as {@link machineManage} is.
+   */
+  seededMachines: Set<string>;
+  /** When the seeded/stale data was recorded, for the offline bar's "as of" line. */
+  snapshotTakenAt?: number;
   transportMode?: TransportInfo;
   sessions: Map<string, SessionSummary>;
   projects: Map<string, ProjectInfo>;
@@ -345,6 +402,168 @@ export function deriveServerId(server: { relayUrl: string; userId: string }): st
 }
 
 /**
+ * Whether two stored rows are the **same account reached at two addresses**.
+ *
+ * # The defect this answers
+ *
+ * `deriveServerId` keys a membership on `relayUrl + userId`, so one relay account reached at two
+ * URLs becomes two local accounts. Observed on a real machine: two rows with the *same* `userId` and
+ * the *same* `recoveryPublicKey`, one for `http://localhost:3000` and one for
+ * `http://localhost:8880` — a vite dev port and the gateway in front of the same services — the
+ * second with `usk: null`. A URL difference alone manufactured a duplicate identity, and the
+ * duplicate was the half-identity: two rows in account settings, two contexts, two transcript
+ * pools, and only one of them able to open anything.
+ *
+ * # Why the test is `userId` *and* the recovery key, and not either alone
+ *
+ * `userId` alone is not enough. It is a relay-minted cuid, so a second relay is free to mint or
+ * simply *claim* any id it likes, and matching on it would let one relay's answer be folded into
+ * another's row. Adding the recovery public key raises the bar to "and it knows that account's
+ * long-term public key", which is a fact about the account rather than a label the relay chose.
+ *
+ * The recovery key alone is not enough either: it is `User.recoveryPublicKey`, unique per *user*,
+ * and reading it as an identity on its own would merge two rows that agreed about a key and not
+ * about who holds it.
+ *
+ * # What this deliberately does not claim
+ *
+ * It is not proof. A relay that already knows another account's `userId` and public root can answer
+ * with both and be treated as that account by a client whose user signed in to it. What that buys is
+ * **local** — this client's pins, its restored context and its transcript pool for that membership.
+ * It buys no key material in either direction: nothing is read out of the victim row, and `addServer`
+ * refuses to let an incoming row blank a stored root, so the merge cannot be used to destroy one
+ * either. Raised in review, where the *destroy* half was real until that guard was added.
+ *
+ * It is the same trust decision `findExistingIdentity` already makes when it inherits a root across
+ * URLs, stated once here instead of twice — though this diff does widen its consequences from one
+ * sign-in to a persistent row. The alternative that would be proof is a relay-issued identity, which
+ * needs a relay change and a migration of every stored `serverId`.
+ *
+ * An **empty or absent** recovery key never matches. A row that holds none has not been through
+ * provisioning, so there is nothing to compare and nothing to gain by guessing.
+ */
+export function sameAccount(
+  a: { userId: string; recoveryPublicKey?: string },
+  b: { userId: string; recoveryPublicKey?: string },
+): boolean {
+  if (a.userId !== b.userId) return false;
+  const key = a.recoveryPublicKey ?? "";
+  return key !== "" && key === (b.recoveryPublicKey ?? "");
+}
+
+/** What {@link collapseDuplicateIdentities} rewrote, or the input unchanged. */
+export interface CollapsedIdentities {
+  servers: JoinedServer[];
+  pinnedWorkspaces: PinnedWorkspace[];
+  lastContextId?: string;
+  /** True when anything moved, so the caller knows to write the settings blob back. */
+  collapsed: boolean;
+}
+
+/**
+ * Fold rows that are one account reached at two addresses into one row.
+ *
+ * # Why this exists beside the `addServer` match rather than instead of it
+ *
+ * `addServer` stops a *new* duplicate being written, and it is the fix going forward. It cannot help
+ * a machine that already has one: the pair is already on disk, and signing in on either address
+ * would update one row and leave the other sitting beside it forever. So this runs once at load, as
+ * the fifth of `loadSettings`' upgrades, and the write-back retires it.
+ *
+ * # The survivor is the row that holds the root
+ *
+ * Not the first, and not the most recently used. A duplicate pair is asymmetric in exactly one way
+ * that matters — one of them can open the account's archives and the other cannot — and keeping the
+ * wrong one would turn a cosmetic duplicate into an actual loss of reach. When both hold a root, or
+ * neither does, the first in list order wins, which is stable across boots because the list order is.
+ *
+ * # Pins and `lastContextId` move with it
+ *
+ * The dropped row's `serverId` is what its pins and a restored context are filed under, so dropping
+ * the row without rewriting them would silently orphan every workspace that address had pinned —
+ * the same failure `addServer` avoids by keeping the *stored* id when it merges. A pin that would
+ * collide with one the survivor already has is discarded rather than duplicated: two rows for one
+ * `(serverId, workspaceId)` is a rail that draws the same workspace twice.
+ *
+ * `relayUrl` is the survivor's own and is not rewritten. Which address the user would rather reach
+ * the account at is not knowable from stored data, and the survivor's is at least the one whose
+ * material is known to work.
+ *
+ * # What the dropped row takes with it, and why that is not a loss
+ *
+ * Its `(publicKey, secretKey, deviceId)` triple: a *second device registration* for this machine on
+ * the same relay, because a sign-in mints a fresh device keypair. Raised in review as key loss, and
+ * it is worth being precise about. Key grants are sealed per device, so grants addressed to the
+ * dropped device are abandoned — but the survivor holds its own registration, is sealed to on the
+ * same terms, and can open everything it needs. Nothing becomes unreachable; one of two equivalent
+ * doors is closed, which is what collapsing two rows into one *means*.
+ *
+ * The triple is never split. Each branch below carries one row's `publicKey`, `secretKey` and
+ * `deviceId` together — mixing a `serverId` from one with a device key from another would produce a
+ * membership that authenticates as a device the relay files under a different id, which is a
+ * failure with no good error message.
+ */
+export function collapseDuplicateIdentities(
+  servers: JoinedServer[],
+  pinnedWorkspaces: PinnedWorkspace[],
+  lastContextId?: string,
+): CollapsedIdentities {
+  /** Dropped `serverId` -> the survivor's. Empty when there is nothing to collapse. */
+  const remap = new Map<string, string>();
+  const kept: JoinedServer[] = [];
+
+  for (const server of servers) {
+    const survivor = kept.find((existing) => sameAccount(existing, server));
+    if (survivor === undefined) {
+      kept.push(server);
+      continue;
+    }
+    /*
+     * Which of the two survives, decided now that both are in hand.
+     *
+     * `||` rather than `??`, and that is a defect this had. Raised in review: `usk ?? recoverySecretKey`
+     * stops at an **empty string**, so a row carrying `usk: ""` beside a real `recoverySecretKey`
+     * read as rootless and could be dropped in favour of a genuinely empty one -- discarding the
+     * only copy of the account root. `serverFromAccount` maps `""` to `undefined` so the machine
+     * store cannot produce that shape, but the `localStorage` blob is a *cast* rather than a parse,
+     * so a legacy or hand-edited document can. This is a presence test, so `||` is what it wants;
+     * the `??` readers elsewhere are picking a *value* and reject `""` at the next step.
+     */
+    const holdsRoot = (row: JoinedServer): boolean => Boolean(row.usk || row.recoverySecretKey);
+    if (!holdsRoot(survivor) && holdsRoot(server)) {
+      // The later row is the one that can open things, so it takes over -- carrying the *earlier*
+      // row's id, so that pins already filed under the survivor do not have to move.
+      const promoted = { ...server, serverId: survivor.serverId };
+      kept[kept.indexOf(survivor)] = promoted;
+      remap.set(server.serverId, survivor.serverId);
+      continue;
+    }
+    remap.set(server.serverId, survivor.serverId);
+  }
+
+  if (remap.size === 0) {
+    return { servers, pinnedWorkspaces, lastContextId, collapsed: false };
+  }
+
+  const seen = new Set<string>();
+  const pins: PinnedWorkspace[] = [];
+  for (const pin of pinnedWorkspaces) {
+    const serverId = remap.get(pin.serverId) ?? pin.serverId;
+    const key = `${serverId} ${pin.workspaceId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    pins.push({ ...pin, serverId });
+  }
+
+  return {
+    servers: kept,
+    pinnedWorkspaces: pins,
+    lastContextId: lastContextId === undefined ? undefined : remap.get(lastContextId) ?? lastContextId,
+    collapsed: true,
+  };
+}
+
+/**
  * Where switching to a server lands: the server, plus the workspace it was last left on.
  *
  * Shared by `bootConnect` and the server switcher so that restoring a server and choosing it from
@@ -368,6 +587,14 @@ export function selectScopeForServer(
 export interface ActiveProjection {
   connection: ConnectionState;
   connectionError?: string;
+  /** See {@link RelayReachability}. */
+  relayReachability: RelayReachability;
+  /** See {@link RelayContext.relayOfflineSince}. */
+  relayOfflineSince?: number;
+  /** See {@link RelayContext.seededMachines}. */
+  seededMachines: Set<string>;
+  /** See {@link RelayContext.snapshotTakenAt}. */
+  snapshotTakenAt?: number;
   transportMode?: TransportInfo;
   org: OrgTree | undefined;
   sessions: Map<string, SessionSummary>;
@@ -424,6 +651,8 @@ export function emptyContext(kind: "relay" | "local", contextId: ContextId): Rel
     contextId,
     kind,
     connection: "disconnected",
+    relayReachability: "unknown",
+    seededMachines: new Set<string>(),
     sessions: new Map<string, SessionSummary>(),
     projects: new Map<string, ProjectInfo>(),
     worktrees: new Map<string, WorktreeInfo[]>(),
@@ -450,6 +679,14 @@ export function projectActive(contexts: Map<ContextId, RelayContext>, active: Ac
   if (!context) {
     return {
       connection: "disconnected",
+      /*
+        `unknown`, not `offline`. There is no relay context here at all, so there is nothing to be
+        disconnected *from* - and claiming otherwise would put the offline bar over a client that
+        dials `daemonUrl` (`selectActiveEndpoint` says so), which is the same mistake `relayScoped`
+        below exists to prevent.
+      */
+      relayReachability: "unknown",
+      seededMachines: new Set<string>(),
       org: undefined,
       sessions: new Map<string, SessionSummary>(),
       projects: new Map<string, ProjectInfo>(),
@@ -480,6 +717,10 @@ export function projectActive(contexts: Map<ContextId, RelayContext>, active: Ac
   return {
     connection: context.connection,
     connectionError: context.connectionError,
+    relayReachability: context.relayReachability,
+    relayOfflineSince: context.relayOfflineSince,
+    seededMachines: context.seededMachines,
+    snapshotTakenAt: context.snapshotTakenAt,
     transportMode: context.transportMode,
     org: context.org,
     sessions: context.sessions,
@@ -593,6 +834,12 @@ export interface ActiveWorkspace {
   createdAt?: string;
   /** True for the direct-daemon context, which has no workspace and therefore nothing to manage. */
   local: boolean;
+  /**
+   * Who the workspace trusts with its sessions, from the org tree. Absent for `Local`, for the
+   * pinned fallback, and from a relay that predates the field - read those through
+   * `workspaceTrustMode`, which says `trusted`.
+   */
+  trustMode?: WorkspaceTrustMode;
 }
 
 /**
@@ -633,6 +880,7 @@ export function selectActiveWorkspace(state: {
       role: node.role,
       createdAt: node.createdAt,
       local: false,
+      trustMode: node.trustMode,
     };
   }
 
@@ -757,4 +1005,74 @@ export function selectRequiresRelayAuth(
     return !state.servers.some((server) => server.serverId === state.active.contextId);
   }
   return !options.hasLocalDaemon && state.servers.length === 0;
+}
+
+/**
+ * **The relay behind the active context cannot be reached right now.**
+ *
+ * The single gate every relay-only surface reads, so a control added later has one thing to ask
+ * rather than a condition to re-derive. There are a dozen such surfaces - sharing, invites, members,
+ * archives, fork-resume, rename, enrolment, recovery - and the way they drift is each holding its own
+ * version of this test.
+ *
+ * The `kind === "relay"` half is load-bearing, not defensive: it is the same rule
+ * {@link ActiveProjection.relayScoped} states, and it is what keeps a relay outage off the machine
+ * the user is sitting at. A local context has no relay, so it can never be offline from one, and
+ * disabling its controls to protect a write nothing was going to refuse is precisely the failure the
+ * local-mode spec was written to remove.
+ */
+export function selectRelayOffline(state: {
+  active: ActiveScope;
+  contexts: Map<ContextId, RelayContext>;
+}): boolean {
+  const context = state.contexts.get(state.active.contextId);
+  return context?.kind === "relay" && context.relayReachability === "offline";
+}
+
+/**
+ * **Which relay-minted machine id names the box this window is running on**, on the active relay.
+ *
+ * The same answer `useThisMachineId` draws its badge from, in a form the *controller* can read: the
+ * fan-out reconciler is not a component and cannot call a hook. Kept here rather than duplicated so
+ * the badge and the offline bypass cannot disagree about which row is the reader's own machine.
+ *
+ * The daemon holds one `(relayUrl, machineId)` binding per relay it is enrolled with, so a box
+ * enrolled with two relays is correctly a different machine on each (`daemon/enrolment.ts`), and
+ * `sameRelay` is what stops a trailing slash splitting one relay into two.
+ *
+ * `undefined` for the local context - one machine, already called "This machine" - and `undefined`
+ * whenever the daemon has not answered, is too old to report bindings, or is not enrolled with this
+ * relay. That costs a feature rather than inventing one: a guess here would point a loopback socket
+ * at somebody else's machine id, and every session it listed would be filed under their row.
+ */
+export function selectBoundLocalMachineId(state: {
+  active: ActiveScope;
+  contexts: Map<ContextId, RelayContext>;
+  daemonBindings?: readonly { relayUrl: string; machineId: string }[];
+}): string | undefined {
+  const context = state.contexts.get(state.active.contextId);
+  if (context?.kind !== "relay") return undefined;
+  const relayUrl = context.relayUrl;
+  if (relayUrl === undefined) return undefined;
+  return state.daemonBindings?.find((binding) => sameRelay(binding.relayUrl, relayUrl))?.machineId;
+}
+
+/**
+ * **Which machine, if any, this window may reach over its own loopback socket right now.**
+ *
+ * The whole routing rule, in one place, because it has two readers that must not disagree: the
+ * pool's `clientFactory`, which decides what kind of client to build for a dial, and the fan-out
+ * reconciler, which decides which machines to dial and which pooled member is on the wrong route.
+ * When those two held their own copies of this condition, either could have said "loopback" while
+ * the other said "relay" — and the member would then be dialled and immediately swapped, forever.
+ *
+ * `undefined` is the answer almost always: while the relay is reachable there is nothing to bypass,
+ * and the relay path is the one that carries sender identity for shared sessions.
+ */
+export function selectLoopbackMachineId(state: {
+  active: ActiveScope;
+  contexts: Map<ContextId, RelayContext>;
+  daemonBindings?: readonly { relayUrl: string; machineId: string }[];
+}): string | undefined {
+  return selectRelayOffline(state) ? selectBoundLocalMachineId(state) : undefined;
 }

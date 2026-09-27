@@ -22,6 +22,14 @@ export const project = {
     cancel: "Cancel",
     confirm: "Move it here",
   },
+  /** The local workspace's "add folder to project" dialog (#914). */
+  addFolder: {
+    title: "Add a folder to {{project}}",
+    lead: "Folders on {{machine}} that sessions have run in, or that are in another project. A folder is in one project at a time, so adding it here moves it.",
+    browse: "Browse…",
+    added: "Added {{path}} to {{project}}.",
+    failed: "Could not add {{path}}: {{message}}",
+  },
   addProjectDialog: {
     // NewOrgProjectDialog: a name, and nothing else.
     newProjectTitle: "New project",
@@ -83,9 +91,15 @@ export const project = {
     // asserts the alert's text exactly.
     duplicateName: "“{{name}}” is already a workspace on this server.",
     createCta: "Create workspace",
-    inviteLabel: "Invite code",
-    inviteAria: "invite code",
-    inviteHint: "Someone with access to the workspace can generate one for you. A machine auth key works here too, and adds this computer as it joins you.",
+    trustLabel: "Trust mode",
+    trustAria: "trust mode",
+    trustTrusted: "Trusted relay",
+    trustTrustedHint: "The server is trusted with this workspace's sessions. Traffic is encrypted in transit.",
+    trustPrivate: "Private (end-to-end encrypted)",
+    trustPrivateSoon: "Coming in a later release.",
+    inviteLabel: "Invite link or code",
+    inviteAria: "invite link or code",
+    inviteHint: "Paste the invite link or code someone with access to the workspace sent you. A machine auth key works here too, and adds this computer as it joins you.",
     joinCta: "Join workspace",
   },
 
@@ -129,6 +143,45 @@ export const project = {
     unnamed: "{{name}} is a folder on a machine rather than a project in this workspace, so it is named after its directory. Add it to the workspace to give it a name of its own.",
   },
 
+  /**
+   * The window's scope selector, which names the **machine** the sidebar is showing.
+   *
+   * It replaced the project switcher in this slot (design 2026-09-12). The project moved down into
+   * the list as a group heading, because a project is the axis a reader navigates *by* and a machine
+   * is the axis they switch *between* -- and the old arrangement had those two exactly backwards, so
+   * a single-machine user got one heading over an undifferentiated list while the structure that
+   * would have organised it was folded away inside a dropdown.
+   *
+   * The list preferences live in this menu for the same reason: the machine row they used to sit on
+   * (`MachineRowMenu`) no longer exists, and they are per machine, so this is the one control that
+   * knows which machine they apply to.
+   */
+  machineSwitcher: {
+    trigger: "Switch machine",
+    selectMachineAria: "show {{name}}",
+    noMachines: "No machines yet",
+    notConnected: "Not connected",
+    online: "online",
+    offline: "offline",
+    groupBy: "Group by",
+    groupByProject: "Project",
+    groupByFolder: "Folder",
+    /** Says what the two readings actually differ on, which the two words alone do not. */
+    groupByHint: "A project folds in every worktree cut from it.",
+    sortBy: "Sort by",
+    sortActivity: "Last response",
+    sortCreated: "Date created",
+    show: "Show",
+    /**
+     * How many rows a heading draws before it offers the rest.
+     *
+     * Named for the batch rather than for a page, because there are no pages: nothing is hidden that
+     * one click does not reveal, and there is nothing to go back to.
+     */
+    batch: "Load in batches of",
+    machineSettings: "Machine settings…",
+    newChat: "New chat",
+  },
   projectSwitcher: {
     triggerAria: "active project",
     noProject: "No project",
@@ -139,6 +192,8 @@ export const project = {
     projectSettings: "Project settings…",
     workspaceSettingsAria: "workspace settings",
     invitePeopleAria: "invite people",
+    workspaceSettings: "Workspace settings…",
+    invitePeople: "Invite people…",
     selectProjectAria: "select project {{name}}",
     addProjectAria: "add project",
     addProject: "Add project…",

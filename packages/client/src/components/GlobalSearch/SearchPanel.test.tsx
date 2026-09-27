@@ -134,6 +134,39 @@ describe("SearchPanel", () => {
     expect(query.authors).toEqual(["user"]);
   });
 
+  /**
+   * #977: the list hides agents' runs, so search asks the daemon to leave them out *before* its
+   * limit, and drops any hit in a session the list is hiding (for a daemon older than the field).
+   */
+  it("leaves out sessions scripts and agents started, unless the setting shows them", async () => {
+    const answer = progress({
+      hits: [
+        hit({ sessionId: "s-person", excerpt: "the deploy went out", sessionName: "Rollout by hand" }),
+        hit({ sessionId: "s-agent", excerpt: "the deploy review", sessionName: "Agent review run" }),
+      ],
+    });
+    const { store, searchSessions, user } = setup(answer);
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [
+        { sessionId: "s-person", machineId: "m-studio", vendor: "claude", cwd: "/w", name: "Rollout by hand", status: "ended", startedAt: "2026-08-20T09:00:00.000Z", lastSeq: -1, state: "dead" },
+        { sessionId: "s-agent", machineId: "m-studio", vendor: "claude", cwd: "/w", name: "Agent review run", status: "ended", startedAt: "2026-08-20T09:00:00.000Z", lastSeq: -1, state: "dead", automated: true },
+      ],
+    });
+
+    await ask(user, "deploy");
+    await waitFor(() => expect(searchSessions).toHaveBeenCalledTimes(1));
+    expect(searchSessions.mock.calls[0]![1].excludeAutomated).toBe(true);
+    await waitFor(() => expect(screen.getAllByText("Rollout by hand").length).toBeGreaterThan(0));
+    expect(screen.queryAllByText("Agent review run")).toHaveLength(0);
+
+    act(() => store.getState().setShowAutomatedSessions(true));
+    await ask(user, " ");
+    await waitFor(() => expect(searchSessions).toHaveBeenCalledTimes(2));
+    expect(searchSessions.mock.calls[1]![1].excludeAutomated).toBeUndefined();
+    await waitFor(() => expect(screen.getAllByText("Agent review run").length).toBeGreaterThan(0));
+  });
+
   it("searches every machine that is awake when none is named", async () => {
     const { searchSessions, user } = setup();
 
@@ -158,7 +191,7 @@ describe("SearchPanel", () => {
 
     await ask(user, "deploy");
 
-    const row = await screen.findByRole("button", { name: "open relay rollout" });
+    const row = await screen.findByRole("button", { name: /^open relay rollout/ });
     expect(row.querySelector("mark")?.textContent).toBe("deploy");
     // The machine is named on the card, so a hit from the wrong host is visible as one.
     expect(row.closest("[data-cadre-search-group]")?.textContent).toContain("Studio");
@@ -192,7 +225,7 @@ describe("SearchPanel", () => {
     const { openSession, user } = setup();
 
     await ask(user, "deploy");
-    await user.click(await screen.findByRole("button", { name: "open relay rollout" }));
+    await user.click(await screen.findByRole("button", { name: /^open relay rollout/ }));
 
     expect(openSession).toHaveBeenCalledWith("s-1");
   });
@@ -202,7 +235,7 @@ describe("SearchPanel", () => {
 
     await ask(user, "deploy");
 
-    const row = await screen.findByRole("button", { name: "open relay rollout" });
+    const row = await screen.findByRole("button", { name: /^open relay rollout/ });
     const when = row.querySelector("time");
     // The instant survives in the attribute; only the *label* is relative. Asserted as "carries no
     // T" rather than against a fixed string because the label past a week is the platform's own
@@ -253,7 +286,7 @@ describe("SearchPanel", () => {
     await act(async () => requestSearch({ query: "deploy", run: true }));
 
     await waitFor(() => expect(searchSessions).toHaveBeenCalledTimes(1));
-    expect(await screen.findByRole("button", { name: "open relay rollout" })).toBeDefined();
+    expect(await screen.findByRole("button", { name: /^open relay rollout/ })).toBeDefined();
     // Focused, so the user can retype - and *not* wearing a filter list over the answer.
     expect(document.activeElement).toBe(screen.getByLabelText("search query"));
     expect(screen.queryByRole("listbox", { name: "search options" })).toBeNull();
@@ -366,7 +399,7 @@ describe("SearchPanel", () => {
     await waitFor(() => expect(searchSessions).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.queryByRole("listbox", { name: "search options" })).toBeNull());
     // And the results the Enter was pressed for are underneath it.
-    expect(await screen.findByRole("button", { name: "open relay rollout" })).toBeDefined();
+    expect(await screen.findByRole("button", { name: /^open relay rollout/ })).toBeDefined();
 
     await user.paste(" more");
     expect(await screen.findByRole("listbox", { name: "search options" })).toBeDefined();
@@ -570,14 +603,14 @@ describe("SearchPanel", () => {
     const { searchSessions, user } = setup();
 
     await ask(user, "deploy");
-    await screen.findByRole("button", { name: "open relay rollout" });
+    await screen.findByRole("button", { name: /^open relay rollout/ });
     // No session was ever put in the store, so `relay rollout` exists only in the hit.
     await user.click(screen.getByRole("button", { name: "narrow to relay rollout" }));
 
     await waitFor(() => expect(searchSessions).toHaveBeenCalledTimes(2));
     expect(searchSessions.mock.calls[1]![1].sessionIds).toEqual(["s-1"]);
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(await screen.findByRole("button", { name: "open relay rollout" })).toBeDefined();
+    expect(await screen.findByRole("button", { name: /^open relay rollout/ })).toBeDefined();
   });
 
   it("names the unknown machine even when the filter is the whole query", async () => {
@@ -623,12 +656,12 @@ describe("SearchPanel", () => {
     const { user } = setup();
 
     await ask(user, "deploy");
-    await screen.findByRole("button", { name: "open relay rollout" });
+    await screen.findByRole("button", { name: /^open relay rollout/ });
     await user.click(screen.getByLabelText("clear search query"));
 
     // An empty box over a result count, a facet rail and a coverage banner reads as one screen, so
     // those numbers would look like the answer to a question that is no longer being asked.
-    expect(screen.queryByRole("button", { name: "open relay rollout" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^open relay rollout/ })).toBeNull();
     expect(document.querySelector("[data-cadre-search-facets]")).toBeNull();
     expect(document.body.textContent).not.toContain("1 result");
   });
@@ -674,14 +707,14 @@ describe("SearchPanel", () => {
     const { user } = setup();
 
     await ask(user, "deploy");
-    await screen.findByRole("button", { name: "open relay rollout" });
+    await screen.findByRole("button", { name: /^open relay rollout/ });
     await user.click(screen.getByLabelText("clear search query"));
     await user.click(screen.getByRole("button", { name: "Search" }));
 
     expect(await screen.findByRole("alert")).toBeDefined();
     // Otherwise the complaint about the empty box sits above hits, a count and a coverage banner
     // that all belong to a query the user has since deleted.
-    expect(screen.queryByRole("button", { name: "open relay rollout" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^open relay rollout/ })).toBeNull();
   });
 
   it("remembers the query, so the empty state can offer it back", async () => {
@@ -725,7 +758,7 @@ describe("SearchPanel", () => {
     const { user } = setup();
 
     await ask(user, "deploy");
-    const row = await screen.findByRole("button", { name: "open relay rollout" });
+    const row = await screen.findByRole("button", { name: /^open relay rollout/ });
 
     expect(row.closest('[style*="max-height"]')).toBeNull();
     expect(document.querySelector('[style*="max-height"]')).toBeNull();

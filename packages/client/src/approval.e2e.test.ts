@@ -13,6 +13,7 @@ import {
   waitFor,
   type InterceptingProxy,
   type RunningDaemon,
+  loopbackTokenOf,
 } from "./test-support/rust-daemon.js";
 import { createEngine, type Engine } from "./engine/engine.js";
 import { createSessionStore } from "./store/store.js";
@@ -43,7 +44,7 @@ function makeClient(url: string, userId: string, name: string): { store: ReturnT
   store.getState().setName(name);
   const engine = createEngine();
   engines.push(engine);
-  const controller = createController(store, engine);
+  const controller = createController(store, engine, { loopbackToken: loopbackTokenOf });
   return { store, controller };
 }
 
@@ -97,7 +98,12 @@ describe("multi-viewer approval end-to-end", () => {
       "the resolution never reached both viewers",
     );
     const ev = resolvedIn(alice.store, sessionId, "r-1");
-    expect(ev && (ev.event.data as { name: string; decision: string })).toMatchObject({ name: "Alice", decision: "allow" });
+    // The claimed name, marked as claimed: both viewers are on the daemon's own socket (#893).
+    expect(ev && (ev.event.data as { name: string; decision: string })).toMatchObject({
+      name: "Alice",
+      decision: "allow",
+      origin: "local",
+    });
     /*
       ...and the agent was told, attributed to the same person. Read from the fake's observation
       file, which is where `fake.decisions` used to be read off the object.
@@ -111,7 +117,7 @@ describe("multi-viewer approval end-to-end", () => {
     */
     await waitFor(() => observed.decisions().length === 1, "the agent was never told about the decision");
     expect(observed.decisions()).toEqual([
-      { requestId: "r-1", decision: "allow", scope: "once", by: { userId: "u-a", name: "Alice" } },
+      { requestId: "r-1", decision: "allow", scope: "once", by: { userId: "u-a", name: "Alice (local, unverified)" } },
     ]);
 
     // Bob's late duplicate decision is ignored - still exactly one approval_resolved.

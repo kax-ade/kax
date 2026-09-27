@@ -183,7 +183,9 @@ describe("ProjectSettingsModal", () => {
     expect((screen.getByLabelText("project name") as HTMLInputElement).disabled).toBe(true);
     const button = screen.getByLabelText("rename project") as HTMLButtonElement;
     expect(button.disabled).toBe(true);
-    expect(button.getAttribute("title") ?? "").toMatch(/rename/i);
+    // The reason is on screen and linked to the control, not only in a title a disabled button cannot show.
+    const why = document.getElementById(button.getAttribute("aria-describedby") ?? "");
+    expect(why?.textContent ?? "").toMatch(/rename/i);
     expect(rename).not.toHaveBeenCalled();
   });
 

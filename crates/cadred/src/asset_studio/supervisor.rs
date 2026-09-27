@@ -25,15 +25,31 @@ pub const REQUEST_TIMEOUT_MS: u64 = 120_000;
 
 /// The child inherits what an OS needs to run a program and nothing else — no provider secrets.
 const ALLOWED_ENV_NAMES: &[&str] = &[
-    "PATH", "HOME", "USERPROFILE", "TEMP", "TMP", "TMPDIR", "SYSTEMROOT", "WINDIR", "COMSPEC",
-    "PATHEXT", "LANG", "LC_ALL",
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "LANG",
+    "LC_ALL",
 ];
 
 #[must_use]
-pub fn filtered_service_env(source: impl IntoIterator<Item = (String, String)>) -> Vec<(String, String)> {
+pub fn filtered_service_env(
+    source: impl IntoIterator<Item = (String, String)>,
+) -> Vec<(String, String)> {
     source
         .into_iter()
-        .filter(|(name, _)| ALLOWED_ENV_NAMES.iter().any(|allowed| allowed.eq_ignore_ascii_case(name)))
+        .filter(|(name, _)| {
+            ALLOWED_ENV_NAMES
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(name))
+        })
         .collect()
 }
 
@@ -46,7 +62,8 @@ pub type NodeResolver = Arc<dyn Fn() -> Result<PathBuf, String> + Send + Sync>;
 
 /// Where the service runs, asked at every spawn: the roster's answer for one plugin id, `None`
 /// when the roster no longer holds a package with a service entry.
-pub type ServiceLocator = Arc<dyn Fn() -> Option<crate::plugins::packages::ServiceEntry> + Send + Sync>;
+pub type ServiceLocator =
+    Arc<dyn Fn() -> Option<crate::plugins::packages::ServiceEntry> + Send + Sync>;
 
 /// `node <entry>` in the package's service directory: the Node the runtime store resolves
 /// (`crate::node_runtime`), and the service the roster locates (`crate::plugins::packages`).
@@ -65,7 +82,9 @@ pub struct NodeLauncher {
 
 impl std::fmt::Debug for NodeLauncher {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NodeLauncher").field("plugin_id", &self.plugin_id).finish_non_exhaustive()
+        f.debug_struct("NodeLauncher")
+            .field("plugin_id", &self.plugin_id)
+            .finish_non_exhaustive()
     }
 }
 
@@ -91,8 +110,16 @@ impl NodeLauncher {
     }
 
     #[must_use]
-    pub fn with_locator(node: NodeResolver, plugin_id: impl Into<String>, locate: ServiceLocator) -> Self {
-        Self { node, plugin_id: plugin_id.into(), locate }
+    pub fn with_locator(
+        node: NodeResolver,
+        plugin_id: impl Into<String>,
+        locate: ServiceLocator,
+    ) -> Self {
+        Self {
+            node,
+            plugin_id: plugin_id.into(),
+            locate,
+        }
     }
 
     /// What this spawn would run: the locator's answer, refused when there is none or the script
@@ -107,7 +134,10 @@ impl NodeLauncher {
         let entry = (self.locate)().ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::NotFound,
-                format!("no package on this machine provides {}'s service", self.plugin_id),
+                format!(
+                    "no package on this machine provides {}'s service",
+                    self.plugin_id
+                ),
             )
         })?;
         let script = std::path::absolute(&entry.script)?;
@@ -117,7 +147,10 @@ impl NodeLauncher {
                 format!("the plugin service is missing: {}", script.display()),
             ));
         }
-        Ok(crate::plugins::packages::ServiceEntry { script, cwd: std::path::absolute(&entry.cwd)? })
+        Ok(crate::plugins::packages::ServiceEntry {
+            script,
+            cwd: std::path::absolute(&entry.cwd)?,
+        })
     }
 }
 
@@ -126,7 +159,8 @@ impl Launcher for NodeLauncher {
         let entry = self.located()?;
         // Resolved per spawn, not per launcher: a Node chosen or downloaded in Settings has to
         // take effect on the next call, and the store's cache makes the ask cheap.
-        let node = (self.node)().map_err(|reason| std::io::Error::new(std::io::ErrorKind::NotFound, reason))?;
+        let node = (self.node)()
+            .map_err(|reason| std::io::Error::new(std::io::ErrorKind::NotFound, reason))?;
         let mut command = tokio::process::Command::new(&node);
         // CREATE_NO_WINDOW: tokio's `Command` has its own `creation_flags`, so no std trait is needed.
         #[cfg(windows)]
@@ -176,7 +210,9 @@ pub struct Supervisor {
 
 impl std::fmt::Debug for Supervisor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Supervisor").field("epoch", &self.epoch()).finish_non_exhaustive()
+        f.debug_struct("Supervisor")
+            .field("epoch", &self.epoch())
+            .finish_non_exhaustive()
     }
 }
 
@@ -223,13 +259,20 @@ impl Supervisor {
     }
 
     fn kill_child(&self) {
-        let mut child = self.state.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut child = self
+            .state
+            .child
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(mut child) = child.take() {
             let _ = child.start_kill();
         }
     }
 
     /// One request, serialised with every other. Starts the child if none is running.
+    // Every argument is a distinct field of the one IPC request; bundling them into a struct
+    // would only rename the call site.
+    #[allow(clippy::too_many_arguments)]
     pub async fn call(
         &self,
         generation: u64,
@@ -248,12 +291,30 @@ impl Supervisor {
             return Err(disabled());
         }
         if slot.is_none() {
-            let mut child = self.launcher.spawn().map_err(|error| unavailable(&error.to_string()))?;
-            let stdin = child.stdin.take().ok_or_else(|| unavailable("stdin was not piped"))?;
-            let stdout = child.stdout.take().ok_or_else(|| unavailable("stdout was not piped"))?;
-            *self.state.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(child);
+            let mut child = self
+                .launcher
+                .spawn()
+                .map_err(|error| unavailable(&error.to_string()))?;
+            let stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| unavailable("stdin was not piped"))?;
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| unavailable("stdout was not piped"))?;
+            *self
+                .state
+                .child
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(child);
             let epoch = self.state.epoch.fetch_add(1, Ordering::SeqCst) + 1;
-            *slot = Some(Run { stdin, stdout, next_id: 1, epoch });
+            *slot = Some(Run {
+                stdin,
+                stdout,
+                next_id: 1,
+                epoch,
+            });
         }
         let run = slot.as_mut().expect("run installed");
         let id = run.next_id;
@@ -262,20 +323,29 @@ impl Supervisor {
         let request = ServiceRequest::new(id, op, workspace, can_write, body).with_secret(secret);
         let frame = Frame::encode(&request, blob)
             .map_err(|error| StudioError::new("REQUEST_TOO_LARGE", error.to_string()))?;
-        let exchanged = tokio::time::timeout(std::time::Duration::from_millis(REQUEST_TIMEOUT_MS), async {
-            write_frame(&mut run.stdin, &frame).await?;
-            read_frame(&mut run.stdout).await
-        })
+        let exchanged = tokio::time::timeout(
+            std::time::Duration::from_millis(REQUEST_TIMEOUT_MS),
+            async {
+                write_frame(&mut run.stdin, &frame).await?;
+                read_frame(&mut run.stdout).await
+            },
+        )
         .await;
         self.state.last_used_ms.store(now_ms(), Ordering::SeqCst);
         let reply = match exchanged {
             Ok(Ok(Some(frame))) => match frame.decode::<ServiceResponse>() {
-                Err(error) => return self.fail_run(&mut slot, &format!("malformed answer: {error}")),
+                Err(error) => {
+                    return self.fail_run(&mut slot, &format!("malformed answer: {error}"))
+                }
                 Ok(response) if response.id != id => {
                     return self.fail_run(&mut slot, "the service answered a different request")
                 }
                 Ok(response) => match response.into_result() {
-                    Ok(value) => ServiceReply { value, blob: frame.blob, epoch },
+                    Ok(value) => ServiceReply {
+                        value,
+                        blob: frame.blob,
+                        epoch,
+                    },
                     Err(error) => return Err(error.into()),
                 },
             },
@@ -317,7 +387,8 @@ impl Supervisor {
     }
 
     fn admits(&self, generation: u64) -> bool {
-        self.state.enabled.load(Ordering::SeqCst) && self.state.generation.load(Ordering::SeqCst) == generation
+        self.state.enabled.load(Ordering::SeqCst)
+            && self.state.generation.load(Ordering::SeqCst) == generation
     }
 
     fn fail_run<T>(&self, slot: &mut Option<Run>, reason: &str) -> StudioResult<T> {
@@ -332,7 +403,10 @@ fn now_ms() -> u64 {
 }
 
 fn unavailable(reason: &str) -> StudioError {
-    StudioError::recoverable("SERVICE_UNAVAILABLE", format!("The plugin service is unavailable: {reason}"))
+    StudioError::recoverable(
+        "SERVICE_UNAVAILABLE",
+        format!("The plugin service is unavailable: {reason}"),
+    )
 }
 
 fn disabled() -> StudioError {
@@ -375,10 +449,13 @@ process.stdin.on("data", (chunk) => {
         if let Some(over) = std::env::var_os("CADRE_PLUGIN_NODE") {
             return PathBuf::from(over);
         }
-        crate::node_runtime::system_candidates(std::env::var_os("PATH").as_deref(), &crate::node_runtime::extra_dirs(None))
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "node.exe" } else { "node" }))
+        crate::node_runtime::system_candidates(
+            std::env::var_os("PATH").as_deref(),
+            &crate::node_runtime::extra_dirs(None),
+        )
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "node.exe" } else { "node" }))
     }
 
     impl Launcher for EchoLauncher {
@@ -405,7 +482,10 @@ process.stdin.on("data", (chunk) => {
             ("OPENAI_API_KEY".into(), "secret".into()),
             ("Temp".into(), "/tmp".into()),
         ]);
-        assert_eq!(values.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["PATH", "Temp"]);
+        assert_eq!(
+            values.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            ["PATH", "Temp"]
+        );
     }
 
     #[tokio::test]
@@ -413,19 +493,31 @@ process.stdin.on("data", (chunk) => {
         let root = std::env::temp_dir().join(format!("cadre-launcher-{}", uuid::Uuid::new_v4()));
         let service = root.join("pkg").join("service");
         std::fs::create_dir_all(&service).unwrap();
-        std::fs::write(service.join("service.mjs"), "process.stdout.write(process.cwd())").unwrap();
+        std::fs::write(
+            service.join("service.mjs"),
+            "process.stdout.write(process.cwd())",
+        )
+        .unwrap();
         let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let locator: ServiceLocator = {
             let asked = Arc::clone(&asked);
             let service = service.clone();
             Arc::new(move || {
                 asked.fetch_add(1, Ordering::SeqCst);
-                Some(crate::plugins::packages::ServiceEntry { script: service.join("service.mjs"), cwd: service.clone() })
+                Some(crate::plugins::packages::ServiceEntry {
+                    script: service.join("service.mjs"),
+                    cwd: service.clone(),
+                })
             })
         };
         let node = test_node();
-        let launcher = NodeLauncher::with_locator(Arc::new(move || Ok(node.clone())), "pkg", locator);
-        assert_eq!(asked.load(Ordering::SeqCst), 0, "construction locates nothing");
+        let launcher =
+            NodeLauncher::with_locator(Arc::new(move || Ok(node.clone())), "pkg", locator);
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            0,
+            "construction locates nothing"
+        );
         let child = launcher.spawn().expect("spawned");
         let out = child.wait_with_output().await.unwrap();
         assert_eq!(
@@ -433,24 +525,53 @@ process.stdin.on("data", (chunk) => {
             std::fs::canonicalize(&service).unwrap()
         );
         assert_eq!(asked.load(Ordering::SeqCst), 1);
-        launcher.spawn().expect("spawned again").wait_with_output().await.unwrap();
-        assert_eq!(asked.load(Ordering::SeqCst), 2, "every spawn asks the locator afresh");
+        launcher
+            .spawn()
+            .expect("spawned again")
+            .wait_with_output()
+            .await
+            .unwrap();
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            2,
+            "every spawn asks the locator afresh"
+        );
         assert!(format!("{launcher:?}").contains("pkg"), "{launcher:?}");
 
         let node: NodeResolver = Arc::new(|| Ok(PathBuf::from("node")));
         let none: ServiceLocator = Arc::new(|| None);
-        let missing = NodeLauncher::with_locator(Arc::clone(&node), "ghost-plugin", none).spawn().unwrap_err();
+        let missing = NodeLauncher::with_locator(Arc::clone(&node), "ghost-plugin", none)
+            .spawn()
+            .unwrap_err();
         assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
-        assert!(missing.to_string().contains("no package on this machine provides ghost-plugin's service"), "{missing}");
+        assert!(
+            missing
+                .to_string()
+                .contains("no package on this machine provides ghost-plugin's service"),
+            "{missing}"
+        );
 
         let gone = root.join("gone").join("service.mjs");
         let vanished: ServiceLocator = {
             let gone = gone.clone();
-            Arc::new(move || Some(crate::plugins::packages::ServiceEntry { script: gone.clone(), cwd: gone.parent().unwrap().to_path_buf() }))
+            Arc::new(move || {
+                Some(crate::plugins::packages::ServiceEntry {
+                    script: gone.clone(),
+                    cwd: gone.parent().unwrap().to_path_buf(),
+                })
+            })
         };
-        let vanished = NodeLauncher::with_locator(Arc::clone(&node), "pkg", vanished).spawn().unwrap_err();
+        let vanished = NodeLauncher::with_locator(Arc::clone(&node), "pkg", vanished)
+            .spawn()
+            .unwrap_err();
         assert_eq!(vanished.kind(), std::io::ErrorKind::NotFound);
-        assert!(vanished.to_string().contains(&format!("the plugin service is missing: {}", gone.display())), "{vanished}");
+        assert!(
+            vanished.to_string().contains(&format!(
+                "the plugin service is missing: {}",
+                gone.display()
+            )),
+            "{vanished}"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -460,16 +581,28 @@ process.stdin.on("data", (chunk) => {
     #[test]
     fn a_relative_script_is_handed_to_node_absolute() {
         let relative = PathBuf::from("Cargo.toml");
-        assert!(relative.is_file() && relative.is_relative(), "runs from the crate directory");
+        assert!(
+            relative.is_file() && relative.is_relative(),
+            "runs from the crate directory"
+        );
         let locator: ServiceLocator = {
             let relative = relative.clone();
-            Arc::new(move || Some(crate::plugins::packages::ServiceEntry { script: relative.clone(), cwd: PathBuf::from(".") }))
+            Arc::new(move || {
+                Some(crate::plugins::packages::ServiceEntry {
+                    script: relative.clone(),
+                    cwd: PathBuf::from("."),
+                })
+            })
         };
-        let launcher = NodeLauncher::with_locator(Arc::new(|| Ok(PathBuf::from("node"))), "pkg", locator);
+        let launcher =
+            NodeLauncher::with_locator(Arc::new(|| Ok(PathBuf::from("node"))), "pkg", locator);
         let entry = launcher.located().expect("located");
         assert!(entry.script.is_absolute(), "{}", entry.script.display());
         assert!(entry.cwd.is_absolute(), "{}", entry.cwd.display());
-        assert_eq!(entry.script, std::env::current_dir().unwrap().join(&relative));
+        assert_eq!(
+            entry.script,
+            std::env::current_dir().unwrap().join(&relative)
+        );
     }
 
     #[tokio::test]
@@ -477,7 +610,15 @@ process.stdin.on("data", (chunk) => {
         let supervisor = echo_supervisor();
         let generation = supervisor.generation();
         let reply = supervisor
-            .call(generation, "ping", "/ws", true, serde_json::json!({ "n": 1 }), Some("k".into()), vec![7; 3])
+            .call(
+                generation,
+                "ping",
+                "/ws",
+                true,
+                serde_json::json!({ "n": 1 }),
+                Some("k".into()),
+                vec![7; 3],
+            )
             .await
             .unwrap();
         assert_eq!(reply.value["op"], "ping");
@@ -487,19 +628,63 @@ process.stdin.on("data", (chunk) => {
         assert_eq!(reply.value["blob"], 3);
         assert_eq!(reply.blob, vec![7; 3]);
         assert_eq!(reply.epoch, 1);
-        let error = supervisor.call(generation, "fail", "/ws", false, serde_json::Value::Null, None, vec![]).await;
+        let error = supervisor
+            .call(
+                generation,
+                "fail",
+                "/ws",
+                false,
+                serde_json::Value::Null,
+                None,
+                vec![],
+            )
+            .await;
         assert_eq!(error.unwrap_err().code, "BOOM");
-        let again = supervisor.call(generation, "ping", "/ws", false, serde_json::Value::Null, None, vec![]).await;
-        assert_eq!(again.unwrap().epoch, 1, "a domain error does not restart the child");
+        let again = supervisor
+            .call(
+                generation,
+                "ping",
+                "/ws",
+                false,
+                serde_json::Value::Null,
+                None,
+                vec![],
+            )
+            .await;
+        assert_eq!(
+            again.unwrap().epoch,
+            1,
+            "a domain error does not restart the child"
+        );
     }
 
     #[tokio::test]
     async fn a_malformed_answer_kills_the_run_and_the_next_call_restarts() {
         let supervisor = echo_supervisor();
         let generation = supervisor.generation();
-        let broken = supervisor.call(generation, "garbage", "/ws", false, serde_json::Value::Null, None, vec![]).await;
+        let broken = supervisor
+            .call(
+                generation,
+                "garbage",
+                "/ws",
+                false,
+                serde_json::Value::Null,
+                None,
+                vec![],
+            )
+            .await;
         assert_eq!(broken.unwrap_err().code, "SERVICE_UNAVAILABLE");
-        let reply = supervisor.call(generation, "ping", "/ws", false, serde_json::Value::Null, None, vec![]).await;
+        let reply = supervisor
+            .call(
+                generation,
+                "ping",
+                "/ws",
+                false,
+                serde_json::Value::Null,
+                None,
+                vec![],
+            )
+            .await;
         assert_eq!(reply.unwrap().epoch, 2);
     }
 
@@ -511,10 +696,23 @@ process.stdin.on("data", (chunk) => {
     async fn stop_if_idle_spares_a_child_that_was_used_while_it_waited_for_the_lock() {
         let supervisor = echo_supervisor();
         let generation = supervisor.generation();
-        let first = supervisor.call(generation, "ping", "/ws", false, serde_json::Value::Null, None, vec![]).await;
+        let first = supervisor
+            .call(
+                generation,
+                "ping",
+                "/ws",
+                false,
+                serde_json::Value::Null,
+                None,
+                vec![],
+            )
+            .await;
         assert_eq!(first.unwrap().epoch, 1);
         // The child has been idle for longer than the threshold...
-        supervisor.state.last_used_ms.store(now_ms() - IDLE_SHUTDOWN_MS - 1, Ordering::SeqCst);
+        supervisor
+            .state
+            .last_used_ms
+            .store(now_ms() - IDLE_SHUTDOWN_MS - 1, Ordering::SeqCst);
         // ...and a call is in flight, holding the lock, when the sweeper ticks.
         let in_flight = supervisor.state.run.lock().await;
         let sweeper = {
@@ -523,22 +721,66 @@ process.stdin.on("data", (chunk) => {
         };
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         // The in-flight call completes: it used the child just now, then releases the lock.
-        supervisor.state.last_used_ms.store(now_ms(), Ordering::SeqCst);
+        supervisor
+            .state
+            .last_used_ms
+            .store(now_ms(), Ordering::SeqCst);
         drop(in_flight);
-        assert!(!sweeper.await.unwrap(), "a child used moments ago is not idle");
-        let next = supervisor.call(generation, "ping", "/ws", false, serde_json::Value::Null, None, vec![]).await;
-        assert_eq!(next.unwrap().epoch, 1, "the same run answers, so its tokens are still redeemable");
+        assert!(
+            !sweeper.await.unwrap(),
+            "a child used moments ago is not idle"
+        );
+        let next = supervisor
+            .call(
+                generation,
+                "ping",
+                "/ws",
+                false,
+                serde_json::Value::Null,
+                None,
+                vec![],
+            )
+            .await;
+        assert_eq!(
+            next.unwrap().epoch,
+            1,
+            "the same run answers, so its tokens are still redeemable"
+        );
     }
 
     #[tokio::test]
     async fn stop_if_idle_stops_a_child_nobody_has_used() {
         let supervisor = echo_supervisor();
         let generation = supervisor.generation();
-        supervisor.call(generation, "ping", "/ws", false, serde_json::Value::Null, None, vec![]).await.unwrap();
-        supervisor.state.last_used_ms.store(now_ms() - IDLE_SHUTDOWN_MS - 1, Ordering::SeqCst);
+        supervisor
+            .call(
+                generation,
+                "ping",
+                "/ws",
+                false,
+                serde_json::Value::Null,
+                None,
+                vec![],
+            )
+            .await
+            .unwrap();
+        supervisor
+            .state
+            .last_used_ms
+            .store(now_ms() - IDLE_SHUTDOWN_MS - 1, Ordering::SeqCst);
         assert!(supervisor.stop_if_idle().await);
         assert!(!supervisor.stop_if_idle().await, "nothing left to stop");
-        let next = supervisor.call(generation, "ping", "/ws", false, serde_json::Value::Null, None, vec![]).await;
+        let next = supervisor
+            .call(
+                generation,
+                "ping",
+                "/ws",
+                false,
+                serde_json::Value::Null,
+                None,
+                vec![],
+            )
+            .await;
         assert_eq!(next.unwrap().epoch, 2, "the next call starts a fresh run");
     }
 
@@ -549,19 +791,53 @@ process.stdin.on("data", (chunk) => {
         let hung = {
             let supervisor = Arc::clone(&supervisor);
             tokio::spawn(async move {
-                supervisor.call(generation, "hang", "/ws", false, serde_json::Value::Null, None, vec![]).await
+                supervisor
+                    .call(
+                        generation,
+                        "hang",
+                        "/ws",
+                        false,
+                        serde_json::Value::Null,
+                        None,
+                        vec![],
+                    )
+                    .await
             })
         };
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         let started = std::time::Instant::now();
         supervisor.disable();
         let outcome = hung.await.unwrap();
-        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
         assert_eq!(outcome.unwrap_err().code, "SERVICE_UNAVAILABLE");
-        let stale = supervisor.call(generation, "ping", "/ws", false, serde_json::Value::Null, None, vec![]).await;
+        let stale = supervisor
+            .call(
+                generation,
+                "ping",
+                "/ws",
+                false,
+                serde_json::Value::Null,
+                None,
+                vec![],
+            )
+            .await;
         assert!(stale.is_err(), "the old generation stays refused");
         supervisor.enable();
-        let fresh = supervisor.call(supervisor.generation(), "ping", "/ws", false, serde_json::Value::Null, None, vec![]).await;
+        let fresh = supervisor
+            .call(
+                supervisor.generation(),
+                "ping",
+                "/ws",
+                false,
+                serde_json::Value::Null,
+                None,
+                vec![],
+            )
+            .await;
         assert_eq!(fresh.unwrap().epoch, 2);
     }
 }

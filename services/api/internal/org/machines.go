@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/cuid"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/cuid"
 )
 
 // The org half of `public."Machine"`: enrolment, workspace assignment and the liveness stamp.
@@ -236,6 +236,11 @@ func (s *Session) CreateMachine(ctx context.Context, machine NewMachine) (Machin
 		// Defence in depth: if the conflict target is ever narrowed, a raised violation still
 		// arrives as the answer the route promises rather than as a 500.
 		if isUniqueViolation(err, "Machine_publicKey_key") {
+			return Machine{}, ErrPublicKeyInUse
+		}
+		// #871: the key is a device's (migration 00017's trigger). Answered as the same collision:
+		// a key that is somebody's device cannot also be a machine.
+		if isUniqueViolation(err, "principal_public_key_disjoint") {
 			return Machine{}, ErrPublicKeyInUse
 		}
 		return Machine{}, fmt.Errorf("org: enrolling a machine: %w", err)

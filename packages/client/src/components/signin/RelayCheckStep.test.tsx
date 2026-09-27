@@ -189,3 +189,23 @@ describe("RelayCheckStep", () => {
     expect(onResolved).not.toHaveBeenCalled();
   });
 });
+
+// A retry clears the failure at once, so the screen's own status line ("Contacting {host}") is what
+// announces the new attempt - there is no disabled Retry left on screen to go unread.
+describe("RelayCheckStep progress", () => {
+  it("announces the retry through its status line", async () => {
+    let calls = 0;
+    let release!: () => void;
+    const fetchImpl = vi.fn(() => {
+      calls += 1;
+      // The first probe fails, which puts "Try again" on screen; the retry is held open.
+      if (calls === 1) return Promise.resolve(new Response("", { status: 500 }));
+      return new Promise<Response>((resolve) => { release = () => resolve(new Response("", { status: 500 })); });
+    }) as unknown as typeof fetch;
+    render(<RelayCheckStep relayUrl="https://relay.test" fetchImpl={fetchImpl} onResolved={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.getAllByRole("status").some((node) => /relay\.test/.test(node.textContent ?? ""))).toBe(true));
+    release();
+    await screen.findByRole("button", { name: "Try again" });
+  });
+});

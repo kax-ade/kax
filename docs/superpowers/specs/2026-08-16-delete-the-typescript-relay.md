@@ -258,9 +258,9 @@ The per-route pass found thirteen places where current behaviour is defensible b
 
 | | Issue |
 |---|---|
-| Project-member routes let a project admin mint project owners, including users who are not workspace members and are invisible in every member list | [#102](https://github.com/AlayaCapybara/gear-cadre/issues/102) |
-| Removing a workspace member never tells the daemon, which keeps the revoked role | [#103](https://github.com/AlayaCapybara/gear-cadre/issues/103) |
-| `GET /users` tenancy; the key-grants enumeration oracle; the 403-vs-401 convention collision; the `/sessions` vs `/keys` ladder; the checkout create/delete asymmetry; share precedence downgrading workspace managers with no revocation path | [#104](https://github.com/AlayaCapybara/gear-cadre/issues/104) |
+| Project-member routes let a project admin mint project owners, including users who are not workspace members and are invisible in every member list | [#102](https://github.com/AlayaGear/gear-cadre/issues/102) |
+| Removing a workspace member never tells the daemon, which keeps the revoked role | [#103](https://github.com/AlayaGear/gear-cadre/issues/103) |
+| `GET /users` tenancy; the key-grants enumeration oracle; the 403-vs-401 convention collision; the `/sessions` vs `/keys` ladder; the checkout create/delete asymmetry; share precedence downgrading workspace managers with no revocation path | [#104](https://github.com/AlayaGear/gear-cadre/issues/104) |
 
 **Decided here, because each is strictly better with no observable regression:**
 

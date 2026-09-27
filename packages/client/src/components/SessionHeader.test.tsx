@@ -7,7 +7,7 @@ import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { seedSession } from "../scenarios/seed.js";
 import { SessionHeader } from "./SessionHeader.js";
-import { getWorkspaceRoute, resetWorkspacePage } from "./workspacePages/route.js";
+import { resetWorkspacePage } from "./workspacePages/route.js";
 
 /**
  * `registerPluginEditor()` reaches for the VS Code service graph, which this file never stands
@@ -41,7 +41,7 @@ function makeController(): Controller {
     removeQueued: vi.fn(),
     clearQueued: vi.fn(),
     flushQueued: vi.fn(),
-    decide: vi.fn(),
+    decide: vi.fn(),
     answerQuestion: vi.fn(),
     takeover: vi.fn(),
     grantRole: vi.fn(),
@@ -116,13 +116,13 @@ function seedGit(store: ReturnType<typeof createSessionStore>) {
 function assetStudioPlugin(enabled: boolean): MachinePluginStateMsg {
   return {
     manifest: {
-      id: "asset-studio",
+      id: "cadre.asset-studio",
+      engines: { cadre: "*" },
       name: "Asset Studio",
       version: "0.1.0",
-      engines: { cadre: "*" },
       permissions: ["network", "storage"],
       contributions: [
-        { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js", scope: { min: "project", max: "session" } },
+        { kind: "editor", id: "cadre.asset-studio.editor", title: "Asset Studio", entry: "editor/index.js", scope: { min: "project", max: "session" } },
       ],
     },
     enabled,
@@ -162,6 +162,7 @@ describe("SessionHeader", () => {
     render(<AppProvider value={{ store, controller }}><SessionHeader session={session} /></AppProvider>);
 
     const input = screen.getByLabelText(/session name/i) as HTMLInputElement;
+    expect(input.className.split(/\s+/)).toEqual(expect.arrayContaining(["text-base", "font-semibold"]));
     fireEvent.change(input, { target: { value: "Refactor scheduler" } });
     fireEvent.blur(input);
     expect(controller.renameSession).toHaveBeenCalledWith("s-1", "Refactor scheduler");
@@ -673,7 +674,7 @@ describe("SessionHeader - plugins menu", () => {
     const store = createSessionStore();
     store.getState().setMachines([{ machineId: "m-1", name: "studio-box", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" }]);
     if (plugins) store.getState().setMachinePlugins("m-1", plugins);
-    store.getState().setPluginInstalled("asset-studio", true);
+    store.getState().setPluginInstalled("cadre.asset-studio", true);
     // The header belongs to a chat the store knows; opening a plugin re-checks that after the pane registers.
     seedSession(store, plainSession);
     render(<AppProvider value={{ store, controller: makeController() }}><SessionHeader session={plainSession} /></AppProvider>);
@@ -684,33 +685,53 @@ describe("SessionHeader - plugins menu", () => {
     resetWorkspacePage();
   });
 
-  it("lists no plugin before any roster has been read, and says so", async () => {
-    const user = mountWith(undefined);
-    await user.click(screen.getByRole("button", { name: "Plugins" }));
-    expect(screen.queryByRole("menuitem", { name: "Asset Studio" })).toBeNull();
-    expect(screen.getByText("No plugins are enabled on this machine.")).toBeDefined();
+  it.each([undefined, [assetStudioPlugin(false)], [assetStudioPlugin(true)]])("does not expose a plugin selector for roster %s", (plugins) => {
+    mountWith(plugins);
+    expect(screen.queryByRole("button", { name: "Plugins" })).toBeNull();
   });
+});
 
-  it("lists a bundled-but-disabled plugin nowhere, and routes to the plugin store instead", async () => {
-    const user = mountWith([assetStudioPlugin(false)]);
-    await user.click(screen.getByRole("button", { name: "Plugins" }));
-    expect(screen.queryByRole("menuitem", { name: "Asset Studio" })).toBeNull();
+/**
+ * The Close button (#975). It closes the *view*: the header only reports the press, and it is the
+ * pane that owns the tab. Nothing here may reach the controller's session verbs.
+ */
+describe("SessionHeader close", () => {
+  const session: SessionSummary = {
+    sessionId: "s-close",
+    machineId: "local",
+    vendor: "claude",
+    cwd: "/repo",
+    name: "Keep running",
+    status: "running",
+    startedAt: "2026-06-09T10:00:00Z",
+    lastSeq: 0,
+    state: "alive",
+  };
 
-    await user.click(screen.getByRole("menuitem", { name: "Manage plugins…" }));
-    expect(getWorkspaceRoute()).toMatchObject({ page: "plugins", machineId: "m-1" });
-    expect(pluginEditorOpen).not.toHaveBeenCalled();
-  });
-
-  it("opens the editor contribution under its own title once the plugin is enabled", async () => {
-    const user = mountWith([assetStudioPlugin(true)]);
-    await user.click(screen.getByRole("button", { name: "Plugins" }));
-    await user.click(screen.getByRole("menuitem", { name: "Asset Studio" }));
-
-    // The header stands at the session level: machine, the chat's directory and the chat all travel.
-    expect(pluginEditorOpen).toHaveBeenCalledWith(
-      expect.objectContaining({ pluginId: "asset-studio", contributionId: "asset-studio.editor", machineId: "m-1", workspacePath: "/notes", sessionId: "s-plugin", contextId: "local" }),
-      "m-1",
-      "Asset Studio",
+  it("offers Close only where there is a tab to close", () => {
+    const store = createSessionStore();
+    const { unmount } = render(
+      <AppProvider value={{ store, controller: makeController() }}><SessionHeader session={session} /></AppProvider>,
     );
+    expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+    unmount();
+  });
+
+  it("reports the press, names the chord, and leaves the session alone", async () => {
+    const store = createSessionStore();
+    store.getState().setKeybindings({ ...store.getState().keybindings, closeSession: "Ctrl+w" });
+    const controller = makeController();
+    const onClose = vi.fn();
+    render(
+      <AppProvider value={{ store, controller }}><SessionHeader session={session} onClose={onClose} /></AppProvider>,
+    );
+    const close = screen.getByRole("button", { name: "Close" });
+    expect(close.getAttribute("title")).toBe("Close (Ctrl+W). The chat keeps running and stays in the sidebar.");
+    // The 24px target the design system asks of an icon-only control.
+    expect(close.className.split(/\s+/)).toEqual(expect.arrayContaining(["h-6", "w-6"]));
+    await userEvent.click(close);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(controller.setSessionDone).not.toHaveBeenCalled();
+    expect(controller.detach).not.toHaveBeenCalled();
   });
 });

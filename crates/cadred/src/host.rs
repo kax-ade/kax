@@ -114,7 +114,10 @@ impl DefaultBinding {
 
     #[must_use]
     pub fn get(&self) -> Option<String> {
-        self.0.read().expect("default binding lock poisoned").clone()
+        self.0
+            .read()
+            .expect("default binding lock poisoned")
+            .clone()
     }
 
     /// Adopt `binding_id` **only if nothing has been adopted yet**, and report whether it was.
@@ -162,6 +165,23 @@ pub struct DaemonHost {
     /// absent means the command is *refused* rather than answered from the memo — a refresh that
     /// silently returned the stale list would be indistinguishable from one that worked.
     refresh_models: Option<crate::models::RefreshModels>,
+    /// Names the program each vendor would be launched with, for the Providers page. Optional like
+    /// `models`, and absent simply omits the field — which on the wire is "this daemon does not
+    /// report it", the state an older build leaves and the one every test that does not care about
+    /// the host's `PATH` wants.
+    ///
+    /// **A closure and not a value**, matching `advertised_models`: the paths and the dated versions
+    /// behind it both move while a daemon runs (a CLI installed, a `claude` that upgraded itself),
+    /// so a value captured at construction would be a snapshot of boot. Synchronous, because
+    /// `crate::providers::read_executables` starts no process — see there for why that matters.
+    provider_executables: Option<crate::models::ProviderExecutables>,
+    /// Spends a turn per vendor for `machine.providers.probe`. Optional like `refresh_models`, and
+    /// absent means the command is **unanswered** rather than answered from the cache — a probe that
+    /// replied without having probed would report a verdict nothing reached, and the client's
+    /// timeout is the honest signal that this daemon cannot do it.
+    ///
+    /// A closure for the reason `provider_executables` is one: the registry lives in `daemon.rs`.
+    provider_probe: Option<crate::provider_probe::ProbeProviders>,
     /// Answers `session.search` when set. Optional like `projects` and for the same reason, and the
     /// same instance the relay chain holds -- see [`crate::search`], whose header records why one
     /// service serves both surfaces.
@@ -232,7 +252,9 @@ impl DaemonHost {
             shells: None,
             info,
             request_shutdown,
-            now: Arc::new(|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+            now: Arc::new(|| {
+                chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+            }),
             default_binding: DefaultBinding::unset(),
             models: None,
             machine_name: None,
@@ -243,6 +265,8 @@ impl DaemonHost {
             advertised_models: Arc::new(cadre_daemon::registry::AdapterAdvertisement::default),
             plugins: None,
             refresh_models: None,
+            provider_executables: None,
+            provider_probe: None,
         }
     }
 
@@ -262,9 +286,13 @@ impl DaemonHost {
             // Built late, so whatever the earlier builders attached is carried across: a host
             // assembled as `.with_node_runtime(..).with_models(..)` must answer `machine.node.*`
             // exactly as one assembled the other way round.
-            let shared = crate::plugins::PluginsShared::new(store.state_dir(), self.manager.clone());
+            let shared =
+                crate::plugins::PluginsShared::new(store.state_dir(), self.manager.clone());
             if let Some(studio) = &self.asset_studio {
-                shared.set_service(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(studio.clone()));
+                shared.set_service(
+                    crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID,
+                    Arc::new(studio.clone()),
+                );
             }
             if let Some(node) = &self.node_runtime {
                 shared.set_node_runtime(Arc::clone(node));
@@ -307,7 +335,10 @@ impl DaemonHost {
         // otherwise route local calls through its own field while settling an empty registry, so a
         // disable would leave that child running and its capabilities live.
         if let Some(studio) = &self.asset_studio {
-            shared.set_service(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(studio.clone()));
+            shared.set_service(
+                crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID,
+                Arc::new(studio.clone()),
+            );
         }
         if let Some(node) = &self.node_runtime {
             shared.set_node_runtime(Arc::clone(node));
@@ -321,6 +352,27 @@ impl DaemonHost {
     #[must_use]
     pub fn with_model_refresh(mut self, refresh: crate::models::RefreshModels) -> Self {
         self.refresh_models = Some(refresh);
+        self
+    }
+
+    /// Report which program each vendor would be launched with on the Providers page.
+    ///
+    /// Without it the field is simply absent, which is what an older daemon sends and what every
+    /// test that does not care about the host's `PATH` wants — never a wrong answer.
+    #[must_use]
+    pub fn with_provider_executables(
+        mut self,
+        executables: crate::models::ProviderExecutables,
+    ) -> Self {
+        self.provider_executables = Some(executables);
+        self
+    }
+
+    /// Answer `machine.providers.probe` by actually spending a turn — see
+    /// [`crate::provider_probe::ProbeProviders`] for why this arrives as a closure.
+    #[must_use]
+    pub fn with_provider_probe(mut self, probe: crate::provider_probe::ProbeProviders) -> Self {
+        self.provider_probe = Some(probe);
         self
     }
 
@@ -392,7 +444,9 @@ impl DaemonHost {
             return;
         }
         if let Some(studio) = &self.asset_studio {
-            studio.set_enabled(self.plugin_enabled(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID));
+            studio.set_enabled(
+                self.plugin_enabled(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID),
+            );
         }
     }
 
@@ -403,11 +457,18 @@ impl DaemonHost {
     /// `with_models` is what half the tests in this file build -- and a lookup that missed there
     /// would answer such a host's calls with silence instead of the refusal it gives today.
     fn service_for(&self, plugin_id: &str) -> Option<Arc<dyn crate::plugins::ServicePlugin>> {
-        if let Some(service) = self.plugins.as_ref().and_then(|shared| shared.service(plugin_id)) {
+        if let Some(service) = self
+            .plugins
+            .as_ref()
+            .and_then(|shared| shared.service(plugin_id))
+        {
             return Some(service);
         }
         if plugin_id == crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID {
-            return self.asset_studio.clone().map(|router| Arc::new(router) as Arc<dyn crate::plugins::ServicePlugin>);
+            return self
+                .asset_studio
+                .clone()
+                .map(|router| Arc::new(router) as Arc<dyn crate::plugins::ServicePlugin>);
         }
         None
     }
@@ -415,8 +476,12 @@ impl DaemonHost {
     /// Read from `plugins.json` per call rather than cached, so turning a plugin off lands on the
     /// next call rather than the next daemon. No models store means no state directory: **false**.
     fn plugin_enabled(&self, plugin_id: &str) -> bool {
-        if let Some(shared) = &self.plugins { return shared.plugin_enabled(plugin_id); }
-        self.models.as_ref().is_some_and(|store| crate::plugins::is_enabled(store.state_dir(), plugin_id))
+        if let Some(shared) = &self.plugins {
+            return shared.plugin_enabled(plugin_id);
+        }
+        self.models
+            .as_ref()
+            .is_some_and(|store| crate::plugins::is_enabled(store.state_dir(), plugin_id))
     }
 
     /// Answer an Asset Studio `plugin.call`. Absent, the call reaches the session manager's
@@ -424,7 +489,10 @@ impl DaemonHost {
     #[must_use]
     pub fn with_asset_studio(mut self, studio: crate::asset_studio::Router) -> Self {
         if let Some(shared) = &self.plugins {
-            shared.set_service(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(studio.clone()));
+            shared.set_service(
+                crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID,
+                Arc::new(studio.clone()),
+            );
         }
         self.asset_studio = Some(studio);
         self.settle_asset_studio();
@@ -513,6 +581,10 @@ fn daemon_context(
             avatar: None,
         }),
         binding_id: default_binding.get(),
+        // Every connection on this transport is self-asserted, loopback or not: `client.hello` is
+        // the whole of its identity. So this is `true` whatever `ctx.local()` measured: a
+        // non-loopback peer is no *more* verified than a loopback one (#893).
+        local: true,
         reply: Arc::new(move |event: DaemonEvent| for_reply.reply(&event)),
     }
 }
@@ -530,16 +602,17 @@ pub(crate) fn project_command(command: &ClientCommand) -> Option<ProjectCommand>
             machine_id: cmd.machine_id.clone(),
             path: cmd.path.clone(),
             request_id: cmd.request_id.clone(),
+            parent_project_id: cmd.parent_project_id.clone(),
         },
-        ClientCommand::ProjectRemoveCmd(cmd) => {
-            ProjectCommand::ProjectRemove { project_id: cmd.project_id.clone() }
-        }
-        ClientCommand::ProjectReconnectCmd(cmd) => {
-            ProjectCommand::ProjectReconnect { project_id: cmd.project_id.clone() }
-        }
-        ClientCommand::WorktreeListCmd(cmd) => {
-            ProjectCommand::WorktreeList { project_id: cmd.project_id.clone() }
-        }
+        ClientCommand::ProjectRemoveCmd(cmd) => ProjectCommand::ProjectRemove {
+            project_id: cmd.project_id.clone(),
+        },
+        ClientCommand::ProjectReconnectCmd(cmd) => ProjectCommand::ProjectReconnect {
+            project_id: cmd.project_id.clone(),
+        },
+        ClientCommand::WorktreeListCmd(cmd) => ProjectCommand::WorktreeList {
+            project_id: cmd.project_id.clone(),
+        },
         ClientCommand::WorktreeCreateCmd(cmd) => ProjectCommand::WorktreeCreate {
             project_id: cmd.project_id.clone(),
             git_ref: cmd.r#ref.clone(),
@@ -552,12 +625,13 @@ pub(crate) fn project_command(command: &ClientCommand) -> Option<ProjectCommand>
             // delete.
             delete_ref: cmd.delete_ref.unwrap_or(false),
         },
-        ClientCommand::WorktreeMergeCmd(cmd) => {
-            ProjectCommand::WorktreeMerge { worktree_id: cmd.worktree_id.clone(), into: cmd.into.clone() }
-        }
-        ClientCommand::WorktreeOpenReviewCmd(cmd) => {
-            ProjectCommand::WorktreeOpenReview { worktree_id: cmd.worktree_id.clone() }
-        }
+        ClientCommand::WorktreeMergeCmd(cmd) => ProjectCommand::WorktreeMerge {
+            worktree_id: cmd.worktree_id.clone(),
+            into: cmd.into.clone(),
+        },
+        ClientCommand::WorktreeOpenReviewCmd(cmd) => ProjectCommand::WorktreeOpenReview {
+            worktree_id: cmd.worktree_id.clone(),
+        },
         _ => return None,
     })
 }
@@ -700,7 +774,11 @@ impl SessionHost for DaemonHost {
             ClientCommand::MachineNodeReadCmd(_)
             | ClientCommand::MachineNodeWriteCmd(_)
             | ClientCommand::MachineNodeInstallCmd(_) => {
-                if let Some(shared) = self.plugins.as_ref().filter(|shared| shared.node_runtime().is_some()) {
+                if let Some(shared) = self
+                    .plugins
+                    .as_ref()
+                    .filter(|shared| shared.node_runtime().is_some())
+                {
                     let shared = Arc::clone(shared);
                     let ctx = Arc::clone(ctx);
                     let now = Arc::clone(&self.now);
@@ -721,13 +799,51 @@ impl SessionHost for DaemonHost {
             // The store is derived from the models store's state directory rather than injected,
             // because it *is* the same directory -- a second constructor argument would only be a
             // second chance for the two to name different ones.
-            ClientCommand::MachineProvidersReadCmd(_) | ClientCommand::MachineProvidersWriteCmd(_) => {
+            ClientCommand::MachineProvidersReadCmd(_)
+            | ClientCommand::MachineProvidersWriteCmd(_)
+            | ClientCommand::MachineProviderExecutableWriteCmd(_) => {
                 if let Some(store) = &self.models {
                     let advertised = Arc::clone(&self.advertised_models);
                     let providers = crate::providers::ProvidersStore::new(store.state_dir());
+                    // Empty where nothing was wired, which omits the field rather than guessing —
+                    // see `with_provider_executables`. Read **here**, not inside `answer`, so this
+                    // arm stays synchronous: `read_executables` starts no process, which is the
+                    // property that lets the read/write pair keep its arrival order.
+                    let read_executables = || {
+                        self.provider_executables
+                            .as_ref()
+                            .map(|read| read())
+                            .unwrap_or_default()
+                    };
+                    // The executable write first, answered with the page's ordinary result **read
+                    // after** the choice is live — so the executables are resolved inside the
+                    // closure rather than before the write, which would report the old program.
+                    let answered_executable = {
+                        let advertised = Arc::clone(&advertised);
+                        crate::executables::answer(
+                            &providers,
+                            true,
+                            &*self.now,
+                            &command,
+                            &|request_id| {
+                                crate::providers::result(
+                                    &providers,
+                                    &|| advertised(),
+                                    &read_executables(),
+                                    request_id,
+                                )
+                            },
+                        )
+                    };
+                    if let Some(event) = answered_executable {
+                        ctx.reply(&event);
+                        return;
+                    }
+                    let executables = read_executables();
                     if let Some(event) = crate::providers::answer(
                         &providers,
                         &move || advertised(),
+                        &executables,
                         true,
                         &*self.now,
                         &command,
@@ -755,6 +871,68 @@ impl SessionHost for DaemonHost {
                     return;
                 }
             }
+            // Installing a package and removing one. **Spawned**, unlike the roster pair above and
+            // like the Node triple: an install is a download plus an unpack, and holding this
+            // connection's read loop for it would stall every session event and every keystroke
+            // behind one button. The write permit is unconditional here for the reason the roster
+            // pair gives -- the local socket is the person at the keyboard -- and the relay path
+            // applies the machine share role instead (`RelayPluginsHost`).
+            //
+            // The reply is this connection's; the new roster's uncorrelated copy is broadcast by the
+            // shared half, so every other window updates without this arm knowing they exist. An
+            // install that outlives the window that asked for it still lands: see
+            // `PluginsShared::answer_install` for what becomes of the reply in that case.
+            ClientCommand::MachinePluginsInstallCmd(_)
+            | ClientCommand::MachinePluginsUninstallCmd(_) => {
+                if let Some(shared) = &self.plugins {
+                    let shared = Arc::clone(shared);
+                    let ctx = Arc::clone(ctx);
+                    let now = Arc::clone(&self.now);
+                    tokio::spawn(async move {
+                        if let Some(answered) = shared.answer_packages(true, &*now, &command).await
+                        {
+                            ctx.reply(&answered.event);
+                        }
+                    });
+                    return;
+                }
+            }
+            /*
+              **Spawned, for the reason discovery below is, and then some**: this one starts a
+              vendor CLI and waits up to `PROBE_TIMEOUT` for it to answer. Holding the read loop for
+              that would stall every other command on this connection behind a cold `claude`.
+
+              Ordering is not a property it needs — nothing here is compare-and-swapped, and two
+              probes of one vendor deduplicate against the in-flight set rather than racing.
+
+              **Both a correlated reply and an uncorrelated broadcast**, like a plugin write: the
+              verdict decides whether a provider is selectable in every open window's new-chat
+              picker, so a window that did not press Test would otherwise go on offering a vendor
+              this machine has just proved cannot answer — until something else made it re-read.
+            */
+            ClientCommand::MachineProvidersProbeCmd(_) => {
+                if let Some(probe) = &self.provider_probe {
+                    let probe = Arc::clone(probe);
+                    let ctx = Arc::clone(ctx);
+                    let manager = self.manager.clone();
+                    tokio::spawn(async move {
+                        // `true`: the local socket is the person at the keyboard, exactly as the
+                        // Providers read/write pair above treats it.
+                        let Some(event) = probe(command, true).await else {
+                            return;
+                        };
+                        ctx.reply(&event);
+                        if let DaemonEvent::MachineProvidersResult(result) = &event {
+                            let mut copy = result.clone();
+                            copy.request_id = None;
+                            manager.broadcast(DaemonEvent::MachineProvidersResult(copy));
+                        }
+                    });
+                    return;
+                }
+                // Nothing wired: fall through rather than reply. A success over a probe that never
+                // ran would be a verdict nothing reached.
+            }
             // A package's frame document or icon, as `plugin.asset.chunk` frames on this
             // connection's bulk channel -- the `fs.readFile` route, through the same `FsContext`.
             // **Spawned** for the Node pair's reason: the read blocks, and nothing else on this
@@ -770,8 +948,8 @@ impl SessionHost for DaemonHost {
                     return;
                 }
             }
-            // **Spawned rather than answered inline**, and the only `machine.*` command that is.
-            // It makes a request to a third-party host, so holding the transport's read loop for
+            // **Spawned rather than answered inline**, like the arms above. It makes a request
+            // to a third-party host, so holding the transport's read loop for
             // it would stall every other command on this connection behind somebody else's
             // gateway — which is the same rule that kept discovery off the page's read in the
             // first place. Ordering is not a property this command needs: it changes nothing.
@@ -812,7 +990,8 @@ impl SessionHost for DaemonHost {
             }
             _ => {}
         }
-        if let (Some(projects), Some(project_command)) = (&self.projects, project_command(&command)) {
+        if let (Some(projects), Some(project_command)) = (&self.projects, project_command(&command))
+        {
             let projects = Arc::clone(projects);
             let reply = project_reply(ctx, &self.now);
             tokio::spawn(async move {
@@ -894,14 +1073,22 @@ impl SessionHost for DaemonHost {
                 // composed without one (a test with routers and no models store) names the plugin by
                 // its id and applies no fence -- the router's own authorization still answers.
                 if !self.plugin_enabled(&call.plugin_id) {
-                    let name = self
-                        .plugins
-                        .as_ref()
-                        .map_or_else(|| call.plugin_id.clone(), |shared| shared.plugin_name(&call.plugin_id));
-                    service.refuse(service_ctx.as_ref(), call, &format!("{name} is turned off on this machine."));
+                    let name = self.plugins.as_ref().map_or_else(
+                        || call.plugin_id.clone(),
+                        |shared| shared.plugin_name(&call.plugin_id),
+                    );
+                    service.refuse(
+                        service_ctx.as_ref(),
+                        call,
+                        &format!("{name} is turned off on this machine."),
+                    );
                     return;
                 }
-                if let Some(message) = self.plugins.as_ref().and_then(|shared| shared.scope_refusal(call)) {
+                if let Some(message) = self
+                    .plugins
+                    .as_ref()
+                    .and_then(|shared| shared.scope_refusal(call))
+                {
                     service.refuse(service_ctx.as_ref(), call, &message);
                     return;
                 }
@@ -917,11 +1104,15 @@ impl SessionHost for DaemonHost {
             // instead of being told no. A host composed without shared state (a test with routers
             // and no models store) has no roster, so every plugin it does not route is one it has
             // no package for. See `PluginsShared::unrouted_refusal`.
-            let message = self
-                .plugins
-                .as_ref()
-                .map_or_else(|| crate::plugins::unrouted_refusal(None, &call.plugin_id), |shared| shared.unrouted_refusal(&call.plugin_id));
-            crate::asset_studio::router::reply_unroutable(FsContext::of(ctx).as_ref(), call, &message);
+            let message = self.plugins.as_ref().map_or_else(
+                || crate::plugins::unrouted_refusal(None, &call.plugin_id),
+                |shared| shared.unrouted_refusal(&call.plugin_id),
+            );
+            crate::asset_studio::router::reply_unroutable(
+                FsContext::of(ctx).as_ref(),
+                call,
+                &message,
+            );
             return;
         }
         let command = if let Some(fs) = &self.fs {
@@ -1023,7 +1214,10 @@ impl SessionHost for DaemonHost {
         // receiving it. Two structs rather than one because `cadre-fs` must not depend on a
         // transport crate (see `cadre_fs::reply`), and that is a dependency-direction rule, not a
         // reason to copy.
-        let frame = cadre_fs::BinaryFrame { header: frame.header, payload: frame.payload };
+        let frame = cadre_fs::BinaryFrame {
+            header: frame.header,
+            payload: frame.payload,
+        };
         tokio::spawn(async move {
             fs.handle_binary(&frame, fs_ctx).await;
         });
@@ -1054,10 +1248,11 @@ impl SessionHost for DaemonHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
     use cadre_protocol::generated::{
-        DaemonInfoResultStartedBy, DaemonShutdownCmd, MachinePluginsSetEnabledCmd, WorktreeRemoveCmd,
+        DaemonInfoResultStartedBy, DaemonShutdownCmd, MachinePluginsSetEnabledCmd,
+        WorktreeRemoveCmd,
     };
+    use std::sync::Mutex;
 
     fn info_stub() -> DaemonInfoResult {
         DaemonInfoResult {
@@ -1120,22 +1315,42 @@ mod tests {
     #[tokio::test]
     async fn a_registered_native_service_receives_local_calls_and_disconnects() {
         struct NativeService {
-            calls: tokio::sync::mpsc::UnboundedSender<(cadre_protocol::generated::PluginCall, String, u64)>,
+            calls: tokio::sync::mpsc::UnboundedSender<(
+                cadre_protocol::generated::PluginCall,
+                String,
+                u64,
+            )>,
             disconnected: Arc<Mutex<Vec<String>>>,
         }
         impl crate::plugins::ServicePlugin for NativeService {
-            fn generation(&self) -> u64 { 7 }
+            fn generation(&self) -> u64 {
+                7
+            }
             fn set_enabled(&self, _: bool) {}
-            fn on_disconnect(&self, id: &str) { self.disconnected.lock().unwrap().push(id.into()); }
-            fn handle_authorized(&self, call: cadre_protocol::generated::PluginCall, ctx: Arc<dyn cadre_fs::ReplyContext>, generation: u64) -> futures::future::BoxFuture<'static, ()> {
-                self.calls.send((call, ctx.connection_id().to_owned(), generation)).unwrap();
+            fn on_disconnect(&self, id: &str) {
+                self.disconnected.lock().unwrap().push(id.into());
+            }
+            fn handle_authorized(
+                &self,
+                call: cadre_protocol::generated::PluginCall,
+                ctx: Arc<dyn cadre_fs::ReplyContext>,
+                generation: u64,
+            ) -> futures::future::BoxFuture<'static, ()> {
+                self.calls
+                    .send((call, ctx.connection_id().to_owned(), generation))
+                    .unwrap();
                 Box::pin(async {})
             }
-            fn refuse(&self, _: &dyn cadre_fs::ReplyContext, _: &cadre_protocol::generated::PluginCall, message: &str) {
+            fn refuse(
+                &self,
+                _: &dyn cadre_fs::ReplyContext,
+                _: &cadre_protocol::generated::PluginCall,
+                message: &str,
+            ) {
                 panic!("enabled local service was refused: {message}");
             }
         }
-        // The seven real manifests in a fixture root: the roster must hold godot-play for the enable
+        // The seven real manifests in a fixture root: the roster must hold cadre.godot-play for the enable
         // to be accepted, and the checkout's own `plugins/` only does once the packages are built.
         let (_, roots) = crate::plugins::test_support::fixture("host-native-service");
         let disconnected = Arc::new(Mutex::new(Vec::new()));
@@ -1145,11 +1360,15 @@ mod tests {
             disconnected: Arc::clone(&disconnected),
         });
         let host = host_with(Arc::new(Mutex::new(0)));
-        let shared = Arc::new(crate::plugins::PluginsShared::with_roots(roots.clone(), host.manager.clone())
-            .with_service("godot-play", service));
+        let shared = Arc::new(
+            crate::plugins::PluginsShared::with_roots(roots.clone(), host.manager.clone())
+                .with_service("cadre.godot-play", service),
+        );
         let host = host.with_plugins(shared);
-        crate::plugins::PluginsStore::with_roots(roots).set_enabled("godot-play", true).unwrap();
-        assert!(host.plugin_enabled("godot-play"));
+        crate::plugins::PluginsStore::with_roots(roots)
+            .set_enabled("cadre.godot-play", true)
+            .unwrap();
+        assert!(host.plugin_enabled("cadre.godot-play"));
         let call = cadre_protocol::generated::PluginCall {
             r#type: "plugin.call".to_owned(),
             context: cadre_protocol::generated::PluginContextRef {
@@ -1157,19 +1376,27 @@ mod tests {
                 session_id: Some("session-native".to_owned()),
                 workspace_path: None,
             },
-            plugin_id: "godot-play".to_owned(),
-            contribution_id: "godot-play.service".to_owned(),
+            plugin_id: "cadre.godot-play".to_owned(),
+            contribution_id: "cadre.godot-play.service".to_owned(),
             instance_id: Some("tab-native".to_owned()),
             method: "run.surface".to_owned(),
             params: Some(serde_json::json!({"runId": "run-native"})),
             request_id: Some("request-native".to_owned()),
         };
         let replies = Arc::new(Collector::default());
-        let ctx = Arc::new(ReplyContext::new("native-run-view".to_owned(), true, replies as Arc<dyn cadre_transport::ReplyChannel>));
+        let ctx = Arc::new(ReplyContext::new(
+            "native-run-view".to_owned(),
+            true,
+            replies as Arc<dyn cadre_transport::ReplyChannel>,
+        ));
         host.handle(ClientCommand::PluginCall(call.clone()), &ctx);
-        let (routed, connection, generation) = received.try_recv()
+        let (routed, connection, generation) = received
+            .try_recv()
             .expect("service admission must happen before its asynchronous work is spawned");
-        assert_eq!(serde_json::to_value(routed).unwrap(), serde_json::to_value(call).unwrap());
+        assert_eq!(
+            serde_json::to_value(routed).unwrap(),
+            serde_json::to_value(call).unwrap()
+        );
         assert_eq!(connection, "native-run-view");
         assert_eq!(generation, 7);
         host.on_disconnect("native-run-view");
@@ -1182,13 +1409,16 @@ mod tests {
     /// service and no router attached (this fixture attaches none, standing for a `daemon` service
     /// this build lacks); a roster plugin with no service at all; and a plugin the roster does not
     /// hold -- which is where a package that failed to load lands (`broken`, not `packages`), and so
-    /// the case an unbuilt checkout's ui-studio actually hits. A host with no shared state at all
+    /// the case an unbuilt checkout's cadre.ui-studio actually hits. A host with no shared state at all
     /// says the last of the three about everything it does not route.
     #[tokio::test]
     async fn a_local_call_nothing_routed_is_refused_rather_than_dropped() {
         let (_, roots) = crate::plugins::test_support::fixture("host-no-router");
         let host = host_with(Arc::new(Mutex::new(0)));
-        let shared = Arc::new(crate::plugins::PluginsShared::with_roots(roots, host.manager.clone()));
+        let shared = Arc::new(crate::plugins::PluginsShared::with_roots(
+            roots,
+            host.manager.clone(),
+        ));
         let host = host.with_plugins(shared);
         let call = |plugin_id: &str, contribution_id: &str| cadre_protocol::generated::PluginCall {
             r#type: "plugin.call".to_owned(),
@@ -1206,19 +1436,40 @@ mod tests {
         };
         let refusal = |host: &DaemonHost, plugin_id: &str, contribution_id: &str| {
             let replies = Arc::new(Collector::default());
-            let ctx = Arc::new(ReplyContext::new("c1".to_owned(), true, Arc::clone(&replies) as Arc<dyn cadre_transport::ReplyChannel>));
-            host.handle(ClientCommand::PluginCall(call(plugin_id, contribution_id)), &ctx);
+            let ctx = Arc::new(ReplyContext::new(
+                "c1".to_owned(),
+                true,
+                Arc::clone(&replies) as Arc<dyn cadre_transport::ReplyChannel>,
+            ));
+            host.handle(
+                ClientCommand::PluginCall(call(plugin_id, contribution_id)),
+                &ctx,
+            );
             let events = replies.events.lock().unwrap().clone();
-            let [DaemonEvent::PluginError(error)] = events.as_slice() else { panic!("{plugin_id}: {events:?}") };
+            let [DaemonEvent::PluginError(error)] = events.as_slice() else {
+                panic!("{plugin_id}: {events:?}")
+            };
             assert_eq!(error.request_id.as_deref(), Some("req-1"), "{plugin_id}");
             assert_eq!(error.plugin_id, plugin_id);
             error.message.clone()
         };
-        assert_eq!(refusal(&host, "ui-studio", "ui-studio.editor"), "This machine cannot run UI Studio.");
-        assert_eq!(refusal(&host, "desktop-pet", "desktop-pet.widget"), "This machine cannot run Desktop Pet.");
-        assert_eq!(refusal(&host, "no-such-plugin", "no-such-plugin.editor"), "This machine has no plugin \"no-such-plugin\".");
+        assert_eq!(
+            refusal(&host, "cadre.ui-studio", "cadre.ui-studio.editor"),
+            "This machine cannot run UI Studio."
+        );
+        assert_eq!(
+            refusal(&host, "cadre.desktop-pet", "cadre.desktop-pet.widget"),
+            "This machine cannot run Desktop Pet."
+        );
+        assert_eq!(
+            refusal(&host, "no-such-plugin", "no-such-plugin.editor"),
+            "This machine has no plugin \"no-such-plugin\"."
+        );
         let bare = host_with(Arc::new(Mutex::new(0)));
-        assert_eq!(refusal(&bare, "ui-studio", "ui-studio.editor"), "This machine has no plugin \"ui-studio\".");
+        assert_eq!(
+            refusal(&bare, "cadre.ui-studio", "cadre.ui-studio.editor"),
+            "This machine has no plugin \"cadre.ui-studio\"."
+        );
     }
 
     /// **A bulk path nobody is told about is a bulk path that never runs.**
@@ -1230,7 +1481,8 @@ mod tests {
     /// would satisfy an assertion here and still leave the transport asking the default.
     #[test]
     fn a_daemon_with_a_filesystem_advertises_the_bulk_path_its_writes_arrive_on() {
-        let with_fs = host_with(Arc::new(Mutex::new(0))).with_fs(cadre_fs::FsManager::builder().build());
+        let with_fs =
+            host_with(Arc::new(Mutex::new(0))).with_fs(cadre_fs::FsManager::builder().build());
         assert!(
             (&with_fs as &dyn SessionHost).handles_binary(),
             "fs.writeFile content arrives as binary frames; a host that does not say so has every \
@@ -1246,7 +1498,11 @@ mod tests {
     async fn daemon_info_is_answered_by_the_composition_root_and_not_forwarded() {
         let host = host_with(Arc::new(Mutex::new(0)));
         let channel = Arc::new(Collector::default());
-        let ctx = Arc::new(ReplyContext::new("c1".into(), true, Arc::clone(&channel) as Arc<dyn cadre_transport::ReplyChannel>));
+        let ctx = Arc::new(ReplyContext::new(
+            "c1".into(),
+            true,
+            Arc::clone(&channel) as Arc<dyn cadre_transport::ReplyChannel>,
+        ));
         host.handle(
             ClientCommand::DaemonInfoCmd(cadre_protocol::generated::DaemonInfoCmd {
                 r#type: cadre_protocol::generated::DaemonInfoCmd::TYPE.to_string(),
@@ -1279,7 +1535,11 @@ mod tests {
                 Arc::new(cadre_daemon::registry::AdapterAdvertisement::default),
             );
         let replies = Arc::new(Collector::default());
-        let ctx = Arc::new(ReplyContext::new("window-a".into(), true, Arc::clone(&replies) as Arc<dyn cadre_transport::ReplyChannel>));
+        let ctx = Arc::new(ReplyContext::new(
+            "window-a".into(),
+            true,
+            Arc::clone(&replies) as Arc<dyn cadre_transport::ReplyChannel>,
+        ));
         host.handle(
             ClientCommand::MachineNodeReadCmd(cadre_protocol::generated::MachineNodeReadCmd {
                 r#type: "machine.node.read".to_string(),
@@ -1296,27 +1556,33 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
         let events = replies.events.lock().unwrap();
-        let [DaemonEvent::MachineNodeResult(result)] = events.as_slice() else { panic!("expected one node result, got {events:?}") };
+        let [DaemonEvent::MachineNodeResult(result)] = events.as_slice() else {
+            panic!("expected one node result, got {events:?}")
+        };
         assert_eq!(result.request_id.as_deref(), Some("n-1"));
     }
 
     #[test]
     fn a_plugin_write_replies_to_its_caller_and_broadcasts_the_new_roster_to_every_window() {
         // Fixture roots, attached before `with_models` would discover the checkout's own `plugins/`:
-        // that root only holds asset-studio once `plugins/asset-studio/dist/` is built, and CI never
+        // that root only holds cadre.asset-studio once `plugins/asset-studio/dist/` is built, and CI never
         // builds it, so a host left to discover would refuse this write as an unknown plugin.
         let (state, roots) = crate::plugins::test_support::fixture("host-plugin-write");
         let registry = Arc::new(crate::adapters::create_adapter_registry());
         let manager = SessionManager::new(cadre_daemon::Deps::new(registry));
         let host = DaemonHost::new(manager.clone(), None, Arc::new(info_stub), Arc::new(|| {}))
-            .with_plugins(Arc::new(crate::plugins::PluginsShared::with_roots(roots, manager)))
+            .with_plugins(Arc::new(crate::plugins::PluginsShared::with_roots(
+                roots, manager,
+            )))
             .with_models(
                 Arc::new(crate::models::ModelsStore::new(&state)),
                 Arc::new(cadre_daemon::registry::AdapterAdvertisement::default),
             );
         let broadcasts = Arc::new(Mutex::new(Vec::<DaemonEvent>::new()));
         let seen = Arc::clone(&broadcasts);
-        let _subscription = host.on_event(Arc::new(move |event| seen.lock().unwrap().push(event.clone())));
+        let _subscription = host.on_event(Arc::new(move |event| {
+            seen.lock().unwrap().push(event.clone())
+        }));
         let replies = Arc::new(Collector::default());
         let ctx = Arc::new(ReplyContext::new(
             "window-a".into(),
@@ -1328,7 +1594,7 @@ mod tests {
             ClientCommand::MachinePluginsSetEnabledCmd(MachinePluginsSetEnabledCmd {
                 r#type: MachinePluginsSetEnabledCmd::TYPE.to_string(),
                 machine_id: "m-1".to_string(),
-                plugin_id: "asset-studio".to_string(),
+                plugin_id: "cadre.asset-studio".to_string(),
                 enabled: true,
                 request_id: Some("write-1".to_string()),
             }),
@@ -1339,13 +1605,26 @@ mod tests {
         let [DaemonEvent::MachinePluginsResult(reply)] = reply.as_slice() else {
             panic!("expected one correlated plugin reply, got {reply:?}")
         };
-        assert_eq!((reply.request_id.as_deref(), reply.machine_id.as_deref(), reply.revision), (Some("write-1"), Some("m-1"), Some(1)));
+        assert_eq!(
+            (
+                reply.request_id.as_deref(),
+                reply.machine_id.as_deref(),
+                reply.revision
+            ),
+            (Some("write-1"), Some("m-1"), Some(1))
+        );
         let broadcast = broadcasts.lock().unwrap();
         let [DaemonEvent::MachinePluginsResult(broadcast)] = broadcast.as_slice() else {
             panic!("expected one plugin roster broadcast, got {broadcast:?}")
         };
-        assert_eq!((broadcast.request_id.as_deref(), broadcast.revision), (None, Some(1)));
-        assert!(broadcast.plugins.iter().any(|plugin| plugin.manifest.id == "asset-studio" && plugin.enabled));
+        assert_eq!(
+            (broadcast.request_id.as_deref(), broadcast.revision),
+            (None, Some(1))
+        );
+        assert!(broadcast
+            .plugins
+            .iter()
+            .any(|plugin| plugin.manifest.id == "cadre.asset-studio" && plugin.enabled));
     }
 
     /// The local socket streams a package file through the same `FsContext` `fs.readFile` uses:
@@ -1366,21 +1645,34 @@ mod tests {
             fn supports_binary(&self) -> bool {
                 true
             }
-            fn reply_binary(&self, header: &cadre_protocol::generated::BinaryFrameHeader, payload: &[u8]) {
-                self.frames.lock().unwrap().push((header.clone(), payload.to_vec()));
+            fn reply_binary(
+                &self,
+                header: &cadre_protocol::generated::BinaryFrameHeader,
+                payload: &[u8],
+            ) {
+                self.frames
+                    .lock()
+                    .unwrap()
+                    .push((header.clone(), payload.to_vec()));
             }
         }
         let (_, roots) = crate::plugins::test_support::fixture("host-asset-read");
         let registry = Arc::new(crate::adapters::create_adapter_registry());
         let manager = SessionManager::new(cadre_daemon::Deps::new(registry));
         let host = DaemonHost::new(manager.clone(), None, Arc::new(info_stub), Arc::new(|| {}))
-            .with_plugins(Arc::new(crate::plugins::PluginsShared::with_roots(roots, manager)));
+            .with_plugins(Arc::new(crate::plugins::PluginsShared::with_roots(
+                roots, manager,
+            )));
         let replies = Arc::new(BulkCollector::default());
-        let ctx = Arc::new(ReplyContext::new("window-a".into(), true, Arc::clone(&replies) as Arc<dyn cadre_transport::ReplyChannel>));
+        let ctx = Arc::new(ReplyContext::new(
+            "window-a".into(),
+            true,
+            Arc::clone(&replies) as Arc<dyn cadre_transport::ReplyChannel>,
+        ));
         let read = cadre_protocol::generated::MachinePluginsAssetReadCmd {
             r#type: cadre_protocol::generated::MachinePluginsAssetReadCmd::TYPE.to_string(),
             machine_id: "m-1".to_string(),
-            plugin_id: "desktop-pet".to_string(),
+            plugin_id: "cadre.desktop-pet".to_string(),
             request_id: "a-1".to_string(),
             path: "icon.svg".to_string(),
         };
@@ -1392,11 +1684,29 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         let frames = replies.frames.lock().unwrap().clone();
-        let [(header, payload)] = frames.as_slice() else { panic!("expected one frame, got {frames:?}") };
-        assert_eq!((header.r#type.as_str(), header.request_id.as_str(), header.seq, header.r#final), (crate::plugins::PLUGIN_ASSET_CHUNK, "a-1", Some(0), Some(true)));
+        let [(header, payload)] = frames.as_slice() else {
+            panic!("expected one frame, got {frames:?}")
+        };
+        assert_eq!(
+            (
+                header.r#type.as_str(),
+                header.request_id.as_str(),
+                header.seq,
+                header.r#final
+            ),
+            (
+                crate::plugins::PLUGIN_ASSET_CHUNK,
+                "a-1",
+                Some(0),
+                Some(true)
+            )
+        );
         assert_eq!(header.content_type.as_deref(), Some("image/svg+xml"));
         assert_eq!(payload, b"<svg/>");
-        assert!(replies.events.lock().unwrap().is_empty(), "no text event beside a successful read");
+        assert!(
+            replies.events.lock().unwrap().is_empty(),
+            "no text event beside a successful read"
+        );
     }
 
     #[tokio::test]
@@ -1421,7 +1731,11 @@ mod tests {
             }
         }
         let channel = Arc::new(Ordered(Arc::clone(&ordering)));
-        let ctx = Arc::new(ReplyContext::new("c1".into(), true, channel as Arc<dyn cadre_transport::ReplyChannel>));
+        let ctx = Arc::new(ReplyContext::new(
+            "c1".into(),
+            true,
+            channel as Arc<dyn cadre_transport::ReplyChannel>,
+        ));
         host.handle(
             ClientCommand::DaemonShutdownCmd(DaemonShutdownCmd {
                 r#type: DaemonShutdownCmd::TYPE.to_string(),
@@ -1483,7 +1797,11 @@ mod tests {
         let registry = Arc::new(crate::adapters::create_adapter_registry());
         let manager = SessionManager::new(cadre_daemon::Deps::new(registry));
         let factory: cadre_daemon::MirrorFactory = Arc::new(|_start_offset| {
-            Box::pin(async { Err(cadre_daemon::adapter::AgentError::new("not materialised here")) })
+            Box::pin(async {
+                Err(cadre_daemon::adapter::AgentError::new(
+                    "not materialised here",
+                ))
+            })
         });
 
         manager.register_deferred_mirror(
@@ -1547,7 +1865,10 @@ mod tests {
         });
         assert_eq!(
             project_command(&command),
-            Some(ProjectCommand::WorktreeRemove { worktree_id: "w1".into(), delete_ref: false })
+            Some(ProjectCommand::WorktreeRemove {
+                worktree_id: "w1".into(),
+                delete_ref: false
+            })
         );
     }
 

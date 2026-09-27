@@ -4,6 +4,10 @@ import { useController, useSessionState } from "../../react/context.js";
 import { selectActiveRelayUrl } from "../../store/context.js";
 import { workspaceInviteLink } from "../../relay/invite.js";
 import { Button } from "../ui/button.js";
+// Only for the outage tooltip: the rest of this surface is not translated yet, and that shared
+// sentence has to read the same here as it does on every other control an outage disables.
+import { useT } from "../../i18n/index.js";
+import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "../relayOffline.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 import { CopyField } from "./CopyField.js";
 import { describeWorkspaceWriteError } from "./errors.js";
@@ -43,6 +47,9 @@ export function InviteSection({
   const [role, setRole] = useState<RedeemableRole>("member");
   const [invite, setInvite] = useState<WorkspaceInviteResponse>();
   const [busy, setBusy] = useState(false);
+  const t = useT();
+  // Minting an invite is a relay call (`relay/invite.ts`), so an outage refuses it.
+  const relayOffline = useRelayOffline();
   const [error, setError] = useState<string>();
 
   async function create(): Promise<void> {
@@ -66,8 +73,16 @@ export function InviteSection({
     <div className="grid gap-4">
       <div className="grid gap-1">
         <h3 className="text-sm font-medium">Invite someone to {workspace.name}</h3>
+        {/*
+          "Paste", never "open" or "click": no `cadre:` URL scheme is registered with the OS (#138),
+          so opening the link does not reach CADRE, and a teammate told to open it is stuck with
+          nothing to act on. Pasting it into the rail's + -> Join box is the path that works, and the
+          one sentence here that says where that box is saves them hunting for it.
+        */}
         <p className="text-xs text-muted-foreground">
-          They sign in to this server, paste the code or open the link, and land in this workspace.
+          Send them the link or the code. Once they have signed in to this server, they paste it
+          into <span className="font-medium">+ &rarr; Join</span> on the left rail and land in this
+          workspace.
         </p>
       </div>
 
@@ -75,8 +90,13 @@ export function InviteSection({
         <label className="text-xs font-medium" htmlFor="workspace-invite-role">
           Role
         </label>
-        <Select value={role} disabled={!canManage} onValueChange={(next) => setRole(next as RedeemableRole)}>
-          <SelectTrigger id="workspace-invite-role" className="w-40 disabled:opacity-60" aria-label="invite role">
+        <Select value={role} disabled={!canManage || relayOffline} onValueChange={(next) => setRole(next as RedeemableRole)}>
+          <SelectTrigger
+            id="workspace-invite-role"
+            className="w-40 disabled:opacity-60"
+            aria-label="invite role"
+            title={relayOffline ? t(RELAY_OFFLINE_TOOLTIP) : undefined}
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -90,7 +110,7 @@ export function InviteSection({
         {/* `owner` is absent rather than disabled: it is not a role an invite may carry at all (the
             relay answers 400), and a greyed-out entry would read as "ask someone with more
             authority" instead of "this is not a thing". See `RedeemableRole`. */}
-        <p className="text-[10px] text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           A workspace has one owner, so an invite cannot grant it.
         </p>
       </div>
@@ -99,8 +119,16 @@ export function InviteSection({
         <Button
           type="button"
           aria-label="create invite"
-          disabled={busy || !canManage}
-          title={canManage ? undefined : "Only the workspace owner and admins can invite people."}
+          disabled={busy || !canManage || relayOffline}
+          /*
+            The role refusal outranks the outage: it is the one that will still be true when the
+            relay comes back, so it is the more useful thing to have read.
+          */
+          title={
+            !canManage
+              ? "Only the workspace owner and admins can invite people."
+              : relayOffline ? t(RELAY_OFFLINE_TOOLTIP) : undefined
+          }
           onClick={() => void create()}
         >
           {invite ? "Create another invite" : "Create invite"}
@@ -113,7 +141,7 @@ export function InviteSection({
         </p>
       )}
       {error ? (
-        <p aria-label="invite error" className="text-xs text-destructive">
+        <p role="alert" aria-label="invite error" className="text-xs text-destructive">
           {error}
         </p>
       ) : null}

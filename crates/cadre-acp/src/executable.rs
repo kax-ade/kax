@@ -122,7 +122,13 @@ mod tests {
     fn fake(platform: Platform, path_var: &str, files: &[&str]) -> PathSearchDeps {
         let owned: HashSet<String> = files
             .iter()
-            .map(|f| if platform == Platform::Windows { f.to_lowercase() } else { (*f).to_string() })
+            .map(|f| {
+                if platform == Platform::Windows {
+                    f.to_lowercase()
+                } else {
+                    (*f).to_string()
+                }
+            })
             .collect();
         let mut env = BTreeMap::new();
         env.insert("PATH".to_string(), path_var.to_string());
@@ -130,16 +136,24 @@ mod tests {
             platform,
             env,
             is_executable: Box::new(move |p| {
-                let key =
-                    if platform == Platform::Windows { p.to_lowercase() } else { p.to_string() };
+                let key = if platform == Platform::Windows {
+                    p.to_lowercase()
+                } else {
+                    p.to_string()
+                };
                 owned.contains(&key)
             }),
+            configured: BTreeMap::new(),
         }
     }
 
     #[test]
     fn an_installed_gemini_resolves_to_its_absolute_path() {
-        let deps = fake(Platform::Posix, "/usr/local/bin", &["/usr/local/bin/gemini"]);
+        let deps = fake(
+            Platform::Posix,
+            "/usr/local/bin",
+            &["/usr/local/bin/gemini"],
+        );
         let resolved = resolve_gemini_command(&deps).unwrap();
         assert_eq!(resolved.command, "/usr/local/bin/gemini");
         assert_eq!(resolved.lookup_failure, None);
@@ -155,16 +169,25 @@ mod tests {
         let deps = fake(Platform::Windows, r"C:\npm", &[r"C:\npm\gemini.cmd"]);
         let resolved = resolve_gemini_command(&deps).unwrap();
         assert_eq!(resolved.command, r"C:\npm\gemini.cmd");
-        assert_eq!(resolved.lookup_failure, None, "a launchable shim is not a failure");
+        assert_eq!(
+            resolved.lookup_failure, None,
+            "a launchable shim is not a failure"
+        );
     }
 
     /// A real `gemini.exe` beside the shim still wins, so nothing above changes what a native
     /// install resolves to.
     #[test]
     fn an_executable_image_still_beats_the_shim_beside_it() {
-        let deps =
-            fake(Platform::Windows, r"C:\npm", &[r"C:\npm\gemini.cmd", r"C:\npm\gemini.exe"]);
-        assert_eq!(resolve_gemini_command(&deps).unwrap().command, r"C:\npm\gemini.exe");
+        let deps = fake(
+            Platform::Windows,
+            r"C:\npm",
+            &[r"C:\npm\gemini.cmd", r"C:\npm\gemini.exe"],
+        );
+        assert_eq!(
+            resolve_gemini_command(&deps).unwrap().command,
+            r"C:\npm\gemini.exe"
+        );
     }
 
     #[test]
@@ -183,7 +206,8 @@ mod tests {
     #[test]
     fn a_bad_override_is_fatal_rather_than_falling_through() {
         let mut deps = fake(Platform::Posix, "/usr/bin", &["/usr/bin/gemini"]);
-        deps.env.insert(GEMINI_PATH_ENV.to_string(), "/nope/gemini".to_string());
+        deps.env
+            .insert(GEMINI_PATH_ENV.to_string(), "/nope/gemini".to_string());
         let error = resolve_gemini_command(&deps).unwrap_err();
         assert!(error.contains("is not an executable file"), "{error}");
     }
@@ -193,15 +217,30 @@ mod tests {
     #[test]
     fn an_override_pointing_at_the_npm_shim_is_honoured() {
         let mut deps = fake(Platform::Windows, r"C:\bin", &[r"C:\npm\gemini.cmd"]);
-        deps.env.insert(GEMINI_PATH_ENV.to_string(), r"C:\npm\gemini.cmd".to_string());
-        assert_eq!(resolve_gemini_command(&deps).unwrap().command, r"C:\npm\gemini.cmd");
+        deps.env.insert(
+            GEMINI_PATH_ENV.to_string(),
+            r"C:\npm\gemini.cmd".to_string(),
+        );
+        assert_eq!(
+            resolve_gemini_command(&deps).unwrap().command,
+            r"C:\npm\gemini.cmd"
+        );
     }
 
     #[test]
     fn an_override_wins_over_a_gemini_on_path() {
-        let mut deps =
-            fake(Platform::Posix, "/usr/bin", &["/usr/bin/gemini", "/opt/gemini/bin/gemini"]);
-        deps.env.insert(GEMINI_PATH_ENV.to_string(), "/opt/gemini/bin/gemini".to_string());
-        assert_eq!(resolve_gemini_command(&deps).unwrap().command, "/opt/gemini/bin/gemini");
+        let mut deps = fake(
+            Platform::Posix,
+            "/usr/bin",
+            &["/usr/bin/gemini", "/opt/gemini/bin/gemini"],
+        );
+        deps.env.insert(
+            GEMINI_PATH_ENV.to_string(),
+            "/opt/gemini/bin/gemini".to_string(),
+        );
+        assert_eq!(
+            resolve_gemini_command(&deps).unwrap().command,
+            "/opt/gemini/bin/gemini"
+        );
     }
 }

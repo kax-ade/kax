@@ -1,0 +1,251 @@
+# Dependency update PRs (#740). Security updates are raised as soon as an advisory lands,
+# regardless of the schedule below; the schedule is for ordinary version bumps.
+#
+# Every ecosystem is weekly and grouped: routine minor and patch bumps arrive as one PR per
+# ecosystem rather than one per package, and majors stay separate because each one is a
+# decision. `open-pull-requests-limit` caps how many can be open at once per entry.
+#
+# `cooldown` is the same idea as pnpm's `minimumReleaseAge` (see pnpm-workspace.yaml): do not
+# propose a version published in the last few days, because that is when a compromised or
+# broken release is still being found out. It does not delay security updates.
+#
+# Commit messages come out as `build(deps): ...`, which is a valid Conventional Commit.
+#
+# The `ignore` rules below can also hold back a *security* update whose only fix is in an ignored
+# version. `audit.yml` (cargo deny / govulncheck / pnpm audit) is what still gates on the advisory
+# in that case, so an ignore here never hides one; it only means the fix is a manual PR.
+
+version: 2
+
+updates:
+  # --- Rust: the shipping workspace (daemon, CLI, drivers) ---------------------------------------
+  - package-ecosystem: cargo
+    directory: /crates
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      cargo-minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      # `webrtc`/`dtls` 0.17 compile rcgen 0.13, and `cadre-transport` pins 0.13 so that its
+      # certificate generator reuses that copy (see its manifest). 0.14 only adds a second rcgen
+      # plus a second asn1-rs tree. Revisit when webrtc moves, and then bump all three pins
+      # together: cadre-transport, cadre-relay-client and cadred (#779 was closed for this).
+      - dependency-name: rcgen
+        versions: ['>= 0.14']
+      # 0.23 changes no output, but it turns on a new `simd-unsafe` engine by default in the codec
+      # that carries every key and ciphertext, and `pem`, `serde_with`, `stun` and `turn` stay on
+      # 0.22, so bumping ours adds a second copy for no gain. Revisit when they move (#781).
+      - dependency-name: base64
+        versions: ['>= 0.23']
+
+  # --- Rust: the Tauri shell, its own workspace and lockfile -------------------------------------
+  # The shell also depends on `crates/cadre-protocol` and `crates/cadre-transport` by path, which
+  # reach outside this directory. Dependabot has been unreliable about path dependencies that
+  # leave the configured directory, so if its cargo updater reports "path dependency not found"
+  # here, the fallback is to drop this entry and rely on the `/crates` one plus `cargo update`
+  # for the shell. Unverified: it needs a run to tell.
+  - package-ecosystem: cargo
+    directory: /packages/client/src-tauri
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      tauri-shell-minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      # The shell's pin is the /crates workspace one (it reaches it through `cadre-transport`), and
+      # this entry's updater edits that manifest (#781 did). The shell already carries 0.21, 0.22
+      # and 0.23 through `swift-rs`, `reqwest`/`wry` and `plist`, so here the reason is only the
+      # default unsafe SIMD engine in our own codec, not a new copy.
+      - dependency-name: base64
+        versions: ['>= 0.23']
+
+  # --- Go: the relay/API services and the protocol conformance runner ----------------------------
+  # `services/api/go.mod`'s `go` line is a deliberate floor and its `toolchain` line is mirrored
+  # by hand in deploy/*.Dockerfile, so a PR that moves either needs the matching edits there; see
+  # the comment at the top of that go.mod. Nothing here prevents that: a grouped bump runs
+  # `go get`, which raises the `go` line when a new x/* release needs it (#740 declined
+  # golang.org/x/crypto v0.56 for exactly this reason). Review any such PR for the directive
+  # before merging it.
+  - package-ecosystem: gomod
+    directories:
+      - /services/api
+      - /packages/protocol/go
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      go-minor-and-patch:
+        update-types: [minor, patch]
+
+  # --- TypeScript: the one pnpm workspace at the root --------------------------------------------
+  # `package.json` pins pnpm 11, which Dependabot's docs did not list when this entry was written.
+  # It works: the first run (2026-09-24) raised #790-#795 and rewrote `pnpm-lock.yaml` in place.
+  # `pnpm audit` in `audit.yml` does not depend on Dependabot and gates either way.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      # The monaco-vscode packages are one product published as ~30 packages at one version, and
+      # `packages/client` pins them exactly. They must move together or not at all: #790 moved seven
+      # of them to 36.2.7 beside an `@codingame/monaco-vscode-api` still on 36.0.0. This group comes
+      # first so that its packages never land in the catch-all group below.
+      codingame-monaco:
+        patterns: ['@codingame/monaco-vscode-*']
+        update-types: [minor, patch]
+      npm-minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      # Pinned on purpose in pnpm-workspace.yaml `overrides` (0.x, breaking minors); bumping them
+      # is a manual, tested change.
+      - dependency-name: '@assistant-ui/*'
+      - dependency-name: assistant-stream
+      - dependency-name: assistant-cloud
+      # Majors that are migrations rather than bumps, each closed during the #740 follow-up. Revisit
+      # after the alpha, one PR per item.
+      #
+      # monaco-vscode 37 (#795 moved only `-api`). A major has to move all ~30 packages and be
+      # checked in the editor surfaces, not just in unit tests.
+      - dependency-name: '@codingame/monaco-vscode-*'
+        update-types: ['version-update:semver-major']
+      # And hold 36.x at 36.0.0 for now. #820 moved all 27 packages in lockstep to 36.2.7, and the
+      # client e2e went red in the editor: dirty-tab marking (`workbench.spec` "an edited file is
+      # dirty", `scenarios.spec` "editor dirty tab"), markdown side-by-side scroll sync (five
+      # `workbench.spec` cases) and the matching `csp.spec` cases. The same specs pass 171/171 on
+      # main. Lift this after bisecting which 36.1/36.2 release causes it.
+      - dependency-name: '@codingame/monaco-vscode-*'
+        versions: ['> 36.0.0']
+      # `packages/client` depends on @vscode/diff directly only so that pnpm resolves the import
+      # monaco-vscode makes at runtime (aab66533). The pin has to equal the exact version
+      # `@codingame/monaco-vscode-api` requires (0.0.2-7 for all of 36.x), so it moves by hand with
+      # a monaco upgrade, never on its own (#821 proposed 0.0.2-50).
+      - dependency-name: '@vscode/diff'
+      # Tailwind 4 replaces the JS config and the PostCSS plugin (#791).
+      - dependency-name: tailwindcss
+        update-types: ['version-update:semver-major']
+      # vite 5 -> 8 is three majors of the build toolchain for the client and web (config, dev
+      # server and bundler changes). It moves as a migration, with plugin-react 6 beside it (#850).
+      - dependency-name: vite
+        update-types: ['version-update:semver-major']
+      # plugin-react 6 needs vite ^8; the client and web are on vite 5 (#793). `versions`, not
+      # `update-types`, on purpose: 5.x still supports vite 5 and may come through.
+      - dependency-name: '@vitejs/plugin-react'
+        versions: ['>= 6']
+      # @vitest/* has to match vitest exactly, so a lone coverage-v8 major cannot install (#792),
+      # and vitest itself is several majors behind in `packages/client`. Move them together, by
+      # hand.
+      - dependency-name: vitest
+        update-types: ['version-update:semver-major']
+      - dependency-name: '@vitest/*'
+        update-types: ['version-update:semver-major']
+      # `packages/client` depends on katex only for `katex/dist/katex.min.css`. The HTML comes from
+      # `rehype-katex`, which brings its own katex 0.16. 0.18 renamed the layout classes the
+      # stylesheet targets (`.base` became `.katex-base`, and so on), so a newer direct katex styles
+      # 0.16 markup with 0.18 CSS and breaks typeset maths. jsdom tests can't see that. `>= 0.17`
+      # rather than 0.18 because every 0.x minor is a major, and the direct katex has to match
+      # rehype-katex's exactly. Bump it with rehype-katex, not before (#790).
+      - dependency-name: katex
+        versions: ['>= 0.17']
+      # `plugins/ui-studio/editor` bundles itself with esbuild, and `verify:vendor` (run in CI's
+      # node job) requires that build to match the vendored runtime byte for byte. esbuild 0.28
+      # changed the output, so #831 turned that check red. Every 0.x minor may do the same, so
+      # esbuild moves only together with a repack of the vendored UI Studio.
+      - dependency-name: esbuild
+        versions: ['>= 0.26']
+      # Zod is the schema source of truth: `@cadre/protocol` emits the JSON Schema that the Go and
+      # Rust types are generated from. Zod 4 changes that emission and the error shapes, so it is a
+      # protocol migration with a conformance run, not a bump (#824).
+      - dependency-name: zod
+        update-types: ['version-update:semver-major']
+      # The emitter (`packages/protocol/schema/emit.ts`) is zod-to-json-schema 3, which moves with
+      # zod: a major built for zod 4 would not install beside zod 3.
+      - dependency-name: zod-to-json-schema
+        update-types: ['version-update:semver-major']
+      # `engines.node` is ">=22" and CI gates on Node 22, so `packages/*` keep the Node 22 types.
+      # Newer majors would type-check APIs the supported runtime does not have (#823).
+      # `plugins/ui-studio/editor` is already on 24; this rule holds it there too.
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
+      # React 19 has to move react, react-dom and both @types together, alongside the
+      # assistant-ui pins. #822 moved react alone and left react-dom on 18.
+      - dependency-name: react
+        update-types: ['version-update:semver-major']
+      - dependency-name: react-dom
+        update-types: ['version-update:semver-major']
+      - dependency-name: '@types/react'
+        update-types: ['version-update:semver-major']
+      - dependency-name: '@types/react-dom'
+        update-types: ['version-update:semver-major']
+      # TypeScript 7 is the native (Go) compiler rewrite, not a language bump. Every package's
+      # `tsc` / typecheck and the Vite/tsup toolchains around it would need re-verifying (#843).
+      - dependency-name: typescript
+        update-types: ['version-update:semver-major']
+      # jsdom is the unit-test DOM for six packages. 30.x declares engines node ^22.22.2 || ^24.15
+      # || >=26, narrower than the ">=22" floor CONTRIBUTING.md and CI promise, and it would move
+      # every package's test environment at once, while the client is still on vitest 1.6 (#851).
+      - dependency-name: jsdom
+        update-types: ['version-update:semver-major']
+      # zustand is the client's store. v5 changes selector semantics (a selector returning a new
+      # object re-renders forever unless it is wrapped in useShallow). That needs a pass over
+      # every consumer, checked in the GUI, not a bump (#846).
+      - dependency-name: zustand
+        update-types: ['version-update:semver-major']
+      # `plugins/gear-zero-help` pins @dicebear/core and the @dicebear/adventurer style exactly,
+      # and the style peers `@dicebear/core ^9`, so core's major has to move with it. #845 moved
+      # core alone.
+      - dependency-name: '@dicebear/*'
+        update-types: ['version-update:semver-major']
+
+  # --- GitHub Actions: keeps the SHA pins in .github/workflows from rotting ----------------------
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      actions:
+        patterns: ['*']
+    ignore:
+      # v6 installs pnpm with `npm ci`, so it needs `npm` on PATH. Every job runs
+      # pnpm/action-setup *before* setup-node (so that setup-node's `cache: pnpm` can find pnpm),
+      # and the runner's bundled node24 has no working npm, so v6 failed every one of them
+      # (#784). v5 runs on node24 but still bundles pnpm, and it works on the self-hosted fleet
+      # (#838), which also clears GitHub's Node 20 deprecation warning that v4 drew. Moving to v6,
+      # or to its successor `pnpm/setup`, means reordering those steps. That's a tested change of
+      # its own, not a version bump.
+      - dependency-name: pnpm/action-setup
+        versions: ['>= 6']

@@ -369,7 +369,11 @@ impl VcsProvider for PerforceProvider {
     }
 
     async fn add_worktree(&self, params: &CreateWorktreeParams) -> Result<ProviderWorktree> {
-        let base = match params.base.clone().or_else(|| config_stream(params.config.as_ref())) {
+        let base = match params
+            .base
+            .clone()
+            .or_else(|| config_stream(params.config.as_ref()))
+        {
             Some(base) => base,
             None => {
                 self.default_ref(&params.project_path, params.config.as_ref())
@@ -449,7 +453,9 @@ impl VcsProvider for PerforceProvider {
         let shelved = self
             .rows_or_empty(&["-ztag", "changes", "-s", "shelved"], worktree_path)
             .await?;
-        let sync = self.p4(&["-ztag", "sync", "-n"], &in_dir(worktree_path)).await?;
+        let sync = self
+            .p4(&["-ztag", "sync", "-n"], &in_dir(worktree_path))
+            .await?;
 
         Ok(WorktreeStatus {
             state: if !unresolved.is_empty() {
@@ -477,7 +483,10 @@ impl VcsProvider for PerforceProvider {
         worktree_path: &Path,
         _config: Option<&Value>,
     ) -> Result<Vec<FileStatusEntry>> {
-        let root = self.client_root.clone().unwrap_or_else(|| worktree_path.to_path_buf());
+        let root = self
+            .client_root
+            .clone()
+            .unwrap_or_else(|| worktree_path.to_path_buf());
         Ok(self.local_changes(worktree_path).await?.entries(&root))
     }
 
@@ -485,7 +494,15 @@ impl VcsProvider for PerforceProvider {
         let client = client_name(&params.into);
         let cwd = in_dir(&params.worktree_path);
         self.p4(
-            &["-c", &client, "merge", "-S", &params.git_ref, "-P", &params.into],
+            &[
+                "-c",
+                &client,
+                "merge",
+                "-S",
+                &params.git_ref,
+                "-P",
+                &params.into,
+            ],
             &cwd,
         )
         .await?
@@ -725,7 +742,10 @@ mod tests {
         let rows = parse_ztag(stdout);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].get("action").map(String::as_str), Some("edit"));
-        assert_eq!(rows[1].get("clientFile").map(String::as_str), Some("/ws/b.txt"));
+        assert_eq!(
+            rows[1].get("clientFile").map(String::as_str),
+            Some("/ws/b.txt")
+        );
     }
 
     #[test]
@@ -764,7 +784,10 @@ mod tests {
     fn slug_collapses_runs_and_collides() {
         assert_eq!(client_name("//depot/task/foo"), "cadre-depot-task-foo");
         // Defect 5, in one line.
-        assert_eq!(client_name("//depot/task-foo"), client_name("//depot/task/foo"));
+        assert_eq!(
+            client_name("//depot/task-foo"),
+            client_name("//depot/task/foo")
+        );
         assert_eq!(client_name("///"), "cadre-stream");
     }
 

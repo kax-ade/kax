@@ -1,0 +1,125 @@
+name: CI verdict on main
+
+# Makes sure `main`'s head always ends up with a `CI` verdict, by dispatching `ci.yml` on `main`
+# when -- and only when -- the head has no run that can still produce one.
+#
+# ## Why this is needed
+#
+# `ci.yml` keeps pushes to `main` in one concurrency group, and a group holds one running and at
+# most one pending run: each merge replaces the pending run, so in a burst only the running and the
+# newest are tested (see the comment on `ci.yml`'s `concurrency`). That still yields a verdict per
+# run length while merges keep coming, because the pending run starts when the running one ends.
+# What it can leave behind is a head whose run ended *without* a verdict -- cancelled by hand to
+# free the fleet, a `startup_failure`, or jobs cancelled rather than failed -- and no later merge to
+# test it. That head then sits unverified until someone merges again, and it is exactly the commit
+# #735's "20 consecutive green runs on `main`" and "watch the run you merged" most need a verdict on.
+#
+# ## Why not simply schedule `ci.yml`
+#
+# A schedule on `ci.yml` would run the full gate every few hours whether or not the head already had
+# a verdict. That adds no information about any merge, costs a full gate on a fleet already busy
+# with PR runs, and makes the 20-green count reachable by leaving `main` idle over a weekend. This
+# job instead costs a few API calls and, most of the time, does nothing.
+#
+# It dispatches **at most once per head**: if its own dispatch also ends without a verdict, the next
+# tick says so and stops, since a gate that keeps being cancelled is a problem for a person rather
+# than for another run every two hours. It also leaves a head younger than 15 minutes alone while
+# the head has no push run yet, because GitHub can take minutes to create one and a dispatch in that
+# window would be a second full gate beside it; and it re-reads the head just before dispatching,
+# since the dispatch API takes a branch, not a commit.
+#
+# The dispatched run lands in `ci.yml`'s `workflow_dispatch` concurrency group, not the push one, so
+# the next merge cannot displace it in turn. That does mean it can run beside the push group's run:
+# two full gates on `main` at once, which this job's rarity and its settle window keep uncommon.
+#
+# A red dispatched run notifies nobody by itself -- GitHub mails the actor, which here is the bot --
+# so it is read the same way as every `main` run: in `gh run list --branch main --workflow CI`,
+# where it counts towards #735 like any other.
+#
+# `gh` is not installed on the self-hosted fleet (see `base-freshness.yml`), so the calls are made
+# with `actions/github-script`; the decision itself is `scripts/ci-verdict.mjs`, which has tests.
+
+on:
+  schedule:
+    # Every two hours, at :37 because GitHub's scheduled queue is longest on the hour.
+    - cron: '37 */2 * * *'
+  # And whenever a `CI` run on `main` ends, which is the moment a head can be left without a
+  # verdict: a cancelled run is a completed one. The schedule alone is not enough, because this
+  # repository has received no `schedule` event since 2026-09-01 -- neither this workflow's :37
+  # ticks on 2026-09-25 nor `audit.yml`'s or `nightly.yml`'s daily ones ran. Most completions find
+  # the head's own run still pending and do nothing; the ones that matter find it ended, and the
+  # rules in `scripts/ci-verdict.mjs` (settle window, one dispatch per head) apply unchanged, so the
+  # completion of a run this job dispatched cannot start another.
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-verdict
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verdict:
+    name: dispatch CI if main's head has no verdict
+    runs-on: [self-hosted, Linux, X64, build]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # To dispatch `ci.yml`. A `workflow_dispatch` made with `GITHUB_TOKEN` does start a run;
+      # it is one of the two documented exceptions to the no-recursion rule.
+      actions: write
+    steps:
+      # Undo a sparse checkout an earlier job left in this runner's shared working copy, which
+      # would otherwise make this checkout sparse too: rule 3 of
+      # `scripts/check-workflow-shared-state.mjs`.
+      - name: Undo a sparse checkout an earlier job left in this workspace
+        working-directory: ${{ github.workspace }}
+        run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
+
+      # The whole tree, not a sparse checkout of the one script. This runner keeps one working
+      # copy for every workflow of the repository, and a sparse checkout outlives its job: it left
+      # `fuji-runner-01` checking out nothing but `scripts/ci-verdict.mjs` for every later job
+      # (2026-09-25). See rule 3 of `scripts/check-workflow-shared-state.mjs`.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Look up main's head and its CI runs
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { pathToFileURL } = require("node:url");
+            const { join } = require("node:path");
+            const { decide } = await import(pathToFileURL(join(process.env.GITHUB_WORKSPACE, "scripts/ci-verdict.mjs")).href);
+            const { owner, repo } = context.repo;
+
+            const readHead = async () => (await github.rest.repos.getBranch({ owner, repo, branch: "main" })).data.commit;
+            const head = await readHead();
+            const runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
+              owner, repo, workflow_id: "ci.yml", branch: "main", head_sha: head.sha, per_page: 100,
+            });
+            const { dispatch, why } = decide({
+              runs: runs.map((run) => ({
+                id: run.id, status: run.status, conclusion: run.conclusion, event: run.event, actor: run.actor?.login,
+              })),
+              // The committer date: for a `gh pr merge`, when it merged.
+              headAgeMs: Date.now() - Date.parse(head.commit.committer.date),
+            });
+
+            let line = `main is ${head.sha.slice(0, 8)}: ${why}.`;
+            if (dispatch) {
+              const now = await readHead();
+              if (now.sha !== head.sha) {
+                line += ` But main moved to ${now.sha.slice(0, 8)} meanwhile, and that push has a run of its own; not dispatching.`;
+              } else {
+                await github.rest.actions.createWorkflowDispatch({ owner, repo, workflow_id: "ci.yml", ref: "main" });
+                line += " Dispatched CI on main.";
+              }
+            } else {
+              line += " Nothing to do.";
+            }
+            core.info(line);
+            await core.summary.addRaw(line).write();

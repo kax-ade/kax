@@ -93,13 +93,24 @@ pub const USAGE: &str = r#"usage:
     what to run when a key leaks. Revocation is immediate and applies to keys already handed out.
   cadre workspaces [--url <relay-url>] [--json]
   cadre workspaces create <name> [--url <relay-url>]
+  cadre plugin pack <dir> [--out <file>]
+    validate a package directory the way the daemon would and write it out as a .tgz, printing
+    the path and the sha256 an install by URL will pin.
+  cadre plugin install <archive|dir|url> [--machine <machineId>] [--url <ws-url>]
+  cadre plugin list [--machine <machineId>] [--url <ws-url>]
+    install a package on this machine, or list what it holds. --machine is refused for now:
+    reaching another machine arrives with the plugin registry.
   cadre ps [--url <relay-url>]
   cadre attach <sessionId> [--url <relay-url>] [--permissions allow|deny|prompt] [--relay-only] [--name <display-name>]
   cadre spawn --vendor claude|codex [--adapter <id>] [--cwd <path>] [--model <id>] [--endpoint <url>] [--url <ws-url>] [--machine <machineId>] [--relay-only] [--permissions allow|deny|prompt] [--name <display-name>] [--lock]
   cadre run claude [--cwd <path>] [--model <id>] [--endpoint <url>] [--url <ws-url>] [--name <display-name>] [-- <claude args>]
     launch the real CLI under a daemon-owned terminal and attach this one to it, so the session
     is shared from its first byte — no discovery, no take-over. Ctrl-] detaches and leaves it
-    running; only the CLI exiting ends it."#;
+    running; only the CLI exiting ends it.
+  cadre uninstall [--purge] [--yes] [--state-dir <path>]
+    stop this machine's daemon and remove its login auto-start entry. --purge also deletes the
+    state directory, after naming the keys it holds and asking you to type `delete`; --yes
+    answers for you, for scripts. The relay's records of this machine are not removed."#;
 
 #[cfg(test)]
 mod tests {
@@ -111,18 +122,40 @@ mod tests {
     /// `usage:`, or a verb deleted while tidying.
     #[test]
     fn the_block_keeps_the_shape_the_typescript_prints() {
-        assert!(USAGE.starts_with("usage:\n"), "the first line names the block");
+        assert!(
+            USAGE.starts_with("usage:\n"),
+            "the first line names the block"
+        );
         // `.join("\n")` produces no trailing newline; `eprintln!` supplies the only one.
-        assert!(!USAGE.ends_with('\n'), "a trailing newline would print a blank line the TS omits");
+        assert!(
+            !USAGE.ends_with('\n'),
+            "a trailing newline would print a blank line the TS omits"
+        );
         for verb in [
-            "cadre --version", "cadre up ", "cadre daemon start ", "cadre daemon mirror ",
+            "cadre --version",
+            "cadre up ",
+            "cadre daemon start ",
+            "cadre daemon mirror ",
             "cadre daemon enable ",
-            "cadre login <relay-url> [", "cadre login <relay-url> --key ", "cadre bindings",
+            "cadre login <relay-url> [",
+            "cadre login <relay-url> --key ",
+            "cadre bindings",
             "cadre machine add ",
-            "cadre logout [relay-url] [", "cadre accounts list ", "cadre accounts upsert",
-            "cadre invite [", "cadre invite list ", "cadre invite revoke ",
-            "cadre workspaces [", "cadre workspaces create ",
-            "cadre ps ", "cadre attach ", "cadre spawn ", "cadre run claude ",
+            "cadre logout [relay-url] [",
+            "cadre accounts list ",
+            "cadre accounts upsert",
+            "cadre invite [",
+            "cadre invite list ",
+            "cadre invite revoke ",
+            "cadre workspaces [",
+            "cadre workspaces create ",
+            "cadre plugin pack ",
+            "cadre plugin install ",
+            "cadre plugin list ",
+            "cadre ps ",
+            "cadre attach ",
+            "cadre spawn ",
+            "cadre run claude ",
         ] {
             assert!(USAGE.contains(verb), "the usage block lost `{verb}`");
         }
@@ -145,8 +178,10 @@ mod tests {
         // **Two spaces exactly**, which is how the block indents a verb; documentation under one is
         // indented four. Trimming first would make a prose line that happens to open with "cadre "
         // indistinguishable from a command. (Raised by an independent review.)
-        let lines: Vec<&str> =
-            USAGE.lines().filter_map(|line| line.strip_prefix("  cadre ")).collect();
+        let lines: Vec<&str> = USAGE
+            .lines()
+            .filter_map(|line| line.strip_prefix("  cadre "))
+            .collect();
 
         let mut paths: Vec<String> = Vec::new();
         for line in lines {
@@ -164,7 +199,10 @@ mod tests {
                 if token.starts_with('<') || token.starts_with('[') || token.starts_with('-') {
                     break;
                 }
-                match command.get_subcommands().find(|sub| sub.get_name() == token) {
+                match command
+                    .get_subcommands()
+                    .find(|sub| sub.get_name() == token)
+                {
                     Some(found) => {
                         walked.push(token.to_string());
                         command = found;
@@ -180,7 +218,10 @@ mod tests {
                              Known here: {:?}",
                             line,
                             command.get_name(),
-                            command.get_subcommands().map(clap::Command::get_name).collect::<Vec<_>>()
+                            command
+                                .get_subcommands()
+                                .map(clap::Command::get_name)
+                                .collect::<Vec<_>>()
                         );
                         break;
                     }

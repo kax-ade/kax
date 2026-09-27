@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-pub const PLUGIN_ID: &str = "3d-previewer";
+pub const PLUGIN_ID: &str = "cadre.3d-previewer";
 const HELPER: &str = include_str!("../../../plugins/3d-previewer/scene-assets.gd");
 const MAX_BYTES: usize = 128 * 1024 * 1024;
 const METHODS: &[&str] = &[
@@ -34,6 +34,7 @@ struct Inner {
     state: PathBuf,
     enabled: AtomicBool,
     generation: AtomicU64,
+    #[allow(clippy::type_complexity)] // read in place; an alias would name a one-use type
     pending: Mutex<HashMap<String, (String, String, Arc<AtomicBool>)>>,
     serial: tokio::sync::Semaphore,
 }
@@ -56,7 +57,7 @@ fn text<'a>(p: &'a Value, key: &str) -> StudioResult<&'a str> {
         .ok_or_else(|| error(format!("Missing {key}")))
 }
 fn hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    crate::node_runtime::sha256_hex(bytes)
 }
 fn write(path: &Path, bytes: impl AsRef<[u8]>) -> StudioResult<()> {
     use std::io::Write;
@@ -164,7 +165,7 @@ impl Router {
         if call.plugin_id != PLUGIN_ID
             || !matches!(
                 call.contribution_id.as_str(),
-                "3d-previewer.editor" | "3d-previewer.service"
+                "cadre.3d-previewer.editor" | "cadre.3d-previewer.service"
             )
             || !METHODS.contains(&call.method.as_str())
         {
@@ -335,7 +336,7 @@ impl Router {
                 serde_json::to_vec(&json!({"scene":scene,"nodes":nodes,"output":job}))
                     .map_err(io)?,
             )?;
-            let config = crate::paths::read_plugin_config(&self.0.state, "godot-play");
+            let config = crate::paths::read_plugin_config(&self.0.state, "cadre.godot-play");
             let (engine, _) =
                 projects::engine(config.get("godotPath").and_then(Value::as_str)).await?;
             // Only the private project is imported; original scripts, autoloads and editor plugins never enter it.
@@ -628,7 +629,7 @@ impl Snapshot {
             digest.update([0]);
             digest.update(bytes);
         }
-        format!("{:x}", digest.finalize())
+        crate::node_runtime::lower_hex(&digest.finalize())
     }
     fn save(&self, root: &Path) -> StudioResult<()> {
         for (name, bytes) in &self.files {

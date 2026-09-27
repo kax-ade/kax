@@ -1,11 +1,12 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { MachineAccess } from "@cadre/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
-import { MachineAccessMark } from "./MachineSharingToggle.js";
+import { MachineAccessMark, MachineSharingToggle } from "./MachineSharingToggle.js";
+import { resetWorkbenchProblems, workbenchProblems } from "../workbench/problems.js";
 
 /**
  * The sharing toggle on your own machine's row, and the rule that decides when it appears at all.
@@ -241,6 +242,25 @@ describe("MachineAccessMark", () => {
     await waitFor(() => expect(refreshMachineAccess).toHaveBeenCalled());
     vi.unstubAllGlobals();
   });
+
+  // The re-read corrects the mark, but a mark that snaps back unexplained reads as a click that
+  // did not register. The refusal gets words in the workbench problems strip.
+  it("says why when the write is refused", async () => {
+    resetWorkbenchProblems();
+    const { fetchImpl } = relay({ writeStatus: 401 });
+    vi.stubGlobal("fetch", fetchImpl);
+    const refreshMachineAccess = vi.fn(async () => undefined);
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    mount([{ machineId: "m-1", permission: "write", shared: false }], { refreshMachineAccess });
+    await userEvent.click(screen.getByRole("button", { name: SHARE_LABEL }));
+
+    await waitFor(() => expect(refreshMachineAccess).toHaveBeenCalled());
+    expect(workbenchProblems().map((problem) => problem.what)).toEqual(["Could not change sharing for this machine"]);
+    quiet.mockRestore();
+    resetWorkbenchProblems();
+    vi.unstubAllGlobals();
+  });
 });
 
 describe("the sharing map", () => {
@@ -265,5 +285,48 @@ describe("the sharing map", () => {
     const store = mount([{ machineId: "m-1", permission: "write", shared: false }]);
     expect(store.getState().machineSharing.get("m-1")).toBe(false);
     expect(store.getState().machineSharing.has("m-1")).toBe(true);
+  });
+});
+
+describe("MachineSharingToggle", () => {
+  /*
+    The toggle is exported on its own, so it must survive its own "not asked yet" state turning into
+    an answer while mounted. It used to call a hook *after* its early `return null`, so the render
+    that received the answer ran one hook more than the one before it and React threw. Found by
+    `react-hooks/rules-of-hooks` when ESLint was adopted (#737); `MachineAccessMark` hid it only
+    because it mounts the toggle after the answer has arrived.
+  */
+  it("keeps rendering when the sharing state arrives after mount", () => {
+    const store = mountStore([]);
+    render(
+      <AppProvider value={{ store, controller: {} as Controller }}>
+        <MachineSharingToggle machineId="m-1" />
+      </AppProvider>,
+    );
+    expect(screen.queryByRole("button")).toBeNull();
+    act(() => {
+      store.getState().setMachineAccess([{ machineId: "m-1", permission: "write", shared: true }], SERVER_ID);
+    });
+    expect(screen.getByRole("button", { name: STOP_LABEL })).toBeTruthy();
+  });
+});
+
+// Inside another control (the machine switcher's trigger and items) the mark is the state alone:
+// a sharing button nested in a button was two actions under one click.
+describe("MachineAccessMark, not interactive", () => {
+  it("draws the sharing state without a button", async () => {
+    const { render, screen } = await import("@testing-library/react");
+    const { MachineAccessMark } = await import("./MachineSharingToggle.js");
+    const { AppProvider } = await import("../react/context.js");
+    const { createSessionStore } = await import("../store/store.js");
+    const store = createSessionStore();
+    store.setState({ machineSharing: new Map([["m-1", true]]) } as never);
+    render(
+      <AppProvider value={{ store, controller: {} as never }}>
+        <MachineAccessMark machineId="m-1" interactive={false} />
+      </AppProvider>,
+    );
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByRole("img")).toBeDefined();
   });
 });

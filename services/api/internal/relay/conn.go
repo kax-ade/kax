@@ -8,7 +8,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/auth"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
 )
 
 // OutboundQueueDepth is how many messages may be waiting to be written to one peer before the
@@ -89,6 +89,20 @@ type Conn struct {
 	// take it out again: the teardown has already run once, and the sweep that would find it looks
 	// in `user:<id>`, which the teardown also cleared. See Hub.joinLocked.
 	removedFromHub bool
+	// attachments maps every `session:` and `machine:` room this connection holds to the machine
+	// that room's `room` request was authorized against. Guarded by the hub's mutex, like `rooms`,
+	// and kept in step with it by Hub.joinAttachment and Hub.leaveLocked.
+	//
+	// It is what makes a routed frame's authorization one map read rather than a store read: a
+	// client's session-scoped frame names both a session and a machine, and membership of the
+	// session room alone says nothing about which machine the frame may go to. See
+	// Server.onUserFrame. Nil until the first attachment.
+	attachments map[string]attachment
+	// viewer is a user connection's presence state, published by Server.attach so the attachment
+	// re-check -- which runs on another goroutine and holds only the Conn -- can retire the relay
+	// viewer of a session room it leaves (Server.evictViewer). Nil for a machine principal and
+	// before attach.
+	viewer atomic.Pointer[userState]
 
 	out  chan []byte
 	done chan struct{}
@@ -114,6 +128,25 @@ type Conn struct {
 	// teardown path, and a leaked entry would be a claim compared against a socket that no longer
 	// exists.
 	lease atomic.Pointer[FenceClaim]
+	// slot is this socket's place in the connection cap (sockets.go). Nil for a Conn built
+	// without one, which every method on it tolerates.
+	slot *socketSlot
+
+	// Lifecycle diagnostics (#749). requestID is the upgrade request's id, so the three log lines a
+	// socket produces (opened, authenticated, closed) join to the access line and to what the
+	// client saw in its 101. The counters are the socket's traffic after the handshake. closeCode
+	// and closeReason are written once, by whichever of closeWith and abort wins closeOnce.
+	requestID   string
+	openedAt    time.Time
+	messagesIn  atomic.Int64
+	bytesIn     atomic.Int64
+	messagesOut atomic.Int64
+	bytesOut    atomic.Int64
+	closeCode   atomic.Int64
+	closeReason atomic.Pointer[string]
+	// peerClose is the close code the *peer* sent first, or 0. Set only when this side had not
+	// already begun closing -- see notePeerClose.
+	peerClose atomic.Int64
 }
 
 func newConn(id string, socket *websocket.Conn, hub *Hub) *Conn {
@@ -167,19 +200,55 @@ func (c *Conn) write(payload []byte) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), WriteTimeout)
 	defer cancel()
 	if err := c.ws.Write(ctx, websocket.MessageText, payload); err != nil {
-		c.abort()
+		c.abortWith("write failed")
 		return false
 	}
+	c.messagesOut.Add(1)
+	c.bytesOut.Add(int64(len(payload)))
+	metricFrames.Inc("out")
+	metricBytes.Add(float64(len(payload)), "out")
 	return true
 }
 
-// abort severs the connection with no close frame. Used where a coded close cannot be
-// delivered: the peer is not reading, or the write that would carry it has just failed.
-func (c *Conn) abort() {
+// abortWith severs the connection with no close frame, recording the cause for the close log line.
+// Used where a coded close cannot be delivered: the peer is not reading, or the write that would
+// carry it has just failed.
+func (c *Conn) abortWith(reason string) {
 	c.closeOnce.Do(func() {
+		c.noteClose(-1, reason)
 		close(c.done)
 		_ = c.ws.CloseNow()
 	})
+}
+
+// noteClose records how this connection ended. Only ever called inside closeOnce, so the first
+// closer's account is the one kept. code -1 means no close frame was sent (an abort).
+func (c *Conn) noteClose(code int, reason string) {
+	c.closeCode.Store(int64(code))
+	c.closeReason.Store(&reason)
+}
+
+// notePeerClose records a read error's close code as the peer's, but only if this side had not
+// already started closing. When the relay closes first (a revocation, a fence, a protocol error),
+// the peer's echoed close frame arrives as the pending Read's error too, and reading it as the
+// peer's would blame the client for the relay's decision.
+func (c *Conn) notePeerClose(err error) {
+	if c.closing() {
+		return
+	}
+	if code := websocket.CloseStatus(err); code != -1 {
+		c.peerClose.CompareAndSwap(0, int64(code))
+	}
+}
+
+// closeCause is what noteClose recorded, or (0, "") if the connection has not been closed by this
+// side.
+func (c *Conn) closeCause() (int, string) {
+	reason := c.closeReason.Load()
+	if reason == nil {
+		return 0, ""
+	}
+	return int(c.closeCode.Load()), *reason
 }
 
 // send queues one already-serialized message.
@@ -204,7 +273,7 @@ func (c *Conn) send(payload []byte) {
 		// would be one more message into a queue that is already full. abort is honest about
 		// that -- and, unlike closeWith, it does not wait for the writer, so a fan-out goroutine
 		// serving a whole room cannot be parked here by one wedged peer.
-		c.abort()
+		c.abortWith("slow consumer: outbound queue full")
 	}
 }
 
@@ -265,6 +334,7 @@ func (c *Conn) closing() bool {
 // is not reading is severed rather than allowed to hold this goroutine.
 func (c *Conn) closeWith(code int, reason string) {
 	c.closeOnce.Do(func() {
+		c.noteClose(code, reason)
 		close(c.done)
 		select {
 		case <-c.writerDone:

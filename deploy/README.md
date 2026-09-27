@@ -1,16 +1,29 @@
 # CADRE self-host stack
 
-Seven services: `caddy` (TLS termination and the path split),
+Nine services: `caddy` (TLS termination and the path split),
 `cadre-api` (identity, accounts, tokens, devices, recovery, and the org model),
 `cadre-relay` (the `/relay/v1` ingress, the machine plane, presence, archives),
-`web` (the browser sign-in pages), `postgres`, `redis`, `minio` (archive object store),
-and `coturn` (active in Phase 4). **No one-shots** -- there were two, `jwks-init` and
-`minio-bucket-init`, and both were deployment glue standing in for something a service
-should do itself. See "The JWKS hand-off" below and the `minio` service's entrypoint.
+`cadre-registry` (the `/registry/v1` plugin registry: the catalog, publishing, and plugin
+archive downloads), `web` (the browser sign-in pages), `postgres`, `redis`, `coturn`
+(active in Phase 4), and `minio` (the object store: archives, and optionally the
+registry's bucket). **`minio` is opt-in and off by default**, behind the `minio` profile,
+since its image can no longer be pulled (#782). See [Archive storage](#archive-storage).
+**`cadre-registry` is opt-in too**, behind the `registry` profile, because it does not
+start without an object store: either that minio or an external S3-compatible store named
+by `CADRE_REGISTRY_S3_*` (`.env.example`, "Plugin registry"). **No one-shots** -- there
+were two, `jwks-init` and `minio-bucket-init`, and both were deployment glue standing in
+for something a service should do itself. See "The JWKS hand-off" below and the `minio`
+service's entrypoint.
 
-Both services are **Go binaries** (`services/api`). A TypeScript relay -- Fastify,
+All three are **Go binaries** (`services/api`). A TypeScript relay -- Fastify,
 socket.io, Prisma -- served all of this until 2026-08-16 and is deleted; where this
 document still describes measurements taken against it, it says so.
+
+`cadre-registry` is the one service with a hard dependency on the object store: every
+catalog row points at an object, so it probes its bucket at boot and refuses to start
+without one, where `cadre-relay` treats archive storage as optional. A deployment that
+does not want a plugin registry should leave the container out rather than half-configure
+it.
 
 `cadre-relay` consumes `CADRE_RELAY_REDIS_URL` for cross-node presence and room fan-out,
 and degrades to single-node in-memory presence when unset. `cadre-api` reads the same
@@ -18,8 +31,8 @@ variable for the org projection bus -- the channel that tells a live socket its 
 removed from a workspace -- and reports `orgbus: "disabled"` when it has none.
 
 **`caddy` is the only service published to a public interface.** Both Go services speak
-plaintext HTTP and have no host binding at all; postgres and minio publish to `127.0.0.1`
-for local tooling, and coturn uses host networking because TURN needs the real
+plaintext HTTP and have no host binding at all; postgres and minio publish nothing in the
+base file (the dev override puts them on `127.0.0.1` for local tooling), and coturn uses host networking because TURN needs the real
 interfaces. See [TLS](#tls) for what that needs from you before the stack will come up
 usefully.
 
@@ -32,13 +45,15 @@ Caddy routes by path prefix (`caddy/Caddyfile`). The table is the migration spec
 /invites  /invites/*  /enroll/*  /.well-known/*                    -> cadre-api
 /machines  /machines/*  /ice-servers  /relay/v1  /archives
 /archives/*                                                       -> cadre-relay
+/registry/v1  /registry/v1/*                                      -> cadre-registry
 /  /login  /register  /verify  /device                            -> web
 ```
 
-`/health` is in neither matcher, because **both binaries serve it with different bodies**
+`/health` is in **no** matcher, because all three binaries serve it with different bodies
 and no single answer through the proxy would be true about the deployment. Reach each
 service's own view from the compose network (`cadre-api:8788/health`,
-`cadre-relay:8790/health`) or read the container healthchecks.
+`cadre-relay:8790/health`, `cadre-registry:8792/health`) or read the container
+healthchecks.
 
 ## Prerequisites
 
@@ -59,9 +74,11 @@ Neither applies if you are only testing locally; see
 
 ## Run
 
-1. `cp .env.example .env` and fill in real values. Four matter before anything will
+1. `cp .env.example .env` and fill in real values. **Every secret the example ships is
+   refused at boot** (see [Secrets are checked, not trusted](#secrets-are-checked-not-trusted)),
+   so replace them all. Five matter before anything will
    start: `CADRE_RELAY_DOMAIN` and `WEB_BASE_URL` (the same host), `POSTGRES_PASSWORD`,
-   and **`CADRE_API_SIGNING_KEY`** -- the Ed25519 key every token is signed with, 32
+   `REDIS_PASSWORD` (compose refuses to start without it), and **`CADRE_API_SIGNING_KEY`** -- the Ed25519 key every token is signed with, 32
    base64 bytes from `openssl rand -base64 32`. There is deliberately no fallback for it:
    replicas signing with different keys would each publish only their own JWKS, so a
    token would verify or not depending on which one answered.
@@ -69,10 +86,19 @@ Neither applies if you are only testing locally; see
    Generate the admin keypair and print its public key:
    `node -e "const n=require('tweetnacl');const k=n.sign.keyPair();console.log('pub:',Buffer.from(k.publicKey).toString('base64'));console.log('sec:',Buffer.from(k.secretKey).toString('base64'))"`
    Keep the secret key safe - it is your admin identity.
+   Leave the three `S3_*` empty, as the example does: archive storage is off by default and
+   for the alpha, and turning it on takes more than those three lines
+   ([Archive storage](#archive-storage)).
 2. `docker compose up -d --build`
-3. Everything is on `https://<CADRE_RELAY_DOMAIN>`; Postgres bound to `127.0.0.1:15433`
-   for local tooling (5432 is often taken by a native Postgres); coturn serves STUN/TURN
-   for Phase 4 signaling.
+3. Everything is on `https://<CADRE_RELAY_DOMAIN>`, and caddy's :80/:443 are the only
+   published ports besides coturn's (below). Postgres and MinIO publish nothing in this file:
+   reach Postgres with `docker compose exec postgres psql -U cadre -d cadre`. The dev
+   override (`docker-compose.dev.yml`) is what publishes them on `127.0.0.1:15433` and
+   `127.0.0.1:9000/9001` for local tooling. coturn serves STUN/TURN for Phase 4 signaling on
+   the host's network (`network_mode: host`): open 3478/udp+tcp and the relay port range
+   (`min-port`-`max-port` in `coturn/turnserver.conf`) in the host firewall, and set
+   `TURN_EXTERNAL_IP` on a host behind 1:1 NAT.
+4. Schedule the off-host backup: [Scheduled off-host backups](#scheduled-off-host-backups).
 
 Migrations run automatically, inside `cadre-api`, before it listens: the goose migrations
 are embedded in the binary (`services/api/migrations`), so a container can never hold code
@@ -341,26 +367,130 @@ host over a fresh database built from the goose baseline:
   same proxying, but the challenge itself is untested.
 - **HTTP/3.** `443/udp` is published and Caddy serves h3 by default; nothing has
   connected over it.
-- **TURN over TLS.** Still off - see below.
+- **TURN over TLS** from a real UDP-blocked network - see
+  [TURN over TLS on 443](#turn-over-tls-on-443) for what is verified.
 
-## TURN over TLS: still deferred
+## Behind an nginx the host already runs
 
-`coturn/turnserver.conf` keeps the stanza commented, and now says why in the file. The
-short version:
+On a host where nginx already serves other sites on :80 and :443, caddy cannot bind those
+ports. `docker-compose.host-edge.yml` keeps caddy as the TLS terminator anyway, with its own
+certificate and the Caddyfile unchanged. The host nginx becomes a TCP multiplexer on :443 and
+never decrypts the relay's traffic:
 
-- The port that matters is **:443**, because the networks this feature exists for are
-  the ones that block UDP and pass only what looks like HTTPS. Caddy binds :443 to
-  terminate TLS for the relay, and coturn runs on `network_mode: host`, so on a
-  single-host deployment they cannot both have it. Moving TURN-TLS to 5349 puts it back
-  behind the firewalls it was meant to get through.
-- coturn reads `cert`/`pkey` once at startup and does not watch them, so pointing it at
-  Caddy's ACME store works until the first renewal and then serves an expired
-  certificate until someone restarts the container.
+```
+:443/tcp -> host nginx stream (ssl_preread: routes on the TLS server name)
+              SNI = CADRE_RELAY_DOMAIN -> caddy:443 on the hostedge network, PROXY protocol
+              anything else           -> the host's own https vhosts, 127.0.0.1:10443
+:80/tcp  -> host nginx http: CADRE_RELAY_DOMAIN -> caddy:80 (ACME HTTP-01, redirect)
+:443/udp -> caddy directly (HTTP/3)
+```
 
-Enabling it is a deployment decision - a separate host, a second IP, or a TLS
-multiplexer in front of both - plus a real UDP-blocked network to validate against.
-DESIGN.md §11 lists it as "configured but untested"; that is still accurate, and no test
-in this change touched it.
+This replaces `nginx/relay.example.com.conf`, the vhost that terminated TLS in nginx and
+proxied plain HTTP to caddy. That shape needed a second certificate for the same name, and it
+put CORS into nginx. CORS now lives in the Caddyfile, so every shape gets it.
+
+Steps:
+
+1. `nginx -V 2>&1 | tr ' ' '\n' | grep -E 'stream|realip'` should list `--with-stream`,
+   `--with-stream_ssl_preread_module` and `--with-http_realip_module`.
+2. Back up `/etc/nginx` first (`tar czf /root/nginx-before-cadre.tgz /etc/nginx`). The next
+   step changes every https site on the host at once.
+3. Move each of the host's own :443 vhosts to `listen 127.0.0.1:10443 ssl proxy_protocol;`,
+   as `nginx/host-edge.http.conf` describes, keeping `default_server` on the one vhost that
+   had it. Delete any vhost for the relay's own name.
+4. Install `nginx/host-edge.stream.conf` inside `stream { }`, and `nginx/host-edge.http.conf`
+   inside `http { }`, with `relay.example.com` replaced by `CADRE_RELAY_DOMAIN` in both.
+5. `docker compose -f docker-compose.yml -f docker-compose.host-edge.yml up -d`. Use the same
+   `-f` pair (`CADRE_COMPOSE_FILES`) for `backup.sh` and `restore.sh`.
+6. `nginx -t && systemctl reload nginx`, then `docker compose restart caddy` so it retries
+   ACME right away rather than after its backoff.
+
+`hostedge` is `198.18.254.0/29` unless `CADRE_HOST_EDGE_SUBNET`, `CADRE_HOST_EDGE_GATEWAY`,
+`CADRE_HOST_EDGE_IP_RANGE` and `CADRE_HOST_EDGE_CADDY_IP` say otherwise. If you change them,
+change the addresses in both nginx files too.
+
+Two things to know:
+
+- **The PROXY header is believed from the host.** caddy accepts one only from the hostedge
+  gateway, and that gateway is the host. So any process on the host can connect to caddy
+  and claim any client address. On a host you run yourself, that is fine. If other people run
+  processes there, use `docker-compose.turn-tls.yml`, whose edge is a container with an
+  address of its own.
+- **It does not combine with `docker-compose.turn-tls.yml`.** Both install caddy's :443
+  PROXY protocol wrapper, and caddy refuses two `servers :443` blocks. TURN over TLS on
+  such a host is not covered yet. Adding the TURN name to the host nginx's `map` is not
+  enough on its own, because the stream server sends a PROXY header to every upstream and
+  coturn does not read one.
+
+## TURN over TLS on 443
+
+Clients on networks that block UDP - corporate networks, some hotel and conference Wi-Fi -
+cannot use plain TURN, and what those networks pass is TCP to :443. `docker-compose.turn-tls.yml`
+serves TURN over TLS there, **beside the relay on the same address**, which a single-host
+deployment cannot otherwise do: caddy holds :443.
+
+```
+:443/tcp -> edge (nginx stream: reads the TLS server name, decrypts nothing)
+              SNI = CADRE_TURN_DOMAIN -> coturn's TLS listener (5349, on the host)
+              anything else           -> caddy:443, with a PROXY protocol header
+:443/udp -> caddy (HTTP/3)          :80 -> caddy (ACME, redirects)
+```
+
+To turn it on:
+
+1. A second DNS name for this host, e.g. `turn.example.com`, with the same address as
+   `CADRE_RELAY_DOMAIN`.
+2. In `.env`: `CADRE_TURN_DOMAIN=turn.example.com` and
+   `TURN_TLS_URL=turns:turn.example.com:443?transport=tcp` (the relay then hands it to
+   clients beside `TURN_URL`).
+3. In the host firewall, allow TCP to port 5349 **from the edge network** (`CADRE_EDGE_SUBNET`,
+   default `198.18.253.0/28`) **to the Docker host gateway** (`docker0`, usually
+   `172.17.0.1`): the edge reaches coturn through `host.docker.internal`, since coturn runs on
+   the host's network. With ufw that is
+   `ufw allow from 198.18.253.0/28 to any port 5349 proto tcp`. Opening 5349/tcp publicly is
+   fine too - it is the registered TURNS port. coturn starts no DTLS listener unless asked
+   (`--dtls`), so nothing is opened on 5349/udp, and it accepts TLS 1.2 and up only.
+4. `docker compose -f docker-compose.yml -f docker-compose.turn-tls.yml up -d`, and use the
+   same `-f` pair (`CADRE_COMPOSE_FILES`) for `backup.sh` and `restore.sh`.
+
+The two reasons this used to stay off, and how the override answers them:
+
+- **Who gets :443.** The edge splits it by SNI, so both have it. Browsers' libwebrtc sends
+  SNI for a `turns:` URL, from its host. caddy still sees each client's real address - the
+  edge prefixes a PROXY protocol header, and `caddy/turn-tls/global.caddy` believes one only
+  from the edge's own fixed address (`CADRE_EDGE_IP`), not from the rest of its network, which
+  includes the host's bridge gateway - so `TRUST_PROXY=1` and the rate limiters are
+  unaffected. ACME's TLS-ALPN-01 challenge (ALPN `acme-tls/1`) is sent to caddy whatever its
+  server name, so caddy can validate the TURN name on :443 as well as on :80. coturn does not speak PROXY protocol and sees the edge as its TLS clients'
+  address; its per-user quotas key on the credential and still hold.
+- **Renewal.** caddy obtains and renews the TURN name's certificate (a site block that
+  exists only for that, `caddy/turn-tls/site.caddy`). `coturn/turn-tls-entrypoint.sh` copies
+  it out of caddy's store, starts coturn with it, drops coturn to `nobody`, and every hour
+  compares the store with what it installed: on a change it installs the new pair and sends
+  SIGUSR2, which makes coturn re-read it without dropping allocations. If coturn dies, the
+  entrypoint exits within seconds so the container restarts, as it would without the override;
+  the container keeps only the four capabilities that sequence needs, and its healthcheck
+  probes the TLS listener as well as STUN.
+
+The cost is one more local hop for every HTTPS connection, through nginx, which terminates
+nothing.
+
+What is verified, and what is not:
+
+- [x] `deploy/turn-tls.test.sh` (every pull request, no Docker): coturn is started with
+      caddy's certificate, a renewed certificate is installed and signalled with SIGUSR2
+      without a restart, a missing one fails with the name it waited for, and a stop reaches
+      coturn.
+- [x] `deploy-drill.yml`'s last step: through the edge's :443, SNI `drill.localhost` reaches
+      caddy (through the PROXY protocol wrapper) and answers, and SNI `turn.drill.localhost`
+      completes a TLS handshake that verifies against caddy's root for that name without
+      reaching caddy - which only coturn, holding the installed certificate, can do. Green in
+      run [36069302844](https://github.com/AlayaGear/gear-cadre/actions/runs/36069302844),
+      2026-09-24.
+- [ ] A TURN allocation over TLS from a network that really blocks UDP. Nothing here has
+      one; the drill proves the path, not a corporate firewall.
+- [ ] The desktop daemon's own WebRTC stack (`webrtc-rs`) using a `turns:` URL. Browsers do;
+      whether `webrtc-rs` 0.17 can is unverified.
 
 ## Configuration
 
@@ -400,11 +530,14 @@ The rest are required only in the mode that uses them:
 
 | Variable | Required when |
 | --- | --- |
+| `ALTCHA_HMAC_KEY`, an `https://` `WEB_BASE_URL` | `CADRE_API_DEPLOYMENT=public` — see "A public deployment" below |
+| `CADRE_API_REQUIRE_EMAIL_VERIFICATION=true` | `CADRE_API_DEPLOYMENT=public` with `EMAIL_TRANSPORT=smtp` (with no mail configured, verification is off instead) |
 | `EMAIL_TRANSPORT` | `CADRE_API_REQUIRE_EMAIL_VERIFICATION=true` — you have to say where verification mail goes |
 | `SMTP_URL`, `EMAIL_FROM` | `EMAIL_TRANSPORT=smtp` (the default `cadre-relay@localhost` is undeliverable) |
 | `TURN_SECRET` | `TURN_URL` is set — and vice versa; half a pair issues no TURN credentials at all |
 | `TURN_URL` | `TURN_TLS_URL` is set |
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_BUCKET` | any one of the three is set — a partial set used to disable archiving silently |
+| `CADRE_MINIO=true` and `COMPOSE_PROFILES=minio` | any `S3_*` is set — compose refuses to start otherwise ([Archive storage](#archive-storage)) |
 
 Values are checked as well as presence: URLs must carry the scheme they need
 (`postgresql://`, `redis://`, `smtp://`, `turn:`) *and* name a host, `WEB_BASE_URL` must
@@ -415,6 +548,198 @@ relay's `ACCESS_TOKEN_TTL=1h` used to reach the token signer as `NaN`, and the G
 refuses it by name. A value that is set is checked even when the feature it belongs to is
 off, and secrets are used exactly as given: nothing is trimmed, because the `TURN_SECRET`
 the relay signs with has to be byte-identical to the one compose hands coturn.
+
+### A public deployment
+
+Registration is open: anyone who can reach `POST /auth/register` can create an account.
+That is fine on a team's own relay and not on one strangers can reach, so
+`CADRE_API_DEPLOYMENT` says which this is. `.env.example` ships **`public`**, and in that
+mode `cadre-api` refuses to start unless open registration is guarded:
+
+- **ALTCHA** (`ALTCHA_HMAC_KEY`): every registration carries a proof of work.
+- An **`https://`** `WEB_BASE_URL` naming the real host: it is the origin of every link the
+  deployment sends (verification, reclaim, the device flow's approval page).
+  `example.com`-style placeholders and `localhost` are refused in public mode.
+
+**Email verification depends on whether a mail server is configured** (owner decision,
+2026-09-26):
+
+| Mail settings | Result in public mode |
+| --- | --- |
+| `EMAIL_TRANSPORT=smtp`, `SMTP_URL`, `EMAIL_FROM`, `CADRE_API_REQUIRE_EMAIL_VERIFICATION=true` | verification **on**: a new account cannot log in until it follows the mailed link |
+| none of `EMAIL_TRANSPORT`, `SMTP_URL`, `EMAIL_FROM` set, and `CADRE_API_REQUIRE_EMAIL_VERIFICATION` unset or `false` | verification **off**: boots, logs `WARN public mode without email verification: no SMTP configured` on every start, and `register="served, no email verification"` on the startup line |
+| `EMAIL_TRANSPORT=smtp` missing `SMTP_URL` or `EMAIL_FROM`; `SMTP_URL`/`EMAIL_FROM` without `EMAIL_TRANSPORT=smtp`; `EMAIL_TRANSPORT=smtp` with verification unset or `false`; verification `true` with no transport | **refused** — a half-configured mail server is a typo, not a request to drop the guard |
+| `EMAIL_TRANSPORT=console` | **refused**: it prints live links to the service log, where nobody signing up can read them and anybody reading the log can |
+
+With verification off, anyone can register any address without proving they own it, and the
+things that need mail are off with it: address reclaim (`/auth/reclaim` answers as usual and
+sends nothing; the web pages stop offering it) and the expiry sweep for unconfirmed sign-ups
+(there are none). `GET /auth/config` answers `{"emailVerificationRequired": false}`, which
+is what the web pages read; the desktop app and the web register page follow the register
+response and sign straight in. Turning verification on later is the first row: add the mail
+settings and restart. Accounts created while it was off stay usable (they were recorded as
+confirmed at creation).
+
+So a fresh copy of `.env.example`, which ships the first row, will not boot until you have
+generated the key and named a mail server; the refusal lists what is missing. To run public
+with no mail server, comment out its `CADRE_API_REQUIRE_EMAIL_VERIFICATION` and
+`EMAIL_TRANSPORT` lines instead. The switch changes no behaviour on its own. Unset, it is
+`private`, and `docker-compose.yml` does not default it, so an existing `.env` keeps the
+behaviour it had. The startup line prints the mode (`deployment=public`).
+
+For a private deployment with no mail server, set `CADRE_API_DEPLOYMENT=private` *and* put
+the two mail lines back to `CADRE_API_REQUIRE_EMAIL_VERIFICATION=false` and
+`EMAIL_TRANSPORT=console`: the template turns verification on for the public case.
+
+Independent of the switch and always on: the request limiter
+(`rate-limit-store=redis` when Redis is configured, so the limit holds across replicas)
+and the relay's per-address socket cap (`sockets=`). See `.env.example` for both.
+
+### Device-key proof (`CADRE_API_REQUIRE_KEY_PROOF`)
+
+When a client binds a device key to an account (`POST /auth/devices`, `/auth/device/start`), it
+can send a signed challenge proving it holds that key (#871). `cadre-api` always checks a proof
+that is sent. `CADRE_API_REQUIRE_KEY_PROOF=true` also refuses a binding that carries none, and
+the default is `false`, because desktop and CLI builds released before the proof existed
+(0.2.17 and older) send none.
+
+Turn it on **together with** a `minClientVersion` of 0.2.18 or later, the first release that sends
+the proof. The floor stops older desktop builds at sign-in with an "update" message. Without it
+they would get a failed sign-in instead. The CLI does not read the floor, so an older `cadre`
+fails at `cadre login <relay-url>` with `key proof required`, and the fix is to update it. See
+[Relay compatibility](../docs/releasing.md#relay-compatibility-minclientversion) in
+`docs/releasing.md` for the order.
+
+### Secrets are checked, not trusted
+
+Every secret `.env.example` ships a value for is **refused at boot** by the binary that reads
+it, so a stack brought up from an unedited copy stops with a list of what to replace instead
+of running on `change-me` (#748). The rule is in `services/api/internal/secrets`, and a
+variable both binaries read is checked identically by both:
+
+| Secret | Read by | Minimum |
+| --- | --- | --- |
+| the password inside `DATABASE_URL` (compose builds it from `POSTGRES_PASSWORD`) | both | 16 characters |
+| the password inside `CADRE_RELAY_EPOCH_URL`, when it differs from `DATABASE_URL` | `cadre-relay` | 16 characters |
+| the password inside `CADRE_RELAY_REDIS_URL` | both | 16 characters |
+| `S3_SECRET_ACCESS_KEY` | both | 16 characters |
+| `TURN_SECRET` | `cadre-relay` | 32 characters |
+| `ALTCHA_HMAC_KEY` | `cadre-api` | 32 characters |
+| the password inside `SMTP_URL` | `cadre-api` | placeholders only: the provider chooses its length |
+| `CADRE_API_SIGNING_KEY` | `cadre-api` | exactly 32 base64 bytes, as before |
+
+Refused on top of the length: every placeholder the example file has shipped, anything
+containing a marker such as `change-me`, `changeme`, `replace-me`, `placeholder`, `example`
+or `openssl`, and values with fewer than six distinct characters. Generate each one with the
+command beside it in `.env.example` (`openssl rand -hex 32` for all but the signing key). A
+refusal names the variable and its length, and never prints the value or any part of it:
+
+```
+cadre-relay configuration is invalid (1 problems):
+  - TURN_SECRET is a placeholder (it contains a word that marks a stand-in value); generate
+    a real one (see deploy/.env.example for the command) (value not shown)
+```
+
+**A loopback database or Redis URL is exempt.** A password on `127.0.0.1`, `::1`,
+`localhost` or a unix socket never crosses a network, and that is the shape of the CI jobs and
+test harnesses that boot these binaries directly (`postgresql://cadre:cadre@127.0.0.1/...`).
+For Postgres the exemption needs *every* host the DSN can reach to be local: the string is
+read by pgx's own parser, so a keyword/value DSN, a `?host=` override or a failover host list
+cannot slip a remote server past it. Compose's `postgres:5432` and `redis:6379`, and any
+managed database's hostname, are checked. Unset optional secrets are still unset rather than
+weak: the check applies to a value that is present, and whether one is required stays each
+variable's own rule.
+
+**Upgrading an existing `.env`.** Add `REDIS_PASSWORD` (`openssl rand -hex 32`): compose
+now refuses to start without it, and Redis holds nothing that outlives a restart, so setting
+it is only `docker compose up -d`. Postgres and MinIO no longer publish host ports in the base
+file; add `-f docker-compose.dev.yml` or your own override if something on the host used
+`127.0.0.1:15433` or `:9000`.
+
+**Upgrading a stack that already runs on a placeholder.** Editing `POSTGRES_PASSWORD` in
+`.env` is not enough on an existing volume: the postgres image applies that variable only when
+it initialises an empty data directory, so the role keeps its old password and both services
+then fail to authenticate. Change the role first, then `.env`, then recreate:
+
+```sh
+new="$(openssl rand -hex 32)"
+docker compose exec -T postgres psql -U cadre -d cadre -c "ALTER ROLE cadre PASSWORD '$new'"
+sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$new/" .env
+docker compose up -d
+```
+
+`S3_SECRET_ACCESS_KEY` has no such trap with the bundled MinIO: it is MinIO's root password
+and is read from the environment on every start. `TURN_SECRET` needs nothing either, because
+coturn and the relay both read it from `.env`, and credentials already issued simply stop
+verifying.
+
+### Archive storage
+
+**Off by default, and off for the alpha** (#752). With the three `S3_*` unset, both Go
+services run a supported "no object store" deployment. The relay answers 409
+`archive storage not configured` to the two routes that mint upload and download URLs, and
+`cadre-api` answers 409 to a request that *enables* archiving on a workspace. Nothing else
+changes, and both `/ready` endpoints pass.
+
+The object store is the bundled `minio` service, and it sits behind the `minio` profile so
+the default stack neither pulls nor starts it. That is not a preference. **The pinned
+`minio/minio` image can no longer be pulled**: Docker Hub deleted the repository, and Quay
+refuses an anonymous pull of the tag. While MinIO was in `cadre-relay`'s startup path, that
+stopped the relay on every fresh host, including hosts that never archive (#782).
+
+**Turning it on** takes all of these in `.env`, plus an image this host can pull (below):
+
+```
+S3_ACCESS_KEY_ID=cadre-access
+S3_SECRET_ACCESS_KEY=<openssl rand -hex 32>
+S3_BUCKET=cadre-archives
+COMPOSE_PROFILES=minio
+CADRE_MINIO=true
+CADRE_RELAY_ARCHIVE_GC=true
+```
+
+`COMPOSE_PROFILES` belongs in `.env`, not on the command line as `--profile minio`, because
+`backup.sh`, `restore.sh` and every `docker compose` you type read the project from `.env`.
+A profile given on the command line to `up` only is missing from the next `ps` or backup.
+**Join profiles with a comma** (`COMPOSE_PROFILES=proxy,minio`). A second
+`COMPOSE_PROFILES=` line replaces the first. So does any `--profile` on the command line,
+which *replaces* `COMPOSE_PROFILES`. With `CADRE_MINIO=true`, that replacement fails as the
+missing-dependency error below; it does not silently drop minio.
+
+Set `CADRE_MINIO=true` whenever any `S3_*` is set. With the profile on and `CADRE_MINIO`
+anything else, the relay's wait on minio is soft: compose only warns if minio fails to start,
+and the relay comes up without it.
+
+**A half-enabled object store refuses to start.** A stack that looks healthy but fails
+every archive upload is the failure this is built to prevent:
+
+| `.env` | result |
+| --- | --- |
+| any `S3_*` set, `CADRE_MINIO` unset | **every** `docker compose` command fails: `required variable CADRE_MINIO is missing a value: S3_BUCKET is set, so archive storage is on, but CADRE_MINIO is not. ...` |
+| `CADRE_MINIO=true`, `COMPOSE_PROFILES` without `minio` | `service "cadre-relay" depends on undefined service "minio"` |
+| `CADRE_MINIO=false` with `S3_*` set | not caught by compose, since that says "no bundled store" out loud; `backup.sh` refuses it (below) |
+
+`deploy/archive-guard.test.sh` pins each row, and `deploy-drill.yml` runs it.
+
+**Upgrading a `.env` written before #782.** If it sets the `S3_*` (the old example shipped
+them set), the first `docker compose` after the upgrade stops with the message above. So
+does every later one until `.env` is fixed: `down`, `logs`, `ps`, and the scheduled
+`backup.sh`, whose own error then reads "pg_dump failed (is the stack running?)" with
+compose's message above it. Choose one:
+
+- **Keep archives.** Add `CADRE_MINIO=true`, and add `minio` to `COMPOSE_PROFILES`
+  (comma-joined if the line already exists). This works only
+  on a host that still has `minio/minio:RELEASE.2025-09-07T16-13-09Z` cached (check with
+  `docker image inspect`). Until a replacement image is chosen, do not `docker image prune -a`
+  on it.
+- **Turn archives off.** Empty the three `S3_*` and set `CADRE_RELAY_ARCHIVE_GC=false`, which
+  the relay refuses without a bucket. Leave the `miniodata` volume in place: no `down -v`.
+  Existing archives stay in it, and their rows stay in Postgres, but the relay mints no URLs
+  for them until storage is back on. Nothing is deleted.
+
+**The replacement image is not chosen yet.** It is deferred until after the alpha. The
+candidates, and what each does to an existing `miniodata` volume and to backups that tar it,
+are on [#782](https://github.com/AlayaGear/gear-cadre/issues/782).
 
 ### The browser UI
 
@@ -472,14 +797,24 @@ restart cannot fix. Alert on `status: "degraded"` in the body, and let the statu
 answer only "does this process need replacing?". Each probe is bounded at one second, so
 a hung dependency cannot stall the reply past the healthcheck's own timeout.
 
-The route is exempt from the 100/minute rate limit — a `429` would tell a supervisor that
-a healthy process was dead — so the probes behind it are cached and share a single
+**`GET /ready` is the readiness twin, and the one to page on.** Same body, but the status is
+`503` while Postgres or Redis is down (a stale sweep or a disabled archive GC degrades
+`/health` without making the process unready). Caddy routes it publicly as
+**`/ready/api`** and **`/ready/relay`**, one per service, so an external uptime monitor can
+check both; each service also serves it on its internal metrics listener. Point uptime checks
+and load balancers here, never at `/health`. The monitoring setup and paging recommendation
+are in [`monitoring/README.md`](monitoring/README.md) and
+[`docs/runbooks/incident.md`](../docs/runbooks/incident.md).
+
+Both routes are exempt from the 100/minute rate limit — a `429` would tell a supervisor that
+a healthy process was dead — so the probes behind them are cached and share a single
 in-flight round trip. An anonymous flood therefore costs one `SELECT 1` and one `PING` per
 cache window, not one per request.
 
-Compose gives every service a healthcheck and makes each wait on
-`condition: service_healthy`, so nothing races Postgres on boot and nothing depends on
-`restart: unless-stopped` to converge. Four details in those checks are load-bearing:
+Compose gives **every** service a healthcheck (caddy and coturn since #748) and makes each
+dependency wait on `condition: service_healthy`, so nothing races Postgres on boot and
+nothing depends on `restart: unless-stopped` to converge. Six details in those checks are
+load-bearing:
 
 - `pg_isready` is pointed at `-h 127.0.0.1` because the Postgres image's first-boot
   initdb server listens on the unix socket only, and would otherwise report ready while
@@ -490,6 +825,14 @@ Compose gives every service a healthcheck and makes each wait on
   every container when the host has a system proxy, busybox `wget` honours it and ignores
   its own `NO_PROXY`, and the check then goes out to the host's proxy and comes back
   `502` against a perfectly healthy service. Measured here, not guessed.
+- caddy's check asks its **admin API** (`127.0.0.1:2019/config/`), not the site. A check
+  through the site would go red whenever an upstream is down or a certificate is not yet
+  issued - and restarting caddy for either stops the `:80` ACME responder, the one thing
+  that could fix the certificate. So it answers "is the process alive", and upstream health
+  stays the upstreams' own checks.
+- coturn's check is a STUN binding request to itself (`turnutils_stunclient`, shipped in
+  the image). STUN needs no credential, so it proves the listener answers without minting
+  one. It runs on the host's loopback, since the service shares the host's network.
 - Neither Go check asserts the *body*. `/health` answers `200` with `degraded` in several
   supported configurations, so a check demanding `"status":"ok"` would report a correctly
   configured deployment as permanently unhealthy and teach an operator to ignore the
@@ -505,9 +848,46 @@ disk-fill risk:
 docker compose logs -f cadre-api cadre-relay
 ```
 
+**Rotation.** Every service carries the same `logging:` block (`x-logging` at the top of
+`docker-compose.yml`): Docker's `json-file` driver, rotated at `CADRE_LOG_MAX_SIZE`
+(default `10m`) and keeping `CADRE_LOG_MAX_FILE` (default `5`) files, so each container is
+capped at 50 MiB of logs and eight of them at 400 MiB. Without it the driver's default is
+unbounded, and a full disk takes Postgres down with it. `docker compose logs` reads the
+rotated files; anything older is gone, so ship logs off-host (a `fluentd`/`loki` driver,
+or a collector reading `/var/lib/docker/containers`) if you need more than a few days. coturn
+logs to stdout like everything else - its old `command:` had replaced the image's
+`--log-file=stdout`, so it had been writing an unrotated file inside its container.
+
+### Resource limits
+
+Every service has a CPU and memory limit, and the ones that fork or hold many sockets a
+process and file-descriptor limit, so one runaway - a leak, a socket flood, a pathological
+query - is OOM-killed and restarted on its own instead of taking the host with it. Each is
+overridable from `.env`:
+
+| Service | Memory | CPUs | Also | Sized for |
+| --- | --- | --- | --- | --- |
+| `cadre-relay` | `CADRE_RELAY_MEMORY=1g` | `CADRE_RELAY_CPUS=1` | 65536 fds, 512 pids | `CADRE_RELAY_MAX_SOCKETS` (20000) open sockets; raise both together |
+| `cadre-api` | `CADRE_API_MEMORY=512m` | `CADRE_API_CPUS=1` | 512 pids | argon2: ~19 MiB x 8 concurrent hashes is ~150 MiB of it |
+| `postgres` | `CADRE_POSTGRES_MEMORY=1g` | `CADRE_POSTGRES_CPUS=1` | `shm_size: 256m` | the default 64 MiB `/dev/shm` fails parallel queries first |
+| `redis` | `CADRE_REDIS_MEMORY=256m` | `CADRE_REDIS_CPUS=1` | `CADRE_REDIS_MAXMEMORY=192mb` | maxmemory below the limit, so Redis refuses writes instead of being killed |
+| `caddy` | `CADRE_CADDY_MEMORY=256m` | `CADRE_CADDY_CPUS=1` | 65536 fds | two descriptors per proxied WebSocket |
+| `coturn` | `CADRE_COTURN_MEMORY=512m` | `CADRE_COTURN_CPUS=1` | 65536 fds | the relay port range; see `total-quota` |
+| `minio` | `CADRE_MINIO_MEMORY=512m` | `CADRE_MINIO_CPUS=1` | | |
+| `web` | `CADRE_WEB_MEMORY=64m` | `CADRE_WEB_CPUS=0.5` | | static files |
+
+The memory defaults add up to about 4 GiB, and a 2-4 GiB host is fine because limits are
+ceilings rather than reservations and the services idle far below them. **No CPU default is
+above 1**: Docker refuses to start a container whose CPU limit exceeds the host's CPU count,
+so a default of 2 would make the stack unstartable on a 1-vCPU VM. On a bigger host, raise
+`CADRE_API_CPUS` (argon2 is CPU-bound) and `CADRE_RELAY_CPUS` first. `docker stats`
+shows what each actually uses; tighten from there. A limit that is hit shows up as
+`OOMKilled: true` in `docker inspect` and a restart in `docker compose ps`.
+
 The first line each writes is the whole of its resolved configuration -- every switch,
 every default it took, and every degraded mode it is in, with no secret on it. It is the
-most useful line in the file and is worth reading on every deploy:
+most useful line in the file and is worth reading on every deploy (it is the `msg` of a JSON
+record, shown here unwrapped):
 
 ```
 cadre-api listening on :8788 (iss="cadre-api" aud="cadre-relay"/"cadre-relay-uplink"
@@ -516,22 +896,99 @@ cadre-api listening on :8788 (iss="cadre-api" aud="cadre-relay"/"cadre-relay-upl
   trust-proxy=1-hop org-bus=redis prefix="cadre" archive=configured)
 ```
 
-**Per-request logging is gone, and that is a regression rather than a simplification.**
-The TypeScript relay emitted two pino records per request with an `x-request-id` a bug
-report could quote, 75 redact paths, and a query-parameter allowlist that existed because
-`GET /auth/verify?token=...` is a URL the service *emails*. The Go services have no
-successor for any of it: there is no request log, no request id header, and correspondingly
-nothing to redact. Restoring it is tracked as follow-up work; until then, correlating a
-user's report with a server-side event means reading Postgres.
+**Every line is JSON** (#749), one object per line, with `time`, `level`, `msg` and `service`
+on each. `CADRE_LOG_LEVEL` sets the threshold (default `info`). Every request produces one
+access line, and every line logged while serving that request carries its `request_id`:
 
-What has survived is the property the redaction existed to protect, by a blunter route:
-**nothing logs a request at all**, so no credential can reach the log through one. The
-remaining hazard is free text an error has already built -- an error message must never
-interpolate a credential, a DSN or a ciphertext. `internal/db.redactError` is the pattern:
-it strips the DSN from every driver error on the startup path, because pgx quotes the
-connection string it failed to dial.
+```json
+{"time":"2026-09-25T14:02:11.4Z","level":"WARN","msg":"request","service":"cadre-api",
+ "request_id":"3f2a9c...","method":"POST","route":"/auth/login","status":401,
+ "duration_ms":212.4,"bytes":44,"user_agent":"cadre-desktop/0.1.0"}
+```
 
-## Backup and restore
+**The request id is the thread from a user's screenshot to the server.** Both services echo
+`X-Request-Id` on every response (honouring a well-formed inbound one, minting one otherwise)
+and add `"requestId"` to every JSON error body; the desktop client shows it at the end of its
+relay error messages and keeps the last one for the diagnostics bundle. So:
+
+```sh
+docker compose logs --since 24h cadre-api cadre-relay | grep '"request_id":"3f2a9c..."'
+```
+
+The relay adds a lifecycle line per WebSocket -- `relay: connection opened`, `authenticated`,
+each `room request` with its `granted`/`denied` outcome, and `connection closed` with the close
+code or reason and the messages and bytes it carried -- all joined by the upgrade's request id.
+`/health` and `/ready` are logged at `debug`, so a healthcheck does not bury everything else.
+
+**What a log line never contains**, which is what the TypeScript relay's 75 redact paths
+protected and is now kept by construction: no request or response body, no query string, no
+raw path (the access line carries the ServeMux *pattern*, `/workspaces/{id}`), no email, no
+token, and no IP address or plain principal id on any per-request or per-socket line (some older
+operational warnings still carry raw, opaque cuids) (the relay's sampled
+connection-cap refusal warning is the one line that names a client address, on purpose). A principal is its kind plus a truncated SHA-256 of its id
+(`printf 'cadre-principal:%s' "$ID" | sha256sum | cut -c1-12` recomputes it). The remaining
+hazard is free text an error has already built -- an error message must never interpolate a
+credential, a DSN or a ciphertext; `internal/db.redactError` is the pattern. One known
+exception: `EMAIL_TRANSPORT=console` logs verification links, token included, and is for
+development only.
+
+## Responding to abuse
+
+`cadre-api admin` is the operator's tool for an abusive account. It runs inside the `cadre-api`
+container and needs only the database access the service already has -- no admin account, no
+route, nothing reachable from outside:
+
+```sh
+docker compose exec cadre-api /cadre-api admin signups                  # newest first, last 7 days
+docker compose exec cadre-api /cadre-api admin signups -since 24h -json
+docker compose exec cadre-api /cadre-api admin suspend -reason "spam" someone@example.com
+docker compose exec cadre-api /cadre-api admin unsuspend someone@example.com
+docker compose exec cadre-api /cadre-api admin delete -yes someone@example.com
+docker compose exec cadre-api /cadre-api admin machines someone@example.com
+docker compose exec cadre-api /cadre-api admin remove-machine -yes <machine id>
+```
+
+An account is named by its id or its **exact** email address (login matches addresses exactly, so
+the tool does too -- an abuser with `Spam@` and `spam@` is two accounts, suspended one at a time).
+Flags go before the account. Exit status is 0 when done, 1 when refused or failed, and **2 when the
+database work is done but the relay could not be told** (the message lists the machines and
+workspaces that were not notified).
+
+- **`suspend`** is the first answer and it is reversible. The account is issued no new token --
+  login, device sign-in and its machines' sign-in all answer 403 `account suspended` -- and what it
+  already holds is revoked: every access token (the authorization epoch of the account, its devices
+  and its machines is bumped, so the relay drops their sockets within its revocation poll), every
+  refresh token, every pending device sign-in, and every auth key it minted. The daemons of other
+  people's machines it could reach are told its share is revoked, which is what ends a live
+  peer-to-peer channel. Nothing is deleted, so the evidence and everybody else's data stay.
+  Suspending again without `-reason` keeps the reason already recorded.
+- **`unsuspend`** lifts it; the account signs in again. Nothing issued before the suspension comes
+  back -- the account signs in fresh, and its auth keys stay revoked -- and its shares on other
+  people's machines return when those machines' daemons next reconnect.
+
+What a suspension cannot cut: a **TURN credential** already issued is an HMAC that coturn honours
+until it expires, so relayed bandwidth can continue for up to `TURN_TTL_SECONDS` (default an hour;
+shorten it on a public deployment). And a daemon that reconnects during a suspension re-derives the
+account's share -- harmless while the account has no token to use it with.
+- **`delete -yes`** is irreversible. It removes everything the account owns -- the same deletion
+  the account can ask for itself (`DELETE /auth/account`) -- and sends the relay the same notices,
+  so the daemons of machines it could reach drop it from their share lists. Without
+  `CADRE_RELAY_REDIS_URL` it says it could not send them (exit 2). It refuses, naming the workspaces, when
+  the account is the only owner of a workspace other people use, or the last member of one that
+  still holds another person's machine or archive. Objects in the archive bucket are not removed;
+  `cadre-relay archive-audit` reports them.
+
+**`machines` and `remove-machine`** are the remedy for an account at its machine quota
+(`CADRE_API_MAX_MACHINES_PER_ACCOUNT`, default 25), which every enrolment counts -- including a
+machine that was reinstalled -- and which nothing in the app lets a person reduce yet. `machines`
+lists what an account owns, oldest first, with each machine's session count; `remove-machine -yes`
+deletes one with its sessions, shares and key grants and revokes its token (its archives stay
+with their owner). The owner re-enrols it if it is still in use.
+
+`signups` shows each account's creation time, whether its address is verified, how many devices
+and machines it has, and whether it is suspended (with the operator's reason, which the account
+holder never sees).
+
 
 Two volumes hold everything a relay cannot regenerate:
 
@@ -543,7 +1000,10 @@ Two volumes hold everything a relay cannot regenerate:
 
 Redis has no volume on purpose: presence, room fan-out, the org projection bus and
 rate-limit counters are all derived, and the relay degrades to single-node in-memory
-presence without it.
+presence without it. It runs with `--save ""` and `--appendonly no` so that is explicit
+rather than an image default, and with a password (`REDIS_PASSWORD`, `requirepass`) even
+on the private network: every container there can reach it, and the org bus it carries
+tells live sockets that a member was removed.
 
 ### Taking a backup
 
@@ -555,8 +1015,8 @@ CADRE_BACKUP_DIR=/srv/cadre-backups CADRE_BACKUP_KEEP=30 deploy/backup.sh
 ```
 
 It writes `<CADRE_BACKUP_DIR>/<UTC timestamp>/` containing `postgres.dump` (a `pg_dump
--Fc` custom-format dump), `minio-data.tar.gz`, `caddy-data.tar.gz` when that volume
-exists, and `manifest.json` with a sha256 of each. Everything lands in a `.partial`
+-Fc` custom-format dump), `minio-data.tar.gz` when the project has a minio service,
+`caddy-data.tar.gz` when that volume exists, and `manifest.json` with a sha256 of each. Everything lands in a `.partial`
 directory that is renamed only after the manifest is written, so a backup interrupted
 halfway can never be mistaken for one that finished - which is what lets `restore.sh`
 trust what it reads.
@@ -584,23 +1044,125 @@ Two limits of that argument, both stated in the script and worth knowing here:
   strictly quiesced copy, `docker compose stop minio` around the backup; the only cost is
   that in-flight uploads retry.
 
+**No object store is a decision, not an accident.** With no minio service and every `S3_*`
+unset (the default, [Archive storage](#archive-storage)), `backup.sh` logs
+`no minio service in this project and no S3_* set - skipping object store (archives are off)`.
+It refuses in two cases, because both would produce a backup with every key wrap and no
+ciphertext: minio is a service but its volume cannot be resolved, or any `S3_*` is set while
+the project has no minio service. `S3_*` is read the way compose reads it, from the shell
+environment first and then `.env`. `deploy/backup.test.sh` pins both refusals.
+
 **Retention.** `CADRE_BACKUP_KEEP` (default 14) complete backups are kept; older ones are
 pruned after a new one lands, so a failed run never evicts a good copy. Environment
 variables: `CADRE_BACKUP_DIR` (default `deploy/backups/`, gitignored), `CADRE_ENV_FILE`,
 `CADRE_COMPOSE_FILES`, `CADRE_BACKUP_HELPER_IMAGE`.
 
-**Where backups live** is a decision this repo cannot make for you, and the default is
-deliberately the weakest useful one: `deploy/backups/` on the same host, which protects
-against `docker compose down -v`, a bad migration and a fat-fingered `DELETE`, and against
-nothing else. A copy on the machine that is on fire is not a backup. Point
-`CADRE_BACKUP_DIR` at a different filesystem and sync it off-host - the artifacts are
-plain files, so `restic`, `rclone` or `aws s3 sync` from cron all work. Suggested cadence:
-hourly retained for a day, daily retained for a fortnight.
+**Where backups live.** `backup.sh` alone writes to `deploy/backups/` on the same host,
+which protects against `docker compose down -v`, a bad migration and a fat-fingered
+`DELETE`, and against nothing else: a copy on the machine that is on fire is not a backup.
+The scheduled job below is what ships it off-host.
 
 **`.env` is not in the backup.** It holds `POSTGRES_PASSWORD`, `CADRE_API_SIGNING_KEY` and
 the S3 credentials, and copying it into every backup would replicate all of them into whatever
 off-host store you sync to. Its sha256 goes into the manifest instead and `restore.sh`
 warns on a mismatch. Keep `.env` in a password manager or a secrets store.
+
+### Scheduled off-host backups
+
+`deploy/backup-offsite.sh` runs `backup.sh`, then ships the new backup off this host as a
+single file, `<stamp>.tar` - or `<stamp>.tar.enc`, encrypted before it leaves, when a
+passphrase is configured. `deploy/backup-fetch.sh` brings one back and prints a directory
+`restore.sh` accepts. Configure both in `.env` (they read only the `CADRE_OFFSITE_*` lines,
+parsed rather than sourced; `.env.example` lists them):
+
+```sh
+# .env - the target is s3://bucket/prefix or rsync:user@host:/path; the endpoint line is
+# only for S3 that is not AWS; the key pair is the backup store's, not the stack's S3_* pair;
+# and the passphrase file is made with `openssl rand -hex 32 > /root/cadre-backup.pass`.
+CADRE_OFFSITE_TARGET=s3://cadre-backups/relay
+CADRE_OFFSITE_S3_ENDPOINT=https://<account>.r2.cloudflarestorage.com
+CADRE_OFFSITE_S3_ACCESS_KEY_ID=...
+CADRE_OFFSITE_S3_SECRET_ACCESS_KEY=...
+CADRE_OFFSITE_PASSPHRASE_FILE=/root/cadre-backup.pass
+```
+
+- **S3** is any S3-compatible store, driven through a pinned `amazon/aws-cli` container
+  (nothing to install on the host). An interrupted upload never becomes an object; a
+  completed one has its size checked against what was sent, and is deleted if it is short.
+  `CADRE_OFFSITE_KEEP` (default 30) remote backups are kept. Add a lifecycle rule that aborts
+  incomplete multipart uploads after a day, or an interrupted run's parts are billed forever.
+- **rsync** is `rsync:user@host:/path` over ssh, or `rsync:/path` for a mounted disk. It
+  needs `rsync` on the host, and retention on the remote side is that host's job.
+- **Encrypt.** The dump holds every account's email and password hash, and the object
+  store's ciphertext is only as private as the bucket. With `CADRE_OFFSITE_PASSPHRASE_FILE`
+  set (its first line, 16+ characters, is the passphrase), the file is AES-256-CBC with a
+  PBKDF2-derived key (`openssl enc -pbkdf2 -iter 200000`) before it leaves the host. That is
+  confidentiality; integrity comes from the manifest, whose per-artifact sha256 `restore.sh`
+  checks before it stops or drops anything. **Keep a copy of the passphrase somewhere other
+  than this host**, beside `.env`: without it every off-host backup is unreadable, which is
+  the point, and also the risk.
+- **Keys.** Use a key for the backup store that is **not** the stack's `S3_*` pair. It needs
+  `s3:ListBucket`, `s3:PutObject` and, for pruning, `s3:DeleteObject` on the prefix, plus
+  `s3:GetObject` wherever you fetch. A key that can prune can delete, so a compromised host
+  can delete its own backups: **deletion resistance is the bucket's job**, not the key's -
+  object lock, or versioning with a lifecycle rule that expires non-current versions after
+  your retention window. With versioning on, `CADRE_OFFSITE_KEEP`'s pruning only adds delete
+  markers, and the lifecycle rule is what frees the space.
+
+Schedule it with the systemd units in `deploy/systemd/` (nightly at 03:15 with jitter,
+catching up a missed night on boot):
+
+```sh
+sudo cp deploy/systemd/cadre-backup.service deploy/systemd/cadre-backup.timer /etc/systemd/system/
+sudo systemctl edit cadre-backup.service   # WorkingDirectory/ExecStart if not /opt/cadre
+sudo systemctl daemon-reload && sudo systemctl enable --now cadre-backup.timer
+sudo systemctl start cadre-backup.service && journalctl -u cadre-backup.service -n 50
+```
+
+or, without systemd, from root's crontab:
+
+```cron
+15 3 * * * cd /opt/cadre/deploy && ./backup-offsite.sh >> /var/log/cadre-backup.log 2>&1
+```
+
+Either way, **alert on failure**: a backup job that stopped three weeks ago looks exactly
+like one that is working until the day it is needed. `systemctl --failed`, a
+`OnFailure=` unit, or a dead-man's-switch ping (healthchecks.io and the like) after the
+`./backup-offsite.sh` all work.
+
+**Restoring from off-host**, on this host or a fresh one with the same `.env`:
+
+```sh
+cd deploy
+./backup-fetch.sh --list                        # what the store holds
+dir="$(./backup-fetch.sh)"                      # newest, into backups/fetched/; or name a stamp
+./restore.sh "$dir"                             # verifies every checksum before it stops anything
+```
+
+`backup-fetch.sh` unpacks into `$CADRE_BACKUP_DIR/fetched/` (or `-o DIR`) rather than beside
+the local backups, where the newest stamp usually already exists as the local copy.
+
+**Verifying that this works** is `deploy-drill.yml` (see [Re-running the
+drill](#re-running-the-drill)): it runs `backup-offsite.sh` against an S3 store, fetches the
+backup back with `backup-fetch.sh`, and every restore it asserts on is of the copy that came
+back - so a green drill is a green round trip through exactly these two scripts. It runs
+weekly on its own and on demand. It proves the scripts, not your bucket: once the timer is
+on, do one restore from your real store onto a scratch host (the three commands above), and
+repeat it whenever the backup configuration changes.
+
+**Recovery objectives for the hosted alpha**, as this stack delivers them - state them to
+testers rather than let them assume better:
+
+- **RPO: 24 hours.** Backups are nightly; anything written since the last one is lost with
+  the host. Postgres point-in-time recovery (WAL archiving) is not set up; it is the change
+  that would bring this to minutes, and it is deferred until the alpha has data worth it.
+  Running the timer more often (`OnCalendar=hourly`) is the cheap interim lever -
+  `pg_dump` is an online snapshot, so it costs I/O, not downtime.
+- **RTO: about an hour** on a fresh host: provision it, check out the repository, restore
+  `.env` and the passphrase from where you keep them, `docker compose up -d --build`, then
+  the three restore commands. The restore itself is minutes at alpha data sizes; building
+  the images dominates. Clients reconnect on their own; issued tokens stay valid because
+  the signing key is in `.env`.
 
 ### Orphaned archive objects
 
@@ -703,9 +1265,19 @@ deploy/restore.sh --yes /srv/cadre-backups/20260814T024715Z
 This **destroys** the project's current database and object store. Before anything is
 stopped or dropped, the script checksums every artifact against the manifest, reads the
 dump's table of contents with `pg_restore --list`, walks the whole tarball with `tar -tz`,
-and resolves the MinIO container and volume it is going to replace. A restore that
+and resolves the MinIO container and volume it is going to replace. A backup that holds
+objects restored into a project with the `minio` profile off is refused at that stage, before
+the prompt. A restore that
 discovers a truncated dump after it has already dropped the database has turned a
 recoverable outage into an unrecoverable one.
+
+Then it stops **`cadre-relay`, `cadre-api` and `caddy`** - both Go services write to Postgres,
+so leaving either up while the database is dropped is what mixes post-backup rows into a
+point-in-time recovery. The service names are read back from `docker compose config
+--services`, so a rename in `docker-compose.yml` aborts the restore loudly rather than
+silently restoring under a service that is still connected. Before #744 it stopped a service
+named `relay`, which had not existed since the Go port, swallowed the failure, and asked
+`compose ps -q relay` - an empty string - whether anything was still running.
 
 Two things it cannot check for you:
 
@@ -722,14 +1294,81 @@ Two things it cannot check for you:
 
 ### The drill: what was actually exercised
 
-*Run on 2026-08-14, against the TypeScript relay image this stack no longer builds. The
-backup and restore scripts do not know what serves the database, so what was exercised --
-`pg_dump`/`pg_restore`, the MinIO tar, the ordering argument, and reading an archive back
-through a real unwrap -- carries over unchanged. It has not been re-run against the Go
-images.*
+> **Re-run status: run against the Go stack on 2026-09-24, with archive storage off.**
+> `deploy-drill.yml` passed twice on two machines: run [36047613222] on `hnd-runner-01` (86
+> seconds, Docker 29.1.3, Compose v5.5.1), and run [36053610948] on `fuji-runner-01` (2m27s),
+> the second with the plugin-version and second-restore assertions added after the first. It covers the writer shutdown, the dump, the restore, the point-in-time
+> assertion and the checksum refusal. It does **not** cover the object store, because the
+> MinIO image the compose file pins cannot be pulled any more - see
+> [issue #782](https://github.com/AlayaGear/gear-cadre/issues/782). The most recent drill that
+> covered MinIO was **2026-08-14**, against the TypeScript relay image this stack no longer
+> builds. That half is unverified against the Go images.
 
-Run on Docker 29.5.2 against a throwaway `cadre-drill` compose project using the
-production `relay.Dockerfile` image. Seeded a registered user, a device, a provisioned
+**MinIO out of the default stack, 2026-09-25 (#782).** Run [36098017074] on `fuji-runner-03`
+ran the base file's own default: no minio, and no `depends_on` override in the drill file. It
+passed `archive-guard.test.sh` (33 cases), brought seven services up `(healthy)`, and both
+`/ready` endpoints answered 200. `backup.sh` logged
+`no minio service in this project and no S3_* set - skipping object store (archives are off)`,
+and the backup and restore legs passed as before.
+
+[36047613222]: https://github.com/AlayaGear/gear-cadre/actions/runs/36047613222
+[36098017074]: https://github.com/AlayaGear/gear-cadre/actions/runs/36098017074
+[36053610948]: https://github.com/AlayaGear/gear-cadre/actions/runs/36053610948
+
+**The whole stack and the off-host round trip, 2026-09-24 (#748).** Runs [36057319621] on
+`desktopshanda-runner-03` and [36060213302] on `desktopshanda-runner-02` brought up every
+service but minio, each reporting `(healthy)` - caddy, web and coturn for the first time - then
+signed up and in through caddy's TLS gateway and had the relay accept the token and mint a TURN
+credential. `backup-offsite.sh` shipped an encrypted `<stamp>.tar.enc` (81,952 bytes) to the
+drill's S3 endpoint, `backup-fetch.sh` brought it back, and both restores - of the fetched copy -
+ended at `1:before-the-backup`.
+
+[36057319621]: https://github.com/AlayaGear/gear-cadre/actions/runs/36057319621
+[36060213302]: https://github.com/AlayaGear/gear-cadre/actions/runs/36060213302
+
+What the two 2026-09-24 runs proved, from their logs:
+
+- **The writer guard, against real containers.** With the stack up, a `docker` shim made
+  `restore.sh`'s own `compose stop cadre-api` a no-op. The script attempted to stop
+  `cadre-relay`, `cadre-api` and `caddy` - only `cadre-relay` actually stopped: `cadre-api` was
+  shimmed, and caddy is not a service in the drill project - then asked `compose ps --status
+  running --status restarting`, and refused:
+  ```
+  restore: stopping cadre-relay cadre-api and caddy
+  restore: postgres writers are still up after 'compose stop cadre-relay cadre-api':cadre-api.
+  ```
+  It exits non-zero, names the service that is still up, and never reaches the drop - the
+  database still had both rows afterwards. This is the defect from #744 failing closed. That
+  the *pre-fix* script restored in the same situation is shown by `deploy/restore.test.sh`
+  against its stub, not by this run.
+- **The point-in-time assertion.** A table seeded before the backup, a row written after it -
+  `1|before-the-backup` and `2|after-the-backup` - and after `restore.sh`:
+  ```
+  cadre_drill after the restore: 1:before-the-backup
+  ```
+  The post-backup row is gone, so the restore replaced the database with the dump rather than
+  merely appearing to.
+- **Checksum refusal.** One byte appended to `postgres.dump` produced
+  `restore: postgres.dump checksum mismatch (manifest 90d550a7..., file 35a23d43...)` and a
+  non-zero exit. The workflow asserts both; that nothing was stopped first follows from
+  `restore.sh` verifying artifacts before step 1, and is not separately asserted.
+- **Idempotence.** A second `restore.sh` against the same directory converged on the same
+  database: `cadre_drill after the second restore: 1:before-the-backup` (asserted from run
+  36053610948 on; the first run checked only the exit status and health).
+- **No host ports.** "Build and start the stack" asserts the rendered project publishes none,
+  which is what makes the drill safe on the shared fleet.
+- Logged, not asserted: `backup.sh` reported
+  `no minio service in this project - skipping object store (archives are off)` (since #782:
+  `... and no S3_* set - ...`).
+
+Two things to know about how this drill differs from a production restore. It ran with **no
+object store** (archive storage off, all three `S3_*` unset, which is the default since #782) and therefore did not restore
+`miniodata` or read an archive back out; and it used `docker-compose.drill.yml`, which strips
+every published host port. Neither changes what the Postgres half proves, and both are
+properties of the drill, not of `restore.sh`.
+
+The 2026-08-14 run, on Docker 29.5.2 against a throwaway `cadre-drill` compose project using
+the production `relay.Dockerfile` image. Seeded a registered user, a device, a provisioned
 recovery key, a workspace with archiving enabled, an enrolled machine, and a session
 archive with one real secretbox-sealed chunk uploaded through a presigned URL and
 confirmed. Then `docker compose down -v` - both volumes deleted, `docker volume ls`
@@ -778,6 +1417,85 @@ Also exercised, each with the running stack left healthy and untouched afterward
   the service still in the compose file, `backup.sh` stopped at `minio is a service in
   this project but its /data volume could not be resolved`, leaving a `.partial`
   directory that can never be mistaken for a backup.
+
+### Re-running the drill
+
+Two scripts run the shape of it on every pull request, without Docker (`pnpm test:deploy`),
+and one workflow runs the real stack weekly and on demand (`deploy-drill.yml`):
+
+```
+deploy/restore.test.sh          # restore.sh's writer shutdown, against a docker stub, ~1s
+deploy/offsite.test.sh          # backup-offsite.sh -> backup-fetch.sh over rsync, plain and encrypted
+```
+
+`restore.test.sh` puts a `docker` stub on `PATH`, drives `restore.sh` through a full run, and asserts what
+the #744 defect was: that all three services meant to go down are stopped **by names taken
+out of `deploy/docker-compose.yml`**, that the guard refuses to continue when a writer
+survives `compose stop`, and that a service renamed in the compose file aborts the restore
+before anything is stopped. It cannot tell whether a restore actually restores.
+
+For that, **`deploy-drill.yml`** runs every Monday and on dispatch (`gh workflow run
+deploy-drill.yml --ref <branch>`), against a throwaway project. It is also the one CI job that
+brings the **whole** stack up (#748):
+
+1. builds the three images and starts every service - caddy, web and coturn included - and
+   fails unless each reports *healthy*, not merely up;
+2. signs up and signs in through caddy's TLS gateway, and uses the token against the relay
+   (`GET /ice-servers`, which also proves the TURN secret reached it);
+3. seeds a table, then runs **`backup-offsite.sh`** - backup.sh and an encrypted upload to a
+   drill-only S3 endpoint (`offsite-s3`, `rclone serve s3`) - and fetches the backup back with
+   **`backup-fetch.sh`**;
+4. writes a second row, and asserts after `restore.sh` of the *fetched* copy that the table is
+   back and the second row is gone - then that a corrupted dump is refused by its checksum
+   and that a second restore of the same backup converges.
+
+It runs the default stack, which since #782 has no minio: the image cannot be pulled, so
+archive storage is off in it. Before `up`, it also runs `archive-guard.test.sh`. By hand, on
+a machine with a Docker daemon and no other stack running:
+
+In **bash** - the scripts split `CADRE_COMPOSE_FILES` on whitespace, and so does the
+`$CADRE_COMPOSE_FILES` below, which zsh (macOS's default shell) will not do unasked:
+
+```bash
+cd deploy
+export CADRE_ENV_FILE=/path/to/drill.env      # see .env.example, and leave all three S3_* UNSET:
+                                              # minio is off by default (#782), and compose
+                                              # refuses S3_* set without CADRE_MINIO=true
+export CADRE_BACKUP_DIR=/srv/cadre-drill/backups
+export CADRE_COMPOSE_FILES="-p cadre-drill -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.drill.yml"
+docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES up -d --build --wait
+./backup.sh
+docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES exec -T postgres \
+  psql -U cadre -d cadre -c "INSERT INTO public.some_table VALUES (...);"   # a post-backup row
+./restore.sh --yes "$(find "$CADRE_BACKUP_DIR" -mindepth 2 -maxdepth 2 -name manifest.json | sort | tail -1 | xargs dirname)"
+docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES down -v
+```
+
+`docker-compose.drill.yml` is what makes this safe to run anywhere: it removes every published
+host port and takes coturn off the host network, so the drill holds none of the machine's
+ports while running every service. `-p cadre-drill` is not optional - `docker compose down -v` with
+the dev project name would delete a developer's actual dev database.
+
+**How to break it on purpose, which is the criterion that matters.** Leave a writer
+*running* while `restore.sh` runs - stopping it beforehand is the correct setup, and any
+script restores then. The script stops the writers itself, so the only way to leave one up is
+to make its own `compose stop cadre-api` do nothing: the drill job puts a `docker` shim on
+`PATH` that turns exactly that call into a no-op and forwards everything else, including the
+`compose ps` the guard reads, to the real daemon. The fixed script refuses at the writer guard
+and the post-backup row is still there afterwards; the pre-#744 script restored anyway.
+
+- [x] `deploy/restore.test.sh` passes, and fails against the pre-#744 `restore.sh` (26 of its
+      33 assertions) - including a writer that survives `compose stop`, running or
+      restarting.
+- [x] `deploy-drill.yml` dispatched and green: runs 36047613222 and 36053610948, 2026-09-24;
+      with the whole stack and the off-host round trip, 36057319621 and 36060213302.
+- [x] A backup -> mutate -> restore drill against the Go images, on a real host, with the
+      post-backup row confirmed gone. Recorded above.
+- [ ] **The object-store half of the drill, since the Go port.** No run since 2026-08-14 can
+      include it: the MinIO image is unpullable (#782), so the drill runs archive storage off.
+      That also means the "decrypt a transcript back out of the restored object store" leg is
+      unexercised against the Go images. **Not done.** It waits on the replacement image, which
+      #782 defers until after the alpha.
 
 ### Archive key material: what a backup of these volumes cannot give you
 
@@ -863,6 +1581,12 @@ docker compose --env-file .env -f docker-compose.yml -f docker-compose.dev.yml u
 docker compose --env-file .env -f docker-compose.yml -f docker-compose.dev.yml logs -f cadre-api cadre-relay
 ```
 
+The dev stack has no minio either, since it follows the base file's default
+([Archive storage](#archive-storage)). With the image available, add `CADRE_MINIO=true`, the
+`S3_*`, and `COMPOSE_PROFILES=minio` to `.env`. The override then publishes the S3 API and
+console on `127.0.0.1:9000/9001`. For the `proxy` variant below, use
+`COMPOSE_PROFILES=proxy,minio` rather than `--profile proxy`, which would replace it.
+
 **There is no source-mounted watching container any more, and its absence is the point
 rather than a gap.** The old override bind-mounted `packages/relay/src` into a nodemon
 container so an edit restarted the relay. A Go service is a compiled binary, so the
@@ -871,7 +1595,8 @@ clock as the tsc rebuild was, with none of the `CHOKIDAR_USEPOLLING` machinery a
 bind mount needed.
 
 - **Faster still for a tight loop: skip Docker.** Run the binaries on the host against
-  this stack's Postgres (`127.0.0.1:15433`) and Redis. `go run ./cmd/cadre-api` needs
+  this stack's Postgres (`127.0.0.1:15433`, published by this override and not by the base
+  file) and Redis. `go run ./cmd/cadre-api` needs
   `DATABASE_URL`, `CADRE_API_DB_SCHEMA`, `CADRE_API_ISSUER` and `CADRE_API_SIGNING_KEY`;
   `go run ./cmd/cadre-relay` needs the same DSN plus
   `CADRE_API_JWKS_URL=http://localhost:8788/.well-known/jwks.json` — no file to produce,
@@ -915,15 +1640,17 @@ Goose, embedded in `cadre-api`. Add a file to `services/api/migrations/`, named
 `cadre-api` applies everything outstanding before it listens.
 
 Goose is the settled choice, ratified 2026-08-18 (#155). The reasoning - including why no
-comparison against `atlas` was run, and why the Go 1.25.7 floor it imposes is an accepted
-cost - is in `docs/superpowers/specs/2026-08-14-go-services-migration-architecture.md`
-§10.1.3. Nothing below needs re-deciding when adding a migration.
+comparison against `atlas` was run, and why the Go floor it imposes (1.25.7 then, 1.26.0
+since goose v3.28) is an accepted cost - is in
+`docs/superpowers/specs/2026-08-14-go-services-migration-architecture.md` §10.1.3. Nothing below needs re-deciding when adding a migration.
 
 ```sh
 # Never author or test against `cadre` -- that is the live dev database, and it holds
 # your account, workspace and machine auth keys. Make a throwaway one:
-docker compose up -d postgres
-docker exec -it deploy-postgres-1 psql -U cadre -d postgres -c 'CREATE DATABASE cadre_scratch'
+# The dev override is what publishes Postgres on 127.0.0.1:15433; the base file publishes nothing.
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d postgres
+docker compose -f docker-compose.yml -f docker-compose.dev.yml exec postgres \
+  psql -U cadre -d postgres -c 'CREATE DATABASE cadre_scratch'
 DATABASE_URL=postgresql://cadre:<pw>@localhost:15433/cadre_scratch \
   CADRE_API_DB_SCHEMA=api CADRE_API_ISSUER=dev \
   CADRE_API_SIGNING_KEY="$(openssl rand -base64 32)" \
@@ -950,9 +1677,26 @@ Open UDP/TCP `3478` and the coturn relay range `49160-49200` on the host. For
 cloud hosts with 1:1 NAT, set `external-ip=<PUBLIC_IP>/<PRIVATE_IP>` in
 `coturn/turnserver.conf`.
 
-`TURN_TLS_URL` is still the odd one out: the relay will hand it to clients if you set it,
-but nothing in this stack serves it. See
-[TURN over TLS: still deferred](#turn-over-tls-still-deferred).
+`coturn/turnserver.conf` bounds what a signed-in user can take: `user-quota` (allocations
+per account or machine -- coturn strips the credential's timestamp before counting, so
+fetching fresh credentials does not reset it), `max-bps` (per-session bandwidth), an
+optional `bps-capacity` for the whole host, and `total-quota`, which is a capacity cap sized
+to the 41-port relay range. **For a public deployment, widen `min-port`/`max-port` (and the
+firewall rule above) and raise `total-quota` with it**: 41 ports is a handful of heavy users.
+
+It also refuses to relay to private, link-local, CGNAT, metadata and NAT64 addresses and
+turns off TCP relaying, because coturn runs with `network_mode: host` and would otherwise
+let any signed-in user reach the host's internal network through it. This means
+`external-ip` (`TURN_EXTERNAL_IP` in `.env`) **must** be set on a NAT'd cloud host (TURN does not work for outside clients
+without it anyway). A deployment whose peers only reach each other over a LAN or an overlay
+may need to comment out the matching `denied-peer-ip` range, or add an `allowed-peer-ip`.
+
+The file is bind-mounted into every deployment, so these limits apply on the next
+`docker compose up` regardless of `CADRE_API_DEPLOYMENT`.
+
+`TURN_TLS_URL` is served only with `docker-compose.turn-tls.yml`: the relay will hand it to
+clients whenever it is set, so set it together with that override. See
+[TURN over TLS on 443](#turn-over-tls-on-443).
 
 ## Pairing a machine
 

@@ -121,7 +121,7 @@ func decodeFork(members map[string]json.RawMessage) (targetMachineID, newSession
 		return "", "", nil, false
 	}
 	newSessionID, ok = requiredString(members, "newSessionId", 1)
-	if !ok {
+	if !ok || !isPlainSessionID(newSessionID) {
 		return "", "", nil, false
 	}
 	cwd, ok = optionalString(members, "cwd", 1)
@@ -299,4 +299,25 @@ func optionalBoundedString(members map[string]json.RawMessage, name string, lo, 
 		return nil, false
 	}
 	return value, true
+}
+
+// isPlainSessionID reports whether a caller-chosen session id is safe to become a file name
+// (issue #875). A fork's new id names the transcript the daemon writes before it resumes the CLI,
+// so a separator or a `..` in it is a path outside the vendor's session directory. Letters, digits,
+// `-` and `_`, starting with a letter or digit, at most 128 bytes -- which a UUID and every id the
+// client mints satisfy. The daemon applies the same rule on its side.
+func isPlainSessionID(id string) bool {
+	if len(id) == 0 || len(id) > 128 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case (c == '-' || c == '_') && i > 0:
+		default:
+			return false
+		}
+	}
+	return true
 }

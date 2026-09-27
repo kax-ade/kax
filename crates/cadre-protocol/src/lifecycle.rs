@@ -312,11 +312,7 @@ pub struct Transition {
     pub to: SessionActivityState,
 }
 
-const fn row(
-    from: SessionActivityState,
-    trigger: Trigger,
-    to: SessionActivityState,
-) -> Transition {
+const fn row(from: SessionActivityState, trigger: Trigger, to: SessionActivityState) -> Transition {
     Transition { from, trigger, to }
 }
 
@@ -391,6 +387,14 @@ mod use_state {
     pub const BLOCKED_IGNORE: Transition = row(S::RequiresAction, T::Ignore, S::RequiresAction);
 }
 
+/// Whether an interrupt stopped a turn or found that the vendor had already finished it.
+/// The latter requires the daemon to consume its queued completion before accepting new input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InterruptOutcome {
+    Confirmed,
+    AlreadyIdle,
+}
+
 /// The `status` phases that mean foreground work **ended**, across every driver CADRE has.
 ///
 /// Two spellings for one fact, which is the whole reason this kind exists: `claude/normalize.rs`
@@ -429,7 +433,11 @@ impl Lifecycle {
     /// under-reports until the first output, which the very next event corrects.
     #[must_use]
     pub fn new() -> Self {
-        Self { state: SessionActivityState::Idle, pending: BTreeSet::new(), observations: 0 }
+        Self {
+            state: SessionActivityState::Idle,
+            pending: BTreeSet::new(),
+            observations: 0,
+        }
     }
 
     /// Where the foreground work is now.
@@ -470,7 +478,8 @@ impl Lifecycle {
         // Everything the *agent's* channel produced. A `state_update` is excluded because it is
         // this machine's own output coming back round through the sink an adapter shares, and
         // counting it would let the watchdog answer its own question.
-        if matches!(input, LifecycleInput::Observed { kind, .. } if kind != EventKind::StateUpdate) {
+        if matches!(input, LifecycleInput::Observed { kind, .. } if kind != EventKind::StateUpdate)
+        {
             self.observations = self.observations.saturating_add(1);
         }
         let (trigger, reason) = self.classify(input);
@@ -496,7 +505,9 @@ impl Lifecycle {
             (_, Trigger::Block) => SessionActivityState::RequiresAction,
             // The last question went away. From `requires_action` that is a resumption; from
             // anywhere else the set was already empty and this cannot have been reached.
-            (SessionActivityState::RequiresAction, Trigger::Unblock) => SessionActivityState::Running,
+            (SessionActivityState::RequiresAction, Trigger::Unblock) => {
+                SessionActivityState::Running
+            }
             (_, Trigger::Settle) => SessionActivityState::Idle,
             (state, Trigger::Unblock | Trigger::StillBlocked | Trigger::Ignore) => state.clone(),
         };
@@ -541,7 +552,10 @@ impl Lifecycle {
             // `pty` path, where the tail is the only witness a turn was submitted, that stuck state
             // is indistinguishable from a genuinely busy agent.
             EventKind::UserMessage
-                if data.get("mentions").and_then(Value::as_array).is_some_and(|m| !m.is_empty()) =>
+                if data
+                    .get("mentions")
+                    .and_then(Value::as_array)
+                    .is_some_and(|m| !m.is_empty()) =>
             {
                 (Trigger::Ignore, None)
             }
@@ -632,7 +646,16 @@ impl Lifecycle {
             }
             EventKind::Status => match string_at(data, "phase").as_deref() {
                 Some(phase) if SETTLED_PHASES.contains(&phase) => {
-                    (Trigger::Settle, Some(StopReason::EndTurn))
+                    let reason = if phase == "turn/completed" {
+                        match data.pointer("/detail/turn/status").and_then(Value::as_str) {
+                            Some("interrupted") => StopReason::Cancelled,
+                            Some("failed") => StopReason::Error,
+                            _ => StopReason::EndTurn,
+                        }
+                    } else {
+                        StopReason::EndTurn
+                    };
+                    (Trigger::Settle, Some(reason))
                 }
                 Some(EXITED_PHASE) => (Trigger::Settle, Some(StopReason::Exited)),
                 Some(STARTED_PHASE) => (Trigger::Start, None),
@@ -747,7 +770,11 @@ mod tests {
                 panic!("the reducer is never in an unknown state")
             }
         }
-        assert_eq!(machine.state(), state, "the fixture must actually reach {state:?}");
+        assert_eq!(
+            machine.state(),
+            state,
+            "the fixture must actually reach {state:?}"
+        );
         machine
     }
 
@@ -768,23 +795,30 @@ mod tests {
         let ask = |machine: &mut Lifecycle, ids: &[&str]| {
             machine.pending.clear();
             for id in ids {
-                machine
-                    .apply(observed(EventKind::PermissionRequest, &json!({ "requestId": id })));
+                machine.apply(observed(
+                    EventKind::PermissionRequest,
+                    &json!({ "requestId": id }),
+                ));
             }
             machine.state = from.clone();
         };
         match trigger {
             Trigger::Start => machine.apply(observed(EventKind::AssistantText, &json!({}))),
-            Trigger::Block => {
-                machine.apply(observed(EventKind::PermissionRequest, &json!({ "requestId": "r-1" })))
-            }
+            Trigger::Block => machine.apply(observed(
+                EventKind::PermissionRequest,
+                &json!({ "requestId": "r-1" }),
+            )),
             Trigger::Unblock => {
                 ask(machine, &["r-x"]);
-                machine.apply(operation(Operation::RespondPermission { request_id: "r-x" }))
+                machine.apply(operation(Operation::RespondPermission {
+                    request_id: "r-x",
+                }))
             }
             Trigger::StillBlocked => {
                 ask(machine, &["r-a", "r-b"]);
-                machine.apply(operation(Operation::RespondPermission { request_id: "r-a" }))
+                machine.apply(operation(Operation::RespondPermission {
+                    request_id: "r-a",
+                }))
             }
             Trigger::Settle => machine.apply(operation(Operation::Interrupt)),
             Trigger::Ignore => machine.apply(observed(EventKind::UsageUpdate, &json!({}))),
@@ -805,7 +839,12 @@ mod tests {
                     .iter()
                     .filter(|row| row.from == *state && row.trigger == *trigger)
                     .collect();
-                assert_eq!(found.len(), 1, "({state:?}, {trigger:?}) appears {} times", found.len());
+                assert_eq!(
+                    found.len(),
+                    1,
+                    "({state:?}, {trigger:?}) appears {} times",
+                    found.len()
+                );
             }
         }
     }
@@ -877,7 +916,10 @@ mod tests {
         assert!(machine.apply(operation(Operation::Send)).is_some());
         for _ in 0..3 {
             assert_eq!(machine.apply(operation(Operation::Send)), None);
-            assert_eq!(machine.apply(observed(EventKind::AssistantText, &json!({}))), None);
+            assert_eq!(
+                machine.apply(observed(EventKind::AssistantText, &json!({}))),
+                None
+            );
         }
         assert_eq!(machine.state(), &SessionActivityState::Running);
     }
@@ -892,14 +934,22 @@ mod tests {
         ];
         for (name, input) in settlers {
             let mut machine = at(&SessionActivityState::Running);
-            let update = machine.apply(input).unwrap_or_else(|| panic!("{name} must settle"));
+            let update = machine
+                .apply(input)
+                .unwrap_or_else(|| panic!("{name} must settle"));
             assert_eq!(update.state, SessionActivityState::Idle, "{name}");
-            assert!(update.stop_reason.is_some(), "{name}: an idle edge without a reason");
+            assert!(
+                update.stop_reason.is_some(),
+                "{name}: an idle edge without a reason"
+            );
         }
         let payloads: Vec<(EventKind, Value)> = vec![
             (EventKind::Status, json!({ "phase": "result" })),
             (EventKind::Status, json!({ "phase": "turn/completed" })),
-            (EventKind::Status, json!({ "phase": "exited", "exitCode": 0 })),
+            (
+                EventKind::Status,
+                json!({ "phase": "exited", "exitCode": 0 }),
+            ),
             (EventKind::Error, json!({ "message": "rate limited" })),
             (EventKind::BindingChanged, json!({ "mode": "sdk" })),
         ];
@@ -907,14 +957,20 @@ mod tests {
             let mut machine = at(&SessionActivityState::Running);
             let update = machine.apply(observed(kind, &data)).expect("must settle");
             assert_eq!(update.state, SessionActivityState::Idle, "{kind:?}");
-            assert!(update.stop_reason.is_some(), "{kind:?}: an idle edge without a reason");
+            assert!(
+                update.stop_reason.is_some(),
+                "{kind:?}: an idle edge without a reason"
+            );
         }
         // …and the converse: neither non-idle state may carry one.
         let mut machine = Lifecycle::new();
         let running = machine.apply(operation(Operation::Send)).unwrap();
         assert_eq!(running.stop_reason, None);
         let blocked = machine
-            .apply(observed(EventKind::PermissionRequest, &json!({ "requestId": "r-1" })))
+            .apply(observed(
+                EventKind::PermissionRequest,
+                &json!({ "requestId": "r-1" }),
+            ))
             .unwrap();
         assert_eq!(blocked.state, SessionActivityState::RequiresAction);
         assert_eq!(blocked.stop_reason, None);
@@ -928,8 +984,7 @@ mod tests {
         let mut machine = at(&SessionActivityState::Running);
         for state in ["idle", "running", "requires_action"] {
             assert_eq!(
-                machine
-                    .apply(observed(EventKind::StateUpdate, &json!({ "state": state }))),
+                machine.apply(observed(EventKind::StateUpdate, &json!({ "state": state }))),
                 None
             );
         }
@@ -944,10 +999,16 @@ mod tests {
     fn two_outstanding_questions_need_two_answers() {
         let mut machine = at(&SessionActivityState::Running);
         assert!(machine
-            .apply(observed(EventKind::PermissionRequest, &json!({ "requestId": "r-1" })))
+            .apply(observed(
+                EventKind::PermissionRequest,
+                &json!({ "requestId": "r-1" })
+            ))
             .is_some());
         assert_eq!(
-            machine.apply(observed(EventKind::PermissionRequest, &json!({ "requestId": "r-2" }))),
+            machine.apply(observed(
+                EventKind::PermissionRequest,
+                &json!({ "requestId": "r-2" })
+            )),
             None,
             "already blocked; a second question is not a second edge"
         );
@@ -979,13 +1040,26 @@ mod tests {
         let mut machine = at(&SessionActivityState::RequiresAction);
         let payloads: Vec<(EventKind, Value)> = vec![
             (EventKind::AssistantText, json!({ "text": "meanwhile…" })),
-            (EventKind::AgentThoughtChunk, json!({ "text": "considering" })),
-            (EventKind::ToolResult, json!({ "toolCallId": "other", "output": "done" })),
-            (EventKind::UserMessage, json!({ "userId": "u2", "name": "Bob", "text": "hurry" })),
+            (
+                EventKind::AgentThoughtChunk,
+                json!({ "text": "considering" }),
+            ),
+            (
+                EventKind::ToolResult,
+                json!({ "toolCallId": "other", "output": "done" }),
+            ),
+            (
+                EventKind::UserMessage,
+                json!({ "userId": "u2", "name": "Bob", "text": "hurry" }),
+            ),
             (EventKind::Plan, json!({ "entries": [] })),
         ];
         for (kind, data) in payloads {
-            assert_eq!(machine.apply(observed(kind, &data)), None, "{kind:?} is not an answer");
+            assert_eq!(
+                machine.apply(observed(kind, &data)),
+                None,
+                "{kind:?} is not an answer"
+            );
             assert_eq!(machine.state(), &SessionActivityState::RequiresAction);
         }
         // A send is not an answer either — a second person typing while the first is being asked.
@@ -998,7 +1072,10 @@ mod tests {
     #[test]
     fn a_withdrawal_resolves_by_its_cause() {
         let expired = at(&SessionActivityState::RequiresAction).apply_withdrawal("expired");
-        assert_eq!(expired.map(|u| u.state), Some(SessionActivityState::Running));
+        assert_eq!(
+            expired.map(|u| u.state),
+            Some(SessionActivityState::Running)
+        );
 
         let ended = at(&SessionActivityState::RequiresAction).apply_withdrawal("session_ended");
         assert_eq!(
@@ -1034,7 +1111,10 @@ mod tests {
         // A cause this build has never heard of takes the recoverable branch rather than
         // declaring the session over.
         let unknown = at(&SessionActivityState::RequiresAction).apply_withdrawal("_moderated");
-        assert_eq!(unknown.map(|u| u.state), Some(SessionActivityState::Running));
+        assert_eq!(
+            unknown.map(|u| u.state),
+            Some(SessionActivityState::Running)
+        );
     }
 
     impl Lifecycle {
@@ -1069,15 +1149,27 @@ mod tests {
             machine
                 .apply(observed(EventKind::Status, &json!({ "phase": settle })))
                 .unwrap_or_else(|| panic!("{settle} settles"));
-            assert_eq!(machine.pending(), 0, "{settle} must not leave a question behind");
+            assert_eq!(
+                machine.pending(),
+                0,
+                "{settle} must not leave a question behind"
+            );
 
             // The stranding, had the set survived: resume, ask again, answer the new one.
-            machine.apply(observed(EventKind::AssistantText, &json!({ "text": "back" })));
+            machine.apply(observed(
+                EventKind::AssistantText,
+                &json!({ "text": "back" }),
+            ));
             machine
-                .apply(observed(EventKind::PermissionRequest, &json!({ "requestId": "r-new" })))
+                .apply(observed(
+                    EventKind::PermissionRequest,
+                    &json!({ "requestId": "r-new" }),
+                ))
                 .expect("a fresh question blocks");
             let resumed = machine
-                .apply(operation(Operation::RespondPermission { request_id: "r-new" }))
+                .apply(operation(Operation::RespondPermission {
+                    request_id: "r-new",
+                }))
                 .expect("answering the only outstanding question resumes the session");
             assert_eq!(resumed.state, SessionActivityState::Running);
         }
@@ -1107,13 +1199,25 @@ mod tests {
         for cause in ["session_ended", "rebound"] {
             let mut machine = at(&SessionActivityState::Running);
             // The old binding's question, retired by the rebind that replaced it.
-            machine.apply(observed(EventKind::PermissionRequest, &json!({ "requestId": "r-old" })));
-            machine.apply(observed(EventKind::BindingChanged, &json!({ "tier": "T1" })));
+            machine.apply(observed(
+                EventKind::PermissionRequest,
+                &json!({ "requestId": "r-old" }),
+            ));
+            machine.apply(observed(
+                EventKind::BindingChanged,
+                &json!({ "tier": "T1" }),
+            ));
             assert_eq!(machine.pending(), 0);
             // The new binding gets to work and asks its own question.
-            machine.apply(observed(EventKind::AssistantText, &json!({ "text": "resumed" })));
+            machine.apply(observed(
+                EventKind::AssistantText,
+                &json!({ "text": "resumed" }),
+            ));
             machine
-                .apply(observed(EventKind::PermissionRequest, &json!({ "requestId": "r-new" })))
+                .apply(observed(
+                    EventKind::PermissionRequest,
+                    &json!({ "requestId": "r-new" }),
+                ))
                 .expect("the new question blocks");
 
             // …and only now does the dead gate's withdrawal arrive.
@@ -1121,12 +1225,25 @@ mod tests {
                 EventKind::PermissionWithdrawn,
                 &json!({ "requestId": "r-old", "cause": cause, "reason": "the terminal ended" }),
             ));
-            assert_eq!(late, None, "{cause}: a withdrawal for a retired question is stale news");
-            assert_eq!(machine.state(), &SessionActivityState::RequiresAction, "{cause}");
-            assert_eq!(machine.pending(), 1, "{cause}: the live question must survive");
+            assert_eq!(
+                late, None,
+                "{cause}: a withdrawal for a retired question is stale news"
+            );
+            assert_eq!(
+                machine.state(),
+                &SessionActivityState::RequiresAction,
+                "{cause}"
+            );
+            assert_eq!(
+                machine.pending(),
+                1,
+                "{cause}: the live question must survive"
+            );
 
             let resumed = machine
-                .apply(operation(Operation::RespondPermission { request_id: "r-new" }))
+                .apply(operation(Operation::RespondPermission {
+                    request_id: "r-new",
+                }))
                 .unwrap_or_else(|| panic!("{cause}: answering the live question must resume"));
             assert_eq!(resumed.state, SessionActivityState::Running, "{cause}");
         }
@@ -1137,9 +1254,16 @@ mod tests {
     /// inventing a policy.
     #[test]
     fn a_request_with_no_answerable_id_is_ignored_rather_than_blocking() {
-        for data in [json!({}), json!({ "requestId": 7 }), json!({ "requestId": null })] {
+        for data in [
+            json!({}),
+            json!({ "requestId": 7 }),
+            json!({ "requestId": null }),
+        ] {
             let mut machine = at(&SessionActivityState::Running);
-            assert_eq!(machine.apply(observed(EventKind::PermissionRequest, &data)), None);
+            assert_eq!(
+                machine.apply(observed(EventKind::PermissionRequest, &data)),
+                None
+            );
             assert_eq!(machine.state(), &SessionActivityState::Running);
             assert_eq!(machine.pending(), 0);
         }
@@ -1171,7 +1295,10 @@ mod tests {
             .expect("a result settles");
         assert_eq!(settled.stop_reason, Some(StopReason::EndTurn));
         let resumed = machine
-            .apply(observed(EventKind::AssistantText, &json!({ "text": "one more thing" })))
+            .apply(observed(
+                EventKind::AssistantText,
+                &json!({ "text": "one more thing" }),
+            ))
             .expect("post-idle output resumes rather than being ignored");
         assert_eq!(resumed.state, SessionActivityState::Running);
     }
@@ -1183,9 +1310,16 @@ mod tests {
     fn one_settle_signal_settles_a_session_two_people_are_writing_to() {
         let mut machine = Lifecycle::new();
         assert!(machine.apply(operation(Operation::Send)).is_some());
-        assert_eq!(machine.apply(operation(Operation::Send)), None, "one lifecycle, not two");
+        assert_eq!(
+            machine.apply(operation(Operation::Send)),
+            None,
+            "one lifecycle, not two"
+        );
         let settled = machine
-            .apply(observed(EventKind::Status, &json!({ "phase": "turn/completed" })))
+            .apply(observed(
+                EventKind::Status,
+                &json!({ "phase": "turn/completed" }),
+            ))
             .expect("the first settle signal settles the session");
         assert_eq!(settled.state, SessionActivityState::Idle);
     }
@@ -1234,7 +1368,10 @@ mod tests {
     fn codex_announces_a_turn_and_claude_does_not() {
         let mut machine = Lifecycle::new();
         let started = machine
-            .apply(observed(EventKind::Status, &json!({ "phase": "turn/started" })))
+            .apply(observed(
+                EventKind::Status,
+                &json!({ "phase": "turn/started" }),
+            ))
             .expect("codex announces its turns");
         assert_eq!(started.state, SessionActivityState::Running);
     }
@@ -1244,8 +1381,14 @@ mod tests {
     #[test]
     fn raw_and_bookkeeping_events_do_not_move_the_state() {
         for (kind, data) in [
-            (EventKind::TranscriptLine, json!({ "line": "{\"type\":\"assistant\"}" })),
-            (EventKind::UsageUpdate, json!({ "used": 12, "size": 200_000 })),
+            (
+                EventKind::TranscriptLine,
+                json!({ "line": "{\"type\":\"assistant\"}" }),
+            ),
+            (
+                EventKind::UsageUpdate,
+                json!({ "used": 12, "size": 200_000 }),
+            ),
         ] {
             let mut machine = Lifecycle::new();
             assert_eq!(machine.apply(observed(kind, &data)), None, "{kind:?}");
@@ -1270,7 +1413,9 @@ mod tests {
     fn answering_the_same_question_twice_is_answering_it_once() {
         let mut machine = at(&SessionActivityState::RequiresAction);
         let first = machine
-            .apply(operation(Operation::RespondPermission { request_id: "r-setup" }))
+            .apply(operation(Operation::RespondPermission {
+                request_id: "r-setup",
+            }))
             .expect("the answer resumes");
         assert_eq!(first.state, SessionActivityState::Running);
         assert_eq!(
@@ -1282,7 +1427,9 @@ mod tests {
             "the daemon's echo of the same answer must not move anything"
         );
         assert_eq!(
-            machine.apply(operation(Operation::RespondPermission { request_id: "r-never-asked" })),
+            machine.apply(operation(Operation::RespondPermission {
+                request_id: "r-never-asked"
+            })),
             None
         );
         assert_eq!(machine.state(), &SessionActivityState::Running);
@@ -1296,11 +1443,22 @@ mod tests {
     fn observations_count_every_event_and_operations_count_none() {
         let mut machine = Lifecycle::new();
         machine.apply(operation(Operation::Send));
-        assert_eq!(machine.observations(), 0, "a send is not evidence that anything came back");
+        assert_eq!(
+            machine.observations(),
+            0,
+            "a send is not evidence that anything came back"
+        );
         assert_eq!(machine.state(), &SessionActivityState::Running);
 
-        machine.apply(observed(EventKind::UsageUpdate, &json!({ "used": 1, "size": 2 })));
-        assert_eq!(machine.observations(), 1, "an ignored event still proves the channel is alive");
+        machine.apply(observed(
+            EventKind::UsageUpdate,
+            &json!({ "used": 1, "size": 2 }),
+        ));
+        assert_eq!(
+            machine.observations(),
+            1,
+            "an ignored event still proves the channel is alive"
+        );
         machine.apply(observed(EventKind::AssistantText, &json!({ "text": "hi" })));
         assert_eq!(machine.observations(), 2);
 
@@ -1309,8 +1467,15 @@ mod tests {
         // reducer can recognise as not being the agent's: a `send` that emits `running` into the
         // same stream the tail feeds would otherwise answer the watchdog's question with the
         // watchdog's own arming.
-        machine.apply(observed(EventKind::StateUpdate, &json!({ "state": "running" })));
-        assert_eq!(machine.observations(), 2, "our own output is not evidence of a channel");
+        machine.apply(observed(
+            EventKind::StateUpdate,
+            &json!({ "state": "running" }),
+        ));
+        assert_eq!(
+            machine.observations(),
+            2,
+            "our own output is not evidence of a channel"
+        );
     }
 
     /* ---------------- what the vocabulary can and cannot say ---------------- */
@@ -1362,7 +1527,11 @@ mod tests {
     #[test]
     fn every_state_the_reducer_publishes_is_a_known_member() {
         for row in TRANSITIONS {
-            assert!(STATES.contains(&row.to), "{:?} is not a modelled state", row.to);
+            assert!(
+                STATES.contains(&row.to),
+                "{:?} is not a modelled state",
+                row.to
+            );
         }
     }
 
@@ -1375,7 +1544,10 @@ mod tests {
     fn a_state_update_serialises_to_the_shape_the_zod_schema_describes() {
         let mut machine = at(&SessionActivityState::Running);
         let settled = machine
-            .apply(observed(EventKind::BindingChanged, &json!({ "tier": "T1" })))
+            .apply(observed(
+                EventKind::BindingChanged,
+                &json!({ "tier": "T1" }),
+            ))
             .expect("a rebind settles");
         assert_eq!(
             serde_json::to_value(&settled).unwrap(),
@@ -1384,8 +1556,14 @@ mod tests {
         // `stopReason` is absent rather than null on a state that is not a stop, matching the
         // schema's `.optional()` and zod's own strip.
         let resumed = machine
-            .apply(observed(EventKind::AssistantText, &json!({ "text": "back" })))
+            .apply(observed(
+                EventKind::AssistantText,
+                &json!({ "text": "back" }),
+            ))
             .expect("output resumes");
-        assert_eq!(serde_json::to_value(&resumed).unwrap(), json!({ "state": "running" }));
+        assert_eq!(
+            serde_json::to_value(&resumed).unwrap(),
+            json!({ "state": "running" })
+        );
     }
 }

@@ -52,7 +52,11 @@ use crate::generated::{RegistrySessionStatus, SessionState, SessionStatus};
 #[must_use]
 pub fn state_from_legacy_class(session_class: Option<&str>, running: bool) -> SessionState {
     if session_class == Some("human-started") {
-        return if running { SessionState::Occupied } else { SessionState::Dead };
+        return if running {
+            SessionState::Occupied
+        } else {
+            SessionState::Dead
+        };
     }
     if running {
         SessionState::Alive
@@ -146,10 +150,22 @@ mod tests {
     /// named here rather than only as a vector mismatch.
     #[test]
     fn the_mapping_matches_design_section_8() {
-        assert_eq!(state_from_legacy_class(Some("human-started"), true), SessionState::Occupied);
-        assert_eq!(state_from_legacy_class(Some("human-started"), false), SessionState::Dead);
-        assert_eq!(state_from_legacy_class(Some("app-managed"), true), SessionState::Alive);
-        assert_eq!(state_from_legacy_class(Some("app-managed"), false), SessionState::Dead);
+        assert_eq!(
+            state_from_legacy_class(Some("human-started"), true),
+            SessionState::Occupied
+        );
+        assert_eq!(
+            state_from_legacy_class(Some("human-started"), false),
+            SessionState::Dead
+        );
+        assert_eq!(
+            state_from_legacy_class(Some("app-managed"), true),
+            SessionState::Alive
+        );
+        assert_eq!(
+            state_from_legacy_class(Some("app-managed"), false),
+            SessionState::Dead
+        );
         assert_eq!(state_from_legacy_class(None, true), SessionState::Alive);
         assert_eq!(state_from_legacy_class(None, false), SessionState::Dead);
     }
@@ -190,6 +206,9 @@ mod tests {
     #[test]
     fn both_sites_agree_on_what_running_means() {
         let input = json!({"class": "human-started", "status": "running"});
-        assert_eq!(*migrate_session_summary(&input), *migrate_registry_session(&input));
+        assert_eq!(
+            *migrate_session_summary(&input),
+            *migrate_registry_session(&input)
+        );
     }
 }

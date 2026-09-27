@@ -16,7 +16,13 @@ const ALICE: (&str, &str) = ("u-a", "Alice");
 const BOB: (&str, &str) = ("u-b", "Bob");
 
 fn mention(user_id: &str, name: &str, start: i64, len: i64) -> MentionRef {
-    MentionRef { user_id: user_id.to_string(), name: name.to_string(), relay_url: None, start, len }
+    MentionRef {
+        user_id: user_id.to_string(),
+        name: name.to_string(),
+        relay_url: None,
+        start,
+        len,
+    }
 }
 
 fn input(user: (&str, &str), text: &str, msg_id: &str, mentions: Vec<MentionRef>) -> ClientCommand {
@@ -69,7 +75,10 @@ fn mention_states(h: &Harness) -> Vec<std::collections::BTreeMap<String, i64>> {
 /// The witness every test here turns on: the event log cannot distinguish a message that was logged
 /// and held from one that was logged and sent, and this can.
 fn sent(h: &Harness) -> Vec<String> {
-    h.adapter.last_session().map(|session| session.sent()).unwrap_or_default()
+    h.adapter
+        .last_session()
+        .map(|session| session.sent())
+        .unwrap_or_default()
 }
 
 fn user_message_texts(h: &Harness) -> Vec<String> {
@@ -77,7 +86,12 @@ fn user_message_texts(h: &Harness) -> Vec<String> {
         .session_events(EventKind::UserMessage)
         .into_iter()
         .filter_map(|event| {
-            event.event.data?.get("text").and_then(serde_json::Value::as_str).map(str::to_string)
+            event
+                .event
+                .data?
+                .get("text")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
         })
         .collect()
 }
@@ -89,7 +103,12 @@ async fn a_mention_is_not_delivered_to_the_agent() {
     let h = shared().await;
     h.manager
         .handle(
-            input(ALICE, "@Bob can you check the creds?", "m-1", vec![mention("u-b", "Bob", 0, 4)]),
+            input(
+                ALICE,
+                "@Bob can you check the creds?",
+                "m-1",
+                vec![mention("u-b", "Bob", 0, 4)],
+            ),
             &quiet_ctx("c-a", Some(ALICE)),
         )
         .await;
@@ -128,7 +147,13 @@ async fn a_held_message_carries_its_mentions_on_the_event() {
         .await;
     h.settle().await;
     let events = h.out.session_events(EventKind::UserMessage);
-    let mentions = events[0].event.data.as_ref().unwrap().get("mentions").unwrap();
+    let mentions = events[0]
+        .event
+        .data
+        .as_ref()
+        .unwrap()
+        .get("mentions")
+        .unwrap();
     assert_eq!(mentions.as_array().unwrap().len(), 1);
     assert_eq!(mentions[0]["userId"], "u-b");
 }
@@ -137,7 +162,10 @@ async fn a_held_message_carries_its_mentions_on_the_event() {
 async fn a_message_mentioning_nobody_still_goes_straight_to_the_agent() {
     let h = shared().await;
     h.manager
-        .handle(input(ALICE, "run the tests", "m-1", vec![]), &quiet_ctx("c-a", Some(ALICE)))
+        .handle(
+            input(ALICE, "run the tests", "m-1", vec![]),
+            &quiet_ctx("c-a", Some(ALICE)),
+        )
         .await;
     h.settle().await;
     assert_eq!(sent(&h), vec!["run the tests".to_string()]);
@@ -150,20 +178,33 @@ async fn the_next_mention_free_message_carries_the_held_exchange() {
     let h = shared().await;
     h.manager
         .handle(
-            input(ALICE, "@Bob what's the staging URL?", "m-1", vec![mention("u-b", "Bob", 0, 4)]),
+            input(
+                ALICE,
+                "@Bob what's the staging URL?",
+                "m-1",
+                vec![mention("u-b", "Bob", 0, 4)],
+            ),
             &quiet_ctx("c-a", Some(ALICE)),
         )
         .await;
     h.manager
         .handle(
-            input(BOB, "@Alice it's staging.foo.com", "m-2", vec![mention("u-a", "Alice", 0, 6)]),
+            input(
+                BOB,
+                "@Alice it's staging.foo.com",
+                "m-2",
+                vec![mention("u-a", "Alice", 0, 6)],
+            ),
             &quiet_ctx("c-b", Some(BOB)),
         )
         .await;
     assert!(sent(&h).is_empty(), "both were addressed to a person");
 
     h.manager
-        .handle(input(ALICE, "ok, deploy", "m-3", vec![]), &quiet_ctx("c-a", Some(ALICE)))
+        .handle(
+            input(ALICE, "ok, deploy", "m-3", vec![]),
+            &quiet_ctx("c-a", Some(ALICE)),
+        )
         .await;
     h.settle().await;
 
@@ -171,9 +212,18 @@ async fn the_next_mention_free_message_carries_the_held_exchange() {
     assert_eq!(sent.len(), 1, "one turn, not three");
     let turn = &sent[0];
     assert!(turn.contains("<human-side-conversation>"), "{turn}");
-    assert!(turn.contains("Alice -> @Bob: what's the staging URL?"), "{turn}");
-    assert!(turn.contains("Bob -> @Alice: it's staging.foo.com"), "{turn}");
-    assert!(turn.ends_with("ok, deploy"), "the human's own words come last: {turn}");
+    assert!(
+        turn.contains("Alice -> @Bob: what's the staging URL?"),
+        "{turn}"
+    );
+    assert!(
+        turn.contains("Bob -> @Alice: it's staging.foo.com"),
+        "{turn}"
+    );
+    assert!(
+        turn.ends_with("ok, deploy"),
+        "the human's own words come last: {turn}"
+    );
     // Order is the exchange's, so it reads as a conversation rather than a set.
     assert!(turn.find("Alice ->") < turn.find("Bob ->"), "{turn}");
 }
@@ -189,7 +239,12 @@ async fn the_carry_tells_the_model_not_to_act_on_it() {
             &quiet_ctx("c-a", Some(ALICE)),
         )
         .await;
-    h.manager.handle(input(ALICE, "go", "m-2", vec![]), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(
+            input(ALICE, "go", "m-2", vec![]),
+            &quiet_ctx("c-a", Some(ALICE)),
+        )
+        .await;
     h.settle().await;
     let turn = &sent(&h)[0];
     assert!(turn.contains("not addressed to you"), "{turn}");
@@ -208,13 +263,21 @@ async fn the_flushing_turn_keeps_the_carry_out_of_its_text_and_reports_it_as_inj
         )
         .await;
     h.out.clear();
-    h.manager.handle(input(ALICE, "go", "m-2", vec![]), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(
+            input(ALICE, "go", "m-2", vec![]),
+            &quiet_ctx("c-a", Some(ALICE)),
+        )
+        .await;
     h.settle().await;
 
     let events = h.out.session_events(EventKind::UserMessage);
     let data = events.last().unwrap().event.data.as_ref().unwrap();
     assert_eq!(data["text"], "go");
-    assert!(data["fullText"].as_str().unwrap().contains("<human-side-conversation>"));
+    assert!(data["fullText"]
+        .as_str()
+        .unwrap()
+        .contains("<human-side-conversation>"));
     assert_eq!(data["injected"][0]["kind"], "human_side_conversation");
     assert!(data["injected"][0]["chars"].as_i64().unwrap() > 0);
 }
@@ -228,13 +291,26 @@ async fn the_queue_is_emptied_by_a_flush_so_the_next_turn_is_clean() {
             &quiet_ctx("c-a", Some(ALICE)),
         )
         .await;
-    h.manager.handle(input(ALICE, "first", "m-2", vec![]), &quiet_ctx("c-a", Some(ALICE))).await;
-    h.manager.handle(input(ALICE, "second", "m-3", vec![]), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(
+            input(ALICE, "first", "m-2", vec![]),
+            &quiet_ctx("c-a", Some(ALICE)),
+        )
+        .await;
+    h.manager
+        .handle(
+            input(ALICE, "second", "m-3", vec![]),
+            &quiet_ctx("c-a", Some(ALICE)),
+        )
+        .await;
     h.settle().await;
 
     let sent = sent(&h);
     assert!(sent[0].contains("<human-side-conversation>"));
-    assert_eq!(sent[1], "second", "a drained queue must not be carried twice");
+    assert_eq!(
+        sent[1], "second",
+        "a drained queue must not be carried twice"
+    );
 }
 
 // --------------------------------------------------------------------- badges
@@ -283,15 +359,28 @@ async fn replying_clears_the_badge_even_when_the_reply_mentions_somebody_back() 
 
     h.manager
         .handle(
-            input(BOB, "@Alice done", "m-2", vec![mention("u-a", "Alice", 0, 6)]),
+            input(
+                BOB,
+                "@Alice done",
+                "m-2",
+                vec![mention("u-a", "Alice", 0, 6)],
+            ),
             &quiet_ctx("c-b", Some(BOB)),
         )
         .await;
     h.settle().await;
 
     let latest = mention_states(&h).last().unwrap().clone();
-    assert_eq!(latest.get("u-b"), None, "Bob replied, so Bob owes nothing: {latest:?}");
-    assert_eq!(latest.get("u-a"), Some(&1), "and Alice now owes an answer: {latest:?}");
+    assert_eq!(
+        latest.get("u-b"),
+        None,
+        "Bob replied, so Bob owes nothing: {latest:?}"
+    );
+    assert_eq!(
+        latest.get("u-a"),
+        Some(&1),
+        "and Alice now owes an answer: {latest:?}"
+    );
 }
 
 #[tokio::test]
@@ -303,7 +392,12 @@ async fn a_plain_reply_clears_the_badge_too() {
             &quiet_ctx("c-a", Some(ALICE)),
         )
         .await;
-    h.manager.handle(input(BOB, "on it", "m-2", vec![]), &quiet_ctx("c-b", Some(BOB))).await;
+    h.manager
+        .handle(
+            input(BOB, "on it", "m-2", vec![]),
+            &quiet_ctx("c-b", Some(BOB)),
+        )
+        .await;
     h.settle().await;
     assert_eq!(mention_states(&h).last().unwrap().get("u-b"), None);
 }
@@ -314,7 +408,12 @@ async fn mentioning_yourself_raises_no_badge() {
     let h = shared().await;
     h.manager
         .handle(
-            input(ALICE, "@Alice remember this", "m-1", vec![mention("u-a", "Alice", 0, 6)]),
+            input(
+                ALICE,
+                "@Alice remember this",
+                "m-1",
+                vec![mention("u-a", "Alice", 0, 6)],
+            ),
             &quiet_ctx("c-a", Some(ALICE)),
         )
         .await;
@@ -326,7 +425,10 @@ async fn mentioning_yourself_raises_no_badge() {
         "self-mention must badge nobody: {:?}",
         mention_states(&h)
     );
-    assert!(sent(&h).is_empty(), "still a human-side note, so still held");
+    assert!(
+        sent(&h).is_empty(),
+        "still a human-side note, so still held"
+    );
 }
 
 // -------------------------------------------------------------- authorisation
@@ -339,13 +441,21 @@ async fn a_mention_of_somebody_the_session_has_never_heard_of_is_dropped_and_the
     let h = shared().await;
     h.manager
         .handle(
-            input(ALICE, "@Nobody hello", "m-1", vec![mention("u-ghost", "Nobody", 0, 7)]),
+            input(
+                ALICE,
+                "@Nobody hello",
+                "m-1",
+                vec![mention("u-ghost", "Nobody", 0, 7)],
+            ),
             &quiet_ctx("c-a", Some(ALICE)),
         )
         .await;
     h.settle().await;
     assert_eq!(sent(&h), vec!["@Nobody hello".to_string()]);
-    assert!(mention_states(&h).is_empty(), "nothing to badge, so nothing to announce");
+    assert!(
+        mention_states(&h).is_empty(),
+        "nothing to badge, so nothing to announce"
+    );
 }
 
 #[tokio::test]
@@ -372,7 +482,11 @@ async fn a_revoked_user_cannot_be_mentioned() {
         )
         .await;
     h.settle().await;
-    assert_eq!(sent(&h), vec!["@Bob hi".to_string()], "revoked: dropped, and delivered");
+    assert_eq!(
+        sent(&h),
+        vec!["@Bob hi".to_string()],
+        "revoked: dropped, and delivered"
+    );
 }
 
 #[tokio::test]
@@ -428,8 +542,15 @@ async fn an_observer_cannot_send_a_mention() {
         )
         .await;
     h.settle().await;
-    assert!(replies.error_text().contains("observer"), "got {:?}", replies.errors());
-    assert!(mention_states(&h).is_empty(), "a refused write badges nobody");
+    assert!(
+        replies.error_text().contains("observer"),
+        "got {:?}",
+        replies.errors()
+    );
+    assert!(
+        mention_states(&h).is_empty(),
+        "a refused write badges nobody"
+    );
 }
 
 // ----------------------------------------------------------- the relay's seed (phase 2)
@@ -441,7 +562,8 @@ async fn the_relay_seed_fills_a_counter_this_daemon_does_not_have() {
     // meant to be complete, so an unseeded daemon would wipe every badge the relay had stored the
     // first time anybody was mentioned. The seed is what makes the map whole again first.
     let h = shared().await;
-    h.manager.seed_mentions("s-1", [("u-b".to_string(), 3)].into_iter().collect());
+    h.manager
+        .seed_mentions("s-1", [("u-b".to_string(), 3)].into_iter().collect());
     h.settle().await;
     assert_eq!(mention_states(&h).last().unwrap().get("u-b"), Some(&3));
 }
@@ -459,12 +581,22 @@ async fn a_seed_never_resurrects_a_badge_this_daemon_has_cleared() {
             &quiet_ctx("c-a", Some(ALICE)),
         )
         .await;
-    h.manager.handle(input(BOB, "on it", "m-2", vec![]), &quiet_ctx("c-b", Some(BOB))).await;
+    h.manager
+        .handle(
+            input(BOB, "on it", "m-2", vec![]),
+            &quiet_ctx("c-b", Some(BOB)),
+        )
+        .await;
     h.settle().await;
-    assert_eq!(mention_states(&h).last().unwrap().get("u-b"), None, "Bob replied");
+    assert_eq!(
+        mention_states(&h).last().unwrap().get("u-b"),
+        None,
+        "Bob replied"
+    );
 
     // The relay still holds the pre-reply count; the seed must not undo the reply.
-    h.manager.seed_mentions("s-1", [("u-b".to_string(), 1)].into_iter().collect());
+    h.manager
+        .seed_mentions("s-1", [("u-b".to_string(), 1)].into_iter().collect());
     h.settle().await;
     assert_eq!(
         mention_states(&h).last().unwrap().get("u-b"),
@@ -488,10 +620,19 @@ async fn a_seed_that_says_nothing_new_is_silent_on_the_wire() {
     h.settle().await;
     let before = mention_states(&h).len();
 
-    h.manager.seed_mentions("s-1", [("u-b".to_string(), 1)].into_iter().collect());
+    h.manager
+        .seed_mentions("s-1", [("u-b".to_string(), 1)].into_iter().collect());
     h.settle().await;
-    assert_eq!(mention_states(&h).len(), before, "no change, so nothing announced");
-    assert_eq!(mention_states(&h).last().unwrap().get("u-b"), Some(&1), "and the count stands");
+    assert_eq!(
+        mention_states(&h).len(),
+        before,
+        "no change, so nothing announced"
+    );
+    assert_eq!(
+        mention_states(&h).last().unwrap().get("u-b"),
+        Some(&1),
+        "and the count stands"
+    );
 }
 
 #[tokio::test]
@@ -499,7 +640,8 @@ async fn a_seed_for_an_unknown_session_is_ignored() {
     // A stale relay row naming a conversation this daemon has since dropped would otherwise mint a
     // counter nothing can ever clear -- there is no session left for its owner to reply in.
     let h = shared().await;
-    h.manager.seed_mentions("s-gone", [("u-b".to_string(), 2)].into_iter().collect());
+    h.manager
+        .seed_mentions("s-gone", [("u-b".to_string(), 2)].into_iter().collect());
     h.settle().await;
     assert!(mention_states(&h).is_empty(), "{:?}", mention_states(&h));
 }
@@ -507,9 +649,13 @@ async fn a_seed_for_an_unknown_session_is_ignored() {
 #[tokio::test]
 async fn a_seed_drops_a_zero_rather_than_storing_it() {
     let h = shared().await;
-    h.manager.seed_mentions("s-1", [("u-b".to_string(), 0)].into_iter().collect());
+    h.manager
+        .seed_mentions("s-1", [("u-b".to_string(), 0)].into_iter().collect());
     h.settle().await;
-    assert!(mention_states(&h).is_empty(), "a zero is an absence, not a badge of nothing");
+    assert!(
+        mention_states(&h).is_empty(),
+        "a zero is an absence, not a badge of nothing"
+    );
 }
 
 // ------------------------------------------------------------------ lifecycle
@@ -531,8 +677,15 @@ async fn a_held_message_does_not_start_a_turn() {
         .session_events(EventKind::StateUpdate)
         .into_iter()
         .filter_map(|e| {
-            e.event.data?.get("state").and_then(serde_json::Value::as_str).map(str::to_string)
+            e.event
+                .data?
+                .get("state")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
         })
         .collect();
-    assert!(!states.contains(&"running".to_string()), "held, so nothing runs: {states:?}");
+    assert!(
+        !states.contains(&"running".to_string()),
+        "held, so nothing runs: {states:?}"
+    );
 }

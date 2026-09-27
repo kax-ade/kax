@@ -63,10 +63,9 @@ async fn reconstructs_codex_rollout_paths_matching_locate_codex() {
 
     assert_eq!(
         path,
-        root.join("2026")
-            .join("06")
-            .join("26")
-            .join(format!("rollout-2026-06-26T01-02-03-004Z-{session_id}.jsonl"))
+        root.join("2026").join("06").join("26").join(format!(
+            "rollout-2026-06-26T01-02-03-004Z-{session_id}.jsonl"
+        ))
     );
     assert!(path.parent().unwrap().is_dir());
 }
@@ -115,7 +114,11 @@ fn drops_a_key_and_its_epoch_together() {
     assert!(store.has_key_id("A"));
     store.drop_session("A");
     assert_eq!(
-        store.entries().into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
+        store
+            .entries()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>(),
         vec!["B".to_owned()]
     );
     // The epoch must go with the key: a stale epoch for a session whose key was dropped would

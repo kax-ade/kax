@@ -80,6 +80,16 @@ const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// A response larger than this is not something the relay's JSON APIs produce.
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
+/// How many hops [`DaemonHttpTransport::download_following_redirects`] will follow.
+///
+/// Two would do for the one chain that exists (the registry's `302` to a presigned object-store
+/// URL, which S3-compatible stores answer directly), and five is what browsers and `curl` settle
+/// on -- enough for a CDN or a bucket-style rewrite in front of the store, and small enough that a
+/// redirect *loop* is a bounded refusal rather than a hang. It is the only thing that bounds a
+/// loop: nothing remembers where the chain has been, because a server can vary the target on every
+/// hop and a visited-set would not stop it either.
+const MAX_REDIRECTS: usize = 5;
+
 /// The daemon's one HTTP client: plain over `tokio::net`, TLS over `tokio-rustls`.
 ///
 /// Named for the process rather than for the scheme — it was `PlainHttpTransport` while `https://`
@@ -123,7 +133,11 @@ impl DaemonHttpTransport {
     /// A caller-chosen trust policy — a self-signed development relay, or bundled roots only.
     #[must_use]
     pub fn with_policy(tls: TlsPolicy) -> Self {
-        Self { tls, resolved: OnceLock::new(), proxies: Arc::new(EnvProxyConfig) }
+        Self {
+            tls,
+            resolved: OnceLock::new(),
+            proxies: Arc::new(EnvProxyConfig),
+        }
     }
 
     /// Read proxy settings from somewhere other than the environment. Tests only.
@@ -192,12 +206,18 @@ fn parse(url: &str) -> Result<Target, String> {
             authority.split(':').next().unwrap_or(authority),
         ),
     };
-    let path = if path.is_empty() { "/".to_string() } else { path.to_string() };
+    let path = if path.is_empty() {
+        "/".to_string()
+    } else {
+        path.to_string()
+    };
     // A request target is interpolated into the request line, so it is exactly as dangerous as a
     // header value: a space or a CRLF in it ends the line early and whatever follows becomes HTTP
     // syntax of the sender's choosing.
     if path.chars().any(char::is_whitespace) {
-        return Err(format!("{url} has a path containing whitespace, which cannot be sent"));
+        return Err(format!(
+            "{url} has a path containing whitespace, which cannot be sent"
+        ));
     }
     Ok(Target {
         // A URL with no explicit port is 443 for https and 80 for http. Spelled out because
@@ -227,7 +247,11 @@ fn refuse_proxied(url: &str, secure: bool, proxies: &dyn ProxyConfig) -> Result<
     let as_websocket = format!("{}://{rest}", if secure { "wss" } else { "ws" });
     match refuse_unreachable_url_with(&as_websocket, proxies) {
         Ok(()) => Ok(()),
-        Err(TlsError::ProxyUnsupported { host, variable, proxy }) => Err(format!(
+        Err(TlsError::ProxyUnsupported {
+            host,
+            variable,
+            proxy,
+        }) => Err(format!(
             "{host} must be reached through the proxy in {variable} ({proxy}), and cadred's HTTP \
              transport has no proxy support: it dials the origin directly. Unset {variable}, or \
              add {host} to NO_PROXY if the direct route is intended."
@@ -242,18 +266,90 @@ fn refuse_proxied(url: &str, secure: bool, proxies: &dyn ProxyConfig) -> Result<
 #[async_trait]
 impl HttpTransport for DaemonHttpTransport {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, ArchiveError> {
+        self.send_with_timeout(request, REQUEST_TIMEOUT).await
+    }
+
+    async fn send_bounded(
+        &self,
+        request: HttpRequest,
+        max_bytes: usize,
+    ) -> Result<HttpResponse, ArchiveError> {
+        let target = parse(&request.url).map_err(ArchiveError::Transport)?;
+        refuse_proxied(&request.url, target.secure, self.proxies.as_ref())
+            .map_err(ArchiveError::Transport)?;
+        // Bound raw framing too, while permitting small chunks without subtracting from the file limit.
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(180),
+            self.connect_and_exchange(
+                &target,
+                &request,
+                max_bytes.saturating_mul(2).saturating_add(64 * 1024),
+            ),
+        )
+        .await
+        .map_err(|_| ArchiveError::Timeout)?
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::FileTooLarge {
+                ArchiveError::ResponseTooLarge
+            } else {
+                ArchiveError::Transport(e.to_string())
+            }
+        })?
+        .response;
+        if response.body.len() > max_bytes {
+            return Err(ArchiveError::ResponseTooLarge);
+        }
+        Ok(response)
+    }
+
+    async fn send_with_timeout(
+        &self,
+        request: HttpRequest,
+        timeout: std::time::Duration,
+    ) -> Result<HttpResponse, ArchiveError> {
         let target = parse(&request.url).map_err(ArchiveError::Transport)?;
         refuse_proxied(&request.url, target.secure, self.proxies.as_ref())
             .map_err(ArchiveError::Transport)?;
         tokio::time::timeout(
-            REQUEST_TIMEOUT,
+            timeout,
             self.connect_and_exchange(&target, &request, MAX_RESPONSE_BYTES),
         )
         .await
-        .map_err(|_| ArchiveError::Transport(format!("{} timed out", request.url)))?
+        .map_err(|_| ArchiveError::Timeout)?
+        .map(|exchanged| exchanged.response)
         .map_err(|e| ArchiveError::Transport(format!("{}: {e}", request.url)))
     }
 }
+
+/// May a redirect chain that has (or has not) been over TLS follow this `Location`?
+///
+/// Absolute `http(s)` only, and **never a downgrade**: once `was_secure`, an `http://` target is
+/// refused. See [`DaemonHttpTransport::download_following_redirects`] for both halves -- the
+/// presigned URL a downgrade would put in the clear, and why a relative `Location` is not resolved.
+///
+/// A function rather than a condition inside the loop so that the rule can be asserted without an
+/// HTTPS server in the way: the downgrade case needs a real TLS hop to reach otherwise, and the
+/// property is about the string.
+fn may_follow(location: &str, was_secure: bool) -> bool {
+    location.starts_with("https://") || (location.starts_with("http://") && !was_secure)
+}
+
+/// One exchange's answer, plus the one response header a caller above this file needs.
+///
+/// `HttpResponse` is `cadre-archive`'s and carries a status and a body only, which is everything
+/// the archive API needs. Following a redirect needs `Location`, so rather than widening a type
+/// three crates share -- and inviting every caller to read arbitrary headers off it -- the header
+/// is pulled out here, where the head is already parsed, and offered to the one method that
+/// follows redirects.
+struct Exchanged {
+    response: HttpResponse,
+    /// The `Location` header, verbatim and only when the response carried one. Never trusted as a
+    /// URL: `parse` is what decides whether it is one.
+    location: Option<String>,
+}
+#[cfg(test)]
+#[path = "http_deadline_tests.rs"]
+mod deadline_tests;
 
 /// What a `GET` may bring back through [`DaemonHttpTransport::download`], and how long it may take.
 ///
@@ -278,17 +374,155 @@ impl DaemonHttpTransport {
         let invalid = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, what);
         let target = parse(url).map_err(invalid)?;
         refuse_proxied(url, target.secure, self.proxies.as_ref()).map_err(invalid)?;
-        let request = HttpRequest { method: "GET", url: url.to_string(), headers: Vec::new(), body: None };
-        let response = tokio::time::timeout(
+        let request = HttpRequest {
+            method: "GET",
+            url: url.to_string(),
+            headers: Vec::new(),
+            body: None,
+        };
+        let exchanged = tokio::time::timeout(
             limits.timeout,
             self.connect_and_exchange(&target, &request, limits.max_bytes),
         )
         .await
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, format!("{url} timed out")))??;
-        if !response.ok() {
-            return Err(std::io::Error::other(format!("{url} answered HTTP {}", response.status)));
+        .map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::TimedOut, format!("{url} timed out"))
+        })??;
+        if !exchanged.response.ok() {
+            return Err(std::io::Error::other(format!(
+                "{url} answered HTTP {}",
+                exchanged.response.status
+            )));
         }
-        Ok(response.body)
+        Ok(exchanged.response.body)
+    }
+
+    /// `GET` `url` into memory, **following up to [`MAX_REDIRECTS`] redirects**, within `limits`.
+    ///
+    /// [`Self::download`] deliberately treats a `3xx` as an error, because every caller it was
+    /// written for addresses the bytes directly. The plugin registry does not: its
+    /// `…/versions/{v}/download` route answers `302` to a presigned object-store URL, and it has to
+    /// -- a presigned URL carries its own deadline, so putting one in a cacheable JSON document
+    /// would hand out expired links. So the redirect is the registry's contract and following it is
+    /// this method, kept apart from `download` so that no existing caller silently starts following
+    /// one.
+    ///
+    /// # What is and is not allowed to move
+    ///
+    /// The **host may change**, and must: the object store is not the registry. That is safe here
+    /// only because this request carries **no credentials** -- no `Authorization`, no cookie, no
+    /// header at all (see [`HttpRequest`] below) -- so a redirect to a hostile host learns nothing
+    /// it did not already know from being pointed at. What it could still do is *serve different
+    /// bytes*, which is why the only caller
+    /// ([`crate::plugins::install::PluginsShared::install`]) verifies the sha256 the registry
+    /// reported before those bytes are unpacked.
+    ///
+    /// **The scheme may not weaken.** Once a hop has been `https://`, an `http://` `Location` is
+    /// refused rather than followed. That is not tidiness: a presigned object-store URL carries
+    /// `X-Amz-Credential` and `X-Amz-Signature` **in its query string**, so following a downgrade
+    /// would put a working signed URL on the wire in the clear. It is also the property this file's
+    /// header states about every other path through it -- "there is no path from any of these to a
+    /// plaintext connection" -- and a redirect is not an exception to it. Found by an independent
+    /// review pass.
+    ///
+    /// Everything else is refused rather than followed: a `Location` that is not `http(s)` (or that
+    /// `parse` will not take at all), a relative `Location`, a `3xx` with no `Location`, and more
+    /// than [`MAX_REDIRECTS`] hops -- which is also what stops a redirect *loop*, without having to
+    /// remember where it has been.
+    ///
+    /// # The one thing this deliberately does not do
+    ///
+    /// It does not restrict the **address** a hop resolves to. A `Location` naming `127.0.0.1`, a
+    /// private range or a cloud metadata endpoint is followed, so a hostile registry can make this
+    /// daemon issue an unauthenticated `GET` anywhere it can reach. That is a real primitive and it
+    /// is accepted here rather than overlooked, for three reasons an independent review pass and
+    /// this file's own callers between them settle:
+    ///
+    /// - The registry origin is **chosen by the person**, in Settings › Connection, and a person who
+    ///   configures a hostile registry has already granted it the ability to serve code to this
+    ///   machine -- gated only by the digest that same registry publishes. `InstallSource::Url` lets
+    ///   them point the daemon at a loopback address directly, with no redirect involved.
+    /// - Nothing comes back. The request carries no credential and the response is discarded unless
+    ///   it hashes to the digest the registry published, so there is no exfiltration channel here --
+    ///   only the fact that a `GET` happened.
+    /// - A blocklist would refuse the deployments this is *for*: the development stack's object
+    ///   store is `127.0.0.1:9000`, and a self-hosted registry on a LAN is a supported shape. And it
+    ///   would not be sound without pinning the resolved address across the lookup, since a name can
+    ///   answer differently on the second query.
+    ///
+    /// The **deadline covers the whole chain**, not each hop: `limits.timeout` is how long the
+    /// caller is willing to wait for the bytes, and a per-hop deadline would multiply it by the hop
+    /// count.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::download`], plus a chain that is too long or a `Location` this cannot follow.
+    pub async fn download_following_redirects(
+        &self,
+        url: &str,
+        limits: DownloadLimits,
+    ) -> std::io::Result<Vec<u8>> {
+        let started = std::time::Instant::now();
+        let mut current = url.to_string();
+        // Set by the first `https://` hop and never cleared: see the doc comment on why a chain may
+        // not weaken.
+        let mut was_secure = false;
+        for _ in 0..=MAX_REDIRECTS {
+            let invalid =
+                |what: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, what);
+            let target = parse(&current).map_err(invalid)?;
+            was_secure |= target.secure;
+            refuse_proxied(&current, target.secure, self.proxies.as_ref()).map_err(invalid)?;
+            let request = HttpRequest {
+                method: "GET",
+                url: current.clone(),
+                headers: Vec::new(),
+                body: None,
+            };
+            // What is left of the caller's patience, so the whole chain shares one deadline.
+            let left = limits
+                .timeout
+                .checked_sub(started.elapsed())
+                .ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::TimedOut, format!("{url} timed out"))
+                })?;
+            let exchanged = tokio::time::timeout(
+                left,
+                self.connect_and_exchange(&target, &request, limits.max_bytes),
+            )
+            .await
+            .map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::TimedOut, format!("{url} timed out"))
+            })??;
+            if exchanged.response.ok() {
+                return Ok(exchanged.response.body);
+            }
+            if !(300..400).contains(&exchanged.response.status) {
+                return Err(std::io::Error::other(format!(
+                    "{url} answered HTTP {}",
+                    exchanged.response.status
+                )));
+            }
+            let Some(location) = exchanged.location else {
+                return Err(std::io::Error::other(format!(
+                    "{url} answered HTTP {} without a Location to follow",
+                    exchanged.response.status
+                )));
+            };
+            // Absolute only, and the scheme is `parse`'s to accept on the next turn of the loop.
+            // A relative `Location` is legal HTTP and is refused rather than resolved: resolving one
+            // means implementing RFC 3986 §5 reference resolution here, and the two services this
+            // follows (the registry, then MinIO or S3) both send an absolute URL.
+            if !may_follow(&location, was_secure) {
+                return Err(std::io::Error::other(format!(
+                    "{url} redirected somewhere this transport will not follow"
+                )));
+            }
+            current = location;
+        }
+        Err(std::io::Error::other(format!(
+            "{url} redirected more than {MAX_REDIRECTS} times"
+        )))
     }
     /// Open the connection this request needs, then run the exchange over it.
     ///
@@ -300,7 +534,7 @@ impl DaemonHttpTransport {
         target: &Target,
         request: &HttpRequest,
         max_bytes: usize,
-    ) -> std::io::Result<HttpResponse> {
+    ) -> std::io::Result<Exchanged> {
         let tcp = tokio::net::TcpStream::connect(&target.authority).await?;
         if !target.secure {
             return exchange(tcp, target, request, max_bytes).await;
@@ -319,8 +553,8 @@ impl DaemonHttpTransport {
         // to `IpAddr` and is verified against an IP SAN, and `::1` — which is not a DNS name at all —
         // does the same. Passing `server_name` with its brackets stripped is what makes the second
         // of those work; `[::1]` would reach neither branch.
-        let server_name =
-            rustls_pki_types::ServerName::try_from(target.server_name.clone()).map_err(|err| {
+        let server_name = rustls_pki_types::ServerName::try_from(target.server_name.clone())
+            .map_err(|err| {
                 std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
                     format!(
@@ -349,7 +583,7 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     target: &Target,
     request: &HttpRequest,
     max_bytes: usize,
-) -> std::io::Result<HttpResponse> {
+) -> std::io::Result<Exchanged> {
     let mut stream = stream;
     let body = request.body.as_deref().unwrap_or(&[]);
     let mut head = format!(
@@ -406,14 +640,16 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     };
     if raw.len() > max_bytes {
         return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
+            std::io::ErrorKind::FileTooLarge,
             format!("the response exceeded {max_bytes} bytes"),
         ));
     }
     let split = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "no header terminator"))?;
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "no header terminator")
+        })?;
     let head = String::from_utf8_lossy(&raw[..split]);
     let status = head
         .lines()
@@ -421,7 +657,28 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse::<u16>().ok())
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "no status line"))?;
-    Ok(HttpResponse { status, body: decode_body(&head, &raw[split + 4..], clean_eof)? })
+    Ok(Exchanged {
+        // Read before the body, so a `3xx` with no framing headers still yields its target.
+        location: first_header(&head, "location"),
+        response: HttpResponse {
+            status,
+            body: decode_body(&head, &raw[split + 4..], clean_eof)?,
+        },
+    })
+}
+
+/// The **first** value of one response header, trimmed and with its case preserved.
+///
+/// First rather than last, and one rather than joined: a `Location` is a URL, so two of them is a
+/// server this transport does not understand and taking the later one would let a proxy in the
+/// middle append a target of its own. `decode_body`'s own header reader lower-cases its values,
+/// which is right for `chunked` and wrong for a URL, so this is a second reader on purpose.
+fn first_header(head: &str, name: &str) -> Option<String> {
+    head.lines()
+        .skip(1)
+        .filter_map(|line| line.split_once(':'))
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.trim().to_string())
 }
 
 /// The response body, framed the way the *response* says rather than the way the request asked for.
@@ -443,25 +700,35 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
 /// 3. Neither — EOF is the frame, which is what the original code assumed universally.
 fn decode_body(head: &str, body: &[u8], clean_eof: bool) -> std::io::Result<Vec<u8>> {
     let header = |name: &str| -> std::io::Result<Option<String>> {
-        let mut values = head.lines()
+        let mut values = head
+            .lines()
             .skip(1)
             .filter_map(|line| line.split_once(':'))
             .filter(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.trim().to_ascii_lowercase());
         let first = values.next();
         if values.any(|value| name == "transfer-encoding" || Some(&value) != first.as_ref()) {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "conflicting HTTP framing headers"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "conflicting HTTP framing headers",
+            ));
         }
         Ok(first)
     };
     let encoding = header("transfer-encoding")?;
     let length = header("content-length")?;
     if encoding.is_some() && length.is_some() {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "conflicting HTTP framing headers"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "conflicting HTTP framing headers",
+        ));
     }
     if let Some(encoding) = encoding {
         if encoding != "chunked" {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "unsupported transfer encoding"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "unsupported transfer encoding",
+            ));
         }
         return decode_chunked(body);
     }
@@ -472,7 +739,10 @@ fn decode_body(head: &str, body: &[u8], clean_eof: bool) -> std::io::Result<Vec<
         if body.len() < length {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
-                format!("the response promised {length} bytes and delivered {}", body.len()),
+                format!(
+                    "the response promised {length} bytes and delivered {}",
+                    body.len()
+                ),
             ));
         }
         return Ok(body[..length].to_vec());
@@ -487,10 +757,14 @@ fn decode_body(head: &str, body: &[u8], clean_eof: bool) -> std::io::Result<Vec<
 }
 
 fn decode_chunked(mut body: &[u8]) -> std::io::Result<Vec<u8>> {
-    let malformed = || std::io::Error::new(std::io::ErrorKind::InvalidData, "malformed chunked body");
+    let malformed =
+        || std::io::Error::new(std::io::ErrorKind::InvalidData, "malformed chunked body");
     let mut out = Vec::new();
     loop {
-        let line_end = body.windows(2).position(|w| w == b"\r\n").ok_or_else(malformed)?;
+        let line_end = body
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .ok_or_else(malformed)?;
         let line = std::str::from_utf8(&body[..line_end]).map_err(|_| malformed())?;
         // A chunk size may carry `;ext=value` extensions, which are ignored.
         let size = usize::from_str_radix(line.split(';').next().unwrap_or(line).trim(), 16)
@@ -504,7 +778,10 @@ fn decode_chunked(mut body: &[u8]) -> std::io::Result<Vec<u8>> {
             return Err(malformed());
         }
         out.extend_from_slice(body.get(..size).ok_or_else(malformed)?);
-        body = body.get(size..).and_then(|tail| tail.strip_prefix(b"\r\n")).ok_or_else(malformed)?;
+        body = body
+            .get(size..)
+            .and_then(|tail| tail.strip_prefix(b"\r\n"))
+            .ok_or_else(malformed)?;
     }
 }
 
@@ -522,7 +799,8 @@ mod tests {
             }
             seen.extend_from_slice(&buffer[..read]);
             if let Some(end) = seen.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
-                let length = String::from_utf8_lossy(&seen[..end]).lines()
+                let length = String::from_utf8_lossy(&seen[..end])
+                    .lines()
                     .filter_map(|line| line.split_once(':'))
                     .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
                     .map(|(_, value)| value.trim().parse::<usize>().expect("content length"))
@@ -534,8 +812,12 @@ mod tests {
         }
     }
 
-    async fn serve(response: &'static [u8]) -> (std::net::SocketAddr, tokio::task::JoinHandle<Vec<u8>>) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    async fn serve(
+        response: &'static [u8],
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<Vec<u8>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let addr = listener.local_addr().expect("addr");
         let handle = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.expect("accept");
@@ -548,9 +830,204 @@ mod tests {
         (addr, handle)
     }
 
+    /// A server that answers a **sequence** of responses, one per connection.
+    ///
+    /// Every request here carries `connection: close`, so each hop of a redirect chain is its own
+    /// connection and the sequence is the chain. `build` is handed the bound address, because a
+    /// `Location` has to name the port the OS just chose. The handle reports how many connections
+    /// were served, which is how a case asserts the chain stopped where it should have.
+    async fn serve_sequence<F>(build: F) -> (std::net::SocketAddr, tokio::task::JoinHandle<usize>)
+    where
+        F: FnOnce(std::net::SocketAddr) -> Vec<Vec<u8>>,
+    {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let responses = build(addr);
+        let handle = tokio::spawn(async move {
+            let mut served = 0usize;
+            for response in responses {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let _ = read_request(&mut socket).await;
+                if socket.write_all(&response).await.is_err() {
+                    break;
+                }
+                let _ = socket.shutdown().await;
+                served += 1;
+            }
+            served
+        });
+        (addr, handle)
+    }
+
+    fn redirect_to(target: &str) -> Vec<u8> {
+        format!("HTTP/1.1 302 Found\r\nlocation: {target}\r\ncontent-length: 0\r\n\r\n")
+            .into_bytes()
+    }
+
+    fn body(text: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{text}",
+            text.len()
+        )
+        .into_bytes()
+    }
+
+    const ARTEFACT: DownloadLimits = DownloadLimits {
+        max_bytes: 1024,
+        timeout: std::time::Duration::from_secs(5),
+    };
+
+    /// The registry's shape, end to end: `302` from the download route to the object store, and the
+    /// object store's bytes come back. The hop **changes host** in production (a bucket, not the
+    /// registry) and the request carries no credential, which is what makes that acceptable.
+    #[tokio::test]
+    async fn a_registry_style_302_is_followed_to_the_bytes_it_points_at() {
+        let (addr, server) = serve_sequence(|addr| {
+            vec![
+                redirect_to(&format!("http://{addr}/objects/p.tgz")),
+                body("the archive"),
+            ]
+        })
+        .await;
+
+        let bytes = DaemonHttpTransport::new()
+            .download_following_redirects(
+                &format!("http://{addr}/registry/v1/x/download"),
+                ARTEFACT,
+            )
+            .await
+            .expect("followed");
+
+        assert_eq!(bytes, b"the archive");
+        assert_eq!(
+            server.await.expect("server"),
+            2,
+            "two hops, two connections"
+        );
+    }
+
+    /// And [`DaemonHttpTransport::download`] still reports the `302` as a failure, which is the
+    /// whole reason the two are separate methods: nothing that was written against `download`
+    /// silently starts following a redirect because the registry needed one.
+    #[tokio::test]
+    async fn the_plain_download_still_refuses_a_redirect_rather_than_following_it() {
+        let (addr, _server) =
+            serve_sequence(|addr| vec![redirect_to(&format!("http://{addr}/elsewhere"))]).await;
+
+        let err = DaemonHttpTransport::new()
+            .download(&format!("http://{addr}/x"), ARTEFACT)
+            .await
+            .expect_err("a 302 is not a download");
+
+        assert!(err.to_string().contains("HTTP 302"), "{err}");
+    }
+
+    /// A chain that never ends is a **bounded refusal**, not a hang. Nothing remembers where the
+    /// chain has been -- a server can vary the target every hop -- so the hop count is the only
+    /// thing that can stop it, and this is the case that proves it does.
+    #[tokio::test]
+    async fn a_chain_longer_than_the_bound_is_refused_rather_than_followed_forever() {
+        let hops = MAX_REDIRECTS + 1;
+        let (addr, server) = serve_sequence(move |addr| {
+            // One more response than the transport will ask for, so a bound that was off by one
+            // would be answered rather than hang the accept loop.
+            (0..hops + 1)
+                .map(|_| redirect_to(&format!("http://{addr}/again")))
+                .collect()
+        })
+        .await;
+
+        let err = DaemonHttpTransport::new()
+            .download_following_redirects(&format!("http://{addr}/loop"), ARTEFACT)
+            .await
+            .expect_err("a loop must not be followed");
+
+        assert!(
+            err.to_string()
+                .contains(&format!("more than {MAX_REDIRECTS} times")),
+            "{err}"
+        );
+        // The task is still parked on its extra `accept`; abort rather than await it.
+        server.abort();
+    }
+
+    /// **A chain that has been over TLS may not weaken to plaintext.**
+    ///
+    /// The case that matters is the object store's: a presigned URL carries `X-Amz-Credential` and
+    /// `X-Amz-Signature` in its *query string*, so following an `https:// -> http://` redirect
+    /// would put a working signed URL on the wire in the clear. It is also the property this file's
+    /// header claims about every other path through it. Found by an independent review pass.
+    ///
+    /// Asserted on the predicate rather than through a TLS server, because the rule is about the
+    /// string and reaching it otherwise needs a real handshake in the middle of the chain.
+    #[test]
+    fn a_redirect_chain_that_has_been_over_tls_may_not_weaken_to_plaintext() {
+        // Plaintext all the way is fine -- the dev stack is exactly that.
+        assert!(may_follow("http://h/x", false));
+        assert!(
+            may_follow("https://h/x", false),
+            "and upgrading is always fine"
+        );
+        // Once secure, https only.
+        assert!(may_follow("https://h/x", true));
+        assert!(
+            !may_follow("http://h/x", true),
+            "a downgrade must be refused"
+        );
+        // And the shapes neither posture follows.
+        for target in [
+            "/next",
+            "//h/x",
+            "file:///etc/passwd",
+            "ftp://h/x",
+            "",
+            "HTTP://h/x",
+        ] {
+            assert!(!may_follow(target, false), "{target:?}");
+            assert!(!may_follow(target, true), "{target:?}");
+        }
+    }
+
+    /// Three `Location`s this transport will not follow, and one `3xx` that carried none.
+    ///
+    /// A relative `Location` is legal HTTP and is still refused: resolving one means implementing
+    /// RFC 3986 reference resolution here, and the two services in this chain both send an absolute
+    /// URL. A `file://` target is the one that matters -- following it would turn a JSON field on a
+    /// remote server into a local file read.
+    #[tokio::test]
+    async fn a_redirect_target_this_transport_will_not_follow_is_refused() {
+        for target in ["/next", "file:///etc/passwd", "ftp://h/x", ""] {
+            let response = if target.is_empty() {
+                b"HTTP/1.1 302 Found\r\ncontent-length: 0\r\n\r\n".to_vec()
+            } else {
+                redirect_to(target)
+            };
+            let (addr, server) = serve_sequence(|_| vec![response]).await;
+
+            let err = DaemonHttpTransport::new()
+                .download_following_redirects(&format!("http://{addr}/x"), ARTEFACT)
+                .await
+                .expect_err(target);
+
+            assert!(
+                err.to_string().contains("will not follow")
+                    || err.to_string().contains("without a Location"),
+                "{target:?}: {err}"
+            );
+            // Nothing past the first hop was ever asked for.
+            assert_eq!(server.await.expect("server"), 1, "{target:?}");
+        }
+    }
+
     #[tokio::test]
     async fn a_post_carries_its_headers_and_body_and_reads_the_status_back() {
-        let (addr, server) = serve(b"HTTP/1.1 201 Created\r\ncontent-type: application/json\r\n\r\n{\"ok\":true}").await;
+        let (addr, server) =
+            serve(b"HTTP/1.1 201 Created\r\ncontent-type: application/json\r\n\r\n{\"ok\":true}")
+                .await;
         let response = DaemonHttpTransport::new()
             .send(HttpRequest {
                 method: "POST",
@@ -564,8 +1041,14 @@ mod tests {
         assert!(response.ok());
         assert_eq!(response.text(), "{\"ok\":true}");
         let request = String::from_utf8(server.await.expect("server")).expect("utf8");
-        assert!(request.starts_with("POST /relay/v1/auth HTTP/1.1\r\n"), "{request}");
-        assert!(request.contains("\r\nauthorization: Bearer abc\r\n"), "{request}");
+        assert!(
+            request.starts_with("POST /relay/v1/auth HTTP/1.1\r\n"),
+            "{request}"
+        );
+        assert!(
+            request.contains("\r\nauthorization: Bearer abc\r\n"),
+            "{request}"
+        );
         assert!(request.contains("\r\ncontent-length: 7\r\n"), "{request}");
         assert!(request.contains("\r\nconnection: close\r\n"), "{request}");
     }
@@ -576,7 +1059,12 @@ mod tests {
         // a server that could not be reached, or a permanent refusal gets retried forever.
         let (addr, _server) = serve(b"HTTP/1.1 500 Internal Server Error\r\n\r\nboom").await;
         let response = DaemonHttpTransport::new()
-            .send(HttpRequest { method: "GET", url: format!("http://{addr}/x"), headers: vec![], body: None })
+            .send(HttpRequest {
+                method: "GET",
+                url: format!("http://{addr}/x"),
+                headers: vec![],
+                body: None,
+            })
             .await
             .expect("a 500 is Ok(response)");
         assert_eq!(response.status, 500);
@@ -594,7 +1082,12 @@ mod tests {
         )
         .await;
         let response = DaemonHttpTransport::new()
-            .send(HttpRequest { method: "GET", url: format!("http://{addr}/x"), headers: vec![], body: None })
+            .send(HttpRequest {
+                method: "GET",
+                url: format!("http://{addr}/x"),
+                headers: vec![],
+                body: None,
+            })
             .await
             .expect("exchange");
         assert_eq!(response.text(), "{\"ok\":true}");
@@ -604,9 +1097,15 @@ mod tests {
     async fn a_body_shorter_than_its_content_length_is_a_failure_and_not_a_short_reply() {
         // A connection cut mid-body. Returning the prefix would report a malformed relay reply for
         // a reply that was never fully sent — a permanent-looking error from a transient fault.
-        let (addr, _server) = serve(b"HTTP/1.1 200 OK\r\ncontent-length: 40\r\n\r\n{\"ok\":true}").await;
+        let (addr, _server) =
+            serve(b"HTTP/1.1 200 OK\r\ncontent-length: 40\r\n\r\n{\"ok\":true}").await;
         let err = DaemonHttpTransport::new()
-            .send(HttpRequest { method: "GET", url: format!("http://{addr}/x"), headers: vec![], body: None })
+            .send(HttpRequest {
+                method: "GET",
+                url: format!("http://{addr}/x"),
+                headers: vec![],
+                body: None,
+            })
             .await
             .expect_err("a truncated body must not look complete");
         assert!(err.to_string().contains("promised 40 bytes"), "{err}");
@@ -617,7 +1116,12 @@ mod tests {
         let (addr, _server) =
             serve(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\ntrue-and-then-some").await;
         let response = DaemonHttpTransport::new()
-            .send(HttpRequest { method: "GET", url: format!("http://{addr}/x"), headers: vec![], body: None })
+            .send(HttpRequest {
+                method: "GET",
+                url: format!("http://{addr}/x"),
+                headers: vec![],
+                body: None,
+            })
             .await
             .expect("exchange");
         assert_eq!(response.text(), "true");
@@ -653,7 +1157,10 @@ mod tests {
         // otherwise and handed `TcpStream::connect` an address with no port at all.
         let target = parse("http://[::1]/x").expect("parse");
         assert_eq!(target.authority, "[::1]:80");
-        assert_eq!(parse("http://[::1]:9000/x").expect("parse").authority, "[::1]:9000");
+        assert_eq!(
+            parse("http://[::1]:9000/x").expect("parse").authority,
+            "[::1]:9000"
+        );
     }
 
     #[test]
@@ -673,7 +1180,12 @@ mod tests {
         assert_eq!(target.authority, "relay.example.com:443");
         assert_eq!(target.host_header, "relay.example.com");
         assert_eq!(target.server_name, "relay.example.com");
-        assert_eq!(parse("https://relay.example.com:8443/x").expect("parse").authority, "relay.example.com:8443");
+        assert_eq!(
+            parse("https://relay.example.com:8443/x")
+                .expect("parse")
+                .authority,
+            "relay.example.com:8443"
+        );
         // `[::1]` is the correct `Host:` and `::1` is the correct `ServerName`; one value for both
         // produces a refusal naming a host nobody wrote.
         let six = parse("https://[::1]:9443/x").expect("parse");
@@ -685,7 +1197,12 @@ mod tests {
     fn a_scheme_that_is_neither_http_nor_https_is_still_refused_by_name() {
         // The loud refusal is the property being kept. `wss://` is the one a reader will try,
         // because a binding's `relayUrl` is also what the WebSocket uplink dials.
-        for url in ["wss://relay.example.com/x", "ws://relay.example.com", "file:///etc/passwd", "relay.example.com"] {
+        for url in [
+            "wss://relay.example.com/x",
+            "ws://relay.example.com",
+            "file:///etc/passwd",
+            "relay.example.com",
+        ] {
             let err = parse(url).expect_err("{url} must be refused");
             assert!(err.contains("http:// or https://"), "{err}");
         }
@@ -701,13 +1218,21 @@ mod tests {
         struct Fake(&'static [(&'static str, &'static str)]);
         impl ProxyConfig for Fake {
             fn get(&self, name: &str) -> Option<String> {
-                self.0.iter().find(|(k, _)| *k == name).map(|(_, v)| (*v).to_owned())
+                self.0
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| (*v).to_owned())
             }
         }
         let https = Arc::new(Fake(&[("HTTPS_PROXY", "http://corp-proxy:3128")]));
         let err = DaemonHttpTransport::new()
             .with_proxies(https.clone())
-            .send(HttpRequest { method: "GET", url: "https://relay.example.com/x".into(), headers: vec![], body: None })
+            .send(HttpRequest {
+                method: "GET",
+                url: "https://relay.example.com/x".into(),
+                headers: vec![],
+                body: None,
+            })
             .await
             .expect_err("a proxied host must be refused");
         let message = err.to_string();
@@ -721,7 +1246,12 @@ mod tests {
         // with an https proxy would stop.
         let plain = DaemonHttpTransport::new()
             .with_proxies(https)
-            .send(HttpRequest { method: "GET", url: "http://relay.example.com/x".into(), headers: vec![], body: None })
+            .send(HttpRequest {
+                method: "GET",
+                url: "http://relay.example.com/x".into(),
+                headers: vec![],
+                body: None,
+            })
             .await;
         assert!(
             !plain.is_err_and(|e| e.to_string().contains("HTTPS_PROXY")),
@@ -742,7 +1272,12 @@ mod tests {
         let (addr, _server) = serve(b"HTTP/1.1 200 OK\r\n\r\nok").await;
         let response = DaemonHttpTransport::new()
             .with_proxies(Arc::new(All))
-            .send(HttpRequest { method: "GET", url: format!("http://{addr}/x"), headers: vec![], body: None })
+            .send(HttpRequest {
+                method: "GET",
+                url: format!("http://{addr}/x"),
+                headers: vec![],
+                body: None,
+            })
             .await
             .expect("loopback is exempt from every proxy");
         assert_eq!(response.text(), "ok");
@@ -776,7 +1311,11 @@ mod tests {
 
     /// A CA, and an end-entity for `localhost` signed by it. Generated per test rather than
     /// committed, so nothing here can expire in the repository.
-    fn certificate_authority() -> (String, Vec<rustls_pki_types::CertificateDer<'static>>, rustls_pki_types::PrivateKeyDer<'static>) {
+    fn certificate_authority() -> (
+        String,
+        Vec<rustls_pki_types::CertificateDer<'static>>,
+        rustls_pki_types::PrivateKeyDer<'static>,
+    ) {
         certificate_for("localhost")
     }
 
@@ -785,15 +1324,18 @@ mod tests {
     /// exercise the branch it claims to.
     fn certificate_for(
         name: &str,
-    ) -> (String, Vec<rustls_pki_types::CertificateDer<'static>>, rustls_pki_types::PrivateKeyDer<'static>) {
+    ) -> (
+        String,
+        Vec<rustls_pki_types::CertificateDer<'static>>,
+        rustls_pki_types::PrivateKeyDer<'static>,
+    ) {
         let ca_key = rcgen::KeyPair::generate().expect("ca keypair");
         let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("ca params");
         ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         let ca = ca_params.self_signed(&ca_key).expect("self-sign");
 
         let key = rcgen::KeyPair::generate().expect("leaf keypair");
-        let params =
-            rcgen::CertificateParams::new(vec![name.to_owned()]).expect("leaf params");
+        let params = rcgen::CertificateParams::new(vec![name.to_owned()]).expect("leaf params");
         let leaf = params.signed_by(&key, &ca, &ca_key).expect("sign");
         (
             ca.pem(),
@@ -831,7 +1373,9 @@ mod tests {
         .with_single_cert(chain, key)
         .expect("server config");
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let handle = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.expect("accept");
@@ -897,7 +1441,9 @@ mod tests {
         let transport = DaemonHttpTransport::with_policy(
             // The escape hatch `cadre_transport::tls` provides, and the only one there is:
             // verification stays fully on, this test's CA is simply also trusted.
-            TlsPolicy::platform().trusting_additional_root_pem(&ca_pem).expect("pin the test CA"),
+            TlsPolicy::platform()
+                .trusting_additional_root_pem(&ca_pem)
+                .expect("pin the test CA"),
         );
         let response = transport
             .send(HttpRequest {
@@ -912,9 +1458,15 @@ mod tests {
         assert_eq!(response.text(), "{\"ok\":true}");
         // The request crossed the tunnel whole, headers and body — not merely "a handshake happened".
         let request = String::from_utf8(server.await.expect("server")).expect("utf8");
-        assert!(request.starts_with("POST /relay/v1/auth HTTP/1.1\r\n"), "{request}");
+        assert!(
+            request.starts_with("POST /relay/v1/auth HTTP/1.1\r\n"),
+            "{request}"
+        );
         assert!(request.contains("\r\nhost: localhost:"), "{request}");
-        assert!(request.contains("\r\nauthorization: Bearer abc\r\n"), "{request}");
+        assert!(
+            request.contains("\r\nauthorization: Bearer abc\r\n"),
+            "{request}"
+        );
         assert!(request.contains("\r\nconnection: close\r\n"), "{request}");
     }
 
@@ -930,9 +1482,16 @@ mod tests {
         )
         .await;
         let response = DaemonHttpTransport::with_policy(
-            TlsPolicy::platform().trusting_additional_root_pem(&ca_pem).expect("pin"),
+            TlsPolicy::platform()
+                .trusting_additional_root_pem(&ca_pem)
+                .expect("pin"),
         )
-        .send(HttpRequest { method: "GET", url: format!("https://localhost:{port}/x"), headers: vec![], body: None })
+        .send(HttpRequest {
+            method: "GET",
+            url: format!("https://localhost:{port}/x"),
+            headers: vec![],
+            body: None,
+        })
         .await
         .expect("exchange");
         assert_eq!(response.text(), "{\"ok\":true}");
@@ -951,16 +1510,27 @@ mod tests {
         let (port, server) = serve_tls(chain, key, b"HTTP/1.1 200 OK\r\n\r\nleaked").await;
         // The platform store, with this test's CA deliberately **not** pinned.
         let err = DaemonHttpTransport::new()
-            .send(HttpRequest { method: "GET", url: format!("https://localhost:{port}/x"), headers: vec![], body: None })
+            .send(HttpRequest {
+                method: "GET",
+                url: format!("https://localhost:{port}/x"),
+                headers: vec![],
+                body: None,
+            })
             .await
             .expect_err("an unknown issuer must be refused");
         let message = err.to_string();
-        assert!(message.contains(&format!("https://localhost:{port}/x")), "{message}");
+        assert!(
+            message.contains(&format!("https://localhost:{port}/x")),
+            "{message}"
+        );
         assert!(
             message.to_lowercase().contains("certificate"),
             "the refusal must name the certificate: {message}"
         );
-        assert!(server.await.expect("server").is_empty(), "bytes reached the server after a refused handshake");
+        assert!(
+            server.await.expect("server").is_empty(),
+            "bytes reached the server after a refused handshake"
+        );
     }
 
     /// An `https://` URL addressed by **IP literal** verifies against the certificate's IP SAN.
@@ -975,9 +1545,16 @@ mod tests {
         let (ca_pem, chain, key) = certificate_for("127.0.0.1");
         let (port, _server) = serve_tls(chain, key, b"HTTP/1.1 200 OK\r\n\r\nip").await;
         let response = DaemonHttpTransport::with_policy(
-            TlsPolicy::platform().trusting_additional_root_pem(&ca_pem).expect("pin"),
+            TlsPolicy::platform()
+                .trusting_additional_root_pem(&ca_pem)
+                .expect("pin"),
         )
-        .send(HttpRequest { method: "GET", url: format!("https://127.0.0.1:{port}/x"), headers: vec![], body: None })
+        .send(HttpRequest {
+            method: "GET",
+            url: format!("https://127.0.0.1:{port}/x"),
+            headers: vec![],
+            body: None,
+        })
         .await
         .expect("an IP-literal https URL must connect");
         assert_eq!(response.text(), "ip");
@@ -992,9 +1569,15 @@ mod tests {
     #[test]
     fn the_trust_decision_is_resolved_once_and_reused() {
         let transport = DaemonHttpTransport::new();
-        let first = transport.trust().expect("this machine has a trust store").config();
+        let first = transport
+            .trust()
+            .expect("this machine has a trust store")
+            .config();
         let second = transport.trust().expect("resolved").config();
-        assert!(Arc::ptr_eq(&first, &second), "the trust decision was resolved twice");
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "the trust decision was resolved twice"
+        );
         assert!(!first.crypto_provider().cipher_suites.is_empty());
     }
 }

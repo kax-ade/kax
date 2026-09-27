@@ -7,11 +7,13 @@ import { FOCUS_RING } from "./ui/focus.js";
 import { HIT_TARGET_24 } from "./ui/hit-target.js";
 import { MachineNewChatButton } from "./MachineNewChatButton.js";
 import { MachineAccessMark } from "./MachineSharingToggle.js";
+import { CachedBadge } from "./MachineRowMarks.js";
 import { MachineRowMenu, type MenuAnchor } from "./MachineRowMenu.js";
 import { openMachineSettings } from "./workspacePages/route.js";
 import { ThisMachineIcon, useThisMachineId } from "./ThisMachineBadge.js";
 import { useMachineCollapse } from "./useMachineCollapse.js";
 import type { HostGroup } from "./session-list.js";
+import { SECTION_LABEL } from "./ui/typography.js";
 
 /**
  * **Is this machine's session count still outstanding?**
@@ -26,9 +28,8 @@ import type { HostGroup } from "./session-list.js";
  * something really asked. That is what keeps fixtures, scenarios and screenshots free of spinners
  * without any of them having to say so.
  *
- * Three further rows never spin, and each `false` is a different statement:
+ * Two further rows never spin, and each `false` is a different statement:
  *
- * - the **enrol offer** (`pending`) has no machine to ask, so there is nothing outstanding;
  * - a **synthetic off-roster** row (`!known`) was invented from sessions the client already holds -
  *   nothing will ever answer for it, and it has its sessions by construction;
  * - an **unreachable** one (a recorded dial failure) is a machine we could not *ask*. The dot
@@ -40,11 +41,11 @@ import type { HostGroup } from "./session-list.js";
  * the question when the pool actually drops it, which is the event that ends the wait.
  */
 export function useMachineSessionsPending(
-  host: Pick<HostGroup, "machineId" | "online" | "known" | "pending">,
+  host: Pick<HostGroup, "machineId" | "online" | "known">,
 ): boolean {
   const awaiting = useSessionState((s) => s.awaitingSessionList.has(host.machineId));
   const unreachable = useSessionState((s) => s.machineDialFailures.has(host.machineId));
-  if (host.pending === true || !host.known || unreachable) return false;
+  if (!host.known || unreachable) return false;
   return awaiting;
 }
 
@@ -122,9 +123,8 @@ export function useMachineSessionsPending(
  * Ordering and horizon are also on the row's context menu ({@link MachineRowMenu}), where they are a
  * click away rather than a page away. The handler is on the whole `<h3>` rather than on the name:
  * the target of a right-click is the row, and a reader who hits the gap between two glyphs has still
- * hit the machine. It also means the <kbd>Menu</kbd> key opens it from whichever control inside the
- * row has focus, since browsers deliver that as a `contextmenu` event that bubbles -- and the name
- * being a button is what guarantees every row has such a control in every state.
+ * hit the machine. Explicit keyboard handling also opens it from the focused row control on
+ * macOS, where Shift+F10 does not synthesize a contextmenu event.
  */
 export function MachineSection({
   host,
@@ -150,6 +150,9 @@ export function MachineSection({
   const count = host.sessions.length;
   const sessionsPending = useMachineSessionsPending(host);
   const thisMachineId = useThisMachineId();
+  // When the cached rows were recorded, for the mark's `title`. Read here rather than in the badge
+  // so a list of rows makes one store read between them instead of one each.
+  const snapshotTakenAt = useSessionState((s) => s.snapshotTakenAt);
   /**
    * Where the context menu is open, or `null`.
    *
@@ -204,7 +207,7 @@ export function MachineSection({
           which at 12px only made them look washed out. */}
       <h3
         ref={rowRef}
-        className="group flex items-center gap-1.5 px-2 py-1 text-xs font-bold uppercase tracking-wide text-muted-foreground"
+        className={`${SECTION_LABEL} group flex items-center gap-1.5 px-2 py-1`}
         /*
           **The one liveness claim left on the row**, and it is here because the category above it
           cannot make it. A machine the roster never described (`known: false`) sits under OFFLINE
@@ -219,10 +222,19 @@ export function MachineSection({
           comes from its content, so this reaches a screen reader as a *description* and leaves
           `getByRole("heading", { name })` alone.
 
-          `pending` is excluded even though its `known` is false too: the enrol offer is filed under
-          neither category, so there is no coarse claim to qualify. See `categorizeHosts`.
         */
-        title={host.pending !== true && !host.known ? t("session.chatList.machineLivenessUnknown") : undefined}
+        title={!host.known ? t("session.chatList.machineLivenessUnknown") : undefined}
+        onKeyDown={menu ? (event) => {
+          if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (menuAt !== null) return;
+          const focused = document.activeElement;
+          returnFocusTo.current =
+            focused instanceof HTMLElement && event.currentTarget.contains(focused) ? focused : null;
+          const bounds = (returnFocusTo.current ?? event.currentTarget).getBoundingClientRect();
+          setMenuAt({ x: bounds.left, y: bounds.bottom });
+        } : undefined}
         onContextMenu={
           menu
             ? (event) => {
@@ -234,6 +246,7 @@ export function MachineSection({
                 */
                 event.preventDefault();
                 event.stopPropagation();
+                if (menuAt !== null) return;
                 /*
                   Recorded before the menu takes focus, and only when it is one of this row's own
                   controls -- `document.activeElement` is the `<body>` for a mouse right-click.
@@ -301,6 +314,10 @@ export function MachineSection({
             nothing at all in a local context, where the one machine is already *named* "This
             machine" and a mark saying the same would have nothing to distinguish it from. */}
         {host.machineId === thisMachineId ? <ThisMachineIcon /> : null}
+        {/* Beside the name rather than out by the count, because it qualifies what the name is
+            *about*: this row describes a machine as it was, not as it is. The date is in its
+            `title`; the reason is on the bar above the workbench. */}
+        <CachedBadge seeded={host.seeded} takenAt={snapshotTakenAt} />
         <button
           ref={foldRef}
           type="button"
@@ -338,13 +355,8 @@ export function MachineSection({
           pins the header's child order, so the spinner replaces the number *in place* rather than
           appearing beside it - otherwise the `+` would slide under the cursor as an answer lands.
 
-          **The enrol offer is the one row with neither.** `pending` is a box that is not on the relay
-          yet, so it has no machine whose sessions could be counted: `host.sessions` is empty by
-          construction, and drawing "0 sessions" there would state a result about a machine that does
-          not exist. It gets no spinner either, for the same reason - there is nothing to ask.
-          (Raised by an independent review.)
         */}
-        {host.pending === true ? null : sessionsPending ? (
+        {sessionsPending ? (
           /* Wrapped, not labelled directly: a lucide icon takes no `title`, and an `aria-label` on a
              bare `<svg>` labels a node assistive tech may skip. The same span-around-glyph shape
              `ThisMachineIcon` and `MachinePermissionIcon` use, for the reason they state. */

@@ -36,6 +36,7 @@ use cadre_protocol::generated::{
 };
 
 use crate::http::{DaemonHttpTransport, DownloadLimits};
+use crate::plugins::unpack::{unpack_archive_with, ArchiveKind, LinkPolicy, MAX_UNPACKED_BYTES};
 
 /// The Node a download installs. Matches what `pack-sidecar.mjs` used to bundle, so a machine that
 /// downloads gets exactly the runtime the Asset Studio service was tested against.
@@ -84,7 +85,9 @@ impl Prober for ProcessProber {
             use std::os::windows::process::CommandExt as _;
             command.creation_flags(0x0800_0000);
         }
-        let mut child = command.spawn().map_err(|err| format!("could not run it: {err}"))?;
+        let mut child = command
+            .spawn()
+            .map_err(|err| format!("could not run it: {err}"))?;
         let started = Instant::now();
         // `std::process` has no `wait_timeout`; poll rather than block, so a shim that hangs
         // cannot hang the resolution with it.
@@ -94,7 +97,10 @@ impl Prober for ProcessProber {
                 Ok(None) if started.elapsed() >= PROBE_TIMEOUT => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(format!("did not answer `--version` within {}s", PROBE_TIMEOUT.as_secs()));
+                    return Err(format!(
+                        "did not answer `--version` within {}s",
+                        PROBE_TIMEOUT.as_secs()
+                    ));
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(20)),
                 Err(err) => return Err(format!("could not wait for it: {err}")),
@@ -107,7 +113,12 @@ impl Prober for ProcessProber {
         if !status.success() {
             return Err(format!("`--version` exited with {status}"));
         }
-        parse_version(&stdout).ok_or_else(|| format!("`--version` printed {:?}, not a Node version", stdout.trim()))
+        parse_version(&stdout).ok_or_else(|| {
+            format!(
+                "`--version` printed {:?}, not a Node version",
+                stdout.trim()
+            )
+        })
     }
 }
 
@@ -116,7 +127,10 @@ impl Prober for ProcessProber {
 #[must_use]
 pub fn parse_version(printed: &str) -> Option<String> {
     let trimmed = printed.trim().trim_start_matches('v');
-    let version: String = trimmed.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    let version: String = trimmed
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
     let mut parts = version.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
     let minor = parts.next()?.parse::<u64>().ok()?;
@@ -125,14 +139,20 @@ pub fn parse_version(printed: &str) -> Option<String> {
 }
 
 fn major_of(version: &str) -> u64 {
-    version.split('.').next().and_then(|major| major.parse().ok()).unwrap_or(0)
+    version
+        .split('.')
+        .next()
+        .and_then(|major| major.parse().ok())
+        .unwrap_or(0)
 }
 
 /// Probe, then apply the minimum: an old Node is a different sentence from a broken one.
 fn acceptable(prober: &dyn Prober, path: &Path) -> Result<String, String> {
     let version = prober.probe(path)?;
     if major_of(&version) < MIN_MAJOR {
-        return Err(format!("is Node v{version}; v{MIN_MAJOR} or newer is needed"));
+        return Err(format!(
+            "is Node v{version}; v{MIN_MAJOR} or newer is needed"
+        ));
     }
     Ok(version)
 }
@@ -151,14 +171,24 @@ pub fn extra_dirs(home: Option<&Path>) -> Vec<PathBuf> {
     if let Some(home) = home {
         dirs.push(home.join(".volta").join("bin"));
         if let Ok(entries) = std::fs::read_dir(home.join(".nvm").join("versions").join("node")) {
-            let mut versions: Vec<PathBuf> = entries.filter_map(Result::ok).map(|entry| entry.path()).collect();
+            let mut versions: Vec<PathBuf> = entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .collect();
             // `v22.12.0` sorts after `v20.9.0` textually only by luck of the major's width; sort by
             // the parsed version so the newest is tried first.
             versions.sort_by_key(|dir| {
-                let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let name = dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 let parsed = parse_version(&name).unwrap_or_default();
                 let mut parts = parsed.split('.').map(|p| p.parse::<u64>().unwrap_or(0));
-                std::cmp::Reverse((parts.next().unwrap_or(0), parts.next().unwrap_or(0), parts.next().unwrap_or(0)))
+                std::cmp::Reverse((
+                    parts.next().unwrap_or(0),
+                    parts.next().unwrap_or(0),
+                    parts.next().unwrap_or(0),
+                ))
             });
             dirs.extend(versions.into_iter().map(|dir| dir.join("bin")));
         }
@@ -181,11 +211,12 @@ pub fn extra_dirs(home: Option<&Path>) -> Vec<PathBuf> {
 /// with no system Node, and failed on the runner beside it -- a coin flip on which host in a
 /// self-hosted pool took the job, which is not a property a test may have.
 #[must_use]
-pub fn system_candidates(
-    path_var: Option<&std::ffi::OsStr>,
-    extra: &[PathBuf],
-) -> Vec<PathBuf> {
-    let names: &[&str] = if cfg!(windows) { &["node.exe", "node.cmd"] } else { &["node"] };
+pub fn system_candidates(path_var: Option<&std::ffi::OsStr>, extra: &[PathBuf]) -> Vec<PathBuf> {
+    let names: &[&str] = if cfg!(windows) {
+        &["node.exe", "node.cmd"]
+    } else {
+        &["node"]
+    };
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
     let dirs = path_var
@@ -233,20 +264,77 @@ pub fn managed_dist_name(os: &str, arch: &str) -> String {
 /// Where the managed install's `node` binary sits, given the install directory.
 #[must_use]
 pub fn managed_binary(install_dir: &Path) -> PathBuf {
-    if cfg!(windows) { install_dir.join("node.exe") } else { install_dir.join("bin").join("node") }
+    if cfg!(windows) {
+        install_dir.join("node.exe")
+    } else {
+        install_dir.join("bin").join("node")
+    }
 }
 
 /// Fetches the two files an install needs. A trait so the install path is testable against a
 /// served fixture rather than nodejs.org.
+///
+/// It has grown a second method because the **plugin registry redirects** and nodejs.org does not:
+/// see [`Downloader::fetch_following_redirects`].
 #[async_trait::async_trait]
 pub trait Downloader: Send + Sync {
     async fn fetch(&self, url: &str, max_bytes: usize) -> std::io::Result<Vec<u8>>;
+
+    /// The same `GET`, following a redirect chain rather than reporting the `3xx` as a failure.
+    ///
+    /// Two methods rather than one, and the split is on purpose. Every caller of [`Self::fetch`]
+    /// addresses the bytes directly and a `3xx` there is a misconfiguration worth reporting; the
+    /// registry's `…/versions/{v}/download` route answers `302` to a presigned object-store URL by
+    /// design, because a presigned URL expires and must not sit inside a cacheable JSON document.
+    /// Giving `fetch` the redirect would have made every existing caller start following one, which
+    /// nothing asked for.
+    ///
+    /// # The default implementation, and why it is the right one for a fake
+    ///
+    /// It delegates to [`Self::fetch`], so an implementation that serves bytes for a URL -- every
+    /// test double in this workspace -- needs no second answer to "what is at this URL". The
+    /// redirect handling that a real chain needs lives in
+    /// [`crate::http::DaemonHttpTransport::download_following_redirects`], which overrides this,
+    /// and is tested there against a socket that really answers `302`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::fetch`], plus whatever the implementation refuses about the chain itself.
+    async fn fetch_following_redirects(
+        &self,
+        url: &str,
+        max_bytes: usize,
+    ) -> std::io::Result<Vec<u8>> {
+        self.fetch(url, max_bytes).await
+    }
 }
 
 #[async_trait::async_trait]
 impl Downloader for DaemonHttpTransport {
     async fn fetch(&self, url: &str, max_bytes: usize) -> std::io::Result<Vec<u8>> {
-        self.download(url, DownloadLimits { max_bytes, timeout: DOWNLOAD_TIMEOUT }).await
+        self.download(
+            url,
+            DownloadLimits {
+                max_bytes,
+                timeout: DOWNLOAD_TIMEOUT,
+            },
+        )
+        .await
+    }
+
+    async fn fetch_following_redirects(
+        &self,
+        url: &str,
+        max_bytes: usize,
+    ) -> std::io::Result<Vec<u8>> {
+        self.download_following_redirects(
+            url,
+            DownloadLimits {
+                max_bytes,
+                timeout: DOWNLOAD_TIMEOUT,
+            },
+        )
+        .await
     }
 }
 
@@ -266,7 +354,7 @@ impl Located {
         NodeRuntimeLocated {
             path: self.path.to_string_lossy().into_owned(),
             version: self.version.clone(),
-            source: self.source.clone(),
+            source: self.source,
         }
     }
 }
@@ -288,10 +376,12 @@ impl Resolution {
     pub fn to_msg(&self) -> NodeRuntimeResolution {
         NodeRuntimeResolution {
             node: self.node.as_ref().map(Located::to_msg),
-            configured: self.configured.as_ref().map(|(path, outcome)| NodeRuntimeResolutionConfigured {
-                path: path.to_string_lossy().into_owned(),
-                version: outcome.as_ref().ok().cloned(),
-                error: outcome.as_ref().err().cloned(),
+            configured: self.configured.as_ref().map(|(path, outcome)| {
+                NodeRuntimeResolutionConfigured {
+                    path: path.to_string_lossy().into_owned(),
+                    version: outcome.as_ref().ok().cloned(),
+                    error: outcome.as_ref().err().cloned(),
+                }
             }),
             system: self.system.as_ref().map(Located::to_msg),
             system_error: self.system_error.clone(),
@@ -328,7 +418,9 @@ pub struct NodeRuntimeStore {
 
 impl std::fmt::Debug for NodeRuntimeStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NodeRuntimeStore").field("state_dir", &self.state_dir).finish_non_exhaustive()
+        f.debug_struct("NodeRuntimeStore")
+            .field("state_dir", &self.state_dir)
+            .finish_non_exhaustive()
     }
 }
 
@@ -395,21 +487,36 @@ impl NodeRuntimeStore {
                 version: "override".to_string(),
                 source: NodeRuntimeSource::Configured,
             };
-            return Resolution { node: Some(located), ..Resolution::default() };
+            return Resolution {
+                node: Some(located),
+                ..Resolution::default()
+            };
         }
-        if let Some((at, cached)) = self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
+        if let Some((at, cached)) = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
             if at.elapsed() < CACHE_TTL {
                 return cached.clone();
             }
         }
         let fresh = self.resolve_uncached();
-        *self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((Instant::now(), fresh.clone()));
+        *self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((Instant::now(), fresh.clone()));
         fresh
     }
 
     /// Forget the cached resolution, so the next `resolve` probes again.
     pub fn invalidate(&self) {
-        *self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     fn resolve_uncached(&self) -> Resolution {
@@ -439,7 +546,11 @@ impl NodeRuntimeStore {
         for candidate in candidates {
             match acceptable(prober, &candidate) {
                 Ok(version) => {
-                    resolution.system = Some(Located { path: candidate, version, source: NodeRuntimeSource::System });
+                    resolution.system = Some(Located {
+                        path: candidate,
+                        version,
+                        source: NodeRuntimeSource::System,
+                    });
                     first_error = None;
                     break;
                 }
@@ -455,13 +566,20 @@ impl NodeRuntimeStore {
             if binary.is_file() {
                 match acceptable(prober, &binary) {
                     Ok(version) => {
-                        resolution.managed = Some(Located { path: binary, version, source: NodeRuntimeSource::Managed });
+                        resolution.managed = Some(Located {
+                            path: binary,
+                            version,
+                            source: NodeRuntimeSource::Managed,
+                        });
                     }
                     Err(reason) => {
                         // A managed install that does not run is nobody's choice and nothing to keep:
                         // removing it is what lets the next Download start clean rather than probe
                         // the same broken files again.
-                        eprintln!("[cadre] the managed Node at {} {reason}; removing it", binary.display());
+                        eprintln!(
+                            "[cadre] the managed Node at {} {reason}; removing it",
+                            binary.display()
+                        );
                         let _ = std::fs::remove_dir_all(&dir);
                     }
                 }
@@ -469,7 +587,10 @@ impl NodeRuntimeStore {
         }
 
         if resolution.node.is_none() {
-            resolution.node = resolution.system.clone().or_else(|| resolution.managed.clone());
+            resolution.node = resolution
+                .system
+                .clone()
+                .or_else(|| resolution.managed.clone());
         }
         resolution
     }
@@ -513,13 +634,23 @@ impl NodeRuntimeStore {
         let other = |what: String| std::io::Error::other(what);
         let (os, arch) = dist_target().map_err(other)?;
         let dist = managed_dist_name(os, arch);
-        let archive_name = if os == "win" { format!("{dist}.zip") } else { format!("{dist}.tar.gz") };
+        let archive_name = if os == "win" {
+            format!("{dist}.zip")
+        } else {
+            format!("{dist}.tar.gz")
+        };
         let base = format!("{DIST_BASE}/v{MANAGED_VERSION}");
 
-        let sums = self.downloader.fetch(&format!("{base}/SHASUMS256.txt"), MAX_SHASUMS_BYTES).await?;
+        let sums = self
+            .downloader
+            .fetch(&format!("{base}/SHASUMS256.txt"), MAX_SHASUMS_BYTES)
+            .await?;
         let expected = expected_digest(&String::from_utf8_lossy(&sums), &archive_name)
             .ok_or_else(|| other(format!("SHASUMS256.txt does not list {archive_name}")))?;
-        let archive = self.downloader.fetch(&format!("{base}/{archive_name}"), MAX_ARCHIVE_BYTES).await?;
+        let archive = self
+            .downloader
+            .fetch(&format!("{base}/{archive_name}"), MAX_ARCHIVE_BYTES)
+            .await?;
         let actual = sha256_hex(&archive);
         if actual != expected {
             return Err(other(format!(
@@ -530,13 +661,21 @@ impl NodeRuntimeStore {
         let root = self.managed_root();
         let target = root.join(&dist);
         std::fs::create_dir_all(&root)?;
-        let scratch = root.join(format!(".unpack-{}-{}", std::process::id(), chrono::Utc::now().timestamp_millis()));
+        let scratch = root.join(format!(
+            ".unpack-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_millis()
+        ));
         let unpacked = tokio::task::spawn_blocking({
             let scratch = scratch.clone();
             let is_zip = os == "win";
             move || -> std::io::Result<()> {
                 std::fs::create_dir_all(&scratch)?;
-                if is_zip { unpack_zip(&archive, &scratch) } else { unpack_tar_gz(&archive, &scratch) }
+                if is_zip {
+                    unpack_zip(&archive, &scratch)
+                } else {
+                    unpack_tar_gz(&archive, &scratch)
+                }
             }
         })
         .await
@@ -552,7 +691,9 @@ impl NodeRuntimeStore {
             Ok(version) => version,
             Err(reason) => {
                 let _ = std::fs::remove_dir_all(&scratch);
-                return Err(other(format!("the downloaded Node {reason}; nothing was installed")));
+                return Err(other(format!(
+                    "the downloaded Node {reason}; nothing was installed"
+                )));
             }
         };
         // Replace whatever was there: a broken install `resolve` has not yet swept, or an older one.
@@ -561,7 +702,11 @@ impl NodeRuntimeStore {
         }
         std::fs::rename(&staged, &target)?;
         let _ = std::fs::remove_dir_all(&scratch);
-        Ok(Located { path: managed_binary(&target), version, source: NodeRuntimeSource::Managed })
+        Ok(Located {
+            path: managed_binary(&target),
+            version,
+            source: NodeRuntimeSource::Managed,
+        })
     }
 }
 
@@ -579,36 +724,50 @@ pub fn expected_digest(sums: &str, name: &str) -> Option<String> {
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest as _, Sha256};
-    Sha256::digest(bytes).iter().fold(String::with_capacity(64), |mut out, byte| {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{byte:02x}");
-        out
-    })
+    lower_hex(&Sha256::digest(bytes))
+}
+
+/// Lower-case, zero-padded hex of `bytes`: the same text `format!("{:x}", digest)` produced when
+/// sha2 0.10's `GenericArray` output implemented `LowerHex`. sha2 0.11's `Array` does not, so the
+/// digest call sites that relied on it come through here instead.
+#[must_use]
+pub fn lower_hex(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut out, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
 }
 
 /// Unpack a `.tar.gz` into `into`, refusing any entry that would land outside it.
 fn unpack_tar_gz(bytes: &[u8], into: &Path) -> std::io::Result<()> {
-    let decoder = flate2::read::GzDecoder::new(bytes);
-    let mut archive = tar::Archive::new(decoder);
-    // `tar` already refuses `..` and absolute paths in `unpack`; symlinks pointing out are refused
-    // too since 0.4.36. Preserve permissions so `bin/node` stays executable.
-    archive.set_preserve_permissions(true);
-    archive.set_overwrite(true);
-    archive.unpack(into)
+    unpack_managed(bytes, ArchiveKind::TarGz, into)
 }
 
-#[cfg(windows)]
+/// Unpack a `.zip` into `into`, refusing any entry that would land outside it.
 fn unpack_zip(bytes: &[u8], into: &Path) -> std::io::Result<()> {
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
-        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("not a zip: {err}")))?;
-    archive
-        .extract(into)
-        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("could not unpack: {err}")))
+    unpack_managed(bytes, ArchiveKind::Zip, into)
 }
 
-#[cfg(not(windows))]
-fn unpack_zip(_bytes: &[u8], _into: &Path) -> std::io::Result<()> {
-    Err(std::io::Error::other("zip archives are only unpacked on Windows"))
+/// Both of the above, through the daemon's one unpacker ([`crate::plugins::unpack`]).
+///
+/// There were two unpackers here before this call -- this one and the plugin installer's -- and the
+/// refusals they disagreed on were a hole nobody could see from either call site. Consolidating them
+/// was meant to unify the *refusals*, not to change what a Node install contains, so this asks for
+/// [`LinkPolicy::Create`]: nodejs.org's Unix tarball ships `bin/npm` and `bin/npx` as relative
+/// symlinks into `lib/node_modules/npm`, and a managed runtime without them is a Node with no npm --
+/// a break that would surface long after this code, the first time anything pointed a tool at it.
+/// The links are created only after their targets are proved to resolve inside the unpacked tree,
+/// which is the property `tar`'s own `unpack` gave this caller and the reason it was safe.
+///
+/// A plugin package gets no such permission: [`unpack_archive`](crate::plugins::unpack::unpack_archive)
+/// refuses every link, and only this call opts out.
+fn unpack_managed(bytes: &[u8], kind: ArchiveKind, into: &Path) -> std::io::Result<()> {
+    unpack_archive_with(bytes, kind, into, MAX_UNPACKED_BYTES, LinkPolicy::Create)
+        .map(|_written| ())
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
 }
 
 /// The one sentence the supervisor shows when nothing resolves.
@@ -626,7 +785,9 @@ pub fn answer(
     command: &ClientCommand,
 ) -> Option<DaemonEvent> {
     match command {
-        ClientCommand::MachineNodeReadCmd(cmd) => Some(result(store, &cmd.machine_id, cmd.request_id.clone())),
+        ClientCommand::MachineNodeReadCmd(cmd) => {
+            Some(result(store, &cmd.machine_id, cmd.request_id.clone()))
+        }
         ClientCommand::MachineNodeWriteCmd(cmd) => {
             if !may_write {
                 return Some(crate::models::refusal(
@@ -656,7 +817,11 @@ pub fn answer(
 
 /// `machine.node.result` for the resolution as it stands.
 #[must_use]
-pub fn result(store: &NodeRuntimeStore, machine_id: &str, request_id: Option<String>) -> DaemonEvent {
+pub fn result(
+    store: &NodeRuntimeStore,
+    machine_id: &str,
+    request_id: Option<String>,
+) -> DaemonEvent {
     let resolution = store.resolve();
     let configured = crate::paths::read_node_path(store.state_dir());
     DaemonEvent::MachineNodeResult(MachineNodeResult {
@@ -674,6 +839,24 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
+    /// The text these helpers produce is a wire format: asset digests, scene fingerprints and the
+    /// `.sha256` files `cadre daemon` writes are compared against values the TypeScript and the
+    /// release tooling computed, so it has to stay byte-identical across the sha2 0.11 bump. These
+    /// are NIST's own vectors for "abc" and for the empty message.
+    #[test]
+    fn sha256_hex_and_lower_hex_keep_the_bytes_they_always_had() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(lower_hex(&[0x00, 0x0f, 0x10, 0xff]), "000f10ff");
+        assert_eq!(lower_hex(&[]), "");
+    }
+
     /// Answers by exact path: a version for a good one, an error for a bad one, and "could not run
     /// it" for anything unlisted -- which is what a file that is not Node gets in production too.
     struct ScriptedProber(Mutex<BTreeMap<PathBuf, Result<String, String>>>);
@@ -686,7 +869,12 @@ mod tests {
 
     impl Prober for ScriptedProber {
         fn probe(&self, path: &Path) -> Result<String, String> {
-            self.0.lock().unwrap().get(path).cloned().unwrap_or_else(|| Err("could not run it".to_string()))
+            self.0
+                .lock()
+                .unwrap()
+                .get(path)
+                .cloned()
+                .unwrap_or_else(|| Err("could not run it".to_string()))
         }
     }
 
@@ -698,7 +886,10 @@ mod tests {
 
     impl FakeDownloader {
         fn new(files: Vec<(String, Vec<u8>)>) -> Arc<Self> {
-            Arc::new(Self { files: Mutex::new(files.into_iter().collect()), asked: Mutex::new(Vec::new()) })
+            Arc::new(Self {
+                files: Mutex::new(files.into_iter().collect()),
+                asked: Mutex::new(Vec::new()),
+            })
         }
     }
 
@@ -707,16 +898,25 @@ mod tests {
         async fn fetch(&self, url: &str, max_bytes: usize) -> std::io::Result<Vec<u8>> {
             self.asked.lock().unwrap().push(url.to_string());
             let files = self.files.lock().unwrap();
-            let body = files.get(url).ok_or_else(|| std::io::Error::other(format!("{url} answered HTTP 404")))?;
+            let body = files
+                .get(url)
+                .ok_or_else(|| std::io::Error::other(format!("{url} answered HTTP 404")))?;
             if body.len() > max_bytes {
-                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "too large"));
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "too large",
+                ));
             }
             Ok(body.clone())
         }
     }
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("cadre-node-runtime-{tag}-{}-{}", std::process::id(), chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)));
+        let dir = std::env::temp_dir().join(format!(
+            "cadre-node-runtime-{tag}-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -727,10 +927,19 @@ mod tests {
     }
 
     fn node_name() -> &'static str {
-        if cfg!(windows) { "node.exe" } else { "node" }
+        if cfg!(windows) {
+            "node.exe"
+        } else {
+            "node"
+        }
     }
 
-    fn store(state: &Path, prober: Arc<dyn Prober>, downloader: Arc<dyn Downloader>, path_dirs: &[PathBuf]) -> NodeRuntimeStore {
+    fn store(
+        state: &Path,
+        prober: Arc<dyn Prober>,
+        downloader: Arc<dyn Downloader>,
+        path_dirs: &[PathBuf],
+    ) -> NodeRuntimeStore {
         let path_var = std::env::join_paths(path_dirs).ok();
         // No home: the extra directories are not part of what these tests stage.
         // No scan set beyond the `PATH` a case states: see `system_candidates`.
@@ -745,7 +954,9 @@ mod tests {
         let candidates = system_candidates(std::env::var_os("PATH").as_deref(), &extra_dirs(None));
         match candidates.first() {
             Some(node) => {
-                let version = ProcessProber.probe(node).unwrap_or_else(|err| panic!("{}: {err}", node.display()));
+                let version = ProcessProber
+                    .probe(node)
+                    .unwrap_or_else(|err| panic!("{}: {err}", node.display()));
                 assert!(parse_version(&version).is_some(), "{version}");
             }
             None => eprintln!("no node on this host's PATH; the real probe is not exercised here"),
@@ -760,7 +971,10 @@ mod tests {
     fn parses_what_node_prints() {
         assert_eq!(parse_version("v22.12.0\n").as_deref(), Some("22.12.0"));
         assert_eq!(parse_version("20.9.0").as_deref(), Some("20.9.0"));
-        assert_eq!(parse_version("v24.11.0-nightly").as_deref(), Some("24.11.0"));
+        assert_eq!(
+            parse_version("v24.11.0-nightly").as_deref(),
+            Some("24.11.0")
+        );
         assert_eq!(parse_version("node: command not found"), None);
         assert_eq!(parse_version(""), None);
     }
@@ -773,8 +987,15 @@ mod tests {
             expected_digest(sums, "node-v22.12.0-win-x64.zip").as_deref(),
             Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
         );
-        assert_eq!(expected_digest(sums, "node-v22.12.0-linux-x64.tar.gz"), None, "a malformed digest is not a digest");
-        assert_eq!(expected_digest(sums, "node-v22.12.0-darwin-arm64.tar.gz"), None);
+        assert_eq!(
+            expected_digest(sums, "node-v22.12.0-linux-x64.tar.gz"),
+            None,
+            "a malformed digest is not a digest"
+        );
+        assert_eq!(
+            expected_digest(sums, "node-v22.12.0-darwin-arm64.tar.gz"),
+            None
+        );
     }
 
     #[test]
@@ -790,10 +1011,21 @@ mod tests {
             (mine.clone(), Ok("23.1.0".to_string())),
             (system.clone(), Ok("22.12.0".to_string())),
         ]);
-        let store = store(&state, prober, FakeDownloader::new(vec![]), &[bin.clone()]);
+        let store = store(
+            &state,
+            prober,
+            FakeDownloader::new(vec![]),
+            std::slice::from_ref(&bin),
+        );
         let resolution = store.resolve();
-        assert_eq!(resolution.node.as_ref().map(|n| (&n.path, n.source.clone())), Some((&mine, NodeRuntimeSource::Configured)));
-        assert_eq!(resolution.configured, Some((mine, Ok("23.1.0".to_string()))));
+        assert_eq!(
+            resolution.node.as_ref().map(|n| (&n.path, n.source)),
+            Some((&mine, NodeRuntimeSource::Configured))
+        );
+        assert_eq!(
+            resolution.configured,
+            Some((mine, Ok("23.1.0".to_string())))
+        );
         assert_eq!(resolution.system.as_ref().map(|n| &n.path), Some(&system));
         assert_eq!(resolution.system_error, None);
     }
@@ -810,9 +1042,15 @@ mod tests {
         let store = store(&state, prober, FakeDownloader::new(vec![]), &[bin]);
         let resolution = store.resolve();
         // The system Node is what runs...
-        assert_eq!(resolution.node.as_ref().map(|n| n.source.clone()), Some(NodeRuntimeSource::System));
+        assert_eq!(
+            resolution.node.as_ref().map(|n| n.source),
+            Some(NodeRuntimeSource::System)
+        );
         // ...and the configured one is still reported, with why, so Settings can say so.
-        assert_eq!(resolution.configured, Some((mine, Err("could not run it".to_string()))));
+        assert_eq!(
+            resolution.configured,
+            Some((mine, Err("could not run it".to_string())))
+        );
     }
 
     #[test]
@@ -828,13 +1066,27 @@ mod tests {
             (old.clone(), Ok("18.20.4".to_string())),
             (new.clone(), Ok("22.12.0".to_string())),
         ]);
-        let store = store(&state, prober, FakeDownloader::new(vec![]), &[old_bin.clone(), new_bin.clone()]);
+        let store = store(
+            &state,
+            prober,
+            FakeDownloader::new(vec![]),
+            &[old_bin.clone(), new_bin.clone()],
+        );
         let resolution = store.resolve();
-        assert_eq!(resolution.system.as_ref().map(|n| &n.path), Some(&new), "PATH order, first acceptable wins");
+        assert_eq!(
+            resolution.system.as_ref().map(|n| &n.path),
+            Some(&new),
+            "PATH order, first acceptable wins"
+        );
         assert_eq!(resolution.system_error, None);
 
         // Only the old one on PATH: no node, and the sentence says which and why.
-        let store = self::store(&state, ScriptedProber::new(vec![(old.clone(), Ok("18.20.4".to_string()))]), FakeDownloader::new(vec![]), &[old_bin]);
+        let store = self::store(
+            &state,
+            ScriptedProber::new(vec![(old.clone(), Ok("18.20.4".to_string()))]),
+            FakeDownloader::new(vec![]),
+            &[old_bin],
+        );
         let resolution = store.resolve();
         assert_eq!(resolution.node, None);
         assert_eq!(
@@ -847,10 +1099,18 @@ mod tests {
     fn nothing_anywhere_is_an_empty_resolution_with_a_reason() {
         let state = temp_dir("nothing");
         let empty = temp_dir("nothing-bin");
-        let store = store(&state, ScriptedProber::new(vec![]), FakeDownloader::new(vec![]), &[empty]);
+        let store = store(
+            &state,
+            ScriptedProber::new(vec![]),
+            FakeDownloader::new(vec![]),
+            &[empty],
+        );
         let resolution = store.resolve();
         assert_eq!(resolution.node, None);
-        assert_eq!(resolution.system_error.as_deref(), Some("no `node` on PATH"));
+        assert_eq!(
+            resolution.system_error.as_deref(),
+            Some("no `node` on PATH")
+        );
         assert_eq!(resolution.configured, None);
         assert_eq!(resolution.managed, None);
     }
@@ -870,8 +1130,17 @@ mod tests {
         let planted = extra.join(node_name());
         touch(&planted);
         // The prober knows nothing about it, exactly as it knows nothing of a host's own `node`.
-        let store = store(&state, ScriptedProber::new(vec![]), FakeDownloader::new(vec![]), &[]);
-        assert_eq!(store.resolve().system_error.as_deref(), Some("no `node` on PATH"), "an empty scan set");
+        let store = store(
+            &state,
+            ScriptedProber::new(vec![]),
+            FakeDownloader::new(vec![]),
+            &[],
+        );
+        assert_eq!(
+            store.resolve().system_error.as_deref(),
+            Some("no `node` on PATH"),
+            "an empty scan set"
+        );
 
         let with_extra = NodeRuntimeStore::with_parts(
             &state,
@@ -884,7 +1153,11 @@ mod tests {
             with_extra.resolve().system_error.as_deref(),
             Some(format!("{} could not run it", planted.display()).as_str()),
         );
-        assert_eq!(with_extra.resolve().node, None, "found is not the same as usable");
+        assert_eq!(
+            with_extra.resolve().node,
+            None,
+            "found is not the same as usable"
+        );
     }
 
     /// The scan set is asked on **every** resolve, not snapshotted at construction.
@@ -934,25 +1207,56 @@ mod tests {
         let system = bin.join(node_name());
         touch(&system);
         let prober = ScriptedProber::new(vec![(system.clone(), Ok("22.12.0".to_string()))]);
-        let store = store(&state, Arc::clone(&prober) as Arc<dyn Prober>, FakeDownloader::new(vec![]), &[bin]);
-        assert_eq!(store.resolve().node.as_ref().map(|n| n.version.as_str()), Some("22.12.0"));
+        let store = store(
+            &state,
+            Arc::clone(&prober) as Arc<dyn Prober>,
+            FakeDownloader::new(vec![]),
+            &[bin],
+        );
+        assert_eq!(
+            store.resolve().node.as_ref().map(|n| n.version.as_str()),
+            Some("22.12.0")
+        );
         // The world changes under the cache: not seen until something invalidates it.
-        prober.0.lock().unwrap().insert(system.clone(), Ok("24.0.0".to_string()));
-        assert_eq!(store.resolve().node.as_ref().map(|n| n.version.as_str()), Some("22.12.0"));
+        prober
+            .0
+            .lock()
+            .unwrap()
+            .insert(system.clone(), Ok("24.0.0".to_string()));
+        assert_eq!(
+            store.resolve().node.as_ref().map(|n| n.version.as_str()),
+            Some("22.12.0")
+        );
         store.write(None, None).unwrap();
-        assert_eq!(store.resolve().node.as_ref().map(|n| n.version.as_str()), Some("24.0.0"));
+        assert_eq!(
+            store.resolve().node.as_ref().map(|n| n.version.as_str()),
+            Some("24.0.0")
+        );
     }
 
     #[test]
     fn a_broken_managed_install_is_swept_rather_than_kept() {
         let state = temp_dir("managed-broken");
-        let dir = match NodeRuntimeStore::with_parts(&state, ScriptedProber::new(vec![]), FakeDownloader::new(vec![]), None, Arc::new(Vec::new)).managed_dir() {
+        let dir = match NodeRuntimeStore::with_parts(
+            &state,
+            ScriptedProber::new(vec![]),
+            FakeDownloader::new(vec![]),
+            None,
+            Arc::new(Vec::new),
+        )
+        .managed_dir()
+        {
             Ok(dir) => dir,
             Err(_) => return, // no download for this target: nothing to sweep
         };
         let binary = managed_binary(&dir);
         touch(&binary);
-        let store = store(&state, ScriptedProber::new(vec![]), FakeDownloader::new(vec![]), &[]);
+        let store = store(
+            &state,
+            ScriptedProber::new(vec![]),
+            FakeDownloader::new(vec![]),
+            &[],
+        );
         let resolution = store.resolve();
         assert_eq!(resolution.managed, None);
         assert!(!dir.exists(), "a managed Node that does not run is removed");
@@ -960,12 +1264,17 @@ mod tests {
 
     /// A tarball with `<dist>/bin/node` in it -- what nodejs.org's archive unpacks to.
     fn tar_gz_with(dist: &str, contents: &[u8]) -> Vec<u8> {
-        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
         let mut header = tar::Header::new_gnu();
         header.set_size(contents.len() as u64);
         header.set_mode(0o755);
         header.set_cksum();
-        builder.append_data(&mut header, format!("{dist}/bin/node"), contents).unwrap();
+        builder
+            .append_data(&mut header, format!("{dist}/bin/node"), contents)
+            .unwrap();
         builder.into_inner().unwrap().finish().unwrap()
     }
 
@@ -973,7 +1282,12 @@ mod tests {
     fn zip_with(dist: &str, contents: &[u8]) -> Vec<u8> {
         use std::io::Write as _;
         let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        writer.start_file(format!("{dist}/node.exe"), zip::write::SimpleFileOptions::default()).unwrap();
+        writer
+            .start_file(
+                format!("{dist}/node.exe"),
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
         writer.write_all(contents).unwrap();
         writer.finish().unwrap().into_inner()
     }
@@ -990,7 +1304,9 @@ mod tests {
     #[tokio::test]
     async fn install_verifies_the_digest_unpacks_probes_and_only_then_renames_into_place() {
         let state = temp_dir("install");
-        let Ok((os, arch)) = dist_target() else { return };
+        let Ok((os, arch)) = dist_target() else {
+            return;
+        };
         let dist = managed_dist_name(os, arch);
         let (archive_name, archive) = archive_for(os, &dist, b"fake node");
         let sums = format!("{}  {archive_name}\n", sha256_hex(&archive));
@@ -1006,24 +1322,42 @@ mod tests {
         struct SuffixProber;
         impl Prober for SuffixProber {
             fn probe(&self, path: &Path) -> Result<String, String> {
-                if path.ends_with(managed_binary(Path::new("x")).strip_prefix("x").unwrap()) && path.is_file() {
+                if path.ends_with(managed_binary(Path::new("x")).strip_prefix("x").unwrap())
+                    && path.is_file()
+                {
                     Ok("22.12.0".to_string())
                 } else {
                     Err("could not run it".to_string())
                 }
             }
         }
-        let store = NodeRuntimeStore::with_parts(&state, Arc::new(SuffixProber), Arc::clone(&downloader) as Arc<dyn Downloader>, None, Arc::new(Vec::new));
+        let store = NodeRuntimeStore::with_parts(
+            &state,
+            Arc::new(SuffixProber),
+            Arc::clone(&downloader) as Arc<dyn Downloader>,
+            None,
+            Arc::new(Vec::new),
+        );
 
         let located = store.install().await.unwrap();
         assert_eq!(located.path, binary);
         assert_eq!(located.source, NodeRuntimeSource::Managed);
         assert!(binary.is_file());
         assert_eq!(std::fs::read(&binary).unwrap(), b"fake node");
-        let leftovers: Vec<_> = std::fs::read_dir(state.join("node")).unwrap().filter_map(Result::ok)
-            .filter(|e| e.file_name().to_string_lossy().starts_with(".unpack-")).collect();
-        assert!(leftovers.is_empty(), "no scratch directory survives a successful install");
-        assert_eq!(downloader.asked.lock().unwrap().len(), 2, "the sums, then the archive");
+        let leftovers: Vec<_> = std::fs::read_dir(state.join("node"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".unpack-"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "no scratch directory survives a successful install"
+        );
+        assert_eq!(
+            downloader.asked.lock().unwrap().len(),
+            2,
+            "the sums, then the archive"
+        );
 
         // And a resolve now finds it, as managed.
         let resolution = store.resolve();
@@ -1034,24 +1368,41 @@ mod tests {
     #[tokio::test]
     async fn install_refuses_an_archive_whose_digest_does_not_match_and_installs_nothing() {
         let state = temp_dir("install-bad-digest");
-        let Ok((os, arch)) = dist_target() else { return };
+        let Ok((os, arch)) = dist_target() else {
+            return;
+        };
         let dist = managed_dist_name(os, arch);
         let (archive_name, archive) = archive_for(os, &dist, b"tampered");
         let base = format!("{DIST_BASE}/v{MANAGED_VERSION}");
         let downloader = FakeDownloader::new(vec![
-            (format!("{base}/SHASUMS256.txt"), format!("{}  {archive_name}\n", "0".repeat(64)).into_bytes()),
+            (
+                format!("{base}/SHASUMS256.txt"),
+                format!("{}  {archive_name}\n", "0".repeat(64)).into_bytes(),
+            ),
             (format!("{base}/{archive_name}"), archive),
         ]);
-        let store = NodeRuntimeStore::with_parts(&state, ScriptedProber::new(vec![]), downloader, None, Arc::new(Vec::new));
+        let store = NodeRuntimeStore::with_parts(
+            &state,
+            ScriptedProber::new(vec![]),
+            downloader,
+            None,
+            Arc::new(Vec::new),
+        );
         let err = store.install().await.unwrap_err();
-        assert!(err.to_string().contains("did not match its published SHA-256"), "{err}");
+        assert!(
+            err.to_string()
+                .contains("did not match its published SHA-256"),
+            "{err}"
+        );
         assert!(!state.join("node").join(&dist).exists());
     }
 
     #[tokio::test]
     async fn install_refuses_a_download_that_does_not_run_and_installs_nothing() {
         let state = temp_dir("install-bad-binary");
-        let Ok((os, arch)) = dist_target() else { return };
+        let Ok((os, arch)) = dist_target() else {
+            return;
+        };
         let dist = managed_dist_name(os, arch);
         let (archive_name, archive) = archive_for(os, &dist, b"not node");
         let sums = format!("{}  {archive_name}\n", sha256_hex(&archive));
@@ -1061,25 +1412,49 @@ mod tests {
             (format!("{base}/{archive_name}"), archive),
         ]);
         // Nothing is acceptable to this prober.
-        let store = NodeRuntimeStore::with_parts(&state, ScriptedProber::new(vec![]), downloader, None, Arc::new(Vec::new));
+        let store = NodeRuntimeStore::with_parts(
+            &state,
+            ScriptedProber::new(vec![]),
+            downloader,
+            None,
+            Arc::new(Vec::new),
+        );
         let err = store.install().await.unwrap_err();
-        assert!(err.to_string().contains("the downloaded Node could not run it"), "{err}");
+        assert!(
+            err.to_string()
+                .contains("the downloaded Node could not run it"),
+            "{err}"
+        );
         assert!(!state.join("node").join(&dist).exists());
-        let leftovers: Vec<_> = std::fs::read_dir(state.join("node")).unwrap().filter_map(Result::ok).collect();
-        assert!(leftovers.is_empty(), "the scratch directory is removed on refusal");
+        let leftovers: Vec<_> = std::fs::read_dir(state.join("node"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "the scratch directory is removed on refusal"
+        );
     }
 
     #[test]
     fn answers_read_and_write_and_refuses_a_stale_write() {
         let state = temp_dir("answer");
-        let store = store(&state, ScriptedProber::new(vec![]), FakeDownloader::new(vec![]), &[]);
+        let store = store(
+            &state,
+            ScriptedProber::new(vec![]),
+            FakeDownloader::new(vec![]),
+            &[],
+        );
         let now = || "2026-09-04T00:00:00Z".to_string();
-        let read = ClientCommand::MachineNodeReadCmd(cadre_protocol::generated::MachineNodeReadCmd {
-            r#type: "machine.node.read".to_string(),
-            machine_id: "m-1".to_string(),
-            request_id: Some("r-1".to_string()),
-        });
-        let Some(DaemonEvent::MachineNodeResult(result)) = answer(&store, true, &now, &read) else { panic!("a read is answered") };
+        let read =
+            ClientCommand::MachineNodeReadCmd(cadre_protocol::generated::MachineNodeReadCmd {
+                r#type: "machine.node.read".to_string(),
+                machine_id: "m-1".to_string(),
+                request_id: Some("r-1".to_string()),
+            });
+        let Some(DaemonEvent::MachineNodeResult(result)) = answer(&store, true, &now, &read) else {
+            panic!("a read is answered")
+        };
         assert_eq!(result.machine_id, "m-1");
         assert_eq!(result.request_id.as_deref(), Some("r-1"));
         assert_eq!(result.resolution.node, None);
@@ -1095,19 +1470,59 @@ mod tests {
                 request_id: Some("r-2".to_string()),
             })
         };
-        let Some(DaemonEvent::MachineNodeResult(written)) = answer(&store, true, &now, &write(Some("/opt/node"), Some(&version))) else { panic!() };
-        assert_eq!(written.resolution.configured.as_ref().map(|c| c.path.as_str()), Some("/opt/node"));
+        let Some(DaemonEvent::MachineNodeResult(written)) = answer(
+            &store,
+            true,
+            &now,
+            &write(Some("/opt/node"), Some(&version)),
+        ) else {
+            panic!()
+        };
+        assert_eq!(
+            written
+                .resolution
+                .configured
+                .as_ref()
+                .map(|c| c.path.as_str()),
+            Some("/opt/node")
+        );
         assert_ne!(written.version, version);
-        assert_eq!(crate::paths::read_node_path(&state).as_deref(), Some("/opt/node"));
+        assert_eq!(
+            crate::paths::read_node_path(&state).as_deref(),
+            Some("/opt/node")
+        );
 
         // The token from before the write no longer describes the file: refused, nothing changed.
-        let Some(DaemonEvent::SessionEvent(refused)) = answer(&store, true, &now, &write(Some("/elsewhere"), Some(&version))) else { panic!() };
-        assert!(refused.event.data.unwrap()["message"].as_str().unwrap().contains("changed while you were editing"));
-        assert_eq!(crate::paths::read_node_path(&state).as_deref(), Some("/opt/node"));
+        let Some(DaemonEvent::SessionEvent(refused)) = answer(
+            &store,
+            true,
+            &now,
+            &write(Some("/elsewhere"), Some(&version)),
+        ) else {
+            panic!()
+        };
+        assert!(refused.event.data.unwrap()["message"]
+            .as_str()
+            .unwrap()
+            .contains("changed while you were editing"));
+        assert_eq!(
+            crate::paths::read_node_path(&state).as_deref(),
+            Some("/opt/node")
+        );
 
         // Not the owner: refused before anything is read or written.
-        let Some(DaemonEvent::SessionEvent(refused)) = answer(&store, false, &now, &write(None, None)) else { panic!() };
-        assert!(refused.event.data.unwrap()["message"].as_str().unwrap().contains("owner"));
-        assert_eq!(crate::paths::read_node_path(&state).as_deref(), Some("/opt/node"));
+        let Some(DaemonEvent::SessionEvent(refused)) =
+            answer(&store, false, &now, &write(None, None))
+        else {
+            panic!()
+        };
+        assert!(refused.event.data.unwrap()["message"]
+            .as_str()
+            .unwrap()
+            .contains("owner"));
+        assert_eq!(
+            crate::paths::read_node_path(&state).as_deref(),
+            Some("/opt/node")
+        );
     }
 }

@@ -2,23 +2,26 @@ package server
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/accounts"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/email"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/lifecycle"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/password"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/accounts"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/email"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/password"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 /*
@@ -157,7 +160,12 @@ var (
 	// the single-use table knows and has no reason to say.
 	errRouteAltchaExpired = errors.New("altcha expired")
 	errRouteDeviceKeyUsed = errors.New("device key in use")
-	errRouteInvalidToken  = errors.New("invalid or expired token")
+	// The two key-proof refusals (#871), 400 with their own text like the altcha ones: a client
+	// that sent no proof to a relay that requires one, and a proof that does not prove this key
+	// (a wrong, spent or expired challenge, a bad signature, or another key's challenge).
+	errRouteKeyProofRequired = errors.New("key proof required")
+	errRouteKeyProofInvalid  = errors.New("key proof invalid")
+	errRouteInvalidToken     = errors.New("invalid or expired token")
 	// errRouteInvalidRequest is `INVALID_REQUEST`, and it is deliberately **400 rather than 404**:
 	// `POST /auth/device/approve` answers it for an unknown, expired and non-pending user code
 	// alike, so the route does not disclose whether a code exists.
@@ -166,6 +174,9 @@ var (
 
 type accountWriteHandlers struct {
 	routes *AccountRoutes
+	// log is routes.Logger, or a discard handler when that is nil -- normalised once here, as
+	// every other optional logger in this service is, so no call site needs a nil check.
+	log *slog.Logger
 }
 
 // registerAccountWrites mounts the seven mutating routes, or refuses them.
@@ -178,7 +189,11 @@ type accountWriteHandlers struct {
 // device routes are behind RequireUser on both branches, which is what keeps an anonymous
 // `POST /auth/devices` answering 401 whether or not a writer is configured.
 func registerAccountWrites(mux *http.ServeMux, routes *AccountRoutes) {
-	handlers := &accountWriteHandlers{routes: routes}
+	logger := routes.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	handlers := &accountWriteHandlers{routes: routes, log: logger}
 	guarded := func(pattern string, handler http.HandlerFunc) {
 		mux.Handle(pattern, routes.Verifier.RequireUser(handler))
 	}
@@ -204,6 +219,9 @@ func registerAccountWrites(mux *http.ServeMux, routes *AccountRoutes) {
 	mux.HandleFunc("POST /auth/logout", handlers.logout)
 	mux.HandleFunc("POST /auth/device/poll", handlers.devicePoll)
 	mux.HandleFunc("POST /auth/device/start", handlers.deviceStart)
+	// #880: taking an address back from an unconfirmed sign-up. See reclaim.go.
+	mux.HandleFunc("POST /auth/reclaim", handlers.requestReclaim)
+	mux.HandleFunc("POST /auth/reclaim/confirm", handlers.confirmReclaim)
 	guarded("POST /auth/device/approve", handlers.deviceApprove)
 	// Guarded like approve: deciding a device request is an account action, so it needs the
 	// account. An unauthenticated deny would let anyone who learned a user code refuse a login
@@ -211,6 +229,7 @@ func registerAccountWrites(mux *http.ServeMux, routes *AccountRoutes) {
 	guarded("POST /auth/device/deny", handlers.deviceDeny)
 	guarded("POST /auth/devices", handlers.registerDevice)
 	guarded("DELETE /auth/devices/{id}", handlers.revokeDevice)
+	guarded("PUT /auth/devices/{id}/cert", handlers.setDeviceCert)
 }
 
 // The write routes, split by whether they authenticate, in one place so the served and the
@@ -231,10 +250,15 @@ var (
 		// header here: one that is present is ignored rather than rejected, which is the opposite
 		// of `POST /enroll/machine`'s rule and is deliberate -- there is no credential to spend.
 		"POST /auth/device/start",
+		// The address-reclaim pair (#880): the owner of an address has no account to sign in with,
+		// which is the whole situation they are in. The confirm route's credential is its token.
+		"POST /auth/reclaim",
+		"POST /auth/reclaim/confirm",
 	}
 	authenticatedWritePatterns = []string{
 		"POST /auth/devices",
 		"DELETE /auth/devices/{id}",
+		"PUT /auth/devices/{id}/cert",
 		// User-only: the approver's own id is what the device receives a token for.
 		"POST /auth/device/approve",
 	}
@@ -348,20 +372,23 @@ func decodeDevicePollRequest(raw []byte) (devicePollRequest, error) {
 type deviceStartRequest struct {
 	DeviceKind      string  `json:"deviceKind"`
 	DevicePublicKey *string `json:"devicePublicKey"`
+	Proof           *keyProof
 }
 
 // valid is `DeviceAuthStartRequest`: `deviceKind` is the closed `DeviceKind` enum and
 // `devicePublicKey` is `z.string().min(1).optional()`.
 //
-// The public key is **caller-asserted and never verified** -- it is whatever the device says it is,
-// and the flow's security rests on the user code rather than on the key. Reproduced rather than
-// tightened: verifying it here would refuse a device the relay enrols.
+// The public key is proven when a `proof` accompanies it (#871), and may be sent without one only
+// while the relay does not require it (AccountRoutes.RequireKeyProof). Without a proof it is
+// caller-asserted, as it always was: the flow's authorization rests on the user code.
 func (r deviceStartRequest) valid() bool {
 	switch r.DeviceKind {
 	case "cli", "desktop", "web":
-		return true
+	default:
+		return false
 	}
-	return false
+	// A proof of no key proves nothing, and accepting one would consume a challenge for nothing.
+	return r.Proof == nil || r.DevicePublicKey != nil
 }
 
 func decodeDeviceStartRequest(raw []byte) (deviceStartRequest, error) {
@@ -369,6 +396,7 @@ func decodeDeviceStartRequest(raw []byte) (deviceStartRequest, error) {
 		return deviceStartRequest{
 			DeviceKind:      r.str("deviceKind"),
 			DevicePublicKey: r.optionalStr("devicePublicKey", 1),
+			Proof:           r.optionalKeyProof("proof"),
 		}
 	})
 }
@@ -390,6 +418,7 @@ type deviceRegisterRequest struct {
 	PublicKey string `json:"publicKey"`
 	Kind      string `json:"kind"`
 	Name      string `json:"name"`
+	Proof     *keyProof
 }
 
 // valid is `DeviceRegisterRequest`, including that `kind` is the closed enum
@@ -410,8 +439,65 @@ func decodeDeviceRegisterRequest(raw []byte) (deviceRegisterRequest, error) {
 			PublicKey: r.str("publicKey"),
 			Kind:      r.str("kind"),
 			Name:      r.str("name"),
+			Proof:     r.optionalKeyProof("proof"),
 		}
 	})
+}
+
+// keyProof is `KeyProof` (#871): a challenge issued for the key being bound, and the key's
+// signature over its nonce.
+type keyProof struct {
+	ChallengeID string
+	Signature   string
+}
+
+// optionalKeyProof reads an optional `KeyProof` member: absent is nil, anything present must be an
+// object with two non-empty strings (`null` included, which `.optional()` refuses).
+func (r reader) optionalKeyProof(name string) *keyProof {
+	raw, present := r.members[name]
+	if !present {
+		return nil
+	}
+	nested := r.object(raw)
+	proof := &keyProof{ChallengeID: nested.str("challengeId"), Signature: nested.str("signature")}
+	if proof.ChallengeID == "" || proof.Signature == "" {
+		r.fail()
+	}
+	return proof
+}
+
+// aliasedPublicKey reports a key that decodes to an Ed25519 public key but is not that key's
+// canonical spelling (#871). `encoding/base64` ignores CR/LF and, outside Strict, non-zero trailing
+// bits, so one key has several spellings that all verify as it -- and the key-space guard, like
+// every unique index on these tables, compares strings. A binding route refuses a non-canonical
+// spelling so one key cannot be a device under one spelling and a machine under another. A string
+// that does not decode to a key at all is left alone: it can never verify, so it binds nothing.
+func aliasedPublicKey(publicKey string) bool {
+	raw, err := base64.StdEncoding.DecodeString(publicKey)
+	if err != nil || len(raw) != ed25519.PublicKeySize {
+		return false
+	}
+	return base64.StdEncoding.EncodeToString(raw) != publicKey
+}
+
+// checkKeyProof is #871's proof of possession for a key being bound to an account as a device.
+//
+// A proof that is present is always checked and must prove *this* key: the challenge is consumed
+// (so it is single-use, exactly as a sign-in's is) and must have been issued for `publicKey`. An
+// absent proof is refused only when the relay requires one -- see AccountRoutes.RequireKeyProof
+// for why that is a switch rather than the rule.
+func (h *accountWriteHandlers) checkKeyProof(publicKey string, proof *keyProof) error {
+	if proof == nil {
+		if h.routes.RequireKeyProof {
+			return errRouteKeyProofRequired
+		}
+		return nil
+	}
+	proven, ok := h.routes.Challenges.Consume(proof.ChallengeID, proof.Signature)
+	if !ok || proven != publicKey {
+		return errRouteKeyProofInvalid
+	}
+	return nil
 }
 
 // zodEmail is zod 3's `z.string().email()`, transcribed rather than approximated.
@@ -494,6 +580,13 @@ type registerResponse struct {
 // The hash is computed **inside** the callback and after the 409, which is both the relay's order
 // and the one that keeps a pre-flip register flood from costing 19 MiB a request.
 //
+// # One address, one account (#880)
+//
+// The address is lower-cased before anything reads or writes it, and the 409 compares
+// case-insensitively, so `CEO@x` and `ceo@x` are one address. And an unverified account whose
+// confirmation expired gives its address up to the next registration, so a sign-up nobody confirms
+// cannot keep the address's owner out for longer than the verification TTL.
+//
 // The 409 is decided twice: by the read, and by `User_email_key` if a concurrent registration
 // commits between the read and the insert. The relay has that race and answers 500 for the
 // loser; accounts.CreateUser maps the unique violation onto ErrEmailTaken so both answer 409.
@@ -519,6 +612,18 @@ func (h *accountWriteHandlers) register(w http.ResponseWriter, r *http.Request) 
 		// hit a 409.
 		if err := h.consumeAltcha(ctx, session, body.Altcha, now); err != nil {
 			return err
+		}
+		// #880: one spelling per address, stored and compared lower-cased.
+		body.Email = accounts.NormalizeEmail(body.Email)
+		// #880: an unverified sign-up used to hold its address forever, so anybody could keep the
+		// owner of an address out by registering it first. One whose confirmation expired unused
+		// now gives the address up. A *pending* one does not -- see ReleaseExpiredUnverified for
+		// why releasing that would be worse. Only where verification is required: elsewhere an
+		// unverified row is an account that can sign in.
+		if verifying {
+			if _, err := session.ReleaseExpiredUnverified(ctx, body.Email, now); err != nil {
+				return err
+			}
 		}
 		taken, err := session.EmailRegistered(ctx, body.Email)
 		if err != nil {
@@ -579,9 +684,11 @@ func (h *accountWriteHandlers) register(w http.ResponseWriter, r *http.Request) 
 
 // sendVerification mails the link, and logs the failure it is about to answer 500 for.
 //
-// The link is `${webBaseUrl}/auth/verify?token=${rawToken}` and the subject is "Verify your
-// email" -- both the relay's, character for character, because the two services mail into the
-// same inbox and a user should not be able to tell which one wrote to them.
+// The link is `${webBaseUrl}/verify?token=${rawToken}` -- the web app's page, which reads the
+// token and redeems it against `GET /auth/verify` itself. It used to point at that JSON route
+// directly (the relay's link, kept byte-identical), so a user who clicked it saw `{"ok":true}`
+// and no page (#787). The JSON route stays for programmatic callers. The subject is still the
+// relay's "Verify your email".
 func (h *accountWriteHandlers) sendVerification(ctx context.Context, address, rawToken string) error {
 	if h.routes.Email == nil || h.routes.WebBaseURL == "" {
 		// Unreachable through a configured deployment: internal/config requires both the moment
@@ -592,7 +699,7 @@ func (h *accountWriteHandlers) sendVerification(ctx context.Context, address, ra
 	return h.routes.Email.Send(ctx, email.Message{
 		To:      address,
 		Subject: "Verify your email",
-		Text:    h.routes.WebBaseURL + "/auth/verify?token=" + rawToken,
+		Text:    h.routes.WebBaseURL + "/verify?token=" + rawToken,
 	})
 }
 
@@ -696,7 +803,7 @@ func (h *accountWriteHandlers) login(w http.ResponseWriter, r *http.Request) {
 		// No `deviceId`: the relay's login does not bind one either -- it has no device to bind
 		// to, since a password login carries no key. Device binding arrives through
 		// `/auth/device/poll`, which is served below and does bind one.
-		token, err := h.mint(ctx, session, user.ID)
+		token, err := h.mint(ctx, session, user.ID, "")
 		if err != nil {
 			return err
 		}
@@ -735,8 +842,10 @@ type refreshResponse struct {
 // A detected reuse does **not** revoke the token's family. Revoking every token descended from
 // one login is what OAuth's rotation guidance recommends on replay, and it is also a way for
 // anyone holding one stale token to log a user out of every session -- and it needs a `family`
-// column the schema does not have. So this refuses the request and leaves the rest alone. That
-// question is open; see issue #93.
+// column the schema does not have. So this refuses the request and leaves the rest alone. The
+// owner's decision on issue #95 (2026-08-16) is exactly that -- 401 only, with family revocation
+// and a grace window both revisited once token lineage exists. What a reuse *does* get is one
+// warn-level log line, logRefreshReuse, so that it is noticed as well as refused.
 //
 // The device binding is carried across (`existing.deviceId`), matching the relay: a rotated
 // token stays bound to the device the original was issued for.
@@ -748,50 +857,126 @@ func (h *accountWriteHandlers) refresh(w http.ResponseWriter, r *http.Request) {
 		if parseErr != nil || !body.valid() {
 			return errRouteBadRequest
 		}
-		presentedHash := hashBearerToken(body.RefreshToken)
-		existing, err := session.RefreshTokenByHash(ctx, presentedHash)
-		if errors.Is(err, accounts.ErrNotFound) {
-			return errRouteUnauthorized
-		}
-		if err != nil {
-			return err
-		}
-		now := time.Now()
-		if existing.RevokedAt.Valid || !existing.ExpiresAt.After(now) {
-			// `expiresAt <= now` is expired, matching the relay's condition exactly.
-			return errRouteUnauthorized
-		}
-
-		revoked, err := session.RevokeRefreshTokenOnce(ctx, presentedHash, now)
-		if err != nil {
-			return err
-		}
-		if !revoked {
-			// Issue #93. Unreachable through the read above *within* this transaction, because
-			// the row is locked -- so reaching it means a concurrent redemption committed first,
-			// which is precisely the replay this checks for. The relay drops this fact.
-			return errRouteUnauthorized
-		}
-
-		successor, err := newBearerToken()
-		if err != nil {
-			return err
-		}
-		if err := session.CreateRefreshToken(ctx, accounts.NewRefreshToken{
-			TokenHash: hashBearerToken(successor),
-			UserID:    existing.UserID,
-			DeviceID:  existing.DeviceID,
-			ExpiresAt: now.Add(h.routes.RefreshTokenTTL),
-		}); err != nil {
-			return err
-		}
-		token, err := h.mint(ctx, session, existing.UserID)
-		if err != nil {
-			return err
-		}
-		response = refreshResponse{Token: token, RefreshToken: successor}
-		return nil
+		var err error
+		response, err = h.rotate(ctx, session, body.RefreshToken)
+		return err
 	}, func() { writeJSON(w, http.StatusOK, response) })
+}
+
+// rotate is the whole of `/auth/refresh` inside its transaction: see refresh. A method of its own
+// so the #869 concurrency test can drive the route's real rotation and hold its transaction open.
+func (h *accountWriteHandlers) rotate(ctx context.Context, session *accounts.Session, presented string) (refreshResponse, error) {
+	presentedHash := hashBearerToken(presented)
+	// #869: the account lock first, shared, so a device revocation cannot run beside this
+	// rotation and miss the successor it inserts. See accounts.Session.LockAccountForRevocation.
+	//
+	// A token that is already dead is refused *before* that lock, from an unlocked read: a dead
+	// token never comes back to life, so the answer is exact, and replaying an old token must not
+	// be a way to hold the account row share-locked against a revocation or a suspension.
+	peeked, err := session.PeekRefreshToken(ctx, presentedHash)
+	if errors.Is(err, accounts.ErrNotFound) {
+		return refreshResponse{}, errRouteUnauthorized
+	}
+	if err != nil {
+		return refreshResponse{}, err
+	}
+	if peeked.RevokedAt.Valid {
+		h.logRefreshReuse(peeked)
+		return refreshResponse{}, errRouteUnauthorized
+	}
+	if !peeked.ExpiresAt.After(time.Now()) {
+		return refreshResponse{}, errRouteUnauthorized
+	}
+	if err := session.LockAccountForRefresh(ctx, peeked.UserID); errors.Is(err, accounts.ErrNotFound) {
+		return refreshResponse{}, errRouteUnauthorized
+	} else if err != nil {
+		return refreshResponse{}, err
+	}
+	existing, err := session.RefreshTokenByHash(ctx, presentedHash)
+	if errors.Is(err, accounts.ErrNotFound) {
+		return refreshResponse{}, errRouteUnauthorized
+	}
+	if err != nil {
+		return refreshResponse{}, err
+	}
+	now := time.Now()
+	if existing.RevokedAt.Valid {
+		// A token that exists and is already revoked is a reuse -- a replay of a rotated
+		// token, or one presented after logout. Checked before expiry so an expired *and*
+		// revoked token still counts: it was spent once already. Issue #95.
+		h.logRefreshReuse(existing)
+		return refreshResponse{}, errRouteUnauthorized
+	}
+	if !existing.ExpiresAt.After(now) {
+		// `expiresAt <= now` is expired, matching the relay's condition exactly. Not a
+		// reuse, so no log line: an idle client whose token lapsed is ordinary.
+		return refreshResponse{}, errRouteUnauthorized
+	}
+
+	if existing.DeviceID.Valid {
+		// #869, defence in depth: revoking a device revokes its refresh tokens, but a token
+		// bound to a device that is revoked or gone must not rotate even if a row escaped
+		// that -- one written before the fix, or by a path that forgot. Not logged as a reuse:
+		// the token was never spent.
+		live, err := session.DeviceLive(ctx, existing.DeviceID.String)
+		if err != nil {
+			return refreshResponse{}, err
+		}
+		if !live {
+			return refreshResponse{}, errRouteUnauthorized
+		}
+	}
+
+	revoked, err := session.RevokeRefreshTokenOnce(ctx, presentedHash, now)
+	if err != nil {
+		return refreshResponse{}, err
+	}
+	if !revoked {
+		// Issue #93. Unreachable through the read above *within* this transaction, because
+		// the row is locked -- so reaching it means a concurrent redemption committed first,
+		// which is precisely the replay this checks for. The relay drops this fact.
+		//
+		// The log line here is defensive and **no test reaches it**: with the row lock in
+		// place a concurrent loser re-reads the committed revocation and is logged by the
+		// RevokedAt branch above instead. It is the copy that still holds if that lock goes.
+		h.logRefreshReuse(existing)
+		return refreshResponse{}, errRouteUnauthorized
+	}
+
+	successor, err := newBearerToken()
+	if err != nil {
+		return refreshResponse{}, err
+	}
+	if err := session.CreateRefreshToken(ctx, accounts.NewRefreshToken{
+		TokenHash: hashBearerToken(successor),
+		UserID:    existing.UserID,
+		DeviceID:  existing.DeviceID,
+		ExpiresAt: now.Add(h.routes.RefreshTokenTTL),
+	}); err != nil {
+		return refreshResponse{}, err
+	}
+	token, err := h.mint(ctx, session, existing.UserID, existing.DeviceID.String)
+	if err != nil {
+		return refreshResponse{}, err
+	}
+	return refreshResponse{Token: token, RefreshToken: successor}, nil
+}
+
+// logRefreshReuse is issue #95's audit line: a detected refresh-token reuse is *refused* by the
+// caller and, through this, *noticed*. Without it every replay looks like an ordinary 401 and a
+// sustained attack on one account is invisible.
+//
+// It names the account and the device the token was bound to and **nothing about the token** --
+// neither the token nor its hash, because the hash is the lookup key and a log is not a place a
+// credential's index should end up. An empty deviceId is a password-login token, which carries
+// no device binding.
+//
+// Logged even though the transaction it runs in is about to roll back: the 401 is the outcome,
+// and Writer.Do does not retry, so this fires exactly once per refused request. It changes
+// nothing about the decision itself, which is still 401 and nothing further -- see refresh.
+func (h *accountWriteHandlers) logRefreshReuse(token accounts.RefreshToken) {
+	h.log.Warn("cadre-api: refresh token reuse refused",
+		"userId", token.UserID, "deviceId", token.DeviceID.String)
 }
 
 // logout reproduces `POST /auth/logout` (app.ts:483): revoke and answer `{ok:true}`.
@@ -955,6 +1140,14 @@ func (h *accountWriteHandlers) deviceStart(w http.ResponseWriter, r *http.Reques
 		publicKey := ""
 		if body.DevicePublicKey != nil {
 			publicKey = *body.DevicePublicKey
+			if aliasedPublicKey(publicKey) {
+				return errRouteBadRequest
+			}
+			// #871: the key is bound to the approver's account at the poll, so it is proven here,
+			// where the device that holds it is the caller.
+			if err := h.checkKeyProof(publicKey, body.Proof); err != nil {
+				return err
+			}
 		}
 		for attempt := 0; attempt < deviceAuthCodeTries; attempt++ {
 			userCode, err := newDeviceAuthUserCode()
@@ -1145,7 +1338,7 @@ func (h *accountWriteHandlers) devicePoll(w http.ResponseWriter, r *http.Request
 		}); err != nil {
 			return err
 		}
-		token, err := h.mint(ctx, session, userID)
+		token, err := h.mint(ctx, session, userID, deviceID)
 		if err != nil {
 			return err
 		}
@@ -1182,6 +1375,11 @@ func (h *accountWriteHandlers) devicePoll(w http.ResponseWriter, r *http.Request
 // them to argue with somebody who did nothing. There is no true answer in the union, so the
 // honest one is the error the relay already gives.
 //
+// The one exception is a key that is a **machine's** (#871), answered 409 `device key in use`: that
+// is not a collision between two accounts' devices but a device flow trying to take over what a
+// machine's signature authenticates as, and the migration-00017 trigger that refuses it aborts the
+// transaction anyway.
+//
 // **What is not reproduced is the side effect**, and it is a property of the route rather than
 // of this branch: the whole poll is one transaction, so the failure rolls the consumption back
 // and a retry after the conflicting device is revoked works. See devicePoll, which states it for
@@ -1217,6 +1415,10 @@ func (h *accountWriteHandlers) enrolPolledDevice(ctx context.Context, session *a
 		// different rows for the same flow.
 		Name: "device",
 	})
+	if errors.Is(err, accounts.ErrPublicKeyIsMachine) {
+		// #871: the device flow must not be a way to bind a machine's key to an account either.
+		return "", errRouteDeviceKeyUsed
+	}
 	if err != nil {
 		// Includes accounts.ErrPublicKeyInUse, which reaches h.write's default branch and
 		// answers 500. See this function's doc comment for why that is the reproduction rather
@@ -1249,6 +1451,20 @@ func (h *accountWriteHandlers) registerDevice(w http.ResponseWriter, r *http.Req
 		if parseErr != nil || !body.valid() {
 			return errRouteBadRequest
 		}
+		if aliasedPublicKey(body.PublicKey) {
+			return errRouteBadRequest
+		}
+		if err := h.checkKeyProof(body.PublicKey, body.Proof); err != nil {
+			return err
+		}
+		// #871: a machine's key is never a device's. Machine keys are not secret -- every grantee
+		// of a key grant receives one -- so without this any account could register a machine's key
+		// and take over what that machine's signature authenticates as.
+		if isMachine, err := session.MachineHoldsKey(ctx, body.PublicKey); err != nil {
+			return err
+		} else if isMachine {
+			return errRouteDeviceKeyUsed
+		}
 		existing, err := session.LiveDeviceByPublicKey(ctx, body.PublicKey)
 		switch {
 		case err == nil && existing.UserID != principal.ID:
@@ -1263,6 +1479,10 @@ func (h *accountWriteHandlers) registerDevice(w http.ResponseWriter, r *http.Req
 		device, err := session.CreateDevice(ctx, accounts.NewDevice{
 			UserID: principal.ID, PublicKey: body.PublicKey, Kind: body.Kind, Name: body.Name,
 		})
+		if errors.Is(err, accounts.ErrPublicKeyIsMachine) {
+			// A machine enrolled with this key between the check above and the insert.
+			return errRouteDeviceKeyUsed
+		}
 		if errors.Is(err, accounts.ErrPublicKeyInUse) {
 			// Something else took the key between the read above and the insert -- which for a
 			// client retrying a request it was unsure about is usually **its own** concurrent
@@ -1294,7 +1514,12 @@ func (h *accountWriteHandlers) registerDevice(w http.ResponseWriter, r *http.Req
 
 // revokeDevice reproduces `DELETE /auth/devices/:id` (app.ts:638).
 //
-//	auth (401) -> the device is the caller's (401) -> stamp revokedAt -> {ok:true}
+//	auth (401) -> the device is the caller's (401) -> stamp revokedAt -> revoke its credentials
+//	-> {ok:true}
+//
+// Revoking its credentials (#869) is accounts.Session.RevokeDeviceCredentials: its refresh tokens
+// and the account's unbound ones stop rotating, and a device-epoch bump kills its access tokens
+// and, through the relay's revocation watcher, its live sockets.
 //
 // **401, not 404 or 403**, for a device that does not exist or belongs to somebody else. That is
 // the relay's answer -- it lists the caller's devices and looks for the id -- and it is
@@ -1313,13 +1538,86 @@ func (h *accountWriteHandlers) revokeDevice(w http.ResponseWriter, r *http.Reque
 	deviceID := r.PathValue("id")
 
 	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
+		return h.revokeOwnDevice(ctx, session, principal.ID, deviceID)
+	}, func() { writeOK(w) })
+}
+
+// revokeOwnDevice is revokeDevice inside its transaction; a method of its own for rotate's reason.
+func (h *accountWriteHandlers) revokeOwnDevice(ctx context.Context, session *accounts.Session, userID, deviceID string) error {
+	// #869: the account lock before anything else; see accounts.Session.LockAccountForRevocation.
+	if err := session.LockAccountForRevocation(ctx, userID); errors.Is(err, accounts.ErrNotFound) {
+		return errRouteUnauthorized
+	} else if err != nil {
+		return err
+	}
+	if err := session.OwnDevice(ctx, deviceID, userID); errors.Is(err, accounts.ErrNotFound) {
+		return errRouteUnauthorized
+	} else if err != nil {
+		return err
+	}
+	now := time.Now()
+	if err := session.RevokeDevice(ctx, deviceID, now); err != nil {
+		return err
+	}
+	// #869: without this the revocation only relabels the row -- the device keeps rotating its
+	// refresh token and keeps its access token and socket.
+	return session.RevokeDeviceCredentials(ctx, h.routes.Lifecycle, userID, deviceID, now)
+}
+
+// setDeviceCert serves `PUT /auth/devices/{id}/cert`: the account root's signature over a device
+// key, stored so a daemon can verify whose device it is without asking the relay to be honest.
+//
+// **Ownership, not self.** A device certifies itself at sign-in, and in the approval flow a device
+// that holds the root certifies a *different* one -- so the gate is "this device is the caller's",
+// exactly the gate `revokeDevice` uses, and a stranger's device takes the same non-committal 401
+// for the same anti-enumeration reason.
+//
+// The payload is opaque and unvalidated here; see `accounts.Session.SetDeviceCert` for why a
+// partial check would be worse than none.
+func (h *accountWriteHandlers) setDeviceCert(w http.ResponseWriter, r *http.Request) {
+	principal, _ := auth.PrincipalFrom(r.Context())
+	deviceID := r.PathValue("id")
+	body, parseErr := decodeBody(r, decodeDeviceCertRequest)
+
+	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
+		if parseErr != nil || body.Cert == "" || body.Sig == "" {
+			return errRouteInvalidRequest
+		}
+		/*
+		 * Syntactic JSON, and this is a storage-integrity precondition rather than a security
+		 * check -- the distinction matters, because the doc on `SetDeviceCert` argues that a
+		 * *partial* validation would be worse than none.
+		 *
+		 * It is required because the directory read casts this column (`d."cert"::json`, so the
+		 * body embeds as JSON rather than as a string containing JSON). Raised in review: without
+		 * this, an owner storing `not-json` makes every later `FindUser` for themselves fail at the
+		 * cast -- so `/machines/:id/owner` 500s and the share fan-out that reads the same directory
+		 * breaks. A self-inflicted outage, reachable through a route the owner is allowed to call.
+		 *
+		 * It still validates nothing about the *signature*, which is the part this service cannot
+		 * check and does not pretend to.
+		 */
+		if !json.Valid([]byte(body.Cert)) {
+			return errRouteInvalidRequest
+		}
 		if err := session.OwnDevice(ctx, deviceID, principal.ID); errors.Is(err, accounts.ErrNotFound) {
 			return errRouteUnauthorized
 		} else if err != nil {
 			return err
 		}
-		return session.RevokeDevice(ctx, deviceID, time.Now())
+		return session.SetDeviceCert(ctx, deviceID, body.Cert, body.Sig)
 	}, func() { writeOK(w) })
+}
+
+type deviceCertRequest struct {
+	Cert string `json:"cert"`
+	Sig  string `json:"sig"`
+}
+
+func decodeDeviceCertRequest(raw []byte) (deviceCertRequest, error) {
+	return decodeObject(raw, func(r reader) deviceCertRequest {
+		return deviceCertRequest{Cert: r.str("cert"), Sig: r.str("sig")}
+	})
 }
 
 // --- the gate and the response mapping --------------------------------------------------------
@@ -1329,14 +1627,46 @@ func (h *accountWriteHandlers) revokeDevice(w http.ResponseWriter, r *http.Reque
 // One helper rather than two call sites, so `/auth/login` and `/auth/refresh` cannot drift on
 // whether they stamp `aze` at all -- an unstamped token is one the relay drops the moment
 // anything is revoked for that user.
-func (h *accountWriteHandlers) mint(ctx context.Context, session *accounts.Session, userID string) (string, error) {
+//
+// `deviceID` binds the token to the device it was minted for (#869), stamping `did` and the
+// device's epoch as `dze`; empty for a password login, which has no device. The device epoch is
+// read before the suspension for the same race reason as the user's.
+func (h *accountWriteHandlers) mint(ctx context.Context, session *accounts.Session, userID, deviceID string) (string, error) {
+	// The epoch first, then the suspension -- the order is the race fix, not style (#747). These
+	// are two READ COMMITTED statements and a suspension commits the row and the epoch bump
+	// together, so: a suspension committed before the second read is refused by it, and one
+	// committed after it stamps this token with the epoch it is about to bump, so the token is
+	// dead on arrival. Checked the other way round, a suspension landing between the reads would
+	// leave a token stamped with the *new* epoch and therefore valid.
+	//
+	// Here, in the one helper every user mint on this surface goes through (login, refresh, device
+	// poll), so a new mint path cannot forget it -- and after the credential check on each of them,
+	// so a wrong password is still 401 and the refusal is not an oracle for which accounts are
+	// suspended.
 	epoch, err := session.CurrentEpoch(ctx, h.routes.Lifecycle,
 		lifecycle.Subject{Kind: lifecycle.KindUser, ID: userID})
 	if err != nil {
 		return "", err
 	}
+	var deviceEpoch *int64
+	if deviceID != "" {
+		value, err := session.CurrentEpoch(ctx, h.routes.Lifecycle,
+			lifecycle.Subject{Kind: lifecycle.KindDevice, ID: deviceID})
+		if err != nil {
+			return "", err
+		}
+		deviceEpoch = &value
+	}
+	suspended, err := session.Suspended(ctx, h.routes.Lifecycle, userID)
+	if err != nil {
+		return "", err
+	}
+	if suspended {
+		return "", errRouteSuspended
+	}
 	return h.routes.Issuer.IssueAccessToken(tokens.Principal{
 		Kind: tokens.KindUser, ID: userID, Aze: &epoch,
+		DeviceID: deviceID, DeviceAze: deviceEpoch,
 	})
 }
 
@@ -1365,7 +1695,8 @@ func (h *accountWriteHandlers) write(w http.ResponseWriter, r *http.Request,
 	case errors.Is(err, errRouteEmailTaken):
 		writeEmailAlreadyRegistered(w)
 	case errors.Is(err, errRouteAltchaRequired), errors.Is(err, errRouteAltchaInvalid),
-		errors.Is(err, errRouteAltchaExpired):
+		errors.Is(err, errRouteAltchaExpired), errors.Is(err, errRouteKeyProofRequired),
+		errors.Is(err, errRouteKeyProofInvalid):
 		// 400 with the sentinel's own text, so the client can branch on it. The three strings
 		// are a contract with packages/client/src/relay/accounts.ts.
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -1375,6 +1706,8 @@ func (h *accountWriteHandlers) write(w http.ResponseWriter, r *http.Request,
 		writeInvalidOrExpiredToken(w)
 	case errors.Is(err, errRouteInvalidRequest):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
+	case errors.Is(err, errRouteSuspended):
+		writeAccountSuspended(w)
 	default:
 		// A driver error, a failed commit, a missing generation row, an entropy failure. Fixed
 		// string with no detail: a driver error quotes the statement and sometimes the
@@ -1408,4 +1741,24 @@ func newBearerToken() (string, error) {
 func hashBearerToken(rawToken string) string {
 	digest := sha256.Sum256([]byte(rawToken))
 	return base64.RawURLEncoding.EncodeToString(digest[:])
+}
+
+// errRouteSuspended refuses a mint for a suspended account (#747).
+var errRouteSuspended = errors.New("account suspended")
+
+// writeAccountSuspended is the answer to a suspended account asking for a token: 403, so a client
+// shows it rather than retrying, and a fixed string that says nothing about why -- the reason is
+// the operator's note, not the account holder's.
+func writeAccountSuspended(w http.ResponseWriter) {
+	writeJSON(w, http.StatusForbidden, map[string]string{"error": errRouteSuspended.Error()})
+}
+
+// errRouteDeviceRevoked refuses a token to a revoked device's own key (#203 §F).
+var errRouteDeviceRevoked = errors.New("device revoked")
+
+// writeDeviceRevoked is the answer to a revoked device proving it holds its key: 403, so a client
+// stops retrying and can say "this device was signed out" rather than "sign-in failed". See the
+// `verify` case that writes it for why only the key holder can ever be told this.
+func writeDeviceRevoked(w http.ResponseWriter) {
+	writeJSON(w, http.StatusForbidden, map[string]string{"error": errRouteDeviceRevoked.Error()})
 }

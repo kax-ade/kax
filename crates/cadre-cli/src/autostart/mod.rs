@@ -170,9 +170,18 @@ impl RealHost {
         let domain = std::env::var("USERDOMAIN")
             .or_else(|_| std::env::var("COMPUTERNAME"))
             .unwrap_or_default();
-        let windows_user =
-            if domain.is_empty() { user.clone() } else { format!("{domain}\\{user}") };
-        Self { platform, home: home.clone(), user, windows_user, uid: current_uid(&home) }
+        let windows_user = if domain.is_empty() {
+            user.clone()
+        } else {
+            format!("{domain}\\{user}")
+        };
+        Self {
+            platform,
+            home: home.clone(),
+            user,
+            windows_user,
+            uid: current_uid(&home),
+        }
     }
 }
 
@@ -192,14 +201,17 @@ impl RealHost {
 fn current_uid(home: &str) -> u32 {
     #[cfg(target_os = "macos")]
     if let Ok(output) = std::process::Command::new("id").arg("-u").output() {
-        if let Ok(uid) = String::from_utf8_lossy(&output.stdout).trim().parse::<u32>() {
+        if let Ok(uid) = String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse::<u32>()
+        {
             return uid;
         }
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
-        return std::fs::metadata(home).map(|meta| meta.uid()).unwrap_or(0);
+        std::fs::metadata(home).map(|meta| meta.uid()).unwrap_or(0)
     }
     #[cfg(not(unix))]
     {
@@ -249,7 +261,11 @@ impl AutostartHost for RealHost {
             },
             // Spawn failures (`ENOENT` for a mechanism that is not installed) are a non-zero exit
             // carrying the message, exactly as `execFile`'s rejection was flattened.
-            Ok(Err(err)) => ExecResult { code: 1, stdout: String::new(), stderr: err.to_string() },
+            Ok(Err(err)) => ExecResult {
+                code: 1,
+                stdout: String::new(),
+                stderr: err.to_string(),
+            },
             Err(_) => ExecResult {
                 code: 1,
                 stdout: String::new(),
@@ -265,9 +281,10 @@ impl AutostartHost for RealHost {
     fn write_file(&self, path: &str, content: &str, encoding: Encoding) -> Result<(), String> {
         let bytes = match encoding {
             Encoding::Utf8 => content.as_bytes().to_vec(),
-            Encoding::Utf16Le => {
-                content.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>()
-            }
+            Encoding::Utf16Le => content
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<u8>>(),
         };
         std::fs::write(path, bytes).map_err(|err| err.to_string())
     }
@@ -370,13 +387,18 @@ pub fn autostart_artifact_path(
     home: &str,
     identifier: Option<&str>,
 ) -> String {
-    let identifier =
-        identifier.map_or_else(|| autostart_identifier(platform), std::string::ToString::to_string);
+    let identifier = identifier.map_or_else(
+        || autostart_identifier(platform),
+        std::string::ToString::to_string,
+    );
     match platform {
         Platform::Windows => {
             // Named after the task, so a throwaway self-test registration cannot overwrite the real
             // one.
-            let leaf = identifier.rsplit('\\').next().unwrap_or(identifier.as_str());
+            let leaf = identifier
+                .rsplit('\\')
+                .next()
+                .unwrap_or(identifier.as_str());
             Platform::Windows.join(&[state_dir, "autostart", &format!("{leaf}.xml")])
         }
         Platform::MacOs => Platform::MacOs.join(&[
@@ -402,7 +424,9 @@ fn resolve<H: AutostartHost>(host: &H, options: &AutostartOptions) -> Resolved {
         .clone()
         .unwrap_or_else(|| autostart_identifier(platform));
     let state_dir = options.state_dir.clone().unwrap_or_else(|| {
-        cadred::paths::default_config_dir().to_string_lossy().into_owned()
+        cadred::paths::default_config_dir()
+            .to_string_lossy()
+            .into_owned()
     });
     Resolved {
         mechanism: autostart_mechanism(platform),
@@ -453,14 +477,21 @@ fn io_failed(what: &str, path: &str, detail: &str) -> Failure {
 }
 
 fn failed(what: &str, result: &ExecResult) -> Failure {
-    let detail =
-        if result.stderr.trim().is_empty() { result.stdout.trim() } else { result.stderr.trim() };
+    let detail = if result.stderr.trim().is_empty() {
+        result.stdout.trim()
+    } else {
+        result.stderr.trim()
+    };
     control_failure(
         "autostart-failed",
         format!(
             "{what} failed (exit {}){}",
             result.code,
-            if detail.is_empty() { String::new() } else { format!(": {detail}") }
+            if detail.is_empty() {
+                String::new()
+            } else {
+                format!(": {detail}")
+            }
         ),
         // Elevation is a design bug, not a fallback: everything here is user-scoped on purpose.
         "Login auto-start is per-user and needs no administrator rights; if this says access is \
@@ -524,7 +555,11 @@ fn spec_for<H: AutostartHost>(
 
     Ok(ArtifactSpec {
         identifier: resolved.identifier.clone(),
-        command: ArtifactCommand { exe: exe.to_string(), args, env },
+        command: ArtifactCommand {
+            exe: exe.to_string(),
+            args,
+            env,
+        },
         working_dir: resolved.state_dir.clone(),
         log_dir: host.platform().join(&[&resolved.state_dir, "logs"]),
         windows_user: host.windows_user().to_string(),
@@ -662,7 +697,9 @@ fn moved_exe_warnings<H: AutostartHost>(
     host: &H,
     registered: Option<&RegisteredCommand>,
 ) -> Vec<String> {
-    let Some(registered) = registered else { return Vec::new() };
+    let Some(registered) = registered else {
+        return Vec::new();
+    };
     if host.file_exists(&registered.exe) {
         return Vec::new();
     }
@@ -687,7 +724,12 @@ async fn query_windows_task<H: AutostartHost>(host: &H, resolved: &Resolved) -> 
         linger: None,
         warnings: Vec::new(),
     };
-    let result = host.exec("schtasks", &["/Query", "/TN", &resolved.identifier, "/XML", "ONE"]).await;
+    let result = host
+        .exec(
+            "schtasks",
+            &["/Query", "/TN", &resolved.identifier, "/XML", "ONE"],
+        )
+        .await;
     if result.code != 0 {
         return base;
     }
@@ -699,7 +741,9 @@ async fn query_windows_task<H: AutostartHost>(host: &H, resolved: &Resolved) -> 
         // `js_trim`, not `str::trim`: `String.prototype.trim` strips a BOM and does not strip
         // U+0085, and this string came out of a UTF-16 pipe that may carry one.
         exe: js_trim(&unxml(command)).to_string(),
-        args: parse_windows_args(&unxml(between(&xml, "<Arguments>", "</Arguments>").unwrap_or(""))),
+        args: parse_windows_args(&unxml(
+            between(&xml, "<Arguments>", "</Arguments>").unwrap_or(""),
+        )),
     });
 
     let settings = between(&xml, "<Settings>", "</Settings>").unwrap_or("");
@@ -732,37 +776,62 @@ async fn enable_windows<H: AutostartHost>(
 ) -> Result<AutostartState, Failure> {
     let xml = windows_task_xml(&spec_for(host, resolved, options)?);
     let directory = directory_of(&Platform::Windows, &resolved.artifact);
-    host.ensure_dir(&directory).map_err(|err| io_failed("creating", &directory, &err))?;
+    host.ensure_dir(&directory)
+        .map_err(|err| io_failed("creating", &directory, &err))?;
     // UTF-16LE with a BOM, which is what `schtasks /Create /XML` reads.
-    host.write_file(&resolved.artifact, &format!("\u{feff}{xml}"), Encoding::Utf16Le)
-        .map_err(|err| io_failed("writing", &resolved.artifact, &err))?;
+    host.write_file(
+        &resolved.artifact,
+        &format!("\u{feff}{xml}"),
+        Encoding::Utf16Le,
+    )
+    .map_err(|err| io_failed("writing", &resolved.artifact, &err))?;
     // `/F` is the whole idempotency story: it overwrites an existing task instead of failing, so
     // enabling twice cannot produce two entries.
     let created = host
         .exec(
             "schtasks",
-            &["/Create", "/TN", &resolved.identifier, "/XML", &resolved.artifact, "/F"],
+            &[
+                "/Create",
+                "/TN",
+                &resolved.identifier,
+                "/XML",
+                &resolved.artifact,
+                "/F",
+            ],
         )
         .await;
     if created.code != 0 {
-        return Err(failed(&format!("schtasks /Create {}", resolved.identifier), &created));
+        return Err(failed(
+            &format!("schtasks /Create {}", resolved.identifier),
+            &created,
+        ));
     }
     Ok(query_windows_task(host, resolved).await)
 }
 
-async fn disable_windows<H: AutostartHost>(host: &H, resolved: &Resolved) -> Result<AutostartState, Failure> {
+async fn disable_windows<H: AutostartHost>(
+    host: &H,
+    resolved: &Resolved,
+) -> Result<AutostartState, Failure> {
     let before = query_windows_task(host, resolved).await;
     if before.enabled || !before.warnings.is_empty() {
-        let deleted =
-            host.exec("schtasks", &["/Delete", "/TN", &resolved.identifier, "/F"]).await;
+        let deleted = host
+            .exec("schtasks", &["/Delete", "/TN", &resolved.identifier, "/F"])
+            .await;
         // A task that vanished between the query and the delete is still the outcome we wanted.
         if deleted.code != 0 && query_windows_task(host, resolved).await.enabled {
-            return Err(failed(&format!("schtasks /Delete {}", resolved.identifier), &deleted));
+            return Err(failed(
+                &format!("schtasks /Delete {}", resolved.identifier),
+                &deleted,
+            ));
         }
     }
     host.remove_file(&resolved.artifact)
         .map_err(|err| io_failed("removing", &resolved.artifact, &err))?;
-    Ok(AutostartState { warnings: Vec::new(), ..query_windows_task(host, resolved).await })
+    Ok(AutostartState {
+        warnings: Vec::new(),
+        ..query_windows_task(host, resolved).await
+    })
 }
 
 // ---------------------------------------------------------------------------- macOS: launchd
@@ -783,14 +852,22 @@ async fn query_launch_agent<H: AutostartHost>(host: &H, resolved: &Resolved) -> 
     let Some(plist) = plist else { return state };
 
     let program_arguments = program_arguments_array(&plist).unwrap_or("");
-    let words: Vec<String> =
-        all_between(program_arguments, "<string>", "</string>").into_iter().map(unxml).collect();
+    let words: Vec<String> = all_between(program_arguments, "<string>", "</string>")
+        .into_iter()
+        .map(unxml)
+        .collect();
     let registered = words.split_first().map(|(exe, args)| RegisteredCommand {
         exe: exe.clone(),
         args: args.to_vec(),
     });
     let printed = host
-        .exec("launchctl", &["print", &format!("gui/{}/{}", host.uid(), resolved.identifier)])
+        .exec(
+            "launchctl",
+            &[
+                "print",
+                &format!("gui/{}/{}", host.uid(), resolved.identifier),
+            ],
+        )
         .await;
     AutostartState {
         active: Some(printed.code == 0),
@@ -810,7 +887,10 @@ fn program_arguments_array(plist: &str) -> Option<&str> {
     let mut rest = plist;
     while let Some(at) = rest.find(KEY) {
         let after = &rest[at + KEY.len()..];
-        if let Some(body) = after.trim_start_matches(is_js_space).strip_prefix("<array>") {
+        if let Some(body) = after
+            .trim_start_matches(is_js_space)
+            .strip_prefix("<array>")
+        {
             if let Some(end) = body.find("</array>") {
                 return Some(&body[..end]);
             }
@@ -827,17 +907,32 @@ async fn enable_launch_agent<H: AutostartHost>(
 ) -> Result<AutostartState, Failure> {
     let plist = launch_agent_plist(&spec_for(host, resolved, options)?);
     let directory = directory_of(&Platform::MacOs, &resolved.artifact);
-    host.ensure_dir(&directory).map_err(|err| io_failed("creating", &directory, &err))?;
+    host.ensure_dir(&directory)
+        .map_err(|err| io_failed("creating", &directory, &err))?;
     let logs = Platform::MacOs.join(&[&resolved.state_dir, "logs"]);
-    host.ensure_dir(&logs).map_err(|err| io_failed("creating", &logs, &err))?;
+    host.ensure_dir(&logs)
+        .map_err(|err| io_failed("creating", &logs, &err))?;
     host.write_file(&resolved.artifact, &plist, Encoding::Utf8)
         .map_err(|err| io_failed("writing", &resolved.artifact, &err))?;
     // bootout first: bootstrapping a label that is already loaded fails, and re-enabling after an
     // upgrade must replace the loaded agent rather than error. A bootout of nothing is a no-op.
-    host.exec("launchctl", &["bootout", &format!("gui/{}/{}", host.uid(), resolved.identifier)])
-        .await;
+    host.exec(
+        "launchctl",
+        &[
+            "bootout",
+            &format!("gui/{}/{}", host.uid(), resolved.identifier),
+        ],
+    )
+    .await;
     let bootstrapped = host
-        .exec("launchctl", &["bootstrap", &format!("gui/{}", host.uid()), &resolved.artifact])
+        .exec(
+            "launchctl",
+            &[
+                "bootstrap",
+                &format!("gui/{}", host.uid()),
+                &resolved.artifact,
+            ],
+        )
         .await;
     let state = query_launch_agent(host, resolved).await;
     if bootstrapped.code != 0 {
@@ -863,13 +958,22 @@ async fn disable_launch_agent<H: AutostartHost>(
     host: &H,
     resolved: &Resolved,
 ) -> Result<AutostartState, Failure> {
-    host.exec("launchctl", &["bootout", &format!("gui/{}/{}", host.uid(), resolved.identifier)])
-        .await;
+    host.exec(
+        "launchctl",
+        &[
+            "bootout",
+            &format!("gui/{}/{}", host.uid(), resolved.identifier),
+        ],
+    )
+    .await;
     // The plist *is* the registration here, so a removal that failed and was reported as success
     // would leave an agent that runs at the next login under the words "auto-start disabled".
     host.remove_file(&resolved.artifact)
         .map_err(|err| io_failed("removing", &resolved.artifact, &err))?;
-    Ok(AutostartState { warnings: Vec::new(), ..query_launch_agent(host, resolved).await })
+    Ok(AutostartState {
+        warnings: Vec::new(),
+        ..query_launch_agent(host, resolved).await
+    })
 }
 
 // ---------------------------------------------------------------------- Linux: systemd --user
@@ -883,7 +987,9 @@ fn unit_name(identifier: &str) -> String {
 }
 
 async fn linger_enabled<H: AutostartHost>(host: &H) -> bool {
-    let shown = host.exec("loginctl", &["show-user", host.user(), "--property=Linger"]).await;
+    let shown = host
+        .exec("loginctl", &["show-user", host.user(), "--property=Linger"])
+        .await;
     shown.code == 0 && shown.stdout.to_lowercase().contains("linger=yes")
 }
 
@@ -910,8 +1016,12 @@ async fn query_systemd_unit<H: AutostartHost>(host: &H, resolved: &Resolved) -> 
     };
     // Both halves are required: a unit file with no `default.target.wants` link never starts, and a
     // dangling link with no unit file cannot start either. Either one alone is not "enabled".
-    let is_enabled = host.exec("systemctl", &["--user", "is-enabled", &unit]).await;
-    let Some(contents) = contents else { return state };
+    let is_enabled = host
+        .exec("systemctl", &["--user", "is-enabled", &unit])
+        .await;
+    let Some(contents) = contents else {
+        return state;
+    };
     if is_enabled.code != 0 {
         return state;
     }
@@ -926,7 +1036,11 @@ async fn query_systemd_unit<H: AutostartHost>(host: &H, resolved: &Resolved) -> 
         args: args.to_vec(),
     });
     let linger = linger_enabled(host).await;
-    let mut warnings = if linger { Vec::new() } else { vec![linger_warning(host.user())] };
+    let mut warnings = if linger {
+        Vec::new()
+    } else {
+        vec![linger_warning(host.user())]
+    };
     warnings.extend(moved_exe_warnings(host, registered.as_ref()));
     AutostartState {
         enabled: true,
@@ -945,7 +1059,8 @@ async fn enable_systemd_unit<H: AutostartHost>(
 ) -> Result<AutostartState, Failure> {
     let unit = systemd_unit(&spec_for(host, resolved, options)?);
     let directory = directory_of(&Platform::Linux, &resolved.artifact);
-    host.ensure_dir(&directory).map_err(|err| io_failed("creating", &directory, &err))?;
+    host.ensure_dir(&directory)
+        .map_err(|err| io_failed("creating", &directory, &err))?;
     host.write_file(&resolved.artifact, &unit, Encoding::Utf8)
         .map_err(|err| io_failed("writing", &resolved.artifact, &err))?;
     let reloaded = host.exec("systemctl", &["--user", "daemon-reload"]).await;
@@ -972,13 +1087,20 @@ async fn disable_systemd_unit<H: AutostartHost>(
     host: &H,
     resolved: &Resolved,
 ) -> Result<AutostartState, Failure> {
-    host.exec("systemctl", &["--user", "disable", &unit_name(&resolved.identifier)]).await;
+    host.exec(
+        "systemctl",
+        &["--user", "disable", &unit_name(&resolved.identifier)],
+    )
+    .await;
     host.remove_file(&resolved.artifact)
         .map_err(|err| io_failed("removing", &resolved.artifact, &err))?;
     host.exec("systemctl", &["--user", "daemon-reload"]).await;
     // Lingering is deliberately left alone: it is a property of the user account, and other user
     // units may depend on it. Turning it off here would break them.
-    Ok(AutostartState { warnings: Vec::new(), ..query_systemd_unit(host, resolved).await })
+    Ok(AutostartState {
+        warnings: Vec::new(),
+        ..query_systemd_unit(host, resolved).await
+    })
 }
 
 // ---------------------------------------------------------------------------- the three verbs
@@ -1030,7 +1152,9 @@ pub async fn autostart_state<H: AutostartHost>(
 /// A path containing a control character is pathological, and a registration that silently runs
 /// something adjacent to what the user asked for is worse than one that refuses and says why.
 fn reject_untypable(field: &str, value: &str) -> Result<(), Failure> {
-    let Some(bad) = value.chars().find(|ch| ch.is_control() || matches!(ch, '\u{fffe}' | '\u{ffff}'))
+    let Some(bad) = value
+        .chars()
+        .find(|ch| ch.is_control() || matches!(ch, '\u{fffe}' | '\u{ffff}'))
     else {
         return Ok(());
     };
@@ -1053,7 +1177,10 @@ pub async fn enable_autostart<H: AutostartHost>(
     // what every artifact format shares, not about one of them.
     reject_untypable("state directory", &resolved.state_dir)?;
     reject_untypable("identifier", &resolved.identifier)?;
-    reject_untypable("executable path", &crate::exe::current_exe()?.to_string_lossy())?;
+    reject_untypable(
+        "executable path",
+        &crate::exe::current_exe()?.to_string_lossy(),
+    )?;
     match resolved.mechanism {
         Mechanism::Schtasks => enable_windows(host, &resolved, options).await,
         Mechanism::Launchd => enable_launch_agent(host, &resolved, options).await,
@@ -1114,8 +1241,11 @@ fn options_from(
 
 pub async fn run_enable(args: &EnableArgs) -> u8 {
     let host = RealHost::detect();
-    let options =
-        options_from(args.state_dir.as_ref(), args.port, args.no_mirror.then_some(false));
+    let options = options_from(
+        args.state_dir.as_ref(),
+        args.port,
+        args.no_mirror.then_some(false),
+    );
     match enable_autostart(&host, &options).await {
         Ok(state) => {
             emit(&state, args.json, Verb::Enable);
@@ -1173,7 +1303,12 @@ pub fn format_autostart_line(state: &AutostartState) -> Vec<String> {
         "disabled — `cadre daemon enable` starts the daemon at logon".to_string()
     };
     let mut lines = vec![format!("  autostart  {detail}")];
-    lines.extend(state.warnings.iter().map(|warning| format!("  warning    {warning}")));
+    lines.extend(
+        state
+            .warnings
+            .iter()
+            .map(|warning| format!("  warning    {warning}")),
+    );
     lines
 }
 
@@ -1190,7 +1325,12 @@ pub fn format_autostart(state: &AutostartState, verb: Verb) -> Vec<String> {
             "a daemon that is already running keeps running; `cadre daemon stop` stops it"
                 .to_string(),
         );
-        lines.extend(state.warnings.iter().map(|warning| format!("warning: {warning}")));
+        lines.extend(
+            state
+                .warnings
+                .iter()
+                .map(|warning| format!("warning: {warning}")),
+        );
         return lines;
     }
     lines.push(format!(
@@ -1212,11 +1352,19 @@ pub fn format_autostart(state: &AutostartState, verb: Verb) -> Vec<String> {
     }
     lines.push(format!("  restarts   {}", state.supervision.copy()));
     if let Some(linger) = state.linger {
-        lines.push(format!("  lingering  {}", if linger { "on" } else { "off" }));
+        lines.push(format!(
+            "  lingering  {}",
+            if linger { "on" } else { "off" }
+        ));
     }
-    lines.extend(state.warnings.iter().map(|warning| format!("warning: {warning}")));
+    lines.extend(
+        state
+            .warnings
+            .iter()
+            .map(|warning| format!("warning: {warning}")),
+    );
     lines
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

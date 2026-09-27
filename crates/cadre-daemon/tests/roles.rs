@@ -75,7 +75,11 @@ fn decide(request_id: &str, user_id: &str) -> ClientCommand {
 }
 
 fn viewer_roles(presence: &cadre_protocol::generated::Presence) -> Vec<(String, Option<Role>)> {
-    presence.viewers.iter().map(|v| (v.name.clone(), v.role)).collect()
+    presence
+        .viewers
+        .iter()
+        .map(|v| (v.name.clone(), v.role))
+        .collect()
 }
 
 // ------------------------------------------------------ presence + ownership
@@ -83,8 +87,12 @@ fn viewer_roles(presence: &cadre_protocol::generated::Presence) -> Vec<(String, 
 #[tokio::test]
 async fn stamps_the_spawner_as_owner_and_others_as_collaborator() {
     let h = owned().await;
-    h.manager.handle(attach("s-1"), &quiet_ctx("c-a", Some(ALICE))).await;
-    h.manager.handle(attach("s-1"), &quiet_ctx("c-b", Some(BOB))).await;
+    h.manager
+        .handle(attach("s-1"), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
+    h.manager
+        .handle(attach("s-1"), &quiet_ctx("c-b", Some(BOB)))
+        .await;
     assert_eq!(
         viewer_roles(h.out.presence().last().unwrap()),
         vec![
@@ -126,27 +134,42 @@ async fn never_delivers_an_older_presence_snapshot_after_a_newer_one() {
     let first = AtomicBool::new(true);
     let recorder = Arc::clone(&seen);
     let unsubscribe = h.manager.on_event(move |event| {
-        let cadre_protocol::generated::DaemonEvent::Presence(presence) = event else { return };
+        let cadre_protocol::generated::DaemonEvent::Presence(presence) = event else {
+            return;
+        };
         // The block is before the record on purpose: the record is what a client *sees*, so a
         // delivery held open has to be a record held open too, or the test would order itself.
         if first.swap(false, Ordering::SeqCst) {
-            entered_tx.send(()).expect("the test is still waiting for this");
+            entered_tx
+                .send(())
+                .expect("the test is still waiting for this");
             // Bounded, so a test that panics before releasing leaves a worker thread parked for
             // half a minute rather than for the life of the process.
             let _ = release_rx.lock().unwrap().recv_timeout(budget);
         }
-        recorder.lock().unwrap().push(presence.viewers.iter().map(|v| v.name.clone()).collect());
+        recorder
+            .lock()
+            .unwrap()
+            .push(presence.viewers.iter().map(|v| v.name.clone()).collect());
     });
 
     let alice = h.manager.clone();
     let attaching = tokio::spawn(async move {
-        alice.handle(attach("s-1"), &quiet_ctx("c-a", Some(ALICE))).await;
+        alice
+            .handle(attach("s-1"), &quiet_ctx("c-a", Some(ALICE)))
+            .await;
     });
     // Alice's snapshot is now inside the handler, undelivered.
-    entered_rx.recv_timeout(budget).expect("Alice's attach reaches the handler");
-    h.manager.handle(attach("s-1"), &quiet_ctx("c-b", Some(BOB))).await;
+    entered_rx
+        .recv_timeout(budget)
+        .expect("Alice's attach reaches the handler");
+    h.manager
+        .handle(attach("s-1"), &quiet_ctx("c-b", Some(BOB)))
+        .await;
     release_tx.send(()).expect("the handler is waiting");
-    attaching.await.expect("Alice's attach finishes once the handler is released");
+    attaching
+        .await
+        .expect("Alice's attach finishes once the handler is released");
 
     // Both snapshots arrive, and the fresher one is last. Waited for rather than asserted straight
     // away: with the delivery of Bob's snapshot handed to Alice's thread, it lands just after the
@@ -159,7 +182,10 @@ async fn never_delivers_an_older_presence_snapshot_after_a_newer_one() {
     }
     assert_eq!(
         *seen.lock().unwrap(),
-        vec![vec!["Alice".to_string()], vec!["Alice".to_string(), "Bob".to_string()]],
+        vec![
+            vec!["Alice".to_string()],
+            vec!["Alice".to_string(), "Bob".to_string()]
+        ],
         "the roster went backwards: an older presence snapshot was delivered after a newer one"
     );
     unsubscribe();
@@ -171,17 +197,29 @@ async fn applies_machine_level_default_roles_beneath_per_session_grants() {
     h.manager.set_default_role("u-obs", Role::Observer);
     let replies = Sink::new();
     h.manager
-        .handle(input("u-obs", "nope", "m-1"), &ctx("c-obs", Some(("u-obs", "Obs")), &replies))
+        .handle(
+            input("u-obs", "nope", "m-1"),
+            &ctx("c-obs", Some(("u-obs", "Obs")), &replies),
+        )
         .await;
-    assert!(!replies.errors().is_empty(), "a machine-level observer is refused");
+    assert!(
+        !replies.errors().is_empty(),
+        "a machine-level observer is refused"
+    );
 
     // A per-session grant overrides the machine-level default.
     h.manager
-        .handle(grant("u-obs", Role::Collaborator), &quiet_ctx("c-a", Some(ALICE)))
+        .handle(
+            grant("u-obs", Role::Collaborator),
+            &quiet_ctx("c-a", Some(ALICE)),
+        )
         .await;
     let after = Sink::new();
     h.manager
-        .handle(input("u-obs", "now ok", "m-2"), &ctx("c-obs", Some(("u-obs", "Obs")), &after))
+        .handle(
+            input("u-obs", "now ok", "m-2"),
+            &ctx("c-obs", Some(("u-obs", "Obs")), &after),
+        )
         .await;
     assert_eq!(after.errors(), Vec::<String>::new());
 }
@@ -211,11 +249,19 @@ async fn machine_role_for_reports_absence_rather_than_a_default() {
 #[tokio::test]
 async fn the_machine_owner_holds_owner_and_no_share_can_lower_it() {
     let h = owned().await;
-    assert_eq!(h.manager.machine_role_for("u-owner"), None, "until the relay says so");
+    assert_eq!(
+        h.manager.machine_role_for("u-owner"),
+        None,
+        "until the relay says so"
+    );
 
     h.manager.set_machine_owner("u-owner");
     assert_eq!(h.manager.machine_role_for("u-owner"), Some(Role::Owner));
-    assert_eq!(h.manager.machine_role_for("u-other"), None, "and nobody else is promoted with them");
+    assert_eq!(
+        h.manager.machine_role_for("u-other"),
+        None,
+        "and nobody else is promoted with them"
+    );
 
     // Ordering, which is the whole reason the check is not a fallback: a share that named the owner
     // -- one the relay will not mint, but a hand-written row or a future relay could -- must not
@@ -280,10 +326,15 @@ async fn revoking_a_machine_role_denies_rather_than_promoting_to_the_collaborato
 
     let replies = Sink::new();
     h.manager
-        .handle(input("u-obs", "nope", "m-1"), &ctx("c-obs", Some(("u-obs", "Obs")), &replies))
+        .handle(
+            input("u-obs", "nope", "m-1"),
+            &ctx("c-obs", Some(("u-obs", "Obs")), &replies),
+        )
         .await;
     assert!(
-        replies.errors().contains(&"observer role is read-only".to_string()),
+        replies
+            .errors()
+            .contains(&"observer role is read-only".to_string()),
         "a revoked user must not fall through to the collaborator default: {:?}",
         replies.errors()
     );
@@ -301,13 +352,25 @@ async fn revoking_a_machine_role_denies_rather_than_promoting_to_the_collaborato
 #[tokio::test]
 async fn a_revocation_drops_per_session_grants_and_lifting_it_does_not_bring_them_back() {
     let h = owned().await;
-    h.manager.handle(grant("u-b", Role::Collaborator), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(
+            grant("u-b", Role::Collaborator),
+            &quiet_ctx("c-a", Some(ALICE)),
+        )
+        .await;
     h.manager.revoke_default_role("u-b");
 
     let refused = Sink::new();
-    h.manager.handle(input("u-b", "nope", "m-1"), &ctx("c-b", Some(BOB), &refused)).await;
+    h.manager
+        .handle(
+            input("u-b", "nope", "m-1"),
+            &ctx("c-b", Some(BOB), &refused),
+        )
+        .await;
     assert!(
-        refused.errors().contains(&"observer role is read-only".to_string()),
+        refused
+            .errors()
+            .contains(&"observer role is read-only".to_string()),
         "a per-session collaborator grant outlived the revocation: {:?}",
         refused.errors()
     );
@@ -315,9 +378,16 @@ async fn a_revocation_drops_per_session_grants_and_lifting_it_does_not_bring_the
     // Re-shared as an observer. The dropped grant must not come back and re-promote them.
     h.manager.set_default_role("u-b", Role::Observer);
     let after = Sink::new();
-    h.manager.handle(input("u-b", "still nope", "m-2"), &ctx("c-b", Some(BOB), &after)).await;
+    h.manager
+        .handle(
+            input("u-b", "still nope", "m-2"),
+            &ctx("c-b", Some(BOB), &after),
+        )
+        .await;
     assert!(
-        after.errors().contains(&"observer role is read-only".to_string()),
+        after
+            .errors()
+            .contains(&"observer role is read-only".to_string()),
         "lifting the revocation resurrected the grant it dropped: {:?}",
         after.errors()
     );
@@ -329,17 +399,23 @@ async fn a_revocation_drops_per_session_grants_and_lifting_it_does_not_bring_the
 async fn lets_a_default_collaborator_send() {
     let h = owned().await;
     let replies = Sink::new();
-    h.manager.handle(input("u-b", "hi", "m-1"), &ctx("c-b", Some(BOB), &replies)).await;
+    h.manager
+        .handle(input("u-b", "hi", "m-1"), &ctx("c-b", Some(BOB), &replies))
+        .await;
     assert_eq!(replies.errors(), Vec::<String>::new());
 }
 
 #[tokio::test]
 async fn rejects_an_observers_input_to_the_requester_only() {
     let h = owned().await;
-    h.manager.handle(grant("u-b", Role::Observer), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(grant("u-b", Role::Observer), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
     let replies = Sink::new();
     let broadcast_before = h.out.len();
-    h.manager.handle(input("u-b", "hi", "m-2"), &ctx("c-b", Some(BOB), &replies)).await;
+    h.manager
+        .handle(input("u-b", "hi", "m-2"), &ctx("c-b", Some(BOB), &replies))
+        .await;
     assert!(!replies.errors().is_empty());
     // No user_message and no broadcast error were emitted for the rejected input.
     let after: Vec<EventKind> = h
@@ -365,10 +441,16 @@ async fn rejects_an_observers_permission_decision() {
         ..HarnessOptions::default()
     });
     h.spawn(&quiet_ctx("c-a", Some(ALICE))).await;
-    h.manager.handle(grant("u-b", Role::Observer), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(grant("u-b", Role::Observer), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
     let replies = Sink::new();
-    h.manager.handle(decide("r-1", "u-b"), &ctx("c-b", Some(BOB), &replies)).await;
-    assert!(replies.errors().contains(&"observer role is read-only".to_string()));
+    h.manager
+        .handle(decide("r-1", "u-b"), &ctx("c-b", Some(BOB), &replies))
+        .await;
+    assert!(replies
+        .errors()
+        .contains(&"observer role is read-only".to_string()));
     assert!(
         h.out.session_events(EventKind::ApprovalResolved).is_empty(),
         "no audit entry for a refused decider"
@@ -382,11 +464,17 @@ async fn rejects_an_observers_permission_decision() {
 #[tokio::test]
 async fn a_self_declared_user_id_cannot_escape_the_role_check() {
     let h = owned().await;
-    h.manager.handle(grant("u-b", Role::Observer), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(grant("u-b", Role::Observer), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
     let replies = Sink::new();
     // Bob's connection, Alice's id in the payload.
-    h.manager.handle(input("u-a", "hi", "m-3"), &ctx("c-b", Some(BOB), &replies)).await;
-    assert!(replies.errors().contains(&"observer role is read-only".to_string()));
+    h.manager
+        .handle(input("u-a", "hi", "m-3"), &ctx("c-b", Some(BOB), &replies))
+        .await;
+    assert!(replies
+        .errors()
+        .contains(&"observer role is read-only".to_string()));
 }
 
 // ---------------------------------------------------------------- granting
@@ -396,17 +484,30 @@ async fn rejects_a_grant_from_a_non_owner() {
     let h = owned().await;
     let replies = Sink::new();
     let before = h.out.presence().len();
-    h.manager.handle(grant("u-a", Role::Observer), &ctx("c-b", Some(BOB), &replies)).await;
-    assert!(replies.errors().contains(&"only the owner may grant roles".to_string()));
+    h.manager
+        .handle(
+            grant("u-a", Role::Observer),
+            &ctx("c-b", Some(BOB), &replies),
+        )
+        .await;
+    assert!(replies
+        .errors()
+        .contains(&"only the owner may grant roles".to_string()));
     assert_eq!(h.out.presence().len(), before, "no presence re-emit");
 }
 
 #[tokio::test]
 async fn an_owner_grant_re_emits_presence_with_the_new_role() {
     let h = owned().await;
-    h.manager.handle(attach("s-1"), &quiet_ctx("c-a", Some(ALICE))).await;
-    h.manager.handle(attach("s-1"), &quiet_ctx("c-b", Some(BOB))).await;
-    h.manager.handle(grant("u-b", Role::Observer), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager
+        .handle(attach("s-1"), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
+    h.manager
+        .handle(attach("s-1"), &quiet_ctx("c-b", Some(BOB)))
+        .await;
+    h.manager
+        .handle(grant("u-b", Role::Observer), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
     assert_eq!(
         viewer_roles(h.out.presence().last().unwrap()),
         vec![
@@ -439,8 +540,12 @@ async fn a_grant_for_an_unknown_session_is_refused() {
 #[tokio::test]
 async fn emits_presence_with_both_viewers_when_two_connections_attach() {
     let h = owned().await;
-    h.manager.handle(attach("s-1"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
-    h.manager.handle(attach("s-1"), &quiet_ctx("c-2", Some(("u-2", "Bob")))).await;
+    h.manager
+        .handle(attach("s-1"), &quiet_ctx("c-1", Some(("u-1", "Alice"))))
+        .await;
+    h.manager
+        .handle(attach("s-1"), &quiet_ctx("c-2", Some(("u-2", "Bob"))))
+        .await;
     let last = h.out.presence().last().cloned().unwrap();
     assert_eq!(last.session_id, "s-1");
     assert_eq!(last.viewers.len(), 2);
@@ -449,17 +554,27 @@ async fn emits_presence_with_both_viewers_when_two_connections_attach() {
 #[tokio::test]
 async fn de_duplicates_viewers_by_user_id_across_connections() {
     let h = owned().await;
-    h.manager.handle(attach("s-1"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
-    h.manager.handle(attach("s-1"), &quiet_ctx("c-2", Some(("u-1", "Alice")))).await;
+    h.manager
+        .handle(attach("s-1"), &quiet_ctx("c-1", Some(("u-1", "Alice"))))
+        .await;
+    h.manager
+        .handle(attach("s-1"), &quiet_ctx("c-2", Some(("u-1", "Alice"))))
+        .await;
     assert_eq!(h.out.presence().last().unwrap().viewers.len(), 1);
 }
 
 #[tokio::test]
 async fn drops_a_viewer_on_detach() {
     let h = owned().await;
-    h.manager.handle(attach("s-1"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
-    h.manager.handle(attach("s-1"), &quiet_ctx("c-2", Some(("u-2", "Bob")))).await;
-    h.manager.handle(detach("s-1"), &quiet_ctx("c-2", Some(("u-2", "Bob")))).await;
+    h.manager
+        .handle(attach("s-1"), &quiet_ctx("c-1", Some(("u-1", "Alice"))))
+        .await;
+    h.manager
+        .handle(attach("s-1"), &quiet_ctx("c-2", Some(("u-2", "Bob"))))
+        .await;
+    h.manager
+        .handle(detach("s-1"), &quiet_ctx("c-2", Some(("u-2", "Bob"))))
+        .await;
     let presence = h.out.presence().last().cloned().unwrap();
     let viewers = &presence.viewers;
     assert_eq!(viewers.len(), 1);
@@ -469,8 +584,12 @@ async fn drops_a_viewer_on_detach() {
 #[tokio::test]
 async fn drops_all_of_a_connections_viewers_on_disconnect() {
     let h = owned().await;
-    h.manager.handle(attach("s-1"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
-    h.manager.handle(attach("s-1"), &quiet_ctx("c-2", Some(("u-2", "Bob")))).await;
+    h.manager
+        .handle(attach("s-1"), &quiet_ctx("c-1", Some(("u-1", "Alice"))))
+        .await;
+    h.manager
+        .handle(attach("s-1"), &quiet_ctx("c-2", Some(("u-2", "Bob"))))
+        .await;
     h.manager.on_disconnect("c-1");
     let presence = h.out.presence().last().cloned().unwrap();
     let viewers = &presence.viewers;
@@ -483,7 +602,9 @@ async fn drops_all_of_a_connections_viewers_on_disconnect() {
 #[tokio::test]
 async fn re_announces_an_attached_connection_under_its_new_name_on_a_repeat_hello() {
     let h = owned().await;
-    h.manager.handle(attach("s-1"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
+    h.manager
+        .handle(attach("s-1"), &quiet_ctx("c-1", Some(("u-1", "Alice"))))
+        .await;
     h.manager
         .handle(
             ClientCommand::ClientHello(ClientHello {
@@ -496,13 +617,18 @@ async fn re_announces_an_attached_connection_under_its_new_name_on_a_repeat_hell
             &quiet_ctx("c-1", Some(("u-1", "Alice Cooper"))),
         )
         .await;
-    assert_eq!(h.out.presence().last().unwrap().viewers[0].name, "Alice Cooper");
+    assert_eq!(
+        h.out.presence().last().unwrap().viewers[0].name,
+        "Alice Cooper"
+    );
 }
 
 #[tokio::test]
 async fn says_nothing_for_a_hello_that_changes_nothing_or_for_an_unattached_connection() {
     let h = owned().await;
-    h.manager.handle(attach("s-1"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
+    h.manager
+        .handle(attach("s-1"), &quiet_ctx("c-1", Some(("u-1", "Alice"))))
+        .await;
     let before = h.out.presence().len();
     let hello = |user: (&str, &str)| {
         ClientCommand::ClientHello(ClientHello {
@@ -513,9 +639,23 @@ async fn says_nothing_for_a_hello_that_changes_nothing_or_for_an_unattached_conn
             token: None,
         })
     };
-    h.manager.handle(hello(("u-1", "Alice")), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
-    h.manager.handle(hello(("u-7", "Nobody")), &quiet_ctx("c-7", Some(("u-7", "Nobody")))).await;
-    assert_eq!(h.out.presence().len(), before, "a hello arrives on every connect");
+    h.manager
+        .handle(
+            hello(("u-1", "Alice")),
+            &quiet_ctx("c-1", Some(("u-1", "Alice"))),
+        )
+        .await;
+    h.manager
+        .handle(
+            hello(("u-7", "Nobody")),
+            &quiet_ctx("c-7", Some(("u-7", "Nobody"))),
+        )
+        .await;
+    assert_eq!(
+        h.out.presence().len(),
+        before,
+        "a hello arrives on every connect"
+    );
 }
 
 // --------------------------------------------------- relay viewer departure
@@ -528,8 +668,15 @@ const RELAY_CONN: &str = "relay:m-1:u-remote";
 #[tokio::test]
 async fn drops_the_relay_viewer_and_re_announces_presence() {
     let h = owned().await;
-    h.manager.handle(attach("s-1"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
-    h.manager.handle(attach("s-1"), &quiet_ctx(RELAY_CONN, Some(("u-remote", "Remote")))).await;
+    h.manager
+        .handle(attach("s-1"), &quiet_ctx("c-1", Some(("u-1", "Alice"))))
+        .await;
+    h.manager
+        .handle(
+            attach("s-1"),
+            &quiet_ctx(RELAY_CONN, Some(("u-remote", "Remote"))),
+        )
+        .await;
     assert_eq!(h.out.presence().last().unwrap().viewers.len(), 2);
     h.manager.release_relay_viewer(RELAY_CONN, "s-1");
     let presence = h.out.presence().last().cloned().unwrap();
@@ -541,6 +688,8 @@ async fn drops_the_relay_viewer_and_re_announces_presence() {
 #[tokio::test]
 async fn releases_the_turn_the_departing_relay_viewer_was_holding() {
     let h = owned().await;
+    // Taking the turn is a write, and a relay principal needs a share to make one (issue #867).
+    h.manager.set_default_role("u-remote", Role::Collaborator);
     let remote = quiet_ctx(RELAY_CONN, Some(("u-remote", "Remote")));
     h.manager.handle(attach("s-1"), &remote).await;
     h.manager
@@ -560,7 +709,12 @@ async fn releases_the_turn_the_departing_relay_viewer_was_holding() {
 #[tokio::test]
 async fn ignores_a_departure_for_a_session_the_connection_was_not_attached_to() {
     let h = owned().await;
-    h.manager.handle(attach("s-1"), &quiet_ctx(RELAY_CONN, Some(("u-remote", "Remote")))).await;
+    h.manager
+        .handle(
+            attach("s-1"),
+            &quiet_ctx(RELAY_CONN, Some(("u-remote", "Remote"))),
+        )
+        .await;
     let before = h.out.presence().len();
     h.manager.release_relay_viewer(RELAY_CONN, "other");
     assert_eq!(h.out.presence().len(), before);
@@ -572,7 +726,12 @@ async fn ignores_a_departure_for_a_session_the_connection_was_not_attached_to() 
 #[tokio::test]
 async fn emits_a_user_message_using_the_context_identity() {
     let h = owned().await;
-    h.manager.handle(input("u-1", "hi", "m-1"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
+    h.manager
+        .handle(
+            input("u-1", "hi", "m-1"),
+            &quiet_ctx("c-1", Some(("u-1", "Alice"))),
+        )
+        .await;
     let event = h.out.session_events(EventKind::UserMessage).pop().unwrap();
     assert_eq!(
         event.event.data.unwrap(),
@@ -586,7 +745,9 @@ async fn emits_a_user_message_using_the_context_identity() {
 #[tokio::test]
 async fn falls_back_to_the_command_user_id_as_the_name_when_no_identity_is_present() {
     let h = owned().await;
-    h.manager.handle(input("u-9", "yo", "m-2"), &quiet_ctx("c-9", None)).await;
+    h.manager
+        .handle(input("u-9", "yo", "m-2"), &quiet_ctx("c-9", None))
+        .await;
     let event = h.out.session_events(EventKind::UserMessage).pop().unwrap();
     assert_eq!(
         event.event.data.unwrap(),

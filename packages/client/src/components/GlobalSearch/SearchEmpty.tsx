@@ -8,6 +8,8 @@
  */
 
 import { useT } from "../../i18n/index.js";
+import { EYEBROW } from "../ui/typography.js";
+import { FOCUS_RING, FOCUS_RING_ROW } from "../ui/focus.js";
 
 export interface SearchEmptyProps {
   /** The query that found nothing. Absent means nothing has been searched yet. */
@@ -57,14 +59,14 @@ export function SearchEmpty({
       {recent.length > 0 ? (
         <section className="flex flex-col gap-1">
           <div className="flex items-baseline justify-between">
-            <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+            <span className={EYEBROW}>
               {t("search.empty.recentHeading")}
             </span>
             <button
               type="button"
               aria-label={t("search.empty.recentClearAria")}
               onClick={onClearRecent}
-              className="text-[10px] text-muted-foreground hover:text-foreground"
+              className={`rounded-sm text-xs text-muted-foreground hover:text-foreground ${FOCUS_RING}`}
             >
               {t("search.empty.recentClear")}
             </button>
@@ -77,7 +79,7 @@ export function SearchEmpty({
                   data-cadre-search-recent
                   aria-label={t("search.empty.recentApplyAria", { query })}
                   onClick={() => onPick(query)}
-                  className="w-full truncate rounded px-1 py-0.5 text-left font-mono text-[11px] hover:bg-accent"
+                  className={`w-full truncate rounded-md px-1 py-0.5 text-left font-mono text-xs hover:bg-accent ${FOCUS_RING_ROW}`}
                 >
                   {query}
                 </button>
@@ -93,10 +95,10 @@ export function SearchEmpty({
         moment a search fails is the opposite of what the moment calls for.
       */}
       <section className="flex flex-col gap-1">
-        <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+        <span className={EYEBROW}>
           {t("search.tokens.heading")}
         </span>
-        <ul className="flex flex-col gap-0.5 text-[11px] text-muted-foreground">
+        <ul className="flex flex-col gap-0.5 text-xs text-muted-foreground">
           <li>{t("search.tokens.machine")}</li>
           <li>{t("search.tokens.session")}</li>
           <li>{t("search.tokens.from")}</li>

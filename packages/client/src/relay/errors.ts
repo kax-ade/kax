@@ -8,10 +8,13 @@
  */
 
 import { t } from "../i18n/index.js";
+import { noteServerResponse, requestIdFromBody, type ResponseLike } from "./request-id.js";
 
 /** The subset of `Response` these helpers need; the test fakes only supply `json`. */
 export interface RelayErrorResponse {
   status: number;
+  /** Real `fetch` responses have them; the test fakes may not. See request-id.ts. */
+  headers?: ResponseLike["headers"];
   text?: () => Promise<string>;
   json?: () => Promise<unknown>;
 }
@@ -40,30 +43,46 @@ function errorField(raw: unknown): string {
 }
 
 /**
- * The relay's own explanation, if it sent one. Bodies are read at most once: `text()`
- * when the response has it (real `fetch`), otherwise `json()`.
+ * The relay's own explanation, if it sent one, and the request id it stamped on the body
+ * (#749). Bodies are read at most once: `text()` when the response has it (real `fetch`),
+ * otherwise `json()`.
  */
-async function readDetail(res: RelayErrorResponse): Promise<string> {
+async function readDetail(res: RelayErrorResponse): Promise<{ detail: string; requestId: string }> {
   if (typeof res.text === "function") {
     // An empty body needs no special case: JSON.parse("") throws into the catch, which
     // returns "" anyway. A guard here would be a branch no test could ever kill.
     const raw = (await res.text().catch(() => "")).trim();
     try {
-      return (errorField(JSON.parse(raw)) || raw).slice(0, 200);
+      const body: unknown = JSON.parse(raw);
+      return { detail: (errorField(body) || raw).slice(0, 200), requestId: requestIdFromBody(body) };
     } catch {
-      return raw.slice(0, 200);
+      return { detail: raw.slice(0, 200), requestId: "" };
     }
   }
   if (typeof res.json === "function") {
     const body = await res.json().catch(() => undefined);
-    return errorField(body).slice(0, 200);
+    return { detail: errorField(body).slice(0, 200), requestId: requestIdFromBody(body) };
   }
-  return "";
+  return { detail: "", requestId: "" };
 }
 
-/** Builds `<what> failed (<status>): <relay detail>. <what the user can do>`. */
+/**
+ * Builds `<what> failed (<status>): <relay detail>. <what the user can do>. Request id: <id>`.
+ *
+ * The request id is on the end so a tester's screenshot carries it (#749): it names the one
+ * server log line that explains this failure. It is also recorded for the diagnostics bundle
+ * (request-id.ts), whether or not the message is ever shown.
+ */
 export async function relayFailure(what: string, res: RelayErrorResponse): Promise<Error> {
-  const suffix = [await readDetail(res), adviceFor(res.status)].filter((part) => part.length > 0).join(". ");
+  const { detail, requestId: bodyId } = await readDetail(res);
+  const requestId = noteServerResponse(res, bodyId);
+  const suffix = [
+    detail,
+    adviceFor(res.status),
+    requestId ? t("connection.relayErrors.requestId", { id: requestId }) : "",
+  ]
+    .filter((part) => part.length > 0)
+    .join(". ");
   // `what` is the caller's own phrase ("provisioning org recovery"), passed through untouched;
   // only the frame around it belongs to this file.
   const head = t("connection.relayErrors.failureHead", { what, status: res.status });

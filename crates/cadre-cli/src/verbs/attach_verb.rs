@@ -126,6 +126,7 @@ pub async fn run_attach(args: &AttachArgs) -> u8 {
 
     let client = RelayTransportClient::new(RelayTransportClientOptions {
         relay_only: args.relay_only,
+        machine_key_pins: Some(super::machine_key_pins(&relay_url)),
         ..RelayTransportClientOptions::new(
             relay_url,
             &machine_id,
@@ -141,10 +142,15 @@ pub async fn run_attach(args: &AttachArgs) -> u8 {
     let identity = super::default_identity();
     let result = run_session(RunSessionOptions {
         client,
-        start: RunSessionStart::Attach { session_id: session_id.to_string() },
+        start: RunSessionStart::Attach {
+            session_id: session_id.to_string(),
+        },
         permissions,
         user_id: identity.clone(),
         name: args.name.clone().unwrap_or(identity),
+        // A relay dial, `--url` included (it is the *relay's* URL here, not a daemon socket): the
+        // relay stamps the identity, and this machine's loopback token is not its to see.
+        token: None,
         // Never the keyboard. See the module docs.
         lock: false,
         stdout: Arc::new(|line: &str| println!("{line}")),
@@ -190,10 +196,23 @@ mod tests {
     #[test]
     fn an_offline_machine_is_named_along_with_the_way_out() {
         let message = offline_refusal("s-1", "liu-nas", "m-2");
-        assert!(message.starts_with("error: session s-1 is on machine liu-nas (m-2), which is offline"), "{message}");
-        assert!(message.contains("cadre daemon start"), "it names the fix: {message}");
-        assert!(message.contains("cadre ps"), "and how to see it took: {message}");
-        assert_eq!(message.lines().count(), 2, "two lines, like the not-found refusal: {message}");
+        assert!(
+            message.starts_with("error: session s-1 is on machine liu-nas (m-2), which is offline"),
+            "{message}"
+        );
+        assert!(
+            message.contains("cadre daemon start"),
+            "it names the fix: {message}"
+        );
+        assert!(
+            message.contains("cadre ps"),
+            "and how to see it took: {message}"
+        );
+        assert_eq!(
+            message.lines().count(),
+            2,
+            "two lines, like the not-found refusal: {message}"
+        );
     }
 
     /// A blank name must not print "on machine  (m-2)". The id alone is still enough to act on.
@@ -202,7 +221,10 @@ mod tests {
     fn a_machine_with_no_name_is_still_named_by_its_id() {
         for blank in ["", "   "] {
             let message = offline_refusal("s-1", blank, "m-2");
-            assert!(message.contains("on machine m-2, which is offline"), "{message}");
+            assert!(
+                message.contains("on machine m-2, which is offline"),
+                "{message}"
+            );
             assert!(!message.contains("machine  "), "no double space: {message}");
         }
     }

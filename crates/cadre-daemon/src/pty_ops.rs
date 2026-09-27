@@ -73,7 +73,12 @@ impl SessionManager {
             // terminal as a shorter and different one. The protocol artifact validates the shape at
             // the TypeScript boundary; nothing does here, so the check is here.
             self.inner.with_state(|state| {
-                state.reply_error(ctx, &command.session_id, "pty.input dataB64 is not base64", None);
+                state.reply_error(
+                    ctx,
+                    &command.session_id,
+                    "pty.input dataB64 is not base64",
+                    None,
+                );
             });
             return;
         };
@@ -131,7 +136,9 @@ impl SessionManager {
     /// that renderer on a grid the child never adopted. A snapshot is the sentence "the screen did
     /// not move", in the one language this channel already speaks.
     pub(crate) fn pty_resize(&self, command: &PtyResize, ctx: &ReplyContext) {
-        let Some(bridge) = self.inner.pty_bridge(&command.session_id) else { return };
+        let Some(bridge) = self.inner.pty_bridge(&command.session_id) else {
+            return;
+        };
         let allowed = self.inner.with_state(|state| {
             let who = identity_of(ctx, None);
             if state.effective_role(&command.session_id, &who.user_id) == Role::Observer {
@@ -182,7 +189,9 @@ impl SessionManager {
     /// subscribe to the byte stream. Without this replay it would render "idle" for a terminal that
     /// has been working since before it connected, until the next transition contradicted it.
     pub(crate) fn replay_pty_activity(&self, session_id: &str, ctx: &ReplyContext) {
-        let Some(bridge) = self.inner.pty_bridge(session_id) else { return };
+        let Some(bridge) = self.inner.pty_bridge(session_id) else {
+            return;
+        };
         (ctx.reply)(bridge.activity());
     }
 
@@ -207,5 +216,7 @@ impl SessionManager {
 /// `decodePtyInput`, with the leniency removed. See [`SessionManager::pty_input`].
 fn decode_pty_input(data_b64: &str) -> Option<Vec<u8>> {
     use base64::Engine as _;
-    base64::engine::general_purpose::STANDARD.decode(data_b64).ok()
+    base64::engine::general_purpose::STANDARD
+        .decode(data_b64)
+        .ok()
 }

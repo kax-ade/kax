@@ -1,0 +1,137 @@
+{
+  "environment": "https://zero-staging.alayalab.ai",
+  "verifiedAtUtc": "2026-09-15T11:43:52.680799+00:00",
+  "cloud": {
+    "assets": [
+      {
+        "version_id": "version_54dd32466355",
+        "game_id": "game_0915e0daa698",
+        "number": 1,
+        "status": "ready",
+        "castle_id": "castle_45adba39ca03",
+        "visibility": "private",
+        "asset_id": "asset_1021f55800b6",
+        "kind": "image",
+        "logical_path": "promo/screenshot.png",
+        "sha256": "05b31f1bbed800340d12ae142fe7a59ca83d530ddfbae64b885b38e440ac69e1",
+        "size_bytes": 312497,
+        "mime_type": "image/png",
+        "storage_backend": "gcs",
+        "storage_object": "studio-files/game_0915e0daa698/05/05b31f1bbed800340d12ae142fe7a59ca83d530ddfbae64b885b38e440ac69e1",
+        "verified": {
+          "width": 1280,
+          "height": 720,
+          "decodedPixels": 921600,
+          "crc": true,
+          "cloudBytesEqualLocal": true,
+          "versionUrlDecodedInBrowser": true
+        }
+      },
+      {
+        "version_id": "version_238e9dc653fd",
+        "game_id": "game_82142263c8a3",
+        "number": 1,
+        "status": "ready",
+        "castle_id": "castle_80b868a9248b",
+        "visibility": "private",
+        "asset_id": "asset_9ff9d4235946",
+        "kind": "image",
+        "logical_path": "promo/screenshot.png",
+        "sha256": "4ad2968a1668c6af31e93507df9ec3a4dd121252c4504f3cdb079f6b8c656bb2",
+        "size_bytes": 312472,
+        "mime_type": "image/png",
+        "storage_backend": "gcs",
+        "storage_object": "studio-files/game_82142263c8a3/4a/4ad2968a1668c6af31e93507df9ec3a4dd121252c4504f3cdb079f6b8c656bb2",
+        "verified": {
+          "width": 1280,
+          "height": 720,
+          "decodedPixels": 921600,
+          "crc": true,
+          "cloudBytesEqualLocal": true,
+          "versionUrlDecodedInBrowser": true
+        }
+      }
+    ],
+    "messages": [
+      {
+        "game_id": "game_0915e0daa698",
+        "content": "Crystal Vein - Screenshot QA Normal · Version 1 was uploaded from Gear Cadre and is ready to play.",
+        "metadata_json": "{\"coopKind\": \"desktop-info\", \"source\": \"desktop\", \"desktopNoticeKey\": \"uploaded:import_3d730c6b1872:version_54dd32466355\", \"versionId\": \"version_54dd32466355\", \"action\": \"uploaded\", \"referenceMissing\": false}"
+      },
+      {
+        "game_id": "game_82142263c8a3",
+        "content": "Crystal Vein - Screenshot QA Recovery · Version 1 was uploaded from Gear Cadre and is ready to play.",
+        "metadata_json": "{\"coopKind\": \"desktop-info\", \"source\": \"desktop\", \"desktopNoticeKey\": \"uploaded:import_f4c232d4b00a:version_238e9dc653fd\", \"versionId\": \"version_238e9dc653fd\", \"action\": \"uploaded\", \"referenceMissing\": false}"
+      }
+    ],
+    "versions": [
+      {
+        "game_id": "game_0915e0daa698",
+        "version_count": 1
+      },
+      {
+        "game_id": "game_82142263c8a3",
+        "version_count": 1
+      }
+    ]
+  },
+  "scenarios": [
+    {
+      "scenario": "normal",
+      "phase": "ready",
+      "operationId": "bfb3cf98e4da401f9b31fbe7924c68e5",
+      "serverJob": null,
+      "screenshotStatus": "ready",
+      "screenshotSha256": "05b31f1bbed800340d12ae142fe7a59ca83d530ddfbae64b885b38e440ac69e1",
+      "lastPush": {
+        "head": "f3a4bb0acc91c85e76be5bc069744ce246b7e234",
+        "versionId": "version_54dd32466355",
+        "jobId": "import_3d730c6b1872",
+        "operationId": "bfb3cf98e4da401f9b31fbe7924c68e5",
+        "completedAt": 1789471930644
+      },
+      "requestCount": 2173,
+      "mutatingRequestCount": 2153
+    },
+    {
+      "scenario": "fail",
+      "phase": "interrupted",
+      "operationId": "fee1da88e28f4bc8baa4e46569d1b40c",
+      "serverJob": null,
+      "screenshotStatus": "failed",
+      "screenshotSha256": null,
+      "lastPush": null,
+      "requestCount": 0,
+      "mutatingRequestCount": 0,
+      "failure": "Real Chrome/Node worker could not start because CADRE_PLUGIN_ROOT pointed to an intentionally unavailable worker. No project/import/file requests."
+    },
+    {
+      "scenario": "recapture",
+      "phase": "screenshot-ready",
+      "operationId": "fee1da88e28f4bc8baa4e46569d1b40c",
+      "serverJob": null,
+      "screenshotStatus": "ready",
+      "screenshotSha256": "4ad2968a1668c6af31e93507df9ec3a4dd121252c4504f3cdb079f6b8c656bb2",
+      "lastPush": null,
+      "requestCount": 0,
+      "mutatingRequestCount": 0
+    },
+    {
+      "scenario": "retry",
+      "phase": "ready",
+      "operationId": "fee1da88e28f4bc8baa4e46569d1b40c",
+      "serverJob": null,
+      "screenshotStatus": "ready",
+      "screenshotSha256": "4ad2968a1668c6af31e93507df9ec3a4dd121252c4504f3cdb079f6b8c656bb2",
+      "lastPush": {
+        "head": "0976ded33e03b1458c362e86817673c25cb89542",
+        "versionId": "version_238e9dc653fd",
+        "jobId": "import_f4c232d4b00a",
+        "operationId": "fee1da88e28f4bc8baa4e46569d1b40c",
+        "completedAt": 1789471897528
+      },
+      "requestCount": 2176,
+      "mutatingRequestCount": 2153
+    }
+  ]
+}

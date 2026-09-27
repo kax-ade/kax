@@ -60,7 +60,9 @@
 //! See [`AcpPolicy`]. The short version: CADRE serves **no** `fs/*` and **no** `terminal/*`, and
 //! it says so in `clientCapabilities` rather than declaring them and failing later.
 
-use agent_client_protocol::schema::v1::{AgentCapabilities, ClientCapabilities, InitializeResponse};
+use agent_client_protocol::schema::v1::{
+    AgentCapabilities, ClientCapabilities, InitializeResponse,
+};
 use agent_client_protocol::schema::ProtocolVersion;
 
 /// The version CADRE speaks. **v1, deliberately** (D5) — `unstable_protocol_v2` stays off.
@@ -140,7 +142,8 @@ impl AcpPolicy {
     /// tree that bypasses the tool-call approval flow entirely — an agent could avoid every
     /// `session/request_permission` by writing through the client instead. That one is not a
     /// judgement call at all.
-    pub const FS: &'static str = "CADRE serves no fs/* methods: it has no editor buffers to offer, \
+    pub const FS: &'static str =
+        "CADRE serves no fs/* methods: it has no editor buffers to offer, \
                                   and a client-side write would bypass the approval flow";
 
     /// **`terminal/*`: not served.**
@@ -233,7 +236,10 @@ mod tests {
         let message = refusal.message();
         assert!(message.contains("v2"), "{message}");
         // The fix differs from the too-old case, so the sentence must too.
-        assert!(message.contains("nothing on this machine will help"), "{message}");
+        assert!(
+            message.contains("nothing on this machine will help"),
+            "{message}"
+        );
         assert!(!message.contains("Upgrade the agent"), "{message}");
     }
 
@@ -241,7 +247,10 @@ mod tests {
     /// because a newer version *sounds* like a superset. It is not — the reply means refusal.
     #[test]
     fn a_far_future_version_is_refused_rather_than_assumed_backward_compatible() {
-        assert_eq!(accept_initialize(&reply(99)), Err(VersionRefusal::TooNew { agent: 99 }));
+        assert_eq!(
+            accept_initialize(&reply(99)),
+            Err(VersionRefusal::TooNew { agent: 99 })
+        );
     }
 
     /// **Capabilities never block a session.** An agent advertising more than CADRE models is an
@@ -275,8 +284,20 @@ mod tests {
     #[test]
     fn cadre_declares_no_client_capability_it_cannot_honour() {
         let declared = AcpPolicy::client_capabilities();
-        assert!(!declared.terminal, "terminal/* is refused: {}", AcpPolicy::TERMINAL);
-        assert!(!declared.fs.read_text_file, "fs/* is refused: {}", AcpPolicy::FS);
-        assert!(!declared.fs.write_text_file, "fs/* is refused: {}", AcpPolicy::FS);
+        assert!(
+            !declared.terminal,
+            "terminal/* is refused: {}",
+            AcpPolicy::TERMINAL
+        );
+        assert!(
+            !declared.fs.read_text_file,
+            "fs/* is refused: {}",
+            AcpPolicy::FS
+        );
+        assert!(
+            !declared.fs.write_text_file,
+            "fs/* is refused: {}",
+            AcpPolicy::FS
+        );
     }
 }

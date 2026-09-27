@@ -48,6 +48,7 @@ import {
   type ModelChoice,
   type SlashRow,
 } from "./slashQuery.js";
+import { EYEBROW } from "../ui/typography.js";
 
 const NO_MODELS: readonly ModelChoice[] = [];
 
@@ -152,7 +153,7 @@ export function SlashCommandMenu({
           id={menu.listId}
           role="listbox"
           aria-label={t("session.commands.pickerAria")}
-          className="absolute bottom-full left-2 z-30 mb-1 max-h-72 w-80 overflow-y-auto rounded-md border border-border bg-popover p-1 shadow-md"
+          className="surface-pop absolute bottom-full left-2 z-30 mb-1 max-h-72 w-80 max-w-[calc(100%-1rem)] overflow-y-auto rounded-md bg-popover p-1 shadow-md"
         >
           {menu.matches.map((row, index) => {
             const key = rowKey(row);
@@ -177,8 +178,11 @@ export function SlashCommandMenu({
                   onMouseEnter={() => menu.highlight(index)}
                   className={rowClass}
                 >
-                  <span className="flex min-w-0 items-baseline gap-2">
-                    <span className="shrink-0 font-mono">{row.value}</span>
+                  {/* Wraps rather than overflows: a model id can be longer than the menu is wide.
+                      The id breaks inside itself at the menu's edge, and its label drops to the
+                      next line instead of being squeezed to an ellipsis beside it. */}
+                  <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                    <span className="max-w-full font-mono [overflow-wrap:anywhere]">{row.value}</span>
                     {row.label === undefined ? null : (
                       <span className="min-w-0 truncate text-xs text-muted-foreground">{row.label}</span>
                     )}
@@ -214,13 +218,13 @@ export function SlashCommandMenu({
                 {index === vendorFrom ? (
                   <span
                     aria-hidden
-                    className="mb-1 mt-1 block border-t border-border pt-1 text-[10px] uppercase tracking-wide text-muted-foreground"
+                    className={`${EYEBROW} mb-1 mt-1 block border-t border-border pt-1`}
                   >
                     {t("session.commands.vendorSection", { vendor: vendorName })}
                   </span>
                 ) : null}
-                <span className="flex min-w-0 items-baseline gap-2">
-                  <span className="shrink-0 font-mono">/{command.name}</span>
+                <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                  <span className="max-w-full font-mono [overflow-wrap:anywhere]">/{command.name}</span>
                   {hint === "" ? null : (
                     <span className="min-w-0 truncate text-xs text-muted-foreground">{hint}</span>
                   )}
@@ -236,7 +240,7 @@ export function SlashCommandMenu({
                   </span>
                 )}
                 {refused === undefined ? null : (
-                  <span className="mt-0.5 block truncate text-xs text-warn">{refused}</span>
+                  <span className="mt-0.5 block whitespace-normal break-words text-xs text-warn">{refused}</span>
                 )}
               </li>
             );

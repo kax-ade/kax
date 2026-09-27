@@ -62,16 +62,21 @@ use std::path::PathBuf;
 
 use cadre_protocol::binding::vendor_wire_name;
 use cadre_protocol::generated::{
-    ClientCommand, DaemonEvent, EventKind, MachineProvider, MachineProvidersResult, ProviderAuthMode,
-    ProviderProfile, ProviderProfileInput, ProviderReference, ProviderReferenceEntriesItem,
-    ProviderSettingsFile, SessionEvent, SessionEventEvent, Vendor,
+    ClientCommand, DaemonEvent, EventKind, MachineProvider, MachineProvidersResult,
+    ProviderAuthMode, ProviderProfile, ProviderProfileInput, ProviderReference,
+    ProviderReferenceEntriesItem, ProviderSettingsFile, SessionEvent, SessionEventEvent, Vendor,
 };
 
 use crate::host::VCS_SESSION_ID;
 use crate::paths::{StoredProfile, StoredProvider};
 
 /// Every vendor the page shows, in the order it shows them.
-const VENDORS: [Vendor; 3] = [Vendor::Claude, Vendor::Codex, Vendor::Gemini];
+///
+/// Public because [`crate::provider_probe`] reports on exactly this set. A probe list that could
+/// drift from the page's list would leave some vendor with no `probe` field at all — which on the
+/// wire means *this daemon predates probing* and is read as the lock-out guard, so a drift here
+/// would silently disable the gate rather than produce a visible gap.
+pub const VENDORS: [Vendor; 3] = [Vendor::Claude, Vendor::Codex, Vendor::Gemini];
 
 /// The most profiles one vendor may contribute, for the reason
 /// [`crate::models::MAX_CUSTOM_PER_VENDOR`] exists: this list is copied onto a result frame, and a
@@ -100,13 +105,19 @@ pub struct ProvidersStore {
 impl ProvidersStore {
     #[must_use]
     pub fn new(state_dir: impl Into<PathBuf>) -> Self {
-        Self { state_dir: state_dir.into(), home: cadre_daemon_support::home::home_dir() }
+        Self {
+            state_dir: state_dir.into(),
+            home: cadre_daemon_support::home::home_dir(),
+        }
     }
 
     /// The same store with the vendor files looked for under `home`. A test seam.
     #[must_use]
     pub fn with_home(state_dir: impl Into<PathBuf>, home: impl Into<PathBuf>) -> Self {
-        Self { state_dir: state_dir.into(), home: home.into() }
+        Self {
+            state_dir: state_dir.into(),
+            home: home.into(),
+        }
     }
 
     /// Where `providers.json` and `config.json` live for this store.
@@ -137,13 +148,18 @@ impl ProvidersStore {
     #[must_use]
     pub fn describe(
         &self,
-    ) -> (Vec<MachineProvider>, Vec<cadre_protocol::generated::MachineProviderVersion>) {
+    ) -> (
+        Vec<MachineProvider>,
+        Vec<cadre_protocol::generated::MachineProviderVersion>,
+    ) {
         let stored = crate::paths::read_providers_config(&self.state_dir);
         let versions = VENDORS
             .into_iter()
             .map(|vendor| cadre_protocol::generated::MachineProviderVersion {
                 vendor,
-                version: crate::paths::provider_config_version(stored.get(vendor_wire_name(vendor))),
+                version: crate::paths::provider_config_version(
+                    stored.get(vendor_wire_name(vendor)),
+                ),
             })
             .collect();
         let providers = VENDORS
@@ -152,6 +168,14 @@ impl ProvidersStore {
                 let entry = stored.get(vendor_wire_name(vendor));
                 MachineProvider {
                     vendor,
+                    // **Filled by `result`, not here.** `describe` reads files; the executable
+                    // comes from a path resolver and a version memo, and keeping the two apart is
+                    // what lets every test of this function stay independent of the host's `PATH`.
+                    executable: None,
+                    // Filled by `result` for the same reason, and with the same consequence if it
+                    // is ever forgotten: an absent `probe` is the wire's "this daemon predates
+                    // probing", which a client reads as *leave the picker enabled*.
+                    probe: None,
                     mode: entry
                         .and_then(|e| e.mode.clone())
                         .map_or(ProviderAuthMode::Cli, ProviderAuthMode::from),
@@ -170,10 +194,9 @@ impl ProvidersStore {
                                     // signed query. `redact_endpoint` is the same function
                                     // `SessionSummary`'s endpoint goes through, for the same reason
                                     // -- this frame crosses a relay and lands in a DOM.
-                                    base_url: profile
-                                        .base_url
-                                        .as_deref()
-                                        .map(|url| bounded(&cadre_protocol::binding::redact_endpoint(url))),
+                                    base_url: profile.base_url.as_deref().map(|url| {
+                                        bounded(&cadre_protocol::binding::redact_endpoint(url))
+                                    }),
                                     // The token itself is **never** copied onto the wire. This is
                                     // the whole of what a reader gets to know about it.
                                     has_token: profile
@@ -292,7 +315,11 @@ impl ProvidersStore {
         let path = self.home.join(".claude.json");
         let display = path.display().to_string();
         let Ok(raw) = std::fs::read_to_string(&path) else {
-            return ProviderReference { path: None, entries: Vec::new(), detail: None };
+            return ProviderReference {
+                path: None,
+                entries: Vec::new(),
+                detail: None,
+            };
         };
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
             return ProviderReference {
@@ -305,16 +332,25 @@ impl ProvidersStore {
         };
         let account = value.get("oauthAccount");
         let mut entries = Vec::new();
-        for (key, field) in
-            [("account.email", "emailAddress"), ("account.name", "displayName"), ("account.organization", "organizationName")]
-        {
-            if let Some(text) = account.and_then(|a| a.get(field)).and_then(serde_json::Value::as_str) {
+        for (key, field) in [
+            ("account.email", "emailAddress"),
+            ("account.name", "displayName"),
+            ("account.organization", "organizationName"),
+        ] {
+            if let Some(text) = account
+                .and_then(|a| a.get(field))
+                .and_then(serde_json::Value::as_str)
+            {
                 if !text.is_empty() {
                     entries.push(entry(key, text));
                 }
             }
         }
-        ProviderReference { path: Some(display), entries, detail: None }
+        ProviderReference {
+            path: Some(display),
+            entries,
+            detail: None,
+        }
     }
 
     /// `~/.codex/config.toml`'s selected provider, and that provider's endpoint.
@@ -340,7 +376,11 @@ impl ProvidersStore {
         let path = self.codex_config_path();
         let display = path.display().to_string();
         let Ok(raw) = std::fs::read_to_string(&path) else {
-            return ProviderReference { path: None, entries: Vec::new(), detail: None };
+            return ProviderReference {
+                path: None,
+                entries: Vec::new(),
+                detail: None,
+            };
         };
         let config = match toml::from_str::<CodexConfig>(&raw) {
             Ok(config) => config,
@@ -370,7 +410,11 @@ impl ProvidersStore {
         let Some((name, selected)) = config.selected() else {
             // No selection: Codex is on its own default, and naming an arbitrary table would be
             // inventing one. The path still goes back, so a person can go and look.
-            return ProviderReference { path: Some(display), entries, detail: None };
+            return ProviderReference {
+                path: Some(display),
+                entries,
+                detail: None,
+            };
         };
         entries.push(entry("provider.name", name));
         if let Some(base_url) = selected.and_then(|p| p.base_url.as_deref()) {
@@ -379,7 +423,11 @@ impl ProvidersStore {
         if let Some(env_key) = selected.and_then(|p| p.env_key.as_deref()) {
             entries.push(entry("provider.envKey", env_key));
         }
-        ProviderReference { path: Some(display), entries, detail: None }
+        ProviderReference {
+            path: Some(display),
+            entries,
+            detail: None,
+        }
     }
 
     /// `~/.codex/config.toml` as this module models it, or `None` when it is absent or unreadable.
@@ -442,14 +490,41 @@ impl ProvidersStore {
     ///
     /// What none of that covers is `cadre-shell`, which needs no credential and gets none — see the
     /// fence in [`tests::every_variable_a_profile_injects_is_one_the_shell_allowlist_refuses`].
+    /// **Which route a session started right now would authenticate through.**
+    ///
+    /// Split out of [`Self::session_env`] rather than re-derived beside it, and that is the whole
+    /// point: the provider *probe* has to report the route it verified, and a probe that read the
+    /// stored mode a second time could label a verdict `cli` while the session it proved was running
+    /// on a `profile`. One reading, two callers — so the label and the environment cannot disagree.
+    /// Fenced by `the_probe_route_is_the_route_session_env_used`.
+    ///
+    /// An unknown mode from a newer build resolves to `cli`, which is what `session_env` does with
+    /// it: contributing nothing is the safe reading of a word this build does not understand, and
+    /// reporting it as `cli` says exactly what happened rather than echoing a word the reader's
+    /// daemon cannot act on.
+    #[must_use]
+    pub fn resolved_route(&self, vendor: Vendor) -> ProviderAuthMode {
+        let stored = crate::paths::read_providers_config(&self.state_dir);
+        route_of(stored.get(vendor_wire_name(vendor)))
+    }
+
     #[must_use]
     pub fn session_env(&self, vendor: Vendor) -> std::collections::BTreeMap<String, String> {
         let mut env = std::collections::BTreeMap::new();
         let stored = crate::paths::read_providers_config(&self.state_dir);
-        let Some(entry) = stored.get(vendor_wire_name(vendor)) else { return env };
-        // `mode` decides, not the presence of a profile. A machine that had once configured a
-        // profile and then switched back must not keep authenticating through it.
-        let mode = entry.mode.as_deref().map_or(ProviderAuthMode::Cli, |raw| ProviderAuthMode::from(raw.to_string()));
+        let Some(entry) = stored.get(vendor_wire_name(vendor)) else {
+            return env;
+        };
+        /*
+          **The route from the entry already in hand**, not from a second read of the file.
+
+          `resolved_route` reads the file itself, for callers that have not. Calling *that* from here
+          would put two readings behind one answer, and a write landing between them would pick the
+          mode out of the new file and the profile out of the old — which is precisely the
+          split-reading defect `describe` is arranged to avoid one function along, and an independent
+          review was right that this had reintroduced it. One parse, one decision.
+        */
+        let mode = route_of(Some(entry));
         match mode {
             // The vendor resolves its own credentials and CADRE contributes nothing. Also the arm an
             // unknown mode from a newer build lands in: refusing to inject is the safe reading of a
@@ -459,8 +534,15 @@ impl ProvidersStore {
             ProviderAuthMode::Profile => {}
             _ => return env,
         }
-        let Some(profile) = active_profile(entry) else { return env };
-        if let Some(base_url) = profile.base_url.as_deref().map(str::trim).filter(|url| !url.is_empty()) {
+        let Some(profile) = active_profile(entry) else {
+            return env;
+        };
+        if let Some(base_url) = profile
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+        {
             env.extend(cadre_protocol::binding::endpoint_env(vendor, base_url));
         }
         if let Some(token) = profile.token.as_deref().filter(|token| !token.is_empty()) {
@@ -522,9 +604,15 @@ impl ProvidersStore {
     fn claude_settings_env(&self) -> std::collections::BTreeMap<String, String> {
         let mut env = std::collections::BTreeMap::new();
         let path = self.claude_settings_path();
-        let Ok(raw) = std::fs::read_to_string(&path) else { return env };
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else { return env };
-        let Some(block) = value.get("env").and_then(serde_json::Value::as_object) else { return env };
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return env;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return env;
+        };
+        let Some(block) = value.get("env").and_then(serde_json::Value::as_object) else {
+            return env;
+        };
         for name in CLAUDE_AUTH_ENV {
             if let Some(text) = block.get(*name).and_then(serde_json::Value::as_str) {
                 let text = text.trim();
@@ -547,7 +635,10 @@ impl ProvidersStore {
             .map(str::trim)
             .filter(|url| is_env_value(url))
         {
-            env.extend(cadre_protocol::binding::endpoint_env(Vendor::Codex, base_url));
+            env.extend(cadre_protocol::binding::endpoint_env(
+                Vendor::Codex,
+                base_url,
+            ));
         }
         /*
           **The key crosses under its own name or not at all**, which is the one place this differs
@@ -575,12 +666,18 @@ impl ProvidersStore {
             .and_then(|config| config.selected().and_then(|(_, provider)| provider))
             .and_then(|provider| provider.env_key.as_deref())
             .map(|name| name.trim().to_string());
-        if !matches!(named.as_deref(), None | Some("") | Some(CODEX_AUTH_JSON_KEY)) {
+        if !matches!(
+            named.as_deref(),
+            None | Some("") | Some(CODEX_AUTH_JSON_KEY)
+        ) {
             return env;
         }
         if let Ok(raw) = std::fs::read_to_string(self.codex_auth_path()) {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if let Some(key) = value.get(CODEX_AUTH_JSON_KEY).and_then(serde_json::Value::as_str) {
+                if let Some(key) = value
+                    .get(CODEX_AUTH_JSON_KEY)
+                    .and_then(serde_json::Value::as_str)
+                {
                     let key = key.trim();
                     if is_env_value(key) {
                         env.insert(CODEX_AUTH_JSON_KEY.to_string(), key.to_string());
@@ -600,7 +697,12 @@ impl ProvidersStore {
             return None;
         }
         let stored = crate::paths::read_providers_config(&self.state_dir);
-        let active = || stored.values().filter(|entry| Self::is_profile_mode(entry)).filter_map(active_profile);
+        let active = || {
+            stored
+                .values()
+                .filter(|entry| Self::is_profile_mode(entry))
+                .filter_map(active_profile)
+        };
         active()
             .find(|candidate| candidate.id == profile)
             .or_else(|| active().find(|candidate| candidate.name == profile))
@@ -609,7 +711,9 @@ impl ProvidersStore {
     }
 
     fn is_profile_mode(entry: &StoredProvider) -> bool {
-        let mode = entry.mode.as_deref().map_or(ProviderAuthMode::Cli, |raw| ProviderAuthMode::from(raw.to_string()));
+        let mode = entry.mode.as_deref().map_or(ProviderAuthMode::Cli, |raw| {
+            ProviderAuthMode::from(raw.to_string())
+        });
         matches!(mode, ProviderAuthMode::Profile)
     }
 
@@ -763,6 +867,91 @@ impl ProvidersStore {
             .cloned()
     }
 
+    /// **The endpoint a model harvest should ask for `vendor`, and the credential to ask it with.**
+    ///
+    /// **The selected mode goes first**, because the question is "which endpoint will my sessions
+    /// talk to" and [`Self::session_env`] is the authority on that: under `profile` it is the active
+    /// profile's, under `settings-file` it is the vendor's own file. The other one is then tried as a
+    /// fallback rather than ignored — half an answer about an endpoint the machine demonstrably
+    /// knows about beats no answer at all, and the endpoint that answered is reported beside the
+    /// list either way (`crate::models`' harvest detail), so a reader is never left guessing which.
+    ///
+    /// The two sources:
+    ///
+    /// - **the active CADRE profile**, whose URL and token are `providers.json`';
+    /// - **the vendor's own settings file** — `~/.claude/settings.json`'s `env` block,
+    ///   `~/.codex/config.toml`'s selected provider plus `~/.codex/auth.json`. Read through
+    ///   [`Self::settings_file_env`], so this is the same map that mode would inject rather than a
+    ///   second reading of the same files.
+    ///
+    /// # Why `cli` mode gets the settings file rather than nothing
+    ///
+    /// Because otherwise the feature does nothing on the commonest configuration there is. A machine
+    /// whose claude is proxied through `~/.claude/settings.json` and whose CADRE mode is the default
+    /// `cli` has an endpoint — the one every `claude` on it uses — and refusing to ask it would
+    /// leave the harvest with the vendor CLI's six aliases while the endpoint served 39 ids.
+    ///
+    /// Asking is also *safe* in a way `session_env` is not: nothing is injected, nothing is stored,
+    /// and no session starts. The only thing spent is one `GET` with a credential the machine
+    /// already holds for exactly that host.
+    ///
+    /// The endpoint is reported to the client beside the list (`crate::models`' harvest detail), so
+    /// a reader is never left guessing which of the two rungs answered.
+    ///
+    /// # The credential
+    ///
+    /// Returned **by value and only here**, for the reason [`Self::profile_endpoint`] gives about
+    /// itself: discovery is the one operation that must use a token with no session in existence.
+    /// It goes straight to an `Authorization` header and reaches no wire type — `crate::discovery`'s
+    /// header is the fence, and its `no_failure_message_can_carry_the_token` test is the enforcement.
+    ///
+    /// `None` when neither rung names a URL: **a refusal rather than a fall back to the vendor's own
+    /// public API**, which is `DiscoveryFailure::NoEndpoint`'s rule one level up. A CLI-OAuth user
+    /// has no API key at all, so asking `api.anthropic.com` would be an unauthenticated request to a
+    /// host nobody configured here — and the vendor CLI harvest is the right answer for them.
+    #[must_use]
+    pub fn harvest_endpoint(&self, vendor: Vendor) -> Option<(String, Option<String>)> {
+        let stored = crate::paths::read_providers_config(&self.state_dir);
+        let entry = stored.get(vendor_wire_name(vendor));
+        let profile = || {
+            let profile = entry.and_then(active_profile)?;
+            let url = profile
+                .base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|url| !url.is_empty())?;
+            Some((url.to_string(), profile.token.clone()))
+        };
+        let settings_file = || {
+            // The same two lines `provider_reference` uses to split one env map into an endpoint and
+            // a credential, asked of the same function that *names* the endpoint variable — so a
+            // vendor whose spelling changes changes in one place.
+            let env = self.settings_file_env(vendor);
+            let endpoint_names = cadre_protocol::binding::endpoint_env(vendor, "");
+            let url = endpoint_names
+                .keys()
+                .find_map(|name| env.get(name))
+                .map(|url| url.trim())
+                .filter(|url| !url.is_empty())?;
+            // Everything that is not the endpoint is the credential, which is
+            // `provider_reference`'s rule for the same map. First one wins; neither vendor's file
+            // holds two.
+            let token = env
+                .iter()
+                .find(|(name, _)| !endpoint_names.contains_key(*name))
+                .map(|(_, value)| value.clone());
+            Some((url.to_string(), token))
+        };
+        // A mode this build does not know falls in with `cli`, deliberately: a newer daemon may
+        // inject something for it, and guessing which of these two that is would be worse than
+        // asking the endpoint the vendor's own installation names.
+        if entry.and_then(|entry| entry.mode.as_deref()) == Some("profile") {
+            profile().or_else(settings_file)
+        } else {
+            settings_file().or_else(profile)
+        }
+    }
+
     /// The token that describes this vendor's stored configuration right now.
     #[must_use]
     pub fn version(&self, vendor: Vendor) -> String {
@@ -785,6 +974,31 @@ impl ProvidersStore {
 
 /// The profile one entry's `activeProfileId` names, if it exists. Shared by session environment
 /// injection and provider-spending operations so they cannot disagree about which is active.
+/// Which route one stored entry names — the single decision behind both
+/// [`ProvidersStore::resolved_route`] and [`ProvidersStore::session_env`].
+///
+/// A free function over an already-parsed entry, so the two callers share the *rule* without either
+/// of them re-reading the file for the other. `mode` decides, not the presence of a profile: a
+/// machine that had once configured a profile and then switched back must not keep authenticating
+/// through it.
+///
+/// An unknown mode from a newer build resolves to `cli`, which is what `session_env` does with it —
+/// contributing nothing is the safe reading of a word this build does not understand, and reporting
+/// it as `cli` says what happened rather than echoing a word the reader's daemon cannot act on.
+fn route_of(entry: Option<&StoredProvider>) -> ProviderAuthMode {
+    let Some(entry) = entry else {
+        return ProviderAuthMode::Cli;
+    };
+    let mode = entry.mode.as_deref().map_or(ProviderAuthMode::Cli, |raw| {
+        ProviderAuthMode::from(raw.to_string())
+    });
+    match mode {
+        ProviderAuthMode::SettingsFile => ProviderAuthMode::SettingsFile,
+        ProviderAuthMode::Profile => ProviderAuthMode::Profile,
+        _ => ProviderAuthMode::Cli,
+    }
+}
+
 fn active_profile(entry: &StoredProvider) -> Option<&StoredProfile> {
     let active = entry.active_profile_id.as_deref()?;
     entry.profiles.iter().find(|profile| profile.id == active)
@@ -802,7 +1016,10 @@ fn entry(key: &str, value: &str) -> ProviderReferenceEntriesItem {
     } else {
         value.to_string()
     };
-    ProviderReferenceEntriesItem { key: key.to_string(), value: bounded(&value) }
+    ProviderReferenceEntriesItem {
+        key: key.to_string(),
+        value: bounded(&value),
+    }
 }
 
 /// A string fit for a result frame: bounded, and free of control characters.
@@ -862,7 +1079,11 @@ fn default_token_env_name(vendor: Vendor) -> &'static str {
 /// [`default_token_env_name`] prefers the latter: the two are different headers
 /// (`Authorization: Bearer` versus `x-api-key`), a person's own settings file may legitimately use
 /// either, and this mode's job is to honour what is written rather than to choose.
-const CLAUDE_AUTH_ENV: &[&str] = &["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"];
+const CLAUDE_AUTH_ENV: &[&str] = &[
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
+];
 
 /// The one field of `~/.codex/auth.json` `settings-file` mode reads, **and the variable name it is
 /// injected under**.
@@ -970,14 +1191,18 @@ struct CodexProvider {
 pub fn answer(
     store: &ProvidersStore,
     advertised: &dyn Fn() -> cadre_daemon::registry::AdapterAdvertisement,
+    executables: &Executables,
     may_write: bool,
     now: &dyn Fn() -> String,
     command: &ClientCommand,
 ) -> Option<DaemonEvent> {
     match command {
-        ClientCommand::MachineProvidersReadCmd(cmd) => {
-            Some(result(store, advertised, cmd.request_id.clone()))
-        }
+        ClientCommand::MachineProvidersReadCmd(cmd) => Some(result(
+            store,
+            advertised,
+            executables,
+            cmd.request_id.clone(),
+        )),
         ClientCommand::MachineProvidersWriteCmd(cmd) => {
             if !may_write {
                 return Some(error(
@@ -993,7 +1218,12 @@ pub fn answer(
                 &cmd.profiles,
                 cmd.expected_version.as_deref(),
             ) {
-                Ok(_) => Some(result(store, advertised, cmd.request_id.clone())),
+                Ok(_) => Some(result(
+                    store,
+                    advertised,
+                    executables,
+                    cmd.request_id.clone(),
+                )),
                 // **Its own sentence**, for the reason `crate::models::answer` gives one to the
                 // stale model list: every other error here is "the machine could not save this",
                 // and this one is "the machine has something newer than what you were looking at".
@@ -1015,6 +1245,217 @@ pub fn answer(
         }
         _ => None,
     }
+}
+
+/// The per-vendor executable report the Providers page renders — see `ProviderExecutable`.
+pub type Executables = Vec<(Vendor, cadre_protocol::generated::ProviderExecutable)>;
+
+/// **Which program each vendor would launch here, and which build of it — without starting
+/// anything.**
+///
+/// # Why it must not start anything
+///
+/// Because its caller is `machine.providers.read`, which is answered synchronously. Every other
+/// part of that page is a sub-kilobyte read of a local file, and a `--version` call is a process:
+/// awaiting one would put a page load behind three of them, and the only way to await inside a
+/// synchronous `SessionHost::handle` is to `tokio::spawn` — which would reorder the
+/// read/write pair whose writes are compare-and-swapped in arrival order (#419). Neither cost is
+/// worth paying for a string.
+///
+/// So the two halves come from two places that are each already free:
+///
+/// - **the path** from `AgentAdapter::executable`, which shares the availability probe's memo and
+///   costs one `stat` after the first ask;
+/// - **the version** from `VersionProbe::memoised`, which is the memo lookup with no process behind
+///   it. A miss is reported as a path with no version, and [`warm_executables`] is what turns the
+///   next read into a hit.
+///
+/// # What a failure looks like
+///
+/// Never an absence. A vendor that cannot be resolved is reported with `detail` carrying the
+/// resolver's own sentence — the same one a spawn would fail with, which is `VendorUnavailable`'s
+/// argument — and a version that could not be read is reported beside a path that could. Silence
+/// would be indistinguishable from a daemon too old to answer, which is the one thing the field's
+/// absence is reserved for.
+///
+/// # One adapter per vendor
+///
+/// `AdapterRegistry::harvesters(None)` is exactly that list and is reused rather than reasoned about
+/// again: claude has two adapters resolving one `claude`, and reporting both would put two rows on a
+/// page that has one per vendor.
+#[must_use]
+pub fn read_executables(
+    adapters: &[std::sync::Arc<dyn cadre_daemon::adapter::AgentAdapter>],
+    probe: &cadre_adapter::version::VersionProbe,
+) -> Executables {
+    use cadre_adapter::version::VendorVersion;
+    use cadre_protocol::generated::ProviderExecutable;
+
+    let mut out: Executables = Vec::new();
+    for adapter in adapters {
+        let vendor = adapter.vendor();
+        let Some(resolved) = adapter.executable() else {
+            continue;
+        };
+        // **One reading of the memo** for both the verdict and the report beside it, so a
+        // background probe finishing in between cannot pair "checking" with a version.
+        let dated = probe.memoised_ref(&resolved);
+        let (state, warning) = crate::executables::assess(vendor, &resolved, dated.as_ref());
+        let path = match resolved {
+            Ok(path) => path,
+            // Resolution failed, so there is nothing to date. The resolver's message already names
+            // the executable it looked for and the two fixes (install it, or set
+            // `CADRE_CLAUDE_PATH`/`CADRE_CODEX_PATH`), so it is carried verbatim rather than
+            // reworded — the same rule `cadre_adapter::availability` states about its own reason.
+            Err(reason) => {
+                out.push((
+                    vendor,
+                    ProviderExecutable {
+                        detail: Some(bounded(&reason)),
+                        state: Some(state),
+                        ..blank_executable()
+                    },
+                ));
+                continue;
+            }
+        };
+        let base = ProviderExecutable {
+            path: Some(bounded(&path)),
+            state: Some(state),
+            warning,
+            ..blank_executable()
+        };
+        let report = match dated {
+            Some(VendorVersion::Known { raw, version }) => ProviderExecutable {
+                version: Some(format!(
+                    "{}.{}.{}",
+                    version.major, version.minor, version.patch
+                )),
+                // Kept verbatim because it carries more than the number — `claude` names the
+                // product in it, and a bug report wants the line the user would have seen.
+                raw: Some(bounded(&raw)),
+                ..base
+            },
+            // The output is the evidence and the next person needs it more than we need a tidy
+            // answer, so it is reported *as* the raw line with the failure said plainly beside it.
+            // An unrecognised version is normal the day after a vendor update.
+            Some(VendorVersion::Unreadable { raw }) => ProviderExecutable {
+                raw: Some(bounded(&raw)),
+                detail: Some("--version answered with no recognisable version".to_string()),
+                ..base
+            },
+            Some(
+                VendorVersion::Unavailable { reason } | VendorVersion::Inconclusive { reason },
+            ) => ProviderExecutable {
+                detail: Some(bounded(&reason)),
+                ..base
+            },
+            // **Nothing has dated this binary yet**, which is a fourth state and not a failure: no
+            // session of this vendor has run and no warm-up has finished. Said rather than left
+            // blank, because a version-shaped gap with no explanation reads as a probe that failed.
+            //
+            // And **dated now, in the background**, which is the other half of the lazy shape
+            // `VersionProbe::memoised` describes: the next read finds the answer. This is what
+            // lets a newly chosen path be checked without holding this synchronous read on a
+            // process — the page re-reads while the state is `unverified`.
+            None => {
+                date_in_background(path.clone());
+                ProviderExecutable {
+                    detail: Some("this build has not been dated yet".to_string()),
+                    ..base
+                }
+            }
+        };
+        out.push((vendor, report));
+    }
+    // Sorted for the reason `AdapterRegistry::advertisement` sorts its own lists: this is copied
+    // onto a message a client may diff against the last one it saw, and registration order would
+    // show it a change nothing caused.
+    out.sort_by_key(|(vendor, _)| vendor_wire_name(*vendor));
+    out
+}
+
+/// Every field absent, for struct-update syntax: the generated type derives no `Default`.
+fn blank_executable() -> cadre_protocol::generated::ProviderExecutable {
+    cadre_protocol::generated::ProviderExecutable {
+        path: None,
+        version: None,
+        raw: None,
+        detail: None,
+        method: None,
+        configured_path: None,
+        env_var: None,
+        env_value: None,
+        state: None,
+        warning: None,
+        config_version: None,
+    }
+}
+
+/// Run `--version` on `path` once, detached, so the next [`read_executables`] can answer.
+///
+/// Deduplicated by path: a page that re-reads every second while a slow shim answers must not start
+/// a process per read. Nothing happens outside a tokio runtime, which is the synchronous test path —
+/// those tests assert the undated state and must not have it filled behind their back.
+fn date_in_background(path: String) {
+    use std::sync::{Mutex, OnceLock};
+    static IN_FLIGHT: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let in_flight = IN_FLIGHT.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+    if !in_flight
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(path.clone())
+    {
+        return;
+    }
+    /// Removes the entry however the task ends — including a panic — so a path can never be left
+    /// marked in flight and silently never dated again.
+    struct Done(&'static Mutex<std::collections::HashSet<String>>, String);
+    impl Drop for Done {
+        fn drop(&mut self) {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&self.1);
+        }
+    }
+    runtime.spawn(async move {
+        let _done = Done(in_flight, path.clone());
+        cadre_adapter::version::version_probe().of(&path).await;
+    });
+}
+
+/// **Fill the memo [`read_executables`] reads**, by actually running `--version`.
+///
+/// The other half of that function's arrangement, and the reason it can stay synchronous. Run
+/// detached: at daemon start, and again on every `machine.models.refresh` — the second is what makes
+/// it self-healing, because `claude` updates itself in place and the memo is keyed on *(path,
+/// size+mtime)*, so an upgrade correctly turns the next read into a miss and the refresh button
+/// correctly fixes it.
+///
+/// **Never awaited by anything a person is waiting on**, which is the whole point. Nothing reads the
+/// result: the answer's destination is `VersionProbe`'s own memo.
+///
+/// Concurrent rather than sequential, unlike the model harvest beside it. That harvest starts a
+/// vendor *session* — 30s of a real CLI holding an API connection — while this is `--version`,
+/// measured at 83ms for codex and 123ms for claude, and there is no reason to make the second wait
+/// for the first.
+pub async fn warm_executables(
+    adapters: &[std::sync::Arc<dyn cadre_daemon::adapter::AgentAdapter>],
+    probe: &cadre_adapter::version::VersionProbe,
+) {
+    let asks = adapters.iter().filter_map(|adapter| {
+        // Only a resolvable path is asked about. A vendor that is not installed has nothing to run,
+        // and `read_executables` already reports the resolver's own sentence for it.
+        let path = adapter.executable()?.ok()?;
+        Some(async move {
+            probe.of(&path).await;
+        })
+    });
+    futures::future::join_all(asks).await;
 }
 
 /// The answer to `machine.providers.discover`, or `None` when the command is not that one.
@@ -1052,7 +1493,9 @@ pub async fn answer_discovery(
     now: &(dyn Fn() -> String + Send + Sync),
     command: &ClientCommand,
 ) -> Option<DaemonEvent> {
-    let ClientCommand::MachineProviderModelsDiscoverCmd(cmd) = command else { return None };
+    let ClientCommand::MachineProviderModelsDiscoverCmd(cmd) = command else {
+        return None;
+    };
     if !may_write {
         return Some(error(
             "only the machine's owner can ask an endpoint which models it serves, because the \
@@ -1070,7 +1513,11 @@ pub async fn answer_discovery(
             now,
         ));
     };
-    let Some(base_url) = profile.base_url.as_deref().map(str::trim).filter(|url| !url.is_empty())
+    let Some(base_url) = profile
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
     else {
         return Some(error(
             &crate::discovery::DiscoveryFailure::NoEndpoint.message(""),
@@ -1081,8 +1528,8 @@ pub async fn answer_discovery(
     match crate::discovery::discover(transport, base_url, profile.token.as_deref()).await {
         Ok(found) => Some(DaemonEvent::MachineProviderModelsDiscovered(
             cadre_protocol::generated::MachineProviderModelsDiscovered {
-                r#type:
-                    cadre_protocol::generated::MachineProviderModelsDiscovered::TYPE.to_string(),
+                r#type: cadre_protocol::generated::MachineProviderModelsDiscovered::TYPE
+                    .to_string(),
                 request_id: cmd.request_id.clone(),
                 vendor: cmd.vendor,
                 profile_id: bounded(&cmd.profile_id),
@@ -1091,7 +1538,10 @@ pub async fn answer_discovery(
                 // from a third party's JSON rather than from a hand-edited file, which is if
                 // anything the stronger case. `crate::discovery` has already dropped anything
                 // over-long or control-carrying, so this is the second fence rather than the first.
-                model_ids: found.ids.iter().map(|id| bounded(id)).collect(),
+                // Ids alone, because a profile's `models` field is a list of ids and stays one:
+                // the labels discovery now reads are for the *machine's* model advertisement,
+                // where a picker shows them. See `DiscoveredModel`.
+                model_ids: found.ids().iter().map(|id| bounded(id)).collect(),
                 // `i64` on the wire; the count is bounded by the response size cap long before it
                 // could approach the conversion's edge, and saturating is the honest direction.
                 reported: i64::try_from(found.reported).unwrap_or(i64::MAX),
@@ -1101,9 +1551,11 @@ pub async fn answer_discovery(
         // client has one place to render "that did not work" and no way to read an empty list as
         // one. The sentence is `DiscoveryFailure`'s, which never carries the token, the transport's
         // own error or a byte of the response body.
-        Err((failure, endpoint)) => {
-            Some(error(&failure.message(&endpoint), cmd.request_id.clone(), now))
-        }
+        Err((failure, endpoint)) => Some(error(
+            &failure.message(&endpoint),
+            cmd.request_id.clone(),
+            now,
+        )),
     }
 }
 
@@ -1114,16 +1566,77 @@ pub async fn answer_discovery(
 /// `crate::models::consistent_reading` states in full: the list and the version token beside it are
 /// two reads of `config.json`, and a write landing between them hands a client the old list with the
 /// new token — a licence to overwrite the edit that token exists to protect.
-fn result(
+/// A refusal on the out-of-band sentinel stream, for a caller outside this module.
+///
+/// `crate::provider_probe` answers an async command that has to refuse a non-owner exactly the way
+/// this module's own commands do; exposing the one `error` builder is what keeps the two from
+/// drifting into two spellings of the same refusal.
+pub(crate) fn probe_refusal(
+    message: &str,
+    request_id: Option<String>,
+    now: &dyn Fn() -> String,
+) -> DaemonEvent {
+    error(message, request_id, now)
+}
+
+pub(crate) fn result(
     store: &ProvidersStore,
     advertised: &dyn Fn() -> cadre_daemon::registry::AdapterAdvertisement,
+    executables: &Executables,
     request_id: Option<String>,
 ) -> DaemonEvent {
     let models = crate::models::ModelsStore::new(store.state_dir());
     let (advertised, model_versions, model_defaults) =
         crate::models::consistent_reading(&models, advertised);
     // One reading for both halves of the auth answer — see [`ProvidersStore::describe`].
-    let (providers, provider_versions) = store.describe();
+    let (mut providers, provider_versions) = store.describe();
+    /*
+      **The executable is attached here rather than inside `describe`**, and the seam is the point:
+      `describe` reads files, and this comes from a process. Keeping the probe out of that function
+      is what lets `machine.providers.read` stay answerable from memory in every test that does not
+      care which `claude` the host has — and what stops this file growing a dependency on the
+      registry.
+
+      A vendor absent from `executables` keeps no `executable` field, which on the wire is the "this
+      daemon does not report it" state. That is the honest answer for a vendor nothing asked about:
+      `probe_executables` reports a *resolver failure* rather than an absence, so absence here means
+      no adapter was consulted.
+
+      **A write's answer carries it too**, which is why the caller probes for both commands rather
+      than for the read alone. Every write on this page replaces the client's whole snapshot with
+      the answer, so omitting the field here would make the executable block vanish the moment
+      somebody saved an auth mode — and it costs nothing to keep: the version probe memoises on
+      *(path, size+mtime)* and the page's own read has just filled it.
+    */
+    /*
+      **The probe verdict, attached here for the reason the executable is** — and reported for every
+      vendor rather than only for one that has been asked about.
+
+      `crate::provider_probe::verdicts` starts nothing: it reads the cache file, consults the
+      in-flight set and computes each vendor's key, so this arm stays as synchronous as the rest of
+      the page. Spending the turn is `machine.providers.probe`'s job and nothing else's.
+
+      Every vendor gets a field, including `unprobed`, because the *absence* of one is reserved for
+      "this daemon predates probing" — which a client reads as "no verdict is ever coming" and uses
+      to leave a picker entry enabled. Omitting the field for a vendor nobody had asked about would
+      therefore turn the lock-out guard on by accident and disable the gate.
+    */
+    let probes = crate::provider_probe::verdicts(store, executables);
+    for provider in &mut providers {
+        if let Some((_, report)) = executables
+            .iter()
+            .find(|(vendor, _)| *vendor == provider.vendor)
+        {
+            let mut report = report.clone();
+            // The stored choice beside the resolver's answer, read from the same state directory
+            // the write below lands in — see `crate::executables`.
+            crate::executables::describe(store.state_dir(), provider.vendor, &mut report);
+            provider.executable = Some(report);
+        }
+        if let Some((_, probe)) = probes.iter().find(|(vendor, _)| *vendor == provider.vendor) {
+            provider.probe = Some(probe.clone());
+        }
+    }
     DaemonEvent::MachineProvidersResult(MachineProvidersResult {
         r#type: MachineProvidersResult::TYPE.to_string(),
         providers,
@@ -1156,7 +1669,10 @@ fn error(message: &str, request_id: Option<String>, now: &dyn Fn() -> String) ->
         seq: cadre_daemon::manager::OUT_OF_BAND_SEQ,
         ts: now(),
         request_id,
-        event: SessionEventEvent { kind: EventKind::Error, data: Some(serde_json::json!({ "message": message })) },
+        event: SessionEventEvent {
+            kind: EventKind::Error,
+            data: Some(serde_json::json!({ "message": message })),
+        },
     })
 }
 
@@ -1166,7 +1682,8 @@ mod tests {
     use cadre_daemon::registry::AdapterAdvertisement;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("cadred-providers-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("cadred-providers-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
@@ -1186,6 +1703,78 @@ mod tests {
         }
     }
 
+    /// **The probe's label and the session's environment come from one reading of the mode.**
+    ///
+    /// This is the fence on the one property that makes a verdict worth having: a probe reporting
+    /// `route: "cli"` while the turn it spent authenticated through a profile would be a green tick
+    /// beside a claim nobody tested. `resolved_route` exists so both callers ask the same function;
+    /// this asserts they agree in each of the three modes *and* that the environment matches what
+    /// that route implies, so a future edit that reintroduces a second reading is caught here rather
+    /// than by a user whose picker was enabled for the wrong reason.
+    #[test]
+    fn the_probe_route_is_the_route_session_env_used() {
+        let dir = temp_dir("probe-route");
+        let store = ProvidersStore::with_home(dir.join("state"), dir.join("home"));
+
+        // Nothing configured: the vendor resolves its own credentials and CADRE contributes none.
+        assert_eq!(store.resolved_route(Vendor::Claude), ProviderAuthMode::Cli);
+        assert!(store.session_env(Vendor::Claude).is_empty());
+
+        store
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[input("p1", "one", Some("sk-probe"))],
+                None,
+            )
+            .expect("storing a profile");
+        assert_eq!(
+            store.resolved_route(Vendor::Claude),
+            ProviderAuthMode::Profile
+        );
+        assert!(
+            store
+                .session_env(Vendor::Claude)
+                .contains_key("ANTHROPIC_BASE_URL"),
+            "a `profile` route has to be the one that injected the profile's endpoint"
+        );
+
+        store
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::SettingsFile,
+                Some("p1"),
+                &[input("p1", "one", None)],
+                None,
+            )
+            .expect("switching to the vendor's own file");
+        assert_eq!(
+            store.resolved_route(Vendor::Claude),
+            ProviderAuthMode::SettingsFile
+        );
+        assert!(
+            !store
+                .session_env(Vendor::Claude)
+                .contains_key("ANTHROPIC_AUTH_TOKEN"),
+            "the stored profile's token must not survive a switch away from `profile`"
+        );
+
+        // A mode a newer build wrote: `session_env` contributes nothing, so the route reported has
+        // to be the one that describes *that* — `cli` — rather than a word this daemon cannot act on.
+        store
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::from("device-code".to_string()),
+                None,
+                &[],
+                None,
+            )
+            .expect("storing an unknown mode");
+        assert_eq!(store.resolved_route(Vendor::Claude), ProviderAuthMode::Cli);
+        assert!(store.session_env(Vendor::Claude).is_empty());
+    }
+
     fn input(id: &str, name: &str, token: Option<&str>) -> ProviderProfileInput {
         ProviderProfileInput {
             id: id.to_string(),
@@ -1198,11 +1787,17 @@ mod tests {
 
     /// The same input with its model list replaced — the one field [`input`] fixes.
     fn with_models(profile: ProviderProfileInput, models: &[&str]) -> ProviderProfileInput {
-        ProviderProfileInput { models: models.iter().map(|m| (*m).to_string()).collect(), ..profile }
+        ProviderProfileInput {
+            models: models.iter().map(|m| (*m).to_string()).collect(),
+            ..profile
+        }
     }
 
     fn provider_for(providers: &[MachineProvider], vendor: Vendor) -> &MachineProvider {
-        providers.iter().find(|p| p.vendor == vendor).expect("a row per vendor")
+        providers
+            .iter()
+            .find(|p| p.vendor == vendor)
+            .expect("a row per vendor")
     }
 
     #[test]
@@ -1217,12 +1812,21 @@ mod tests {
         )
         .unwrap();
         let store = ProvidersStore::with_home(dir.join("state"), &home);
-        let reference = provider_for(&store.providers(), Vendor::Claude).reference.clone().expect("claude");
+        let reference = provider_for(&store.providers(), Vendor::Claude)
+            .reference
+            .clone()
+            .expect("claude");
         let keys: Vec<&str> = reference.entries.iter().map(|e| e.key.as_str()).collect();
-        assert_eq!(keys, ["account.email", "account.name", "account.organization"]);
+        assert_eq!(
+            keys,
+            ["account.email", "account.name", "account.organization"]
+        );
         assert_eq!(reference.entries[0].value, "a@example.com");
         // Nothing that could authenticate anybody, and nothing that was not asked for.
-        assert!(!keys.contains(&"account.uuid"), "the uuid is not display material");
+        assert!(
+            !keys.contains(&"account.uuid"),
+            "the uuid is not display material"
+        );
     }
 
     #[test]
@@ -1239,9 +1843,15 @@ mod tests {
         )
         .unwrap();
         let store = ProvidersStore::with_home(dir.join("state"), &home);
-        let reference = provider_for(&store.providers(), Vendor::Codex).reference.clone().expect("codex");
-        let pairs: Vec<(&str, &str)> =
-            reference.entries.iter().map(|e| (e.key.as_str(), e.value.as_str())).collect();
+        let reference = provider_for(&store.providers(), Vendor::Codex)
+            .reference
+            .clone()
+            .expect("codex");
+        let pairs: Vec<(&str, &str)> = reference
+            .entries
+            .iter()
+            .map(|e| (e.key.as_str(), e.value.as_str()))
+            .collect();
         assert_eq!(
             pairs,
             [
@@ -1274,20 +1884,26 @@ mod tests {
              env_key = \"OPENAI_API_KEY\"\n\
              [model_providers.openai.headers]\nbase_url = \"https://decoy.example/v1\"\n\n\
              [model_providers.\"my proxy\"]\nname = \"cliproxyapi\"\n\
-             base_url = \"http://192.0.2.100:18789/v1#frag\"\n\
+             base_url = \"http://192.0.2.30:18789/v1#frag\"\n\
              wire_api = \"responses\"\nenv_key = \"MY_PROXY_KEY\"\n",
         )
         .unwrap();
         let store = ProvidersStore::with_home(dir.join("state"), &home);
-        let reference = provider_for(&store.providers(), Vendor::Codex).reference.clone().expect("codex");
-        let pairs: Vec<(&str, &str)> =
-            reference.entries.iter().map(|e| (e.key.as_str(), e.value.as_str())).collect();
+        let reference = provider_for(&store.providers(), Vendor::Codex)
+            .reference
+            .clone()
+            .expect("codex");
+        let pairs: Vec<(&str, &str)> = reference
+            .entries
+            .iter()
+            .map(|e| (e.key.as_str(), e.value.as_str()))
+            .collect();
         assert_eq!(
             pairs,
             [
                 ("provider.name", "my proxy"),
                 // Not `https://api.openai.com/v1`, and not the decoy under it.
-                ("provider.baseUrl", "http://192.0.2.100:18789/v1"),
+                ("provider.baseUrl", "http://192.0.2.30:18789/v1"),
                 ("provider.envKey", "MY_PROXY_KEY"),
             ]
         );
@@ -1309,19 +1925,25 @@ mod tests {
             "model_provider = \"cliproxyapi\"\n\
              model_providers.openai.base_url = \"https://api.openai.com/v1\"\n\
              model_providers.openai.env_key = \"OPENAI_API_KEY\"\n\
-             model_providers.cliproxyapi.base_url = \"http://192.0.2.100:18789/v1\"\n\
+             model_providers.cliproxyapi.base_url = \"http://192.0.2.30:18789/v1\"\n\
              model_providers.cliproxyapi.env_key = \"MY_PROXY_KEY\"\n",
         )
         .unwrap();
         let store = ProvidersStore::with_home(dir.join("state"), &home);
-        let reference = provider_for(&store.providers(), Vendor::Codex).reference.clone().expect("codex");
-        let pairs: Vec<(&str, &str)> =
-            reference.entries.iter().map(|e| (e.key.as_str(), e.value.as_str())).collect();
+        let reference = provider_for(&store.providers(), Vendor::Codex)
+            .reference
+            .clone()
+            .expect("codex");
+        let pairs: Vec<(&str, &str)> = reference
+            .entries
+            .iter()
+            .map(|e| (e.key.as_str(), e.value.as_str()))
+            .collect();
         assert_eq!(
             pairs,
             [
                 ("provider.name", "cliproxyapi"),
-                ("provider.baseUrl", "http://192.0.2.100:18789/v1"),
+                ("provider.baseUrl", "http://192.0.2.30:18789/v1"),
                 ("provider.envKey", "MY_PROXY_KEY"),
             ]
         );
@@ -1342,18 +1964,24 @@ mod tests {
             home.join(".codex").join("config.toml"),
             "model_provider = \"cliproxyapi\"# switched 2026-08\n\
              [model_providers.cliproxyapi]\n\
-             base_url = \"http://192.0.2.100:18789/v1\"# the LAN box\n",
+             base_url = \"http://192.0.2.30:18789/v1\"# the LAN box\n",
         )
         .unwrap();
         let store = ProvidersStore::with_home(dir.join("state"), &home);
-        let reference = provider_for(&store.providers(), Vendor::Codex).reference.clone().expect("codex");
-        let pairs: Vec<(&str, &str)> =
-            reference.entries.iter().map(|e| (e.key.as_str(), e.value.as_str())).collect();
+        let reference = provider_for(&store.providers(), Vendor::Codex)
+            .reference
+            .clone()
+            .expect("codex");
+        let pairs: Vec<(&str, &str)> = reference
+            .entries
+            .iter()
+            .map(|e| (e.key.as_str(), e.value.as_str()))
+            .collect();
         assert_eq!(
             pairs,
             [
                 ("provider.name", "cliproxyapi"),
-                ("provider.baseUrl", "http://192.0.2.100:18789/v1"),
+                ("provider.baseUrl", "http://192.0.2.30:18789/v1"),
             ]
         );
     }
@@ -1368,19 +1996,25 @@ mod tests {
             home.join(".codex").join("config.toml"),
             "model_provider = \"cliproxyapi\"\nmodel = \"gpt-5.6-sol\"\n\
              [model_providers.cliproxyapi]\nname = \"cliproxyapi\"\n\
-             base_url = \"http://192.0.2.100:18789/v1\"\nwire_api = \"responses\"\n",
+             base_url = \"http://192.0.2.30:18789/v1\"\nwire_api = \"responses\"\n",
         )
         .unwrap();
         let store = ProvidersStore::with_home(dir.join("state"), &home);
-        let reference = provider_for(&store.providers(), Vendor::Codex).reference.clone().expect("codex");
-        let pairs: Vec<(&str, &str)> =
-            reference.entries.iter().map(|e| (e.key.as_str(), e.value.as_str())).collect();
+        let reference = provider_for(&store.providers(), Vendor::Codex)
+            .reference
+            .clone()
+            .expect("codex");
+        let pairs: Vec<(&str, &str)> = reference
+            .entries
+            .iter()
+            .map(|e| (e.key.as_str(), e.value.as_str()))
+            .collect();
         // No `env_key` in this file, so no row for it — an absent key is not an empty one.
         assert_eq!(
             pairs,
             [
                 ("provider.name", "cliproxyapi"),
-                ("provider.baseUrl", "http://192.0.2.100:18789/v1"),
+                ("provider.baseUrl", "http://192.0.2.30:18789/v1"),
             ]
         );
     }
@@ -1403,19 +2037,25 @@ mod tests {
              [profiles.work]\nmodel_provider = \"cliproxyapi\"\n\n\
              [model_providers.openai]\nbase_url = \"https://api.openai.com/v1\"\n\
              env_key = \"OPENAI_API_KEY\"\n\
-             [model_providers.cliproxyapi]\nbase_url = \"http://192.0.2.100:18789/v1\"\n\
+             [model_providers.cliproxyapi]\nbase_url = \"http://192.0.2.30:18789/v1\"\n\
              env_key = \"MY_PROXY_KEY\"\n",
         )
         .unwrap();
         let store = ProvidersStore::with_home(dir.join("state"), &home);
-        let reference = provider_for(&store.providers(), Vendor::Codex).reference.clone().expect("codex");
-        let pairs: Vec<(&str, &str)> =
-            reference.entries.iter().map(|e| (e.key.as_str(), e.value.as_str())).collect();
+        let reference = provider_for(&store.providers(), Vendor::Codex)
+            .reference
+            .clone()
+            .expect("codex");
+        let pairs: Vec<(&str, &str)> = reference
+            .entries
+            .iter()
+            .map(|e| (e.key.as_str(), e.value.as_str()))
+            .collect();
         assert_eq!(
             pairs,
             [
                 ("provider.name", "cliproxyapi"),
-                ("provider.baseUrl", "http://192.0.2.100:18789/v1"),
+                ("provider.baseUrl", "http://192.0.2.30:18789/v1"),
                 ("provider.envKey", "MY_PROXY_KEY"),
             ]
         );
@@ -1437,22 +2077,31 @@ mod tests {
         std::fs::write(
             home.join(".codex").join("config.toml"),
             "model_provider = \"cliproxyapi\"\n[model_providers.cliproxyapi]\n\
-             base_url = \"http://192.0.2.100:18789/v1\"\nenv_key = \"MY_PROXY_KEY\"\n",
+             base_url = \"http://192.0.2.30:18789/v1\"\nenv_key = \"MY_PROXY_KEY\"\n",
         )
         .unwrap();
         let store = ProvidersStore::with_home(&state, &home);
         store
-            .set(Vendor::Codex, &ProviderAuthMode::Profile, Some("p1"), &[profile_with(None, Some("sk-live"))], None)
+            .set(
+                Vendor::Codex,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[profile_with(None, Some("sk-live"))],
+                None,
+            )
             .expect("write");
         let env = store.session_env(Vendor::Codex);
         assert_eq!(env.get("MY_PROXY_KEY").map(String::as_str), Some("sk-live"));
-        assert!(!env.contains_key("OPENAI_API_KEY"), "the default was set as well: {env:?}");
+        assert!(
+            !env.contains_key("OPENAI_API_KEY"),
+            "the default was set as well: {env:?}"
+        );
 
         // A file naming nothing falls back to the default, which is what almost every install has.
         std::fs::write(
             home.join(".codex").join("config.toml"),
             "model_provider = \"cliproxyapi\"\n[model_providers.cliproxyapi]\n\
-             base_url = \"http://192.0.2.100:18789/v1\"\n",
+             base_url = \"http://192.0.2.30:18789/v1\"\n",
         )
         .unwrap();
         assert_eq!(store.token_env_name(Vendor::Codex), "OPENAI_API_KEY");
@@ -1504,10 +2153,19 @@ mod tests {
         .unwrap();
         let store = ProvidersStore::with_home(dir.join("state"), &home);
         let providers = store.providers();
-        let reference = provider_for(&providers, Vendor::Codex).reference.clone().expect("codex");
+        let reference = provider_for(&providers, Vendor::Codex)
+            .reference
+            .clone()
+            .expect("codex");
         assert!(reference.entries.is_empty(), "{:?}", reference.entries);
-        assert!(reference.path.is_some(), "the path is still worth saying, so a person can go and look");
-        assert_eq!(reference.detail.as_deref(), Some("this file is not valid TOML"));
+        assert!(
+            reference.path.is_some(),
+            "the path is still worth saying, so a person can go and look"
+        );
+        assert_eq!(
+            reference.detail.as_deref(),
+            Some("this file is not valid TOML")
+        );
         // …and the read as a whole still answered for every vendor.
         assert_eq!(providers.len(), 3);
     }
@@ -1516,7 +2174,9 @@ mod tests {
     fn reads_nothing_for_gemini_and_says_so_by_reporting_no_reference() {
         let dir = temp_dir("gemini-ref");
         let store = ProvidersStore::with_home(dir.join("state"), dir.join("home"));
-        assert!(provider_for(&store.providers(), Vendor::Gemini).reference.is_none());
+        assert!(provider_for(&store.providers(), Vendor::Gemini)
+            .reference
+            .is_none());
     }
 
     #[test]
@@ -1537,16 +2197,28 @@ mod tests {
         let state = dir.join("state");
         let store = ProvidersStore::with_home(&state, dir.join("home"));
         store
-            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", Some("sk-secret"))], None)
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[input("p1", "Proxy", Some("sk-secret"))],
+                None,
+            )
             .expect("write");
 
         let claude = provider_for(&store.providers(), Vendor::Claude).clone();
         assert_eq!(claude.mode, ProviderAuthMode::Profile);
         assert_eq!(claude.active_profile_id.as_deref(), Some("p1"));
-        assert!(claude.profiles[0].has_token, "the page has to know the profile is complete");
+        assert!(
+            claude.profiles[0].has_token,
+            "the page has to know the profile is complete"
+        );
         // The frame is what a relay forwards and a client renders. The secret is not on it.
         let frame = serde_json::to_string(&claude).unwrap();
-        assert!(!frame.contains("sk-secret"), "a token must never be serialised onto the wire: {frame}");
+        assert!(
+            !frame.contains("sk-secret"),
+            "a token must never be serialised onto the wire: {frame}"
+        );
     }
 
     #[test]
@@ -1555,20 +2227,41 @@ mod tests {
         let state = dir.join("state");
         let store = ProvidersStore::with_home(&state, dir.join("home"));
         store
-            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", Some("sk-secret"))], None)
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[input("p1", "Proxy", Some("sk-secret"))],
+                None,
+            )
             .expect("write");
 
         // A rename sent back from a client that never received the secret.
         store
-            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Renamed", None)], None)
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[input("p1", "Renamed", None)],
+                None,
+            )
             .expect("write");
         let stored = crate::paths::read_providers_config(&state);
         assert_eq!(stored["claude"].profiles[0].name, "Renamed");
-        assert_eq!(stored["claude"].profiles[0].token.as_deref(), Some("sk-secret"));
+        assert_eq!(
+            stored["claude"].profiles[0].token.as_deref(),
+            Some("sk-secret")
+        );
 
         // And the one thing absence cannot say.
         store
-            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Renamed", Some(""))], None)
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[input("p1", "Renamed", Some(""))],
+                None,
+            )
             .expect("write");
         let stored = crate::paths::read_providers_config(&state);
         assert_eq!(stored["claude"].profiles[0].token, None);
@@ -1589,13 +2282,19 @@ mod tests {
     /// With the token B is refused and A's profile survives, which is the whole trade: losing a
     /// credential silently is the failure, refusing a write loudly is not.
     #[test]
-    fn a_second_editor_working_from_a_stale_configuration_is_refused_rather_than_dropping_a_profile()
-    {
+    fn a_second_editor_working_from_a_stale_configuration_is_refused_rather_than_dropping_a_profile(
+    ) {
         let dir = temp_dir("stale-write");
         let state = dir.join("state");
         let store = ProvidersStore::with_home(&state, dir.join("home"));
         store
-            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", Some("sk-one"))], None)
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[input("p1", "Proxy", Some("sk-one"))],
+                None,
+            )
             .expect("the configuration on screen for both");
         // One read, two clients: they hold the same token because they saw the same page.
         let seen_by_both = store.version(Vendor::Claude);
@@ -1605,7 +2304,10 @@ mod tests {
                 Vendor::Claude,
                 &ProviderAuthMode::Profile,
                 Some("p1"),
-                &[input("p1", "Proxy", None), input("p2", "Gateway", Some("sk-two"))],
+                &[
+                    input("p1", "Proxy", None),
+                    input("p2", "Gateway", Some("sk-two")),
+                ],
                 Some(&seen_by_both),
             )
             .expect("the first editor's write lands");
@@ -1622,7 +2324,11 @@ mod tests {
         assert!(crate::paths::is_stale_provider_config(&err), "{err:?}");
 
         let stored = crate::paths::read_providers_config(&state);
-        let ids: Vec<&str> = stored["claude"].profiles.iter().map(|p| p.id.as_str()).collect();
+        let ids: Vec<&str> = stored["claude"]
+            .profiles
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect();
         assert_eq!(ids, ["p1", "p2"], "the first editor's profile was dropped");
         assert_eq!(
             stored["claude"].profiles[1].token.as_deref(),
@@ -1655,14 +2361,27 @@ mod tests {
         frame(&before).expect("the first delivery");
         frame(&before).expect("a retried frame must not be refused");
         let stored = crate::paths::read_providers_config(&state);
-        assert_eq!(stored["claude"].profiles.len(), 1, "the retry appended a second copy");
-        assert_eq!(stored["claude"].profiles[0].token.as_deref(), Some("sk-one"));
+        assert_eq!(
+            stored["claude"].profiles.len(),
+            1,
+            "the retry appended a second copy"
+        );
+        assert_eq!(
+            stored["claude"].profiles[0].token.as_deref(),
+            Some("sk-one")
+        );
 
         // …and a retried *removal* too, where the entry the second delivery finds is absent rather
         // than merely equal. Absent and empty are the same statement about this file.
         let emptied = store.version(Vendor::Claude);
         let clear = |expected: &str| {
-            store.set(Vendor::Claude, &ProviderAuthMode::Cli, None, &[], Some(expected))
+            store.set(
+                Vendor::Claude,
+                &ProviderAuthMode::Cli,
+                None,
+                &[],
+                Some(expected),
+            )
         };
         clear(&emptied).expect("the first delivery");
         clear(&emptied).expect("a retried removal must not be refused");
@@ -1690,12 +2409,21 @@ mod tests {
         .expect("a hand edit");
 
         let err = store
-            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "From the GUI", None)], Some(&read))
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[input("p1", "From the GUI", None)],
+                Some(&read),
+            )
             .expect_err("must refuse");
         assert!(crate::paths::is_stale_provider_config(&err), "{err:?}");
         let stored = crate::paths::read_providers_config(&state);
         assert_eq!(stored["claude"].profiles[0].id, "typed");
-        assert_eq!(stored["claude"].profiles[0].token.as_deref(), Some("sk-by-hand"));
+        assert_eq!(
+            stored["claude"].profiles[0].token.as_deref(),
+            Some("sk-by-hand")
+        );
     }
 
     /// A write carrying **no** token is unconditional — the shape an older client sends.
@@ -1708,10 +2436,22 @@ mod tests {
         let state = dir.join("state");
         let store = ProvidersStore::with_home(&state, dir.join("home"));
         store
-            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "First", None)], None)
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[input("p1", "First", None)],
+                None,
+            )
             .expect("write");
         store
-            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p2"), &[input("p2", "Second", None)], None)
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p2"),
+                &[input("p2", "Second", None)],
+                None,
+            )
             .expect("an older client's write");
         let stored = crate::paths::read_providers_config(&state);
         assert_eq!(stored["claude"].profiles[0].id, "p2");
@@ -1729,36 +2469,80 @@ mod tests {
         let state = dir.join("state");
         let store = ProvidersStore::with_home(&state, dir.join("home"));
         store
-            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", Some("sk-one"))], None)
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[input("p1", "Proxy", Some("sk-one"))],
+                None,
+            )
             .expect("write");
         let stale = store.version(Vendor::Claude);
         // Somebody else moves the configuration, so `stale` no longer describes it.
         store
-            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", None), input("p2", "Gateway", None)], None)
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[input("p1", "Proxy", None), input("p2", "Gateway", None)],
+                None,
+            )
             .expect("somebody else's write");
 
         store
-            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", None)], Some(&stale))
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[input("p1", "Proxy", None)],
+                Some(&stale),
+            )
             .expect_err("refused");
         let stored = crate::paths::read_providers_config(&state);
-        assert_eq!(stored["claude"].profiles.len(), 2, "a refused write reached the disk");
-        assert_eq!(stored["claude"].profiles[0].token.as_deref(), Some("sk-one"), "the token was cleared on the way to a refusal");
+        assert_eq!(
+            stored["claude"].profiles.len(),
+            2,
+            "a refused write reached the disk"
+        );
+        assert_eq!(
+            stored["claude"].profiles[0].token.as_deref(),
+            Some("sk-one"),
+            "the token was cleared on the way to a refusal"
+        );
 
         // The re-read, and then the same edit against the token it came back with: absence still
         // keeps the stored secret.
         let fresh = store.version(Vendor::Claude);
         store
-            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", None), input("p2", "Gateway", None)], Some(&fresh))
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[input("p1", "Proxy", None), input("p2", "Gateway", None)],
+                Some(&fresh),
+            )
             .expect("accepted against the token it was given");
         let stored = crate::paths::read_providers_config(&state);
-        assert_eq!(stored["claude"].profiles[0].token.as_deref(), Some("sk-one"));
+        assert_eq!(
+            stored["claude"].profiles[0].token.as_deref(),
+            Some("sk-one")
+        );
 
         // …and the one thing absence cannot say still says it.
         let fresh = store.version(Vendor::Claude);
         store
-            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", Some("")), input("p2", "Gateway", None)], Some(&fresh))
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[input("p1", "Proxy", Some("")), input("p2", "Gateway", None)],
+                Some(&fresh),
+            )
             .expect("accepted");
-        assert_eq!(crate::paths::read_providers_config(&state)["claude"].profiles[0].token, None);
+        assert_eq!(
+            crate::paths::read_providers_config(&state)["claude"].profiles[0].token,
+            None
+        );
     }
 
     /// The token tracks the stored configuration, is per vendor, and does not move for a write that
@@ -1769,38 +2553,102 @@ mod tests {
         let state = dir.join("state");
         let store = ProvidersStore::with_home(&state, dir.join("home"));
         let empty = store.version(Vendor::Claude);
-        assert!(!empty.is_empty(), "an unconfigured vendor still needs a token to compare against");
+        assert!(
+            !empty.is_empty(),
+            "an unconfigured vendor still needs a token to compare against"
+        );
         // Per vendor: two unconfigured vendors are the same configuration, so the same token. What
         // must not happen is one vendor's write moving another vendor's token.
         assert_eq!(store.version(Vendor::Codex), empty);
 
         store
-            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", None)], None)
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[input("p1", "Proxy", None)],
+                None,
+            )
             .expect("write");
         let after = store.version(Vendor::Claude);
-        assert_ne!(after, empty, "the token did not move with the configuration");
-        assert_eq!(store.version(Vendor::Codex), empty, "one vendor's write moved another's token");
+        assert_ne!(
+            after, empty,
+            "the token did not move with the configuration"
+        );
+        assert_eq!(
+            store.version(Vendor::Codex),
+            empty,
+            "one vendor's write moved another's token"
+        );
 
         // Re-stating the same configuration changes nothing, including the token -- which is what
         // lets a client keep editing after a write that turned out to be a no-op.
         store
-            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("  p1  "), &[input("  p1  ", " Proxy ", None)], Some(&after))
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("  p1  "),
+                &[input("  p1  ", " Proxy ", None)],
+                Some(&after),
+            )
             .expect("a re-statement");
-        assert_eq!(store.version(Vendor::Claude), after, "normalisation moved the token");
+        assert_eq!(
+            store.version(Vendor::Claude),
+            after,
+            "normalisation moved the token"
+        );
 
         // Every field the read shape carries moves it, because every one of them is something a
         // second editor's write could be computed from.
         let mut seen = std::collections::BTreeSet::from([empty.clone(), after.clone()]);
         for (what, mode, active, profiles) in [
-            ("the mode", ProviderAuthMode::SettingsFile, Some("p1"), vec![input("p1", "Proxy", None)]),
-            ("the name", ProviderAuthMode::Profile, Some("p1"), vec![input("p1", "Renamed", None)]),
-            ("the selection", ProviderAuthMode::Profile, Some("p2"), vec![input("p1", "Proxy", None), input("p2", "Gateway", None)]),
-            ("a token appearing", ProviderAuthMode::Profile, Some("p1"), vec![with_models(input("p1", "Proxy", Some("sk-one")), &[])]),
-            ("a token being cleared", ProviderAuthMode::Profile, Some("p1"), vec![with_models(input("p1", "Proxy", Some("")), &[])]),
-            ("the model list", ProviderAuthMode::Profile, Some("p1"), vec![with_models(input("p1", "Proxy", None), &["claude-fable-5", "extra"])]),
+            (
+                "the mode",
+                ProviderAuthMode::SettingsFile,
+                Some("p1"),
+                vec![input("p1", "Proxy", None)],
+            ),
+            (
+                "the name",
+                ProviderAuthMode::Profile,
+                Some("p1"),
+                vec![input("p1", "Renamed", None)],
+            ),
+            (
+                "the selection",
+                ProviderAuthMode::Profile,
+                Some("p2"),
+                vec![input("p1", "Proxy", None), input("p2", "Gateway", None)],
+            ),
+            (
+                "a token appearing",
+                ProviderAuthMode::Profile,
+                Some("p1"),
+                vec![with_models(input("p1", "Proxy", Some("sk-one")), &[])],
+            ),
+            (
+                "a token being cleared",
+                ProviderAuthMode::Profile,
+                Some("p1"),
+                vec![with_models(input("p1", "Proxy", Some("")), &[])],
+            ),
+            (
+                "the model list",
+                ProviderAuthMode::Profile,
+                Some("p1"),
+                vec![with_models(
+                    input("p1", "Proxy", None),
+                    &["claude-fable-5", "extra"],
+                )],
+            ),
         ] {
-            store.set(Vendor::Claude, &mode, active, &profiles, None).expect("write");
-            assert!(seen.insert(store.version(Vendor::Claude)), "{what} did not move the token");
+            store
+                .set(Vendor::Claude, &mode, active, &profiles, None)
+                .expect("write");
+            assert!(
+                seen.insert(store.version(Vendor::Claude)),
+                "{what} did not move the token"
+            );
         }
     }
 
@@ -1818,14 +2666,24 @@ mod tests {
             let state = dir.join(name);
             let store = ProvidersStore::with_home(&state, dir.join("home"));
             store
-                .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", token)], None)
+                .set(
+                    Vendor::Claude,
+                    &ProviderAuthMode::Profile,
+                    Some("p1"),
+                    &[input("p1", "Proxy", token)],
+                    None,
+                )
                 .expect("write");
             store.version(Vendor::Claude)
         };
         let one = version_with("one", Some("sk-one"));
         let other = version_with("other", Some("a-completely-different-secret"));
         assert_eq!(one, other, "the version moves with a secret's value");
-        assert_ne!(one, version_with("none", None), "a token appearing must move the version");
+        assert_ne!(
+            one,
+            version_with("none", None),
+            "a token appearing must move the version"
+        );
 
         // And nothing that leaves the daemon is a function of the secret: the whole frame, token
         // included, carries no image of it.
@@ -1851,13 +2709,25 @@ mod tests {
         let state = dir.join("state");
         let store = ProvidersStore::with_home(&state, dir.join("home"));
         store
-            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", Some("sk-real"))], None)
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[input("p1", "Proxy", Some("sk-real"))],
+                None,
+            )
             .expect("write");
         // A token from before that write: stale, and paired with a guess at what it protects.
         let stale = crate::paths::provider_config_version(None);
         let guess = |token: &str| {
             store
-                .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", Some(token))], Some(&stale))
+                .set(
+                    Vendor::Claude,
+                    &ProviderAuthMode::Profile,
+                    Some("p1"),
+                    &[input("p1", "Proxy", Some(token))],
+                    Some(&stale),
+                )
                 .is_ok()
         };
         assert_eq!(
@@ -1888,8 +2758,15 @@ mod tests {
         .unwrap();
         let store = ProvidersStore::with_home(&state, dir.join("home"));
         // The neighbour costs itself and nothing else: claude is still rendered…
-        assert_eq!(provider_for(&store.providers(), Vendor::Claude).profiles.len(), 1);
-        assert!(provider_for(&store.providers(), Vendor::Codex).profiles.is_empty());
+        assert_eq!(
+            provider_for(&store.providers(), Vendor::Claude)
+                .profiles
+                .len(),
+            1
+        );
+        assert!(provider_for(&store.providers(), Vendor::Codex)
+            .profiles
+            .is_empty());
         // …and still saveable, against the token the page was given.
         store
             .set(
@@ -1902,7 +2779,11 @@ mod tests {
             .expect("a write against a file the typed reader cannot parse");
         let stored = crate::paths::read_providers_config(&state);
         assert_eq!(stored["claude"].profiles[0].name, "Renamed");
-        assert_eq!(stored["claude"].profiles[0].token.as_deref(), Some("sk-one"), "the merge lost the stored token");
+        assert_eq!(
+            stored["claude"].profiles[0].token.as_deref(),
+            Some("sk-one"),
+            "the merge lost the stored token"
+        );
     }
 
     /// The command half of #419: a stale write is **refused and answered**, and changes nothing.
@@ -1917,31 +2798,57 @@ mod tests {
         let store = ProvidersStore::with_home(&state, dir.join("home"));
         let seen = store.version(Vendor::Claude);
         let write = |expected: &str, name: &str| {
-            ClientCommand::MachineProvidersWriteCmd(cadre_protocol::generated::MachineProvidersWriteCmd {
-                r#type: cadre_protocol::generated::MachineProvidersWriteCmd::TYPE.to_string(),
-                machine_id: "m-1".to_string(),
-                vendor: Vendor::Claude,
-                mode: ProviderAuthMode::Profile,
-                active_profile_id: Some("p1".to_string()),
-                profiles: vec![input("p1", name, Some("sk-one"))],
-                expected_version: Some(expected.to_string()),
-                request_id: Some("w-1".to_string()),
-            })
+            ClientCommand::MachineProvidersWriteCmd(
+                cadre_protocol::generated::MachineProvidersWriteCmd {
+                    r#type: cadre_protocol::generated::MachineProvidersWriteCmd::TYPE.to_string(),
+                    machine_id: "m-1".to_string(),
+                    vendor: Vendor::Claude,
+                    mode: ProviderAuthMode::Profile,
+                    active_profile_id: Some("p1".to_string()),
+                    profiles: vec![input("p1", name, Some("sk-one"))],
+                    expected_version: Some(expected.to_string()),
+                    request_id: Some("w-1".to_string()),
+                },
+            )
         };
-        answer(&store, &advertisement, true, &now, &write(&seen, "First")).expect("the first write is answered");
+        answer(
+            &store,
+            &advertisement,
+            &Executables::new(),
+            true,
+            &now,
+            &write(&seen, "First"),
+        )
+        .expect("the first write is answered");
 
-        let refusal = answer(&store, &advertisement, true, &now, &write(&seen, "Second"))
-            .expect("the second must be answered too");
+        let refusal = answer(
+            &store,
+            &advertisement,
+            &Executables::new(),
+            true,
+            &now,
+            &write(&seen, "Second"),
+        )
+        .expect("the second must be answered too");
         let DaemonEvent::SessionEvent(event) = refusal else {
             panic!("a stale write must not answer with a result: {refusal:?}")
         };
         assert_eq!(event.request_id.as_deref(), Some("w-1"));
         assert_eq!(event.event.kind, EventKind::Error);
-        let message = event.event.data.expect("data")["message"].as_str().expect("a message").to_string();
-        assert!(message.contains("changed while you were editing it"), "{message}");
+        let message = event.event.data.expect("data")["message"]
+            .as_str()
+            .expect("a message")
+            .to_string();
+        assert!(
+            message.contains("changed while you were editing it"),
+            "{message}"
+        );
         // Not the generic save failure: the reader's action is to look again, not to fix a file.
         assert!(!message.contains("could not be saved"), "{message}");
-        assert_eq!(crate::paths::read_providers_config(&state)["claude"].profiles[0].name, "First");
+        assert_eq!(
+            crate::paths::read_providers_config(&state)["claude"].profiles[0].name,
+            "First"
+        );
     }
 
     /// A result carries the token for the state it describes, on a **write** as well as on a read.
@@ -1953,7 +2860,9 @@ mod tests {
         let dir = temp_dir("result-token");
         let store = ProvidersStore::with_home(dir.join("state"), dir.join("home"));
         let token = |event: &DaemonEvent| {
-            let DaemonEvent::MachineProvidersResult(result) = event else { panic!("{event:?}") };
+            let DaemonEvent::MachineProvidersResult(result) = event else {
+                panic!("{event:?}")
+            };
             result
                 .provider_versions
                 .clone()
@@ -1963,31 +2872,69 @@ mod tests {
                 .expect("a row per vendor")
                 .version
         };
-        let read = ClientCommand::MachineProvidersReadCmd(cadre_protocol::generated::MachineProvidersReadCmd {
-            r#type: cadre_protocol::generated::MachineProvidersReadCmd::TYPE.to_string(),
-            machine_id: "m-1".to_string(),
-            request_id: None,
-        });
-        let before = token(&answer(&store, &advertisement, true, &now, &read).expect("an answer"));
+        let read = ClientCommand::MachineProvidersReadCmd(
+            cadre_protocol::generated::MachineProvidersReadCmd {
+                r#type: cadre_protocol::generated::MachineProvidersReadCmd::TYPE.to_string(),
+                machine_id: "m-1".to_string(),
+                request_id: None,
+            },
+        );
+        let before = token(
+            &answer(
+                &store,
+                &advertisement,
+                &Executables::new(),
+                true,
+                &now,
+                &read,
+            )
+            .expect("an answer"),
+        );
 
         let write = |expected: &str, name: &str| {
-            ClientCommand::MachineProvidersWriteCmd(cadre_protocol::generated::MachineProvidersWriteCmd {
-                r#type: cadre_protocol::generated::MachineProvidersWriteCmd::TYPE.to_string(),
-                machine_id: "m-1".to_string(),
-                vendor: Vendor::Claude,
-                mode: ProviderAuthMode::Profile,
-                active_profile_id: Some("p1".to_string()),
-                profiles: vec![input("p1", name, None)],
-                expected_version: Some(expected.to_string()),
-                request_id: None,
-            })
+            ClientCommand::MachineProvidersWriteCmd(
+                cadre_protocol::generated::MachineProvidersWriteCmd {
+                    r#type: cadre_protocol::generated::MachineProvidersWriteCmd::TYPE.to_string(),
+                    machine_id: "m-1".to_string(),
+                    vendor: Vendor::Claude,
+                    mode: ProviderAuthMode::Profile,
+                    active_profile_id: Some("p1".to_string()),
+                    profiles: vec![input("p1", name, None)],
+                    expected_version: Some(expected.to_string()),
+                    request_id: None,
+                },
+            )
         };
         // That token authorises exactly one write, and the write's own answer authorises the next.
-        let after = token(&answer(&store, &advertisement, true, &now, &write(&before, "First")).expect("an answer"));
-        assert_ne!(after, before, "the write answered with the token of the state it replaced");
-        answer(&store, &advertisement, true, &now, &write(&after, "Second")).expect("an answer");
+        let after = token(
+            &answer(
+                &store,
+                &advertisement,
+                &Executables::new(),
+                true,
+                &now,
+                &write(&before, "First"),
+            )
+            .expect("an answer"),
+        );
+        assert_ne!(
+            after, before,
+            "the write answered with the token of the state it replaced"
+        );
+        answer(
+            &store,
+            &advertisement,
+            &Executables::new(),
+            true,
+            &now,
+            &write(&after, "Second"),
+        )
+        .expect("an answer");
         let providers = store.providers();
-        assert_eq!(provider_for(&providers, Vendor::Claude).profiles[0].name, "Second");
+        assert_eq!(
+            provider_for(&providers, Vendor::Claude).profiles[0].name,
+            "Second"
+        );
     }
 
     #[test]
@@ -1995,8 +2942,18 @@ mod tests {
         let dir = temp_dir("dangling");
         let state = dir.join("state");
         let store = ProvidersStore::with_home(&state, dir.join("home"));
-        store.set(Vendor::Claude, &ProviderAuthMode::Profile, Some("gone"), &[], None).expect("write");
-        assert!(provider_for(&store.providers(), Vendor::Claude).active_profile_id.is_none());
+        store
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("gone"),
+                &[],
+                None,
+            )
+            .expect("write");
+        assert!(provider_for(&store.providers(), Vendor::Claude)
+            .active_profile_id
+            .is_none());
     }
 
     // ------------------------------------------------------- the injection half
@@ -2027,10 +2984,21 @@ mod tests {
             .expect("write");
 
         let env = store.session_env(Vendor::Claude);
-        assert_eq!(env.get("ANTHROPIC_BASE_URL").map(String::as_str), Some("http://10.0.0.1:18789"));
+        assert_eq!(
+            env.get("ANTHROPIC_BASE_URL").map(String::as_str),
+            Some("http://10.0.0.1:18789")
+        );
         // The **bearer** variable, not `ANTHROPIC_API_KEY` -- see `token_env_name`.
-        assert_eq!(env.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str), Some("sk-live"));
-        assert_eq!(env.len(), 2, "nothing else is injected: {:?}", env.keys().collect::<Vec<_>>());
+        assert_eq!(
+            env.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str),
+            Some("sk-live")
+        );
+        assert_eq!(
+            env.len(),
+            2,
+            "nothing else is injected: {:?}",
+            env.keys().collect::<Vec<_>>()
+        );
 
         // The other vendors are untouched by claude's profile.
         assert!(store.session_env(Vendor::Codex).is_empty());
@@ -2047,8 +3015,11 @@ mod tests {
                     vendor,
                     &ProviderAuthMode::Profile,
                     Some("p1"),
-                    &[profile_with(Some("https://proxy.example/v1"), Some("sk-live"))],
-                None,
+                    &[profile_with(
+                        Some("https://proxy.example/v1"),
+                        Some("sk-live"),
+                    )],
+                    None,
                 )
                 .expect("write");
         }
@@ -2057,9 +3028,15 @@ mod tests {
             names.sort();
             names
         };
-        assert_eq!(names(Vendor::Claude), ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"]);
+        assert_eq!(
+            names(Vendor::Claude),
+            ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"]
+        );
         assert_eq!(names(Vendor::Codex), ["OPENAI_API_KEY", "OPENAI_BASE_URL"]);
-        assert_eq!(names(Vendor::Gemini), ["GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"]);
+        assert_eq!(
+            names(Vendor::Gemini),
+            ["GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"]
+        );
     }
 
     #[test]
@@ -2082,7 +3059,10 @@ mod tests {
                 None,
             )
             .expect("write");
-        assert!(store.session_env(Vendor::Claude).is_empty(), "cli mode must resolve its own auth");
+        assert!(
+            store.session_env(Vendor::Claude).is_empty(),
+            "cli mode must resolve its own auth"
+        );
         // `settings-file` mode with **no vendor settings file on disk**. The mode reads a file
         // rather than the stored profile, so a machine with no file gets nothing — and pointedly
         // *not* the profile sitting beside it, which is what `profile` mode is for.
@@ -2101,18 +3081,41 @@ mod tests {
         );
 
         // Profile mode, but the selection is dropped by `set` because nothing survives it.
-        store.set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[], None).expect("write");
-        assert!(store.session_env(Vendor::Claude).is_empty(), "no profile is selected");
+        store
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[],
+                None,
+            )
+            .expect("write");
+        assert!(
+            store.session_env(Vendor::Claude).is_empty(),
+            "no profile is selected"
+        );
 
         // Profile mode with a profile that carries a URL and no token: the URL still applies,
         // because "point at my proxy and let the CLI's own login authenticate" is a real
         // configuration and half of one is not a reason to ignore the other half.
         store
-            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[profile_with(Some("http://proxy"), Some(""))], None)
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[profile_with(Some("http://proxy"), Some(""))],
+                None,
+            )
             .expect("write");
         let env = store.session_env(Vendor::Claude);
-        assert_eq!(env.get("ANTHROPIC_BASE_URL").map(String::as_str), Some("http://proxy"));
-        assert!(!env.contains_key("ANTHROPIC_AUTH_TOKEN"), "a cleared token must not become an empty one");
+        assert_eq!(
+            env.get("ANTHROPIC_BASE_URL").map(String::as_str),
+            Some("http://proxy")
+        );
+        assert!(
+            !env.contains_key("ANTHROPIC_AUTH_TOKEN"),
+            "a cleared token must not become an empty one"
+        );
     }
 
     // ------------------------------------------------- the settings-file half
@@ -2139,17 +3142,41 @@ mod tests {
             r#"{"env": {"ANTHROPIC_BASE_URL": "http://10.0.0.9:18789", "ANTHROPIC_AUTH_TOKEN": "sk-from-file"}}"#,
         );
         let store = ProvidersStore::with_home(dir.join("state"), &home);
-        store.set(Vendor::Claude, &ProviderAuthMode::SettingsFile, None, &[], None).expect("write");
+        store
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::SettingsFile,
+                None,
+                &[],
+                None,
+            )
+            .expect("write");
 
         let env = store.session_env(Vendor::Claude);
-        assert_eq!(env.get("ANTHROPIC_BASE_URL").map(String::as_str), Some("http://10.0.0.9:18789"));
-        assert_eq!(env.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str), Some("sk-from-file"));
-        assert_eq!(env.len(), 2, "nothing else came out of the file: {:?}", env.keys().collect::<Vec<_>>());
+        assert_eq!(
+            env.get("ANTHROPIC_BASE_URL").map(String::as_str),
+            Some("http://10.0.0.9:18789")
+        );
+        assert_eq!(
+            env.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str),
+            Some("sk-from-file")
+        );
+        assert_eq!(
+            env.len(),
+            2,
+            "nothing else came out of the file: {:?}",
+            env.keys().collect::<Vec<_>>()
+        );
 
         // …and the same file under `cli` mode contributes nothing, which is what makes the mode a
         // choice rather than a description.
-        store.set(Vendor::Claude, &ProviderAuthMode::Cli, None, &[], None).expect("write");
-        assert!(store.session_env(Vendor::Claude).is_empty(), "cli mode must resolve its own auth");
+        store
+            .set(Vendor::Claude, &ProviderAuthMode::Cli, None, &[], None)
+            .expect("write");
+        assert!(
+            store.session_env(Vendor::Claude).is_empty(),
+            "cli mode must resolve its own auth"
+        );
     }
 
     /// **The security fence.** A settings file may carry auth into a session and nothing else — least
@@ -2184,7 +3211,15 @@ mod tests {
             }"#,
         );
         let store = ProvidersStore::with_home(dir.join("state"), &home);
-        store.set(Vendor::Claude, &ProviderAuthMode::SettingsFile, None, &[], None).expect("write");
+        store
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::SettingsFile,
+                None,
+                &[],
+                None,
+            )
+            .expect("write");
 
         let env = store.session_env(Vendor::Claude);
         assert_eq!(
@@ -2194,8 +3229,15 @@ mod tests {
         );
         // Named individually as well as counted, so a future widening of the allowlist has to
         // delete a line that says why it must not.
-        for forbidden in ["PATH", "NODE_OPTIONS", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] {
-            assert!(!env.contains_key(forbidden), "{forbidden} reached a session from a settings file");
+        for forbidden in [
+            "PATH",
+            "NODE_OPTIONS",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+        ] {
+            assert!(
+                !env.contains_key(forbidden),
+                "{forbidden} reached a session from a settings file"
+            );
         }
     }
 
@@ -2207,22 +3249,50 @@ mod tests {
         let dir = temp_dir("settings-file-degraded");
         for (name, body) in [
             ("not-json", "{{{"),
-            ("no-env", r#"{"permissions": {"defaultMode": "bypassPermissions"}}"#),
+            (
+                "no-env",
+                r#"{"permissions": {"defaultMode": "bypassPermissions"}}"#,
+            ),
             ("env-not-an-object", r#"{"env": "ANTHROPIC_AUTH_TOKEN=sk"}"#),
-            ("values-not-strings", r#"{"env": {"ANTHROPIC_AUTH_TOKEN": 7}}"#),
+            (
+                "values-not-strings",
+                r#"{"env": {"ANTHROPIC_AUTH_TOKEN": 7}}"#,
+            ),
             ("value-empty", r#"{"env": {"ANTHROPIC_AUTH_TOKEN": "   "}}"#),
-            ("value-has-a-newline", "{\"env\": {\"ANTHROPIC_AUTH_TOKEN\": \"sk\\nMORE=1\"}}"),
+            (
+                "value-has-a-newline",
+                "{\"env\": {\"ANTHROPIC_AUTH_TOKEN\": \"sk\\nMORE=1\"}}",
+            ),
         ] {
             let home = dir.join(name);
             claude_settings(&home, body);
             let store = ProvidersStore::with_home(dir.join(format!("state-{name}")), &home);
-            store.set(Vendor::Claude, &ProviderAuthMode::SettingsFile, None, &[], None).expect("write");
-            assert!(store.session_env(Vendor::Claude).is_empty(), "{name} produced an injection");
+            store
+                .set(
+                    Vendor::Claude,
+                    &ProviderAuthMode::SettingsFile,
+                    None,
+                    &[],
+                    None,
+                )
+                .expect("write");
+            assert!(
+                store.session_env(Vendor::Claude).is_empty(),
+                "{name} produced an injection"
+            );
         }
 
         // And no file at all.
         let store = ProvidersStore::with_home(dir.join("state-absent"), dir.join("nowhere"));
-        store.set(Vendor::Claude, &ProviderAuthMode::SettingsFile, None, &[], None).expect("write");
+        store
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::SettingsFile,
+                None,
+                &[],
+                None,
+            )
+            .expect("write");
         assert!(store.session_env(Vendor::Claude).is_empty());
     }
 
@@ -2235,7 +3305,7 @@ mod tests {
             format!(
                 "model_provider = \"cliproxyapi\"\n\
                  [model_providers.cliproxyapi]\n\
-                 base_url = \"http://192.0.2.100:18789/v1\"\n\
+                 base_url = \"http://192.0.2.30:18789/v1\"\n\
                  {key_line}"
             ),
         )
@@ -2261,14 +3331,33 @@ mod tests {
         let key = codex_settings(&home, Some("OPENAI_API_KEY"));
 
         let store = ProvidersStore::with_home(dir.join("state"), &home);
-        store.set(Vendor::Codex, &ProviderAuthMode::SettingsFile, None, &[], None).expect("write");
+        store
+            .set(
+                Vendor::Codex,
+                &ProviderAuthMode::SettingsFile,
+                None,
+                &[],
+                None,
+            )
+            .expect("write");
 
         let env = store.session_env(Vendor::Codex);
-        assert_eq!(env.get("OPENAI_BASE_URL").map(String::as_str), Some("http://192.0.2.100:18789/v1"));
-        assert_eq!(env.get("OPENAI_API_KEY").map(String::as_str), Some(key.as_str()));
+        assert_eq!(
+            env.get("OPENAI_BASE_URL").map(String::as_str),
+            Some("http://192.0.2.30:18789/v1")
+        );
+        assert_eq!(
+            env.get("OPENAI_API_KEY").map(String::as_str),
+            Some(key.as_str())
+        );
         // The OAuth token object beside it is **not** read. It is not an API key, and copying it
         // into an API-key variable would send a credential of one kind as another.
-        assert_eq!(env.len(), 2, "something else came out of codex's files: {:?}", env.keys().collect::<Vec<_>>());
+        assert_eq!(
+            env.len(),
+            2,
+            "something else came out of codex's files: {:?}",
+            env.keys().collect::<Vec<_>>()
+        );
     }
 
     /// **A key stored under one name is never re-labelled as another provider's.**
@@ -2292,21 +3381,53 @@ mod tests {
         codex_settings(&home, Some("MY_PROXY_KEY"));
 
         let store = ProvidersStore::with_home(dir.join("state"), &home);
-        store.set(Vendor::Codex, &ProviderAuthMode::SettingsFile, None, &[], None).expect("write");
+        store
+            .set(
+                Vendor::Codex,
+                &ProviderAuthMode::SettingsFile,
+                None,
+                &[],
+                None,
+            )
+            .expect("write");
 
         let env = store.session_env(Vendor::Codex);
-        assert_eq!(env.get("OPENAI_BASE_URL").map(String::as_str), Some("http://192.0.2.100:18789/v1"));
-        assert!(!env.contains_key("MY_PROXY_KEY"), "an OpenAI key was relabelled as another provider's");
-        assert!(!env.contains_key("OPENAI_API_KEY"), "a key was sent to a provider that does not read it");
-        assert_eq!(env.len(), 1, "only the endpoint may cross: {:?}", env.keys().collect::<Vec<_>>());
+        assert_eq!(
+            env.get("OPENAI_BASE_URL").map(String::as_str),
+            Some("http://192.0.2.30:18789/v1")
+        );
+        assert!(
+            !env.contains_key("MY_PROXY_KEY"),
+            "an OpenAI key was relabelled as another provider's"
+        );
+        assert!(
+            !env.contains_key("OPENAI_API_KEY"),
+            "a key was sent to a provider that does not read it"
+        );
+        assert_eq!(
+            env.len(),
+            1,
+            "only the endpoint may cross: {:?}",
+            env.keys().collect::<Vec<_>>()
+        );
 
         // A provider that names **no** variable is codex's own default, which *is* `OPENAI_API_KEY`.
         // So the key crosses there: the file is naming the credential it holds.
         let bare = dir.join("bare");
         codex_settings(&bare, None);
         let store = ProvidersStore::with_home(dir.join("state-bare"), &bare);
-        store.set(Vendor::Codex, &ProviderAuthMode::SettingsFile, None, &[], None).expect("write");
-        assert!(store.session_env(Vendor::Codex).contains_key("OPENAI_API_KEY"));
+        store
+            .set(
+                Vendor::Codex,
+                &ProviderAuthMode::SettingsFile,
+                None,
+                &[],
+                None,
+            )
+            .expect("write");
+        assert!(store
+            .session_env(Vendor::Codex)
+            .contains_key("OPENAI_API_KEY"));
     }
 
     /// Gemini has no file CADRE reads, so the mode is **honestly empty** rather than quietly
@@ -2316,12 +3437,19 @@ mod tests {
     fn gemini_has_no_settings_file_to_read_and_says_so_by_injecting_nothing() {
         let dir = temp_dir("settings-file-gemini");
         let store = ProvidersStore::with_home(dir.join("state"), dir.join("home"));
-        store.set(Vendor::Gemini, &ProviderAuthMode::SettingsFile, None, &[], None).expect("write");
+        store
+            .set(
+                Vendor::Gemini,
+                &ProviderAuthMode::SettingsFile,
+                None,
+                &[],
+                None,
+            )
+            .expect("write");
         assert!(store.session_env(Vendor::Gemini).is_empty());
         assert!(!ProvidersStore::reads_a_settings_file(Vendor::Gemini));
         assert!(ProvidersStore::reads_a_settings_file(Vendor::Claude));
         assert!(ProvidersStore::reads_a_settings_file(Vendor::Codex));
-
     }
 
     /// **A person choosing `settings-file` is told which file, by its real path.**
@@ -2341,18 +3469,31 @@ mod tests {
         );
         let store = ProvidersStore::with_home(dir.join("state"), &home);
 
-        let reported = provider_for(&store.providers(), Vendor::Claude).settings_file.clone().expect("claude");
+        let reported = provider_for(&store.providers(), Vendor::Claude)
+            .settings_file
+            .clone()
+            .expect("claude");
         assert_eq!(
             reported.paths,
-            vec![home.join(".claude").join("settings.json").display().to_string()],
+            vec![home
+                .join(".claude")
+                .join("settings.json")
+                .display()
+                .to_string()],
             "the mode must name the file it actually reads"
         );
         assert_eq!(reported.base_url.as_deref(), Some("http://10.0.0.9:18789"));
-        assert!(reported.has_token, "a credential would cross, so the page must say so");
+        assert!(
+            reported.has_token,
+            "a credential would cross, so the page must say so"
+        );
 
         // …and the *reference* still names the other file, which is the whole reason both are
         // reported: they are two different documents about two different modes.
-        let reference = provider_for(&store.providers(), Vendor::Claude).reference.clone().expect("claude");
+        let reference = provider_for(&store.providers(), Vendor::Claude)
+            .reference
+            .clone()
+            .expect("claude");
         assert_ne!(reference.path.as_deref(), Some(reported.paths[0].as_str()));
     }
 
@@ -2369,16 +3510,25 @@ mod tests {
         let store = ProvidersStore::with_home(dir.join("state"), &home);
 
         let providers = store.providers();
-        let reported = provider_for(&providers, Vendor::Codex).settings_file.clone().expect("codex");
+        let reported = provider_for(&providers, Vendor::Codex)
+            .settings_file
+            .clone()
+            .expect("codex");
         assert_eq!(
             reported.paths,
             vec![
-                home.join(".codex").join("config.toml").display().to_string(),
+                home.join(".codex")
+                    .join("config.toml")
+                    .display()
+                    .to_string(),
                 home.join(".codex").join("auth.json").display().to_string(),
             ],
             "both files this mode reads have to be named"
         );
-        assert_eq!(reported.base_url.as_deref(), Some("http://192.0.2.100:18789/v1"));
+        assert_eq!(
+            reported.base_url.as_deref(),
+            Some("http://192.0.2.30:18789/v1")
+        );
         assert!(reported.has_token);
 
         // **The fence.** `auth.json` holds a real key on the machine this was developed on, and the
@@ -2386,8 +3536,14 @@ mod tests {
         // value may not, and that is asserted over the serialized frame rather than field by field
         // so a future field cannot smuggle it in.
         let wire = serde_json::to_string(&providers).expect("serialize");
-        assert!(!wire.contains(&key), "a credential reached the providers frame");
-        assert!(!wire.contains("sk-"), "something key-shaped reached the providers frame: {wire}");
+        assert!(
+            !wire.contains(&key),
+            "a credential reached the providers frame"
+        );
+        assert!(
+            !wire.contains("sk-"),
+            "something key-shaped reached the providers frame: {wire}"
+        );
     }
 
     /// Gemini reports **no** settings file rather than an empty one, which is the same distinction
@@ -2397,7 +3553,9 @@ mod tests {
     fn gemini_reports_no_settings_file_at_all() {
         let dir = temp_dir("settings-file-gemini-report");
         let store = ProvidersStore::with_home(dir.join("state"), dir.join("home"));
-        assert!(provider_for(&store.providers(), Vendor::Gemini).settings_file.is_none());
+        assert!(provider_for(&store.providers(), Vendor::Gemini)
+            .settings_file
+            .is_none());
     }
 
     /// The paths are reported for a machine where **nothing is there yet**, and the emptiness is
@@ -2414,13 +3572,28 @@ mod tests {
         let store = ProvidersStore::with_home(dir.join("state"), &home);
 
         for (vendor, expected) in [
-            (Vendor::Claude, vec![home.join(".claude").join("settings.json")]),
-            (Vendor::Codex, vec![home.join(".codex").join("config.toml"), home.join(".codex").join("auth.json")]),
+            (
+                Vendor::Claude,
+                vec![home.join(".claude").join("settings.json")],
+            ),
+            (
+                Vendor::Codex,
+                vec![
+                    home.join(".codex").join("config.toml"),
+                    home.join(".codex").join("auth.json"),
+                ],
+            ),
         ] {
-            let reported = provider_for(&store.providers(), vendor).settings_file.clone().expect("a report");
+            let reported = provider_for(&store.providers(), vendor)
+                .settings_file
+                .clone()
+                .expect("a report");
             assert_eq!(
                 reported.paths,
-                expected.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+                expected
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>(),
                 "{vendor:?} must still say where the file would be"
             );
             assert_eq!(reported.base_url, None, "{vendor:?}");
@@ -2442,14 +3615,23 @@ mod tests {
         codex_settings(&home, Some("MY_PROXY_KEY"));
         let store = ProvidersStore::with_home(dir.join("state"), &home);
 
-        let reported = provider_for(&store.providers(), Vendor::Codex).settings_file.clone().expect("codex");
+        let reported = provider_for(&store.providers(), Vendor::Codex)
+            .settings_file
+            .clone()
+            .expect("codex");
         let env = store.settings_file_env(Vendor::Codex);
-        assert_eq!(reported.base_url.as_deref(), Some("http://192.0.2.100:18789/v1"));
+        assert_eq!(
+            reported.base_url.as_deref(),
+            Some("http://192.0.2.30:18789/v1")
+        );
         assert!(
             !reported.has_token,
             "auth.json holds a key, but this provider does not read it — the page must not promise one"
         );
-        assert!(!env.contains_key("OPENAI_API_KEY"), "the injection this report claims to follow");
+        assert!(
+            !env.contains_key("OPENAI_API_KEY"),
+            "the injection this report claims to follow"
+        );
     }
 
     /// **The containment property, asserted across the seam it protects.**
@@ -2473,8 +3655,11 @@ mod tests {
                     vendor,
                     &ProviderAuthMode::Profile,
                     Some("p1"),
-                    &[profile_with(Some("https://proxy.example/v1"), Some("sk-live"))],
-                None,
+                    &[profile_with(
+                        Some("https://proxy.example/v1"),
+                        Some("sk-live"),
+                    )],
+                    None,
                 )
                 .expect("write");
         }
@@ -2488,7 +3673,10 @@ mod tests {
             .flat_map(|vendor| store.session_env(vendor).into_keys())
             .chain(CLAUDE_AUTH_ENV.iter().map(|name| (*name).to_string()))
             .collect();
-        assert!(names.len() >= 9, "the fence stopped covering something: {names:?}");
+        assert!(
+            names.len() >= 9,
+            "the fence stopped covering something: {names:?}"
+        );
         for name in &names {
             let name = name.as_str();
             // The **token** variables must be refused by name. The base-URL ones are a different
@@ -2501,7 +3689,10 @@ mod tests {
                     "{name} would be forwarded to a shell"
                 );
             }
-            assert!(!cadre_shell::shell_env_allowlist().contains(&name), "{name} is on the shell allowlist");
+            assert!(
+                !cadre_shell::shell_env_allowlist().contains(&name),
+                "{name} is on the shell allowlist"
+            );
         }
     }
 
@@ -2513,10 +3704,22 @@ mod tests {
         std::fs::create_dir_all(home.join(".codex")).unwrap();
         std::fs::create_dir_all(home.join(".claude")).unwrap();
         let files = [
-            (home.join(".claude.json"), r#"{"oauthAccount":{"emailAddress":"a@example.com"}}"#.to_string()),
-            (home.join(".claude").join("settings.json"), r#"{"defaultMode":"acceptEdits"}"#.to_string()),
-            (home.join(".codex").join("config.toml"), "model_provider = \"cliproxyapi\"\n".to_string()),
-            (home.join(".codex").join("auth.json"), r#"{"OPENAI_API_KEY":"sk-vendor"}"#.to_string()),
+            (
+                home.join(".claude.json"),
+                r#"{"oauthAccount":{"emailAddress":"a@example.com"}}"#.to_string(),
+            ),
+            (
+                home.join(".claude").join("settings.json"),
+                r#"{"defaultMode":"acceptEdits"}"#.to_string(),
+            ),
+            (
+                home.join(".codex").join("config.toml"),
+                "model_provider = \"cliproxyapi\"\n".to_string(),
+            ),
+            (
+                home.join(".codex").join("auth.json"),
+                r#"{"OPENAI_API_KEY":"sk-vendor"}"#.to_string(),
+            ),
         ];
         for (path, body) in &files {
             std::fs::write(path, body).unwrap();
@@ -2525,13 +3728,32 @@ mod tests {
         let store = ProvidersStore::with_home(dir.join("state"), &home);
         for vendor in VENDORS {
             store
-                .set(vendor, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", Some("sk-cadre"))], None)
+                .set(
+                    vendor,
+                    &ProviderAuthMode::Profile,
+                    Some("p1"),
+                    &[input("p1", "Proxy", Some("sk-cadre"))],
+                    None,
+                )
                 .expect("write");
         }
-        store.set(Vendor::Claude, &ProviderAuthMode::SettingsFile, None, &[], None).expect("write");
+        store
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::SettingsFile,
+                None,
+                &[],
+                None,
+            )
+            .expect("write");
 
         for (path, body) in &files {
-            assert_eq!(&std::fs::read_to_string(path).unwrap(), body, "{} was modified", path.display());
+            assert_eq!(
+                &std::fs::read_to_string(path).unwrap(),
+                body,
+                "{} was modified",
+                path.display()
+            );
         }
         // And everything that *was* written is under CADRE's own directory.
         assert!(dir.join("state").join("providers.json").exists());
@@ -2541,35 +3763,70 @@ mod tests {
     fn a_read_is_answered_and_a_write_from_a_non_owner_is_refused() {
         let dir = temp_dir("answer");
         let store = ProvidersStore::with_home(dir.join("state"), dir.join("home"));
-        let read = ClientCommand::MachineProvidersReadCmd(cadre_protocol::generated::MachineProvidersReadCmd {
-            r#type: cadre_protocol::generated::MachineProvidersReadCmd::TYPE.to_string(),
-            machine_id: "m-1".to_string(),
-            request_id: Some("r1".to_string()),
-        });
-        let event = answer(&store, &advertisement, false, &now, &read).expect("a read is answered");
-        let DaemonEvent::MachineProvidersResult(result) = event else { panic!("expected a result") };
+        let read = ClientCommand::MachineProvidersReadCmd(
+            cadre_protocol::generated::MachineProvidersReadCmd {
+                r#type: cadre_protocol::generated::MachineProvidersReadCmd::TYPE.to_string(),
+                machine_id: "m-1".to_string(),
+                request_id: Some("r1".to_string()),
+            },
+        );
+        let event = answer(
+            &store,
+            &advertisement,
+            &Executables::new(),
+            false,
+            &now,
+            &read,
+        )
+        .expect("a read is answered");
+        let DaemonEvent::MachineProvidersResult(result) = event else {
+            panic!("expected a result")
+        };
         assert_eq!(result.providers.len(), 3);
         assert_eq!(result.request_id.as_deref(), Some("r1"));
         // Present-and-empty, never absent: absent is a claim only an older daemon may make.
         assert_eq!(result.harvest, Some(Vec::new()));
 
-        let write = ClientCommand::MachineProvidersWriteCmd(cadre_protocol::generated::MachineProvidersWriteCmd {
-            r#type: cadre_protocol::generated::MachineProvidersWriteCmd::TYPE.to_string(),
-            machine_id: "m-1".to_string(),
-            vendor: Vendor::Claude,
-            mode: ProviderAuthMode::Profile,
-            active_profile_id: Some("p1".to_string()),
-            profiles: vec![input("p1", "Proxy", Some("sk-secret"))],
-            expected_version: None,
-            request_id: Some("r2".to_string()),
-        });
-        let refusal = answer(&store, &advertisement, false, &now, &write).expect("a refusal is answered");
-        let DaemonEvent::SessionEvent(event) = refusal else { panic!("expected an error event") };
+        let write = ClientCommand::MachineProvidersWriteCmd(
+            cadre_protocol::generated::MachineProvidersWriteCmd {
+                r#type: cadre_protocol::generated::MachineProvidersWriteCmd::TYPE.to_string(),
+                machine_id: "m-1".to_string(),
+                vendor: Vendor::Claude,
+                mode: ProviderAuthMode::Profile,
+                active_profile_id: Some("p1".to_string()),
+                profiles: vec![input("p1", "Proxy", Some("sk-secret"))],
+                expected_version: None,
+                request_id: Some("r2".to_string()),
+            },
+        );
+        let refusal = answer(
+            &store,
+            &advertisement,
+            &Executables::new(),
+            false,
+            &now,
+            &write,
+        )
+        .expect("a refusal is answered");
+        let DaemonEvent::SessionEvent(event) = refusal else {
+            panic!("expected an error event")
+        };
         assert_eq!(event.request_id.as_deref(), Some("r2"));
-        assert!(!store.state_dir_has_providers(), "a refused write must not have written");
+        assert!(
+            !store.state_dir_has_providers(),
+            "a refused write must not have written"
+        );
 
         // And with the permit, it lands.
-        let written = answer(&store, &advertisement, true, &now, &write).expect("a write is answered");
+        let written = answer(
+            &store,
+            &advertisement,
+            &Executables::new(),
+            true,
+            &now,
+            &write,
+        )
+        .expect("a write is answered");
         assert!(matches!(written, DaemonEvent::MachineProvidersResult(_)));
         assert!(store.state_dir_has_providers());
     }
@@ -2607,8 +3864,14 @@ mod tests {
 
         let providers = store.providers();
         let frame = serde_json::to_string(&providers).unwrap();
-        assert!(!frame.contains("sk-secret"), "userinfo must not reach the wire: {frame}");
-        assert!(!frame.contains("sk-query"), "a signed query must not reach the wire: {frame}");
+        assert!(
+            !frame.contains("sk-secret"),
+            "userinfo must not reach the wire: {frame}"
+        );
+        assert!(
+            !frame.contains("sk-query"),
+            "a signed query must not reach the wire: {frame}"
+        );
         // The host survives, or the row would describe an endpoint nobody is using.
         assert!(frame.contains("https://host/v1"), "{frame}");
     }
@@ -2619,7 +3882,9 @@ mod tests {
         let state = dir.join("state");
         std::fs::create_dir_all(&state).unwrap();
         let huge = "x".repeat(MAX_FIELD_CHARS * 4);
-        let models: Vec<String> = (0..MAX_MODELS_PER_PROFILE * 3).map(|n| format!("m-{n}")).collect();
+        let models: Vec<String> = (0..MAX_MODELS_PER_PROFILE * 3)
+            .map(|n| format!("m-{n}"))
+            .collect();
         std::fs::write(
             crate::paths::providers_path(&state),
             serde_json::json!({
@@ -2649,11 +3914,23 @@ mod tests {
         .unwrap();
         let store = ProvidersStore::with_home(&state, dir.join("home"));
         store
-            .set(Vendor::Claude, &ProviderAuthMode::SettingsFile, None, &[], None)
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::SettingsFile,
+                None,
+                &[],
+                None,
+            )
             .expect("write");
         let raw = std::fs::read_to_string(crate::paths::providers_path(&state)).unwrap();
-        assert!(raw.contains("futureSecret"), "an untouched vendor's unknown key was dropped: {raw}");
-        assert!(raw.contains("schemaVersion"), "a top-level unknown key was dropped: {raw}");
+        assert!(
+            raw.contains("futureSecret"),
+            "an untouched vendor's unknown key was dropped: {raw}"
+        );
+        assert!(
+            raw.contains("schemaVersion"),
+            "a top-level unknown key was dropped: {raw}"
+        );
     }
 
     #[test]
@@ -2667,7 +3944,9 @@ mod tests {
         )
         .unwrap();
         let store = ProvidersStore::with_home(&state, dir.join("home"));
-        let mode = provider_for(&store.providers(), Vendor::Claude).mode.clone();
+        let mode = provider_for(&store.providers(), Vendor::Claude)
+            .mode
+            .clone();
         assert_eq!(mode.to_string(), "invented-later");
     }
 
@@ -2687,7 +3966,9 @@ mod tests {
 
     /// A transport that records what it was asked and answers from a script.
     struct FakeHttp {
-        response: std::sync::Mutex<Option<Result<cadre_archive::HttpResponse, cadre_archive::ArchiveError>>>,
+        response: std::sync::Mutex<
+            Option<Result<cadre_archive::HttpResponse, cadre_archive::ArchiveError>>,
+        >,
         seen: std::sync::Mutex<Vec<cadre_archive::HttpRequest>>,
     }
 
@@ -2727,7 +4008,8 @@ mod tests {
     fn discover_cmd(profile_id: &str) -> ClientCommand {
         ClientCommand::MachineProviderModelsDiscoverCmd(
             cadre_protocol::generated::MachineProviderModelsDiscoverCmd {
-                r#type: cadre_protocol::generated::MachineProviderModelsDiscoverCmd::TYPE.to_string(),
+                r#type: cadre_protocol::generated::MachineProviderModelsDiscoverCmd::TYPE
+                    .to_string(),
                 machine_id: "m-1".to_string(),
                 vendor: Vendor::Claude,
                 profile_id: profile_id.to_string(),
@@ -2737,7 +4019,11 @@ mod tests {
     }
 
     /// A store holding one claude profile, with the base URL and token given.
-    fn store_with_profile(name: &str, base_url: Option<&str>, token: Option<&str>) -> (PathBuf, ProvidersStore) {
+    fn store_with_profile(
+        name: &str,
+        base_url: Option<&str>,
+        token: Option<&str>,
+    ) -> (PathBuf, ProvidersStore) {
         let dir = temp_dir(name);
         let store = ProvidersStore::with_home(dir.join("state"), dir.join("home"));
         let profile = ProviderProfileInput {
@@ -2748,18 +4034,34 @@ mod tests {
             models: Vec::new(),
         };
         store
-            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[profile], None)
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[profile],
+                None,
+            )
             .expect("write");
         (dir, store)
     }
 
     fn error_message(event: DaemonEvent) -> String {
-        let DaemonEvent::SessionEvent(event) = event else { panic!("expected an error event") };
-        assert_eq!(event.request_id.as_deref(), Some("r-discover"), "the refusal is correlated");
+        let DaemonEvent::SessionEvent(event) = event else {
+            panic!("expected an error event")
+        };
+        assert_eq!(
+            event.request_id.as_deref(),
+            Some("r-discover"),
+            "the refusal is correlated"
+        );
         event
             .event
             .data
-            .and_then(|data| data.get("message").and_then(serde_json::Value::as_str).map(str::to_string))
+            .and_then(|data| {
+                data.get("message")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            })
             .expect("a message")
     }
 
@@ -2769,7 +4071,8 @@ mod tests {
         // compare-and-swap stays the only writer of `providers.json` -- storing these ids is a
         // separate, ordinary `machine.providers.write`. Asserted against the version digest rather
         // than a modified time, because that digest is exactly what a concurrent write would move.
-        let (_dir, store) = store_with_profile("discover-ok", Some("https://gw.example/v1"), Some("sk-1"));
+        let (_dir, store) =
+            store_with_profile("discover-ok", Some("https://gw.example/v1"), Some("sk-1"));
         let before = store.version(Vendor::Claude);
         let http = FakeHttp::answering(200, LIST_BODY);
         let event = answer_discovery(&store, &http, true, &now, &discover_cmd("p1"))
@@ -2784,21 +4087,36 @@ mod tests {
         assert_eq!(found.model_ids, ["claude-fable-5", "claude-opus-5"]);
         assert_eq!(found.reported, 2);
         assert_eq!(found.endpoint, "https://gw.example/v1/models");
-        assert_eq!(store.version(Vendor::Claude), before, "a discovery must not write a profile");
+        assert_eq!(
+            store.version(Vendor::Claude),
+            before,
+            "a discovery must not write a profile"
+        );
         // And the profile's own list is still what it was: empty.
-        assert!(provider_for(&store.providers(), Vendor::Claude).profiles[0].models.is_empty());
+        assert!(provider_for(&store.providers(), Vendor::Claude).profiles[0]
+            .models
+            .is_empty());
     }
 
     #[tokio::test]
     async fn the_credential_it_spends_is_the_named_profiles_and_it_crosses_as_a_header() {
-        let (_dir, store) = store_with_profile("discover-auth", Some("https://gw.example/v1"), Some("sk-stored"));
+        let (_dir, store) = store_with_profile(
+            "discover-auth",
+            Some("https://gw.example/v1"),
+            Some("sk-stored"),
+        );
         let http = FakeHttp::answering(200, LIST_BODY);
-        answer_discovery(&store, &http, true, &now, &discover_cmd("p1")).await.expect("answered");
+        answer_discovery(&store, &http, true, &now, &discover_cmd("p1"))
+            .await
+            .expect("answered");
         let request = http.requests().into_iter().next().expect("one request");
         // The endpoint the *profile* stores, never one a client named: the command carries a
         // profile id and no URL, so nothing on the wire can point a machine's credential elsewhere.
         assert_eq!(request.url, "https://gw.example/v1/models");
-        assert_eq!(request.headers, [("authorization".to_string(), "Bearer sk-stored".to_string())]);
+        assert_eq!(
+            request.headers,
+            [("authorization".to_string(), "Bearer sk-stored".to_string())]
+        );
     }
 
     #[tokio::test]
@@ -2806,24 +4124,33 @@ mod tests {
         // Not because a model list is sensitive -- it is not -- but because sending the request
         // spends the owner's credential against a third-party host. The refusal must happen
         // *before* the request, which is why the transport is asserted on rather than the message.
-        let (_dir, store) = store_with_profile("discover-role", Some("https://gw.example/v1"), Some("sk-1"));
+        let (_dir, store) =
+            store_with_profile("discover-role", Some("https://gw.example/v1"), Some("sk-1"));
         let http = FakeHttp::answering(200, LIST_BODY);
         let message = error_message(
-            answer_discovery(&store, &http, false, &now, &discover_cmd("p1")).await.expect("refused"),
+            answer_discovery(&store, &http, false, &now, &discover_cmd("p1"))
+                .await
+                .expect("refused"),
         );
         assert!(message.contains("owner"), "{message}");
-        assert!(http.requests().is_empty(), "a refused discovery must not reach the network");
+        assert!(
+            http.requests().is_empty(),
+            "a refused discovery must not reach the network"
+        );
     }
 
     #[tokio::test]
-    async fn a_profile_that_names_no_endpoint_is_refused_rather_than_asked_of_the_vendors_own_api() {
+    async fn a_profile_that_names_no_endpoint_is_refused_rather_than_asked_of_the_vendors_own_api()
+    {
         // "No opportunistic calls to endpoints the user has not configured": a profile with no base
         // URL names none, and falling back to `api.anthropic.com` would be a request to a host
         // nobody chose on this machine.
         let (_dir, store) = store_with_profile("discover-no-url", None, Some("sk-1"));
         let http = FakeHttp::answering(200, LIST_BODY);
         let message = error_message(
-            answer_discovery(&store, &http, true, &now, &discover_cmd("p1")).await.expect("refused"),
+            answer_discovery(&store, &http, true, &now, &discover_cmd("p1"))
+                .await
+                .expect("refused"),
         );
         assert!(message.contains("no base URL"), "{message}");
         assert!(http.requests().is_empty(), "nothing was asked");
@@ -2832,12 +4159,18 @@ mod tests {
     #[tokio::test]
     async fn a_profile_that_is_not_there_any_more_is_said_so_rather_than_guessed_at() {
         // Reachable: the page a person pressed the button on may be older than the configuration.
-        let (_dir, store) = store_with_profile("discover-gone", Some("https://gw.example/v1"), Some("sk-1"));
+        let (_dir, store) =
+            store_with_profile("discover-gone", Some("https://gw.example/v1"), Some("sk-1"));
         let http = FakeHttp::answering(200, LIST_BODY);
         let message = error_message(
-            answer_discovery(&store, &http, true, &now, &discover_cmd("p-nope")).await.expect("refused"),
+            answer_discovery(&store, &http, true, &now, &discover_cmd("p-nope"))
+                .await
+                .expect("refused"),
         );
-        assert!(message.contains("not on this machine any more"), "{message}");
+        assert!(
+            message.contains("not on this machine any more"),
+            "{message}"
+        );
         assert!(http.requests().is_empty(), "nothing was asked");
     }
 
@@ -2845,7 +4178,13 @@ mod tests {
     async fn every_way_a_discovery_can_fail_leaves_the_profile_exactly_as_it_was() {
         // "Do not half-populate." There is no partial state to leave, because discovery does not
         // write -- and this is the fence that says so across the whole failure surface.
-        for (status, body) in [(401u16, "{}"), (404, ""), (500, "boom"), (200, "<html/>"), (200, r#"{"data":[]}"#)] {
+        for (status, body) in [
+            (401u16, "{}"),
+            (404, ""),
+            (500, "boom"),
+            (200, "<html/>"),
+            (200, r#"{"data":[]}"#),
+        ] {
             let (_dir, store) =
                 store_with_profile("discover-fail", Some("https://gw.example/v1"), Some("sk-1"));
             let before = store.version(Vendor::Claude);
@@ -2854,9 +4193,18 @@ mod tests {
                 .await
                 .expect("answered");
             let message = error_message(event);
-            assert!(!message.contains("sk-1"), "a failure leaked the token: {message}");
-            assert_eq!(store.version(Vendor::Claude), before, "status {status} wrote something");
-            assert!(provider_for(&store.providers(), Vendor::Claude).profiles[0].models.is_empty());
+            assert!(
+                !message.contains("sk-1"),
+                "a failure leaked the token: {message}"
+            );
+            assert_eq!(
+                store.version(Vendor::Claude),
+                before,
+                "status {status} wrote something"
+            );
+            assert!(provider_for(&store.providers(), Vendor::Claude).profiles[0]
+                .models
+                .is_empty());
         }
     }
 
@@ -2870,10 +4218,22 @@ mod tests {
         std::fs::create_dir_all(home.join(".codex")).unwrap();
         std::fs::create_dir_all(home.join(".claude")).unwrap();
         let files = [
-            (home.join(".claude.json"), r#"{"oauthAccount":{"emailAddress":"a@example.com"}}"#.to_string()),
-            (home.join(".claude").join("settings.json"), r#"{"env":{"ANTHROPIC_API_KEY":"sk-vendor"}}"#.to_string()),
-            (home.join(".codex").join("config.toml"), "model_provider = \"cliproxyapi\"\n".to_string()),
-            (home.join(".codex").join("auth.json"), r#"{"OPENAI_API_KEY":"sk-vendor"}"#.to_string()),
+            (
+                home.join(".claude.json"),
+                r#"{"oauthAccount":{"emailAddress":"a@example.com"}}"#.to_string(),
+            ),
+            (
+                home.join(".claude").join("settings.json"),
+                r#"{"env":{"ANTHROPIC_API_KEY":"sk-vendor"}}"#.to_string(),
+            ),
+            (
+                home.join(".codex").join("config.toml"),
+                "model_provider = \"cliproxyapi\"\n".to_string(),
+            ),
+            (
+                home.join(".codex").join("auth.json"),
+                r#"{"OPENAI_API_KEY":"sk-vendor"}"#.to_string(),
+            ),
         ];
         for (path, body) in &files {
             std::fs::write(path, body).unwrap();
@@ -2895,27 +4255,319 @@ mod tests {
             )
             .expect("write");
         let http = FakeHttp::answering(200, LIST_BODY);
-        answer_discovery(&store, &http, true, &now, &discover_cmd("p1")).await.expect("answered");
+        answer_discovery(&store, &http, true, &now, &discover_cmd("p1"))
+            .await
+            .expect("answered");
         for (path, body) in &files {
-            assert_eq!(&std::fs::read_to_string(path).unwrap(), body, "{} was modified", path.display());
+            assert_eq!(
+                &std::fs::read_to_string(path).unwrap(),
+                body,
+                "{} was modified",
+                path.display()
+            );
         }
         // And the credential that crossed is CADRE's own, not the one sitting in the vendor's file.
         let request = http.requests().into_iter().next().expect("one request");
-        assert_eq!(request.headers, [("authorization".to_string(), "Bearer sk-cadre".to_string())]);
+        assert_eq!(
+            request.headers,
+            [("authorization".to_string(), "Bearer sk-cadre".to_string())]
+        );
     }
 
     #[tokio::test]
     async fn nothing_but_the_discover_command_reaches_this_function() {
         // The contract `answer` has, kept here too: returning `None` is what lets the two call
         // sites chain the handlers without either of them claiming the other's commands.
-        let (_dir, store) = store_with_profile("discover-passthrough", Some("https://gw.example/v1"), None);
+        let (_dir, store) =
+            store_with_profile("discover-passthrough", Some("https://gw.example/v1"), None);
         let http = FakeHttp::answering(200, LIST_BODY);
-        let read = ClientCommand::MachineProvidersReadCmd(cadre_protocol::generated::MachineProvidersReadCmd {
-            r#type: cadre_protocol::generated::MachineProvidersReadCmd::TYPE.to_string(),
-            machine_id: "m-1".to_string(),
-            request_id: None,
-        });
-        assert!(answer_discovery(&store, &http, true, &now, &read).await.is_none());
+        let read = ClientCommand::MachineProvidersReadCmd(
+            cadre_protocol::generated::MachineProvidersReadCmd {
+                r#type: cadre_protocol::generated::MachineProvidersReadCmd::TYPE.to_string(),
+                machine_id: "m-1".to_string(),
+                request_id: None,
+            },
+        );
+        assert!(answer_discovery(&store, &http, true, &now, &read)
+            .await
+            .is_none());
         assert!(http.requests().is_empty());
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Which binary, and which build — `read_executables` / `warm_executables`.
+    // ---------------------------------------------------------------------------------------
+
+    /// An adapter that reports a fixed executable and starts nothing.
+    struct FakeAdapter {
+        vendor: Vendor,
+        executable: Option<Result<String, String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl cadre_daemon::adapter::AgentAdapter for FakeAdapter {
+        fn id(&self) -> &str {
+            "fake"
+        }
+
+        fn vendor(&self) -> Vendor {
+            self.vendor
+        }
+
+        fn capabilities(&self) -> cadre_daemon::adapter::AdapterCapabilities {
+            cadre_daemon::adapter::AdapterCapabilities::default()
+        }
+
+        fn executable(&self) -> Option<Result<String, String>> {
+            self.executable.clone()
+        }
+
+        async fn start(
+            &self,
+            _opts: cadre_daemon::adapter::SpawnOptions,
+        ) -> Result<cadre_daemon::adapter::StartedAgent, cadre_daemon::adapter::AgentError>
+        {
+            unreachable!("this adapter exists to be asked about, not to be started")
+        }
+    }
+
+    fn fake(
+        vendor: Vendor,
+        executable: Option<Result<String, String>>,
+    ) -> std::sync::Arc<dyn cadre_daemon::adapter::AgentAdapter> {
+        std::sync::Arc::new(FakeAdapter { vendor, executable })
+    }
+
+    fn stamped() -> impl Fn(&str) -> Option<cadre_adapter::version::Stamp> + Send + Sync + 'static {
+        |_| {
+            Some(cadre_adapter::version::Stamp {
+                len: 1,
+                modified_ms: 0,
+            })
+        }
+    }
+
+    /// **A cold memo is a path with no version, and it says so** rather than leaving a blank.
+    ///
+    /// This is the state on the very first page open of a daemon's life, before `warm_executables`
+    /// has finished. It has to be distinguishable from a probe that ran and failed, or a reader
+    /// cannot tell "not yet" from "broken" — the same distinction `MachineModelHarvest` exists for.
+    #[test]
+    fn a_binary_nothing_has_dated_is_reported_as_a_path_and_said_to_be_undated() {
+        let probe = cadre_adapter::version::VersionProbe::scripted(
+            |_| unreachable!("read_executables must never start a process"),
+            stamped(),
+        );
+        let found = read_executables(
+            &[fake(Vendor::Claude, Some(Ok("/usr/bin/claude".into())))],
+            &probe,
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].1.path.as_deref(), Some("/usr/bin/claude"));
+        assert_eq!(found[0].1.version, None);
+        assert_eq!(
+            found[0].1.detail.as_deref(),
+            Some("this build has not been dated yet")
+        );
+    }
+
+    /// Once warmed, the same read carries the version **and** the raw line.
+    #[tokio::test]
+    async fn a_warmed_probe_gives_the_page_a_version_and_the_line_it_came_from() {
+        let probe = cadre_adapter::version::VersionProbe::scripted(
+            |_| Ok("2.1.218 (Claude Code)".to_string()),
+            stamped(),
+        );
+        let adapters = [fake(Vendor::Claude, Some(Ok("/usr/bin/claude".into())))];
+        warm_executables(&adapters, &probe).await;
+        let found = read_executables(&adapters, &probe);
+        assert_eq!(found[0].1.version.as_deref(), Some("2.1.218"));
+        // The line verbatim, because it names the product and a bug report wants what the user saw.
+        assert_eq!(found[0].1.raw.as_deref(), Some("2.1.218 (Claude Code)"));
+        assert_eq!(found[0].1.detail, None);
+    }
+
+    /// **A vendor that is not installed is reported, not omitted** — with the resolver's own
+    /// sentence, which names what was looked for and how to fix it.
+    ///
+    /// Silence would be indistinguishable from a daemon too old to answer, and that absence is
+    /// reserved for exactly one meaning.
+    #[test]
+    fn a_vendor_that_cannot_be_resolved_carries_the_resolvers_reason_rather_than_vanishing() {
+        let probe =
+            cadre_adapter::version::VersionProbe::scripted(|_| Ok(String::new()), stamped());
+        let found = read_executables(
+            &[fake(
+                Vendor::Codex,
+                Some(Err("CADRE cannot find codex: set CADRE_CODEX_PATH".into())),
+            )],
+            &probe,
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].1.path, None);
+        assert_eq!(
+            found[0].1.detail.as_deref(),
+            Some("CADRE cannot find codex: set CADRE_CODEX_PATH")
+        );
+    }
+
+    /// A `--version` that answers with something unrecognisable keeps the output as the evidence.
+    #[tokio::test]
+    async fn an_unreadable_version_reports_the_line_rather_than_pretending_to_know_nothing() {
+        let probe = cadre_adapter::version::VersionProbe::scripted(
+            |_| Ok("claude (nightly)".to_string()),
+            stamped(),
+        );
+        let adapters = [fake(Vendor::Claude, Some(Ok("/usr/bin/claude".into())))];
+        warm_executables(&adapters, &probe).await;
+        let found = read_executables(&adapters, &probe);
+        assert_eq!(found[0].1.version, None);
+        assert_eq!(found[0].1.raw.as_deref(), Some("claude (nightly)"));
+        assert!(found[0]
+            .1
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("no recognisable version")));
+    }
+
+    /// Ordered by vendor, so a client diffing machine records sees no change nothing caused.
+    #[test]
+    fn the_report_is_ordered_by_vendor_rather_than_by_registration() {
+        let probe =
+            cadre_adapter::version::VersionProbe::scripted(|_| Ok(String::new()), stamped());
+        let found = read_executables(
+            &[
+                fake(Vendor::Gemini, Some(Ok("/g".into()))),
+                fake(Vendor::Codex, Some(Ok("/c".into()))),
+                fake(Vendor::Claude, Some(Ok("/a".into()))),
+            ],
+            &probe,
+        );
+        let vendors: Vec<Vendor> = found.into_iter().map(|(vendor, _)| vendor).collect();
+        assert_eq!(vendors, vec![Vendor::Claude, Vendor::Codex, Vendor::Gemini]);
+    }
+
+    /// An adapter that launches nothing contributes no row — "unknown", not "unavailable".
+    #[test]
+    fn an_adapter_that_launches_nothing_is_left_out_entirely() {
+        let probe =
+            cadre_adapter::version::VersionProbe::scripted(|_| Ok(String::new()), stamped());
+        assert!(read_executables(&[fake(Vendor::Claude, None)], &probe).is_empty());
+    }
+
+    /// **The page's read reaches the wire**, which is the half a unit test of `read_executables`
+    /// cannot show: `describe` builds the providers and `result` attaches the executable to them.
+    #[test]
+    fn the_providers_result_carries_the_executable_for_the_vendor_it_belongs_to() {
+        let dir = temp_dir("executable-on-the-wire");
+        let store = ProvidersStore::with_home(&dir, &dir);
+        let probe =
+            cadre_adapter::version::VersionProbe::scripted(|_| Ok(String::new()), stamped());
+        let executables = read_executables(
+            &[fake(Vendor::Claude, Some(Ok("/usr/bin/claude".into())))],
+            &probe,
+        );
+        let read = ClientCommand::MachineProvidersReadCmd(
+            cadre_protocol::generated::MachineProvidersReadCmd {
+                r#type: cadre_protocol::generated::MachineProvidersReadCmd::TYPE.to_string(),
+                machine_id: "m-1".to_string(),
+                request_id: None,
+            },
+        );
+        let answered = answer(&store, &advertisement, &executables, true, &now, &read)
+            .expect("a providers result");
+        let DaemonEvent::MachineProvidersResult(result) = answered else {
+            panic!("{answered:?}")
+        };
+        let claude = result
+            .providers
+            .iter()
+            .find(|provider| provider.vendor == Vendor::Claude)
+            .expect("a claude row");
+        assert_eq!(
+            claude.executable.as_ref().and_then(|e| e.path.as_deref()),
+            Some("/usr/bin/claude")
+        );
+        // And a vendor nobody asked about keeps **no** field, which on the wire is "this daemon
+        // does not report it" rather than "this vendor is not installed".
+        let codex = result
+            .providers
+            .iter()
+            .find(|provider| provider.vendor == Vendor::Codex)
+            .expect("a codex row");
+        assert!(codex.executable.is_none(), "{:?}", codex.executable);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Which endpoint a harvest asks — `harvest_endpoint`.
+    // ---------------------------------------------------------------------------------------
+
+    /// **`cli` mode still yields the vendor's own endpoint**, which is the case the whole route
+    /// turns on: a machine proxied through `~/.claude/settings.json` with CADRE's default mode had
+    /// no endpoint to ask, so the harvest fell straight through to the CLI's six aliases.
+    #[test]
+    fn cli_mode_falls_back_to_the_endpoint_the_vendors_own_settings_file_names() {
+        let dir = temp_dir("harvest-endpoint-cli");
+        let home = temp_dir("harvest-endpoint-cli-home");
+        claude_settings(
+            &home,
+            r#"{"env":{"ANTHROPIC_BASE_URL":"http://gw.example","ANTHROPIC_AUTH_TOKEN":"sk-file"}}"#,
+        );
+        let store = ProvidersStore::with_home(&dir, &home);
+        let (url, token) = store.harvest_endpoint(Vendor::Claude).expect("an endpoint");
+        assert_eq!(url, "http://gw.example");
+        assert_eq!(
+            token.as_deref(),
+            Some("sk-file"),
+            "the file's credential is what asks"
+        );
+    }
+
+    /// **The selected mode decides which of the two wins.** Under `profile` the profile's endpoint
+    /// is what a session would use, so it is what the harvest asks — even with a settings file
+    /// beside it naming somewhere else.
+    #[test]
+    fn profile_mode_asks_the_profiles_endpoint_rather_than_the_settings_file() {
+        let dir = temp_dir("harvest-endpoint-profile");
+        let home = temp_dir("harvest-endpoint-profile-home");
+        claude_settings(
+            &home,
+            r#"{"env":{"ANTHROPIC_BASE_URL":"http://from-the-file"}}"#,
+        );
+        std::fs::write(
+            crate::paths::providers_path(&dir),
+            serde_json::json!({
+                "providers": {
+                    "claude": {
+                        "mode": "profile",
+                        "activeProfileId": "p1",
+                        "profiles": [
+                            { "id": "p1", "name": "Proxy", "baseUrl": "http://from-the-profile",
+                              "token": "sk-profile" }
+                        ],
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .expect("providers.json");
+        let store = ProvidersStore::with_home(&dir, &home);
+        let (url, token) = store.harvest_endpoint(Vendor::Claude).expect("an endpoint");
+        assert_eq!(url, "http://from-the-profile");
+        assert_eq!(token.as_deref(), Some("sk-profile"));
+    }
+
+    /// **No endpoint anywhere is `None`, not the vendor's public API.**
+    ///
+    /// A CLI-OAuth user has no API key at all, so asking `api.anthropic.com` would be an
+    /// unauthenticated request to a host nobody configured here — and the CLI harvest is the right
+    /// answer for them. `DiscoveryFailure::NoEndpoint`'s rule, one level up.
+    #[test]
+    fn a_machine_that_names_no_endpoint_is_not_pointed_at_the_vendors_public_api() {
+        let dir = temp_dir("harvest-endpoint-none");
+        let home = temp_dir("harvest-endpoint-none-home");
+        let store = ProvidersStore::with_home(&dir, &home);
+        assert_eq!(store.harvest_endpoint(Vendor::Claude), None);
+        assert_eq!(store.harvest_endpoint(Vendor::Gemini), None);
     }
 }

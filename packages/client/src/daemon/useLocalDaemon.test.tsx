@@ -57,6 +57,8 @@ function fakeDaemon(overrides: Partial<LocalDaemon> = {}): LocalDaemon {
     stop: vi.fn(async () => STOPPED),
     logs: vi.fn(async () => ["line one", "line two"]),
     reveal: vi.fn(async () => {}),
+    // No host and no lock file in this fixture - see `loopbackToken` (#746).
+    loopbackToken: vi.fn(async () => null),
     mirror: vi.fn(async () => MIRROR_ON),
     setMirror: vi.fn(async (enabled: boolean) => ({ ...MIRROR_ON, enabled, explicit: true, changed: true })),
     machineAdd: vi.fn(async () => MACHINE_ADDED),

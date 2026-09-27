@@ -1,14 +1,14 @@
 import { fileURLToPath } from 'node:url';
 import { test, expect } from './_fixtures.js';
 import { gotoScenario } from './_ready.js';
+import { openAssetStudio } from './_plugin-menu.js';
 
 test('a service failure is actionable and never claims there are no files or that permissions are read-only', async ({ page }) => {
   await gotoScenario(page, 'buddy-plugin-pane-open');
   const view = page.locator('iframe[title="2D Asset Studio"]').contentFrame();
   await expect(view.getByLabel('Pixel canvas', {exact:true})).toBeVisible();
   await page.evaluate(() => { window.__cadre2dFixture!.scanError = 'The plugin service is missing'; window.__cadreWorkbench!.closeActiveEditor(); });
-  await page.getByRole('button', {name:'Plugins',exact:true}).click();
-  await page.getByRole('menuitem', {name:'2D Asset Studio',exact:true}).click();
+  await openAssetStudio(page);
   await expect(view.getByRole('alert')).toContainText('The plugin service is missing');
   await expect(view.getByText('Connecting…', {exact:true})).toHaveCount(0);
   await expect(view.getByText('Read-only workspace', {exact:true})).toHaveCount(0);

@@ -66,7 +66,7 @@ byte-identical payload):
 {
  "session_id": "368756c2-b98a-4ee6-be3c-993efe56ec09",
  "transcript_path": "...\\projects\\C--...-proj\\368756c2-....jsonl",
- "cwd": "C:\\Users\\ADMIN\\AppData\\Local\\Temp\\cadre-hook-spike\\proj",
+ "cwd": "C:\\Users\\<you>\\AppData\\Local\\Temp\\cadre-hook-spike\\proj",
  "prompt_id": "77bacbc4-05c1-46d5-a147-7fe76388e43d",
  "permission_mode": "default",
  "effort": { "level": "high" },

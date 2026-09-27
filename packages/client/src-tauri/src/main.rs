@@ -1,6 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod studio_export;
 mod argv;
 mod browser;
 mod config;
@@ -10,9 +9,17 @@ mod exec;
 #[cfg(target_os = "macos")]
 mod godot_play;
 mod godot_play_bridge;
+mod loopback_token;
+// Installed on macOS only, but compiled into every test build: CI runs this crate's tests on
+// Windows, and `menu.rs`'s tests check data, not AppKit.
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod menu;
 mod paths;
+mod plugin_archive;
 mod recovery;
 mod reveal;
+mod studio_export;
 mod update;
 
 use std::env;
@@ -48,12 +55,23 @@ use tauri::Manager;
 // daemon: stopping that would kill live agent sessions, which is a decision the user makes at the
 // skew banner with a session count in front of them. See `update.rs`.
 //
+// `pick_plugin_archive` follows `save_recovery_kit` in both shape and restraint: it opens a native
+// file dialog and hands back the **path** the user chose, and it needs no `dialog:` permission for the
+// same reason that one does not. What makes it narrow is what it refuses to be — it reads no bytes, so
+// the archive (untrusted input from outside the app, with entry names and sizes of its own choosing)
+// is never parsed inside the webview. The daemon opens it. See `plugin_archive.rs`.
+//
+// `cadre_loopback_token` (#746) returns the local daemon's capability token from `daemon.lock`, and
+// only for a `ws://` loopback URL on the port that lock records — the daemon requires it in
+// `client.hello` by default, and the page has no other way to read the file. See
+// `loopback_token.rs`.
+//
 // A compromised page can call these freely — `app.security.csp` restricts what the window may
 // *load*, not what a script that is already running may `invoke`. That is why `cadre_exec` refuses
 // anything the argv allowlist does not recognise, `reveal_path` refuses anything outside the state
-// directory, `open_external_url` refuses any scheme but http and https, and `save_recovery_kit`
-// writes only where a native dialog put the user in charge of the path — none of them trusts its
-// caller.
+// directory, `open_external_url` refuses any scheme but http and https, `save_recovery_kit`
+// writes only where a native dialog put the user in charge of the path, and `pick_plugin_archive`
+// hands back a path instead of a file's contents — none of them trusts its caller.
 
 /// What the app says when it has no `cadre` to run, in the shape `daemonStatusFromError`
 /// (`packages/client/src/daemon/status.ts`) parses out of a rejection — so it renders as the panel's
@@ -91,7 +109,8 @@ fn cli_missing(is_dev: bool) -> String {
 
 fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
     let is_dev = cfg!(debug_assertions);
-    let exe = env::current_exe().map_err(|err| format!("cannot locate the app executable: {err}"))?;
+    let exe =
+        env::current_exe().map_err(|err| format!("cannot locate the app executable: {err}"))?;
     let exe_dir = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
     let resource_dir = app.path().resource_dir().ok();
     let state_dir = paths::state_dir()?;
@@ -214,7 +233,10 @@ fn cadre_config_write(app: tauri::AppHandle, name: String, body: String) -> Resu
 /// Every document under one prefix, as `[name, contents]` pairs - the themes list, which is the one
 /// config that is a set rather than a single document.
 #[tauri::command]
-fn cadre_config_list(app: tauri::AppHandle, prefix: String) -> Result<Vec<(String, String)>, String> {
+fn cadre_config_list(
+    app: tauri::AppHandle,
+    prefix: String,
+) -> Result<Vec<(String, String)>, String> {
     config::list(Path::new(&resolve_paths(&app)?.state_dir), &prefix)
 }
 
@@ -255,7 +277,12 @@ fn cadre_machine_add(
 ) -> Result<String, String> {
     enroll::add(
         &native_cli(&app)?,
-        enroll::MachineAddInput { relay_url, workspace_id, name, auth_key },
+        enroll::MachineAddInput {
+            relay_url,
+            workspace_id,
+            name,
+            auth_key,
+        },
     )
 }
 
@@ -288,8 +315,55 @@ fn save_recovery_kit(
     recovery::save_recovery_kit(&app, &contents, &suggested_name)
 }
 
+/// Ask the user for a plugin package and answer its **path**. `None` means the dialog was dismissed,
+/// which is not an error. See `plugin_archive.rs` for why this returns a path and reads nothing: the
+/// archive is untrusted input, and the daemon is the party that opens and validates it.
+///
+/// `async` on a synchronous function is load-bearing, exactly as it is for `save_recovery_kit`:
+/// `blocking_pick_file` deadlocks if it runs on the main thread.
+#[tauri::command(async)]
+fn pick_plugin_archive(app: tauri::AppHandle) -> Option<String> {
+    plugin_archive::pick_plugin_archive(&app)
+}
+
+/// Export one account's recovery key to a file the user picks (#755, #649). `Ok(false)` is a
+/// dismissed dialog. This *export* never routes the key through the webview: this process asks
+/// where, and the `cadre` sidecar reads the key from `~/.cadre` and writes it there, owner-only. See
+/// `credentials::export_recovery_key`. That is a property of this path only — the webview already
+/// holds every account record in full, recovery key included, through `cadre_accounts_list`,
+/// because it is the relay client and decrypts archives itself (DESIGN.md §10, #878).
+///
+/// `async` for the reason [`save_recovery_kit`] gives: the dialog must not block the main thread.
+#[tauri::command(async)]
+fn cadre_export_recovery_key(
+    app: tauri::AppHandle,
+    relay_url: String,
+    user_id: String,
+    suggested_name: String,
+) -> Result<bool, String> {
+    let native = native_cli(&app)?;
+    // Checked before the dialog, so a bad call shows the user nothing.
+    credentials::checked_value("relayUrl", &relay_url)?;
+    credentials::checked_value("userId", &user_id)?;
+    let name = recovery::checked_file_name(&suggested_name)?;
+    let Some(path) = recovery::pick_text_file(&app, &name)? else {
+        return Ok(false);
+    };
+    let out = path
+        .to_str()
+        .ok_or_else(|| "that save location is not a valid path".to_string())?;
+    credentials::export_recovery_key(&native, &relay_url, &user_id, out)?;
+    Ok(true)
+}
+
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Our own menu rather than Tauri's default, whose Close Window owns Cmd+W and so took the chord
+    // from the page, where it closes the open chat (#975). See `menu.rs`. Only macOS has a menu bar
+    // to replace: elsewhere Tauri installs none, and Ctrl+W already reaches the page.
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(menu::build).on_menu_event(menu::on_menu_event);
+    builder
         // `tauri_plugin_fs` used to be registered here, for the theme files. It is gone: themes are
         // config documents now (`config.rs`), so the page has no filesystem plugin and the
         // capability grants no `fs:` permission at all.
@@ -334,12 +408,17 @@ fn main() {
             reveal_path,
             open_external_url,
             save_recovery_kit,
-            studio_export::studio_export_begin, studio_export::studio_export_chunk, studio_export::studio_export_cancel,
+            pick_plugin_archive,
+            cadre_export_recovery_key,
+            studio_export::studio_export_begin,
+            studio_export::studio_export_chunk,
+            studio_export::studio_export_cancel,
             update::cadre_update_check,
             update::cadre_update_install,
             godot_play_bridge::godot_play_attach,
             godot_play_bridge::godot_play_viewport,
-            godot_play_bridge::godot_play_detach
+            godot_play_bridge::godot_play_detach,
+            loopback_token::cadre_loopback_token
         ])
         .run(tauri::generate_context!())
         .expect("error while running CADRE");
@@ -362,7 +441,10 @@ mod tests {
             assert_eq!(error["kind"], "cli-missing");
             for field in ["message", "hint"] {
                 let text = error[field].as_str().unwrap_or_default();
-                assert!(!text.is_empty(), "`{field}` is empty for is_dev={is_dev}: {raw}");
+                assert!(
+                    !text.is_empty(),
+                    "`{field}` is empty for is_dev={is_dev}: {raw}"
+                );
             }
         }
     }
@@ -372,10 +454,16 @@ mod tests {
     #[test]
     fn the_advice_names_what_the_reader_can_actually_do() {
         let dev = cli_missing(true);
-        assert!(dev.contains("cargo build"), "a checkout is not told how to build it: {dev}");
+        assert!(
+            dev.contains("cargo build"),
+            "a checkout is not told how to build it: {dev}"
+        );
 
         let installed = cli_missing(false);
-        assert!(installed.contains("Reinstall"), "an install is not told to reinstall: {installed}");
+        assert!(
+            installed.contains("Reinstall"),
+            "an install is not told to reinstall: {installed}"
+        );
         assert!(
             !installed.contains("cargo"),
             "an installed app must not advise a cargo command: {installed}",

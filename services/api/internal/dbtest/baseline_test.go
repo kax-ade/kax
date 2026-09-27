@@ -45,7 +45,7 @@ import (
 
 	"github.com/pressly/goose/v3"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/migrations"
+	"github.com/AlayaGear/gear-cadre/services/api/migrations"
 )
 
 // intentionallyDropped names every table the baseline deliberately does **not** create, and why.
@@ -95,6 +95,8 @@ var addedAfterBaseline = map[string]string{
 	// Migration 00005. Makes an altcha proof of work single-use; nothing in the relay's Prisma
 	// schema corresponds to it because the proof of work did not exist there.
 	"AltchaSolution": "migration 00005; single-use record for the register proof of work",
+	// Migration 00020 (#880). The address-reclaim link; the relay had no reclaim flow.
+	"EmailReclaim": "migration 00020; single-use address-reclaim links (#880)",
 	// Migration 00007. The per-machine role grid. Prisma had no equivalent because the
 	// workspace-role -> machine-permission mapping was hardcoded in `toDaemonShareRole`; this
 	// table is that mapping made per-machine and owner-controlled.
@@ -103,6 +105,11 @@ var addedAfterBaseline = map[string]string{
 	// not exist there; it holds counts and no message text, the content staying in the end-to-end
 	// encrypted event log.
 	"Mention": "migration 00009; who is owed an answer to an @-mention, and in which conversation",
+	// Migration 00013. Several independent wraps of one unchanged root key, replacing the single
+	// `User."recoveryCodeWrap"` column -- which is deliberately still there and read through for
+	// one release, so this table is additive rather than a move. Prisma had no equivalent because
+	// there was exactly one wrap and exactly one passphrase kind.
+	"UserRootWrap": "migration 00013; one row per passphrase that can open a user's root key",
 }
 
 // columnsAddedAfterBaseline is the same list for columns a later migration adds to a table the
@@ -123,9 +130,16 @@ var columnsAddedAfterBaseline = map[string]string{
 	// `GET /users/{id}/avatar` immutably cacheable. Nullable together -- see the migration's
 	// all-or-none constraint below -- so every pre-existing row reads as "no picture" without a
 	// backfill.
-	"User.avatarData":    "migration 00010; the profile picture bytes",
-	"User.avatarMime":    "migration 00010; the Content-Type the picture is served under",
-	"User.avatarVersion": "migration 00010; hex SHA-256 of avatarData, the cache key clients fetch by",
+	// Migration 00014, both. The account root's signature over this device's key, so "whose device
+	// is this" stops being a question only the relay answers. Nullable together and with no
+	// backfill possible: only a device holding the account root can sign one, and the server does
+	// not hold it -- so absent means uncertified rather than invalid.
+	"Device.cert":             "migration 00014; the canonical body the account root signed over this device key",
+	"Device.certSig":          "migration 00014; the detached signature over that body",
+	"User.avatarData":         "migration 00010; the profile picture bytes",
+	"User.avatarMime":         "migration 00010; the Content-Type the picture is served under",
+	"User.avatarVersion":      "migration 00010; hex SHA-256 of avatarData, the cache key clients fetch by",
+	"User.secureTierChosenAt": "migration 00018; when the user switched to secure tier on purpose, so a password sign-in cannot undo it (#872)",
 	// Migration 00011. The sharing switch: whether a machine is on offer to anybody but its owner.
 	// Prisma had no equivalent because there was no such question there -- a machine in a workspace
 	// was reachable by its members the moment it enrolled, and the only instrument for taking that
@@ -139,6 +153,10 @@ var columnsAddedAfterBaseline = map[string]string{
 	// pre-existing row reads correctly without a backfill.
 	"Machine.nameOverride": "migration 00012; this workspace's own name for the machine, NULL when " +
 		"it follows the name the daemon advertises",
+	// Migration 00021. Who a workspace trusts with its sessions. NOT NULL with a `trusted` default,
+	// which is the backfill: every workspace that predates it becomes a trusted-relay workspace.
+	"Workspace.trustMode": "migration 00021; who the workspace trusts with its sessions -- always " +
+		"`trusted` until private (zero-trust) mode ships",
 }
 
 // constraintsAddedAfterBaseline is the same list for constraints, and it is the one to be most
@@ -163,6 +181,12 @@ var constraintsAddedAfterBaseline = map[string]string{
 	// a blank row instead of falling back to its default.
 	"Machine.Machine_nameOverride_nonempty": "migration 00012; an override is a real name or it is " +
 		"NULL, never the empty string",
+	// Migration 00021. Refuses exactly one thing no correct writer does: a private workspace. The
+	// route refuses `trustMode: "private"` before it writes and no other path names the column, so
+	// this cannot refuse a row any caller can construct -- it keeps the zero-trust mode, a future
+	// feature, from being created by a write path added before that feature exists.
+	"Workspace.Workspace_trustMode_trusted_only": "migration 00021; every workspace is trusted until " +
+		"private mode ships",
 }
 
 // indexesAddedAfterBaseline is addedAfterBaseline's narrower sibling: indexes a later migration
@@ -178,6 +202,10 @@ var constraintsAddedAfterBaseline = map[string]string{
 // says which migration adds it and what it enforces, and an index here that no migration creates
 // fails too.
 var indexesAddedAfterBaseline = map[string]string{
+	// Migration 00019 (#880): one account per address whatever its case, and the lookups that
+	// compare case-insensitively.
+	"User.User_email_lower_key": "migration 00019; one account per email address up to case (#880)",
+	"User.User_email_lower_idx": "migration 00019; the case-insensitive email lookups (#880)",
 	// Migration 00008, narrowing 00006. Prisma gave `ProjectCheckout` a primary key and two
 	// non-unique indexes, so one folder could be filed under two projects; 00006 made the rule an
 	// invariant (#368) and 00008 scoped it to a workspace, so one directory can serve two workspaces

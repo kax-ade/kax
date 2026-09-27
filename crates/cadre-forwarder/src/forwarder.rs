@@ -34,7 +34,7 @@
 //! because with two relay nodes the broadcast is asynchronous and a notice aimed at our predecessor
 //! can arrive after we took the lease — honouring it would stop the actual winner.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -42,13 +42,11 @@ use cadre_archive::{ClaimOptions, HttpTransport, SessionKeyStore};
 use cadre_crypto::{generate_symmetric_key, secretbox_open, secretbox_seal, Sealed};
 use cadre_protocol::generated::{
     BinaryEnvelope, BinaryFrameHeader, ClientCommand, DaemonEvent, DaemonProtocolMismatch,
-    EventKind, FrameScope, MachineFencedEvent, MachineShareInfo, MachineShareRevoked, Presence,
-    RegistrySession,
-    RegistrySessionStatus, RelayFrame, RelayViewerLeft, SessionForkEvent, SessionLifecycleChange,
-    SessionRotateKeyEvent, SessionStatus, SessionSummary, SignalMessage, UplinkHello,
-    RegistryMentionState,
-    UplinkKeyGrant, UplinkMachineName, UplinkMentionState, UplinkPresence, UplinkSessionUpsert,
-    Viewer, WriterLease,
+    EventKind, FrameScope, MachineFencedEvent, MachineOwnerResponse, MachineShareInfo,
+    MachineShareRevoked, Presence, RegistryMentionState, RegistrySession, RegistrySessionStatus,
+    RelayFrame, RelayViewerLeft, SessionForkEvent, SessionLifecycleChange, SessionRotateKeyEvent,
+    SessionStatus, SessionSummary, SignalMessage, UplinkHello, UplinkKeyGrant, UplinkMachineName,
+    UplinkMentionState, UplinkPresence, UplinkSessionUpsert, Viewer, WriterLease,
 };
 use cadre_relay_client::{
     event, Envelope, ReconnectPolicy, RelayClient, RelayClientOptions, RelayEvent, RelayEvents,
@@ -70,9 +68,18 @@ use cadre_webrtc::types::{PeerFactory, PeerRole, SignalingChannel};
 use crate::channel::{
     Enqueued, Floor, OutboundChannel, PeerChannel, WebRtcChannel, DEFAULT_CHANNEL_MESSAGE_LIMIT,
 };
-use crate::grants::{build_grant, owner_devices, share_devices, GranteeDevice, GrantScope, Grantees};
+use crate::device_cert::PinnedRoot;
+use crate::grants::{
+    build_grant, owner_devices, share_devices, GrantScope, GranteeDevice, Grantees,
+};
 use crate::host::ForwarderHost;
 use crate::rest::{RelayRest, RelayRestError};
+use crate::root_pins::{MemoryRootPins, RootPinStore};
+
+/// The [`RootPinStore`] key the owner's first-use pin is kept under. Not a user id -- a cuid never
+/// starts with `@` -- so no sharee can collide with it. See `admit_owner_devices` for why the owner
+/// is not keyed by id.
+pub const OWNER_PIN_KEY: &str = "@owner";
 
 /// The connection-id prefix for a relay caller whose identity the relay did **not** stamp.
 ///
@@ -114,6 +121,29 @@ const PENDING_SPAWN_TTL: std::time::Duration = std::time::Duration::from_secs(30
 /// uplink happens to reconnect. A person who has just signed in on a second machine is watching
 /// when it does.
 const GRANTEE_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long a scope key retired by a revocation still opens **inbound** frames (issue #870).
+///
+/// A revocation rotates the machine key and every owned session key, and the remaining grantees
+/// learn the new keys from grants that are in flight while their own commands are still sealed
+/// under the old ones. Refusing those would turn "someone else was removed" into "my last command
+/// vanished". Two minutes covers a grant's trip through the relay many times over.
+///
+/// Only inbound, and only for this long. Nothing is ever *sealed* under a retired key, so the
+/// revoked user -- who holds exactly these keys -- can read nothing this machine says after the
+/// rotation. What the grace leaves open is a frame *to* this machine under the old key, and that
+/// was never the confidentiality question: the relay stops routing a revoked user's frames, their
+/// data channel is closed, and their role is retracted, so such a frame is refused on identity
+/// whichever key sealed it.
+pub const RETIRED_KEY_GRACE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// A scope key a revocation replaced, kept only to open inbound frames. See [`RETIRED_KEY_GRACE`].
+struct RetiredKey {
+    /// `None` for the machine key.
+    session_id: Option<String>,
+    key: String,
+    until: std::time::Instant,
+}
 
 /// What starting an uplink can fail with.
 #[derive(Debug, thiserror::Error)]
@@ -215,6 +245,17 @@ pub struct RelayForwarderOptions {
     /// Injected so a test can watch the poll do its work without waiting a minute for it. Nothing
     /// in production sets it.
     pub grantee_refresh_interval: Option<std::time::Duration>,
+    /// The owner's root public key as this machine recorded it at enrolment, from
+    /// `Binding::owner_recovery_public_key`.
+    ///
+    /// `None` means nothing was pinned — a binding written before the field, or an account with no
+    /// root — and the audit then reports what the relay claims without being able to contradict it.
+    /// It is **not** an empty pin: treating one as a pin would refuse every certificate on earth.
+    pub pinned_owner_root: Option<String>,
+    /// Where this uplink keeps the account roots it pins on first use (issue #924): every sharee's,
+    /// and the owner's when [`Self::pinned_owner_root`] is `None`. Defaults to memory, which holds for
+    /// the life of the process; `cadred` passes a file per binding so a pin survives a restart.
+    pub root_pins: Option<Arc<dyn RootPinStore>>,
     /// Structured telemetry sink. Defaults to `eprintln!`.
     pub log: Option<LogSink>,
     /// Relay client tuning. Defaults are the client's own, except that `retry_unauthorized` is
@@ -281,6 +322,10 @@ impl RelayForwarderOptions {
             fence: None,
             on_fenced: None,
             grantee_refresh_interval: None,
+            // Nothing pinned by default: a caller that has a binding passes its recorded root, and
+            // one that does not gets an audit against the relay's claim rather than an empty pin.
+            pinned_owner_root: None,
+            root_pins: None,
             log: None,
             relay_client: None,
             peer_factory: None,
@@ -420,6 +465,18 @@ struct Inner {
     fence: ClaimOptions,
     on_fenced: Option<Arc<dyn Fn(MachineFencedEvent) + Send + Sync>>,
     grantee_refresh_interval: std::time::Duration,
+    /// See [`RelayForwarderOptions::pinned_owner_root`].
+    pinned_owner_root: Option<String>,
+    /// The last owner audit this uplink emitted, so an unchanged one is not repeated every minute.
+    /// See [`RelayForwarder::audit_owner_devices`].
+    last_owner_audit: Mutex<Vec<String>>,
+    /// See [`RelayForwarderOptions::root_pins`].
+    root_pins: Arc<dyn RootPinStore>,
+    /// The last audit emitted per sharee, for `last_owner_audit`'s reason.
+    last_share_audits: Mutex<HashMap<String, Vec<String>>>,
+    /// What the owner should be told, per account, from the most recent admission of that account.
+    /// See [`RelayForwarder::trust_alerts`].
+    trust_alerts: Mutex<BTreeMap<String, Vec<String>>>,
     /// This uplink is over: `stop` was called, or the event driver returned. See `serve`.
     uplink_finished: AtomicBool,
     log: LogSink,
@@ -429,9 +486,31 @@ struct Inner {
     /// already published name — a fresh one per connect would silently orphan every in-flight
     /// reply.
     machine_key: Mutex<String>,
-    /// The bearer token for REST, refreshed by the token source on every connection attempt.
-    token: Mutex<String>,
+    /// Whether the grantee refresh is currently failing, for the rate-limited warning and
+    /// `daemon.info`. See [`RelayForwarder::relay_refresh_error`].
+    refresh_health: Mutex<RefreshHealth>,
     grantees: Mutex<Grantees>,
+    /// Scope keys a revocation replaced, still accepted inbound until they expire. See
+    /// [`RETIRED_KEY_GRACE`] and [`RelayForwarder::rotate_scope_keys`].
+    retired_keys: Mutex<Vec<RetiredKey>>,
+    /// Held across every step that decides who is sealed to and installs what they are sealed
+    /// (issue #870): a rotation, and publishing every key to one grantee. Without it a rotation
+    /// racing another could install a key it had already sealed to a user the other revoked, and
+    /// a republish could seal the fresh keys to a user revoked between its decision and its send.
+    /// Never held across an await.
+    sealing: Mutex<()>,
+    /// Serialises [`RelayForwarder::refresh_grantees`]. Each reads an unversioned snapshot over
+    /// HTTP and then commits it, so two overlapping refreshes could commit out of order and the
+    /// older one re-admit a user the newer one had just dropped -- undoing a revocation.
+    refreshing: tokio::sync::Mutex<()>,
+    /// Sharees whose live push was refused and deferred to a list re-read (issue #924), and whether
+    /// a task to do that is already queued. One task at a time however many pushes arrive, so a
+    /// relay repeating refused pushes cannot pile up work.
+    deferred_sharees: Mutex<(BTreeSet<String>, bool)>,
+    /// Users this uplink has revoked and not re-admitted since (issue #870). A WebRTC offer from
+    /// one of them is refused: the relay already stops forwarding their signals, and this is the
+    /// line that holds for an offer that was in flight when the revocation landed.
+    revoked_users: Mutex<HashSet<String>>,
     /// The users a live `share`/`share.revoked` named **while a reconciliation was in flight**, one
     /// set per in-flight [`RelayForwarder::refresh_grantees`].
     ///
@@ -527,8 +606,10 @@ impl RelayForwarder {
         // `TokenSource` that genuinely mints a new credential per call — which this one does, by
         // re-running challenge/verify — so the expiry case becomes self-healing and the refusal
         // case is bounded by the backoff ceiling.
-        relay_client_options.reconnect =
-            ReconnectPolicy { retry_unauthorized: true, ..relay_client_options.reconnect };
+        relay_client_options.reconnect = ReconnectPolicy {
+            retry_unauthorized: true,
+            ..relay_client_options.reconnect
+        };
 
         Self {
             inner: Arc::new(Inner {
@@ -549,11 +630,25 @@ impl RelayForwarder {
                 grantee_refresh_interval: options
                     .grantee_refresh_interval
                     .unwrap_or(GRANTEE_REFRESH_INTERVAL),
-                log: options.log.unwrap_or_else(|| Arc::new(|line: &str| eprintln!("{line}"))),
+                pinned_owner_root: options.pinned_owner_root,
+                last_owner_audit: Mutex::new(Vec::new()),
+                root_pins: options
+                    .root_pins
+                    .unwrap_or_else(|| Arc::new(MemoryRootPins::new())),
+                last_share_audits: Mutex::new(HashMap::new()),
+                trust_alerts: Mutex::new(BTreeMap::new()),
+                log: options
+                    .log
+                    .unwrap_or_else(|| Arc::new(|line: &str| eprintln!("{line}"))),
                 relay_client_options,
                 machine_key: Mutex::new(String::new()),
-                token: Mutex::new(String::new()),
+                refresh_health: Mutex::new(RefreshHealth::default()),
                 grantees: Mutex::new(Grantees::new()),
+                retired_keys: Mutex::new(Vec::new()),
+                sealing: Mutex::new(()),
+                refreshing: tokio::sync::Mutex::new(()),
+                deferred_sharees: Mutex::new((BTreeSet::new(), false)),
+                revoked_users: Mutex::new(HashSet::new()),
                 live_share_changes: Mutex::new(Vec::new()),
                 next_share_watch: AtomicU64::new(0),
                 identities: Mutex::new(HashMap::new()),
@@ -592,26 +687,38 @@ impl RelayForwarder {
         }
         self.claim_lease().await;
 
-        let token = self.inner.rest.authenticate().await?;
-        *self.inner.token.lock().expect("token mutex poisoned") = token.clone();
+        // A fresh credential per `start`, which every REST call below then shares with the socket's
+        // token source through `RelayRest`'s one cache.
+        self.inner.rest.authenticate().await?;
 
-        let owner = self.inner.rest.owner(&token).await?;
+        let owner = self.inner.rest.owner().await?;
+        // Filtered here too, not only in `refresh_grantees`. This is the set `announce` publishes
+        // the initial grants to, so a refused key admitted here would be sealed to once per connect
+        // before the first refresh had a chance to drop it.
+        let owner = self.admit_owner_devices(&owner);
         // The return value is deliberately dropped: this is the *first* answer, so it is always
         // "new information", and `announce` below is what publishes the initial grants. Acting on it
         // here would publish every grant twice per connect.
-        let _ = self.inner.grantees.lock().expect("grantees mutex poisoned").set_owner(&owner);
+        let _ = self
+            .inner
+            .grantees
+            .lock()
+            .expect("grantees mutex poisoned")
+            .set_owner(&owner);
         // `Grantees` is about *keys*: it decides who a registry snapshot is sealed to. The host
         // needs the same fact as a *role*, because the relay never shares a machine with its own
         // owner and so nothing else would ever tell the daemon that this user may read its disk.
         self.inner.host.set_machine_owner(&owner.user_id);
 
-        *self.inner.machine_key.lock().expect("machine key mutex poisoned") =
-            generate_symmetric_key();
+        *self
+            .inner
+            .machine_key
+            .lock()
+            .expect("machine key mutex poisoned") = generate_symmetric_key();
         self.refresh_grantees().await;
 
         let tokens = RestTokens {
             rest: self.inner.rest.clone(),
-            cached: Arc::clone(&self.inner),
         };
         let (client, _principal, events) =
             RelayClient::connect(self.inner.relay_client_options.clone(), tokens)
@@ -681,14 +788,33 @@ impl RelayForwarder {
         // First, so the daemon stops broadcasting into a forwarder whose client is about to be
         // gone. `send_event` would drop those frames anyway, but a stopped uplink that is still
         // subscribed keeps this object alive inside the manager's handler list.
-        drop(self.inner.events.lock().expect("event subscription mutex poisoned").take());
-        let client = self.inner.client.lock().expect("client mutex poisoned").take();
-        self.inner.reassemblers.lock().expect("reassembler mutex poisoned").clear();
+        drop(
+            self.inner
+                .events
+                .lock()
+                .expect("event subscription mutex poisoned")
+                .take(),
+        );
+        let client = self
+            .inner
+            .client
+            .lock()
+            .expect("client mutex poisoned")
+            .take();
+        self.inner
+            .reassemblers
+            .lock()
+            .expect("reassembler mutex poisoned")
+            .clear();
         let channels: Vec<OutboundChannel> = {
             let mut channels = self.inner.channels.lock().expect("channels mutex poisoned");
             channels.drain().map(|(_, channel)| channel).collect()
         };
-        self.inner.signal_buses.lock().expect("signal bus mutex poisoned").clear();
+        self.inner
+            .signal_buses
+            .lock()
+            .expect("signal bus mutex poisoned")
+            .clear();
         for channel in channels {
             channel.channel().close().await;
         }
@@ -718,8 +844,9 @@ impl RelayForwarder {
             match channels.get(user_id) {
                 Some(existing) => Some(existing.swap(channel)),
                 None => {
-                    let floor: Arc<dyn Floor> =
-                        Arc::new(RelayFloor { inner: Arc::downgrade(&self.inner) });
+                    let floor: Arc<dyn Floor> = Arc::new(RelayFloor {
+                        inner: Arc::downgrade(&self.inner),
+                    });
                     let (handle, pump) = crate::channel::attach(
                         channel,
                         floor,
@@ -754,7 +881,11 @@ impl RelayForwarder {
     /// cleared by [`Self::stop`].
     pub async fn detach_channel(&self, user_id: &str) {
         self.close_channel(user_id).await;
-        self.inner.signal_buses.lock().expect("signal bus mutex poisoned").remove(user_id);
+        self.inner
+            .signal_buses
+            .lock()
+            .expect("signal bus mutex poisoned")
+            .remove(user_id);
     }
 
     /// Close this user's channel and leave a closed stand-in — **without** touching their signal
@@ -790,7 +921,9 @@ impl RelayForwarder {
     /// kill — mutation-checked by deleting it and watching
     /// `a_channel_frame_for_another_machine_is_dropped` stay green.
     pub async fn dispatch_channel_frame(&self, user_id: &str, wire: &str) {
-        let Ok(frame) = serde_json::from_str::<RelayFrame>(wire) else { return };
+        let Ok(frame) = serde_json::from_str::<RelayFrame>(wire) else {
+            return;
+        };
         self.dispatch_frame(&frame, Some(user_id)).await;
     }
 
@@ -799,17 +932,27 @@ impl RelayForwarder {
     /// Re-reads the share list first, which is what makes a **withdrawn** share stop receiving
     /// rotated keys: the live `share` push only ever adds, so a republish that trusted the cached
     /// set would keep handing new session keys to a user whose access was revoked.
+    ///
+    /// When that re-read drops a grantee, the drop rotates every owned session key and publishes
+    /// the new ones itself (issue #870), and the key handed in here is then the *previous* one:
+    /// publishing it would stamp the old key over the grant that was just written. So a rotation
+    /// ends the call, and otherwise the key store's current key is preferred over the argument.
     pub async fn republish_session_key(&self, session_id: &str, key: Option<&str>) {
-        self.refresh_grantees().await;
+        // Deferred-grant mode rotates only the machine key (see `rotate_scope_keys`), so this
+        // session's grant is still this call's to publish there.
+        if self.refresh_grantees().await && !self.inner.defer_session_grants {
+            return;
+        }
         if !self.owns_session(session_id) {
             return;
         }
-        let key = match key {
-            Some(key) => key.to_owned(),
-            None => match self.inner.keys.get(session_id) {
-                Some(key) => key,
-                None => return,
-            },
+        let Some(key) = self
+            .inner
+            .keys
+            .get(session_id)
+            .or_else(|| key.map(str::to_owned))
+        else {
+            return;
         };
         self.publish_grant(
             &GrantScope::Session {
@@ -849,7 +992,10 @@ impl RelayForwarder {
         // no and the refusal — the one thing that could tell the caller what went wrong — dies
         // here. Everything the gate lets through is mirrored at the *end* of this function instead,
         // where the ordering it needs has already happened. See [`Self::mirror_spawn_answer`].
-        if !session_id.as_deref().is_some_and(|id| self.owns_session(id)) {
+        if !session_id
+            .as_deref()
+            .is_some_and(|id| self.owns_session(id))
+        {
             self.mirror_spawn_answer(event, &value);
         }
         // A session this uplink does not own belongs to another binding's forwarder. A machine-wide
@@ -872,7 +1018,11 @@ impl RelayForwarder {
         if let DaemonEvent::Presence(presence) = event {
             // Loop guard: only daemon-local viewers flow up. A relay-merged list carries `verified`,
             // and uplinking one would have the relay merge its own output back into itself.
-            if presence.viewers.iter().all(|viewer| viewer.verified.is_none()) {
+            if presence
+                .viewers
+                .iter()
+                .all(|viewer| viewer.verified.is_none())
+            {
                 self.uplink(&serde_json::json!(UplinkPresence {
                     session_id: presence.session_id.clone(),
                     r#type: UplinkPresence::TYPE.to_owned(),
@@ -1021,7 +1171,9 @@ impl RelayForwarder {
                 // by the client and retried by it; `Malformed` is a payload the relay sent that did
                 // not decode, which is the relay's bug and is logged rather than acted on.
                 RelayEvent::Malformed { name } => {
-                    self.log(&format!("[cadred:relay] dropped a malformed `{name}` from the relay"));
+                    self.log(&format!(
+                        "[cadred:relay] dropped a malformed `{name}` from the relay"
+                    ));
                 }
                 RelayEvent::Reconnected { .. } | RelayEvent::Disconnected { .. } => {}
             }
@@ -1039,6 +1191,28 @@ impl RelayForwarder {
             "share" => {
                 if let Ok(share) = serde_json::from_value::<MachineShareInfo>(data) {
                     if share.machine_id == self.inner.machine_id {
+                        if self.names_the_owner(&share) {
+                            return;
+                        }
+                        let (share, refused) = self.admit_share(&share);
+                        /*
+                         * A push the pins refused any part of is **not applied**; the share list
+                         * is re-read instead (issue #924).
+                         *
+                         * Two reasons, and the second is why this is not simply "apply what was
+                         * admitted". A hostile push then achieves nothing at all. And an honest
+                         * push can look exactly like one: the relay's org fan-out (a workspace
+                         * membership change) carries no certificates, so under a strict pin its
+                         * every device is refused -- applying that would replace the sharee's
+                         * genuine devices with nothing until the next poll. `GET /shares` carries
+                         * the certificates, so the refresh lands the right answer either way.
+                         * Deliberately before `note_live_share_change`, which would otherwise make
+                         * the refresh skip this very user as "changed live".
+                         */
+                        if refused {
+                            self.defer_sharee(&share);
+                            return;
+                        }
                         self.note_live_share_change(&share.user_id);
                         self.admit_sharee(&share);
                     }
@@ -1070,7 +1244,9 @@ impl RelayForwarder {
             "mention.state" => {
                 if let Ok(state) = serde_json::from_value::<RegistryMentionState>(data) {
                     if state.machine_id == self.inner.machine_id {
-                        self.inner.host.seed_mentions(&state.session_id, state.pending);
+                        self.inner
+                            .host
+                            .seed_mentions(&state.session_id, state.pending);
                     }
                 }
             }
@@ -1085,8 +1261,11 @@ impl RelayForwarder {
                 }
             }
             "viewer.left" => {
-                let Ok(left) = serde_json::from_value::<RelayViewerLeft>(data) else { return };
-                if left.machine_id != self.inner.machine_id || !self.owns_session(&left.session_id) {
+                let Ok(left) = serde_json::from_value::<RelayViewerLeft>(data) else {
+                    return;
+                };
+                if left.machine_id != self.inner.machine_id || !self.owns_session(&left.session_id)
+                {
                     return;
                 }
                 // Only the session attachment goes. The cached identity deliberately stays: it is
@@ -1108,10 +1287,23 @@ impl RelayForwarder {
     /// Port of `forwarder.ts`'s `onSignal`. An `answer` or an `ice` is routed to the bus of the
     /// exchange it belongs to; an **offer** starts a new one, replacing whatever that user had.
     async fn on_signal(&self, signal: SignalMessage) {
-        let Some(sender) = signal.sender_user_id.clone() else { return };
-        let Some(factory) = self.inner.peer_factory.clone() else { return };
+        let Some(sender) = signal.sender_user_id.clone() else {
+            return;
+        };
+        let Some(factory) = self.inner.peer_factory.clone() else {
+            return;
+        };
+        // Issue #870: a user this uplink has revoked gets no new channel. The relay stops
+        // forwarding their signals once their room is re-checked; this holds for the one that was
+        // already in flight. Checked again at the attach below, which is after an await.
+        if self.is_revoked(&sender) {
+            return;
+        }
 
-        if !matches!(signal.body, cadre_protocol::generated::SignalBody::SignalOffer(_)) {
+        if !matches!(
+            signal.body,
+            cadre_protocol::generated::SignalBody::SignalOffer(_)
+        ) {
             let bus = self
                 .inner
                 .signal_buses
@@ -1131,7 +1323,11 @@ impl RelayForwarder {
         // A fresh peer per attempt (4b §4). Whatever that user's old channel was half way through
         // is unfinishable — a new channel renumbers chunk groups from zero — so the reassembler
         // goes with it, exactly as `this.reassemblers.delete(sender)` does.
-        self.inner.reassemblers.lock().expect("reassembler mutex poisoned").remove(&sender);
+        self.inner
+            .reassemblers
+            .lock()
+            .expect("reassembler mutex poisoned")
+            .remove(&sender);
         // ...and the old *channel* stops carrying frames now, not when the replacement is ready. A
         // re-offer means the client has already torn its side down, so every frame handed to that
         // path for the length of the ICE fetch below would be handed to nothing. Closing here also
@@ -1161,7 +1357,7 @@ impl RelayForwarder {
         // behind the offer rather than being applied to a peer that does not exist yet.
         bus.push(signal);
 
-        let ice_servers = self.inner.rest.ice_servers(&self.token()).await;
+        let ice_servers = self.inner.rest.ice_servers().await;
         let path = WebRtcDataPath::new(WebRtcDataPathOptions {
             role: PeerRole::Answerer,
             machine_id: self.inner.machine_id.clone(),
@@ -1196,9 +1392,13 @@ impl RelayForwarder {
         // path takes them the other way round: `stop` and `detach_channel` take them one after the
         // other, never nested.
         {
-            let buses = self.inner.signal_buses.lock().expect("signal bus mutex poisoned");
+            let buses = self
+                .inner
+                .signal_buses
+                .lock()
+                .expect("signal bus mutex poisoned");
             match buses.get(&sender) {
-                Some(current) if Arc::ptr_eq(current, &bus) => {}
+                Some(current) if Arc::ptr_eq(current, &bus) && !self.is_revoked(&sender) => {}
                 // Superseded. The tasks spawned just above end with the path, which is dropped
                 // here along with the last reference to it.
                 _ => return,
@@ -1245,12 +1445,12 @@ impl RelayForwarder {
                 // are commands this daemon will never see. Logged rather than swallowed: the
                 // client's retry is the only recovery, and an operator looking at a hung request
                 // needs to know the frame reached the machine and was discarded inside it.
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => self.log(
-                    &format!(
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
+                    self.log(&format!(
                         "[cadred:webrtc] dropped {missed} inbound data-channel frames from \
                          {sender}: this daemon could not consume them fast enough"
-                    ),
-                ),
+                    ))
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             }
         }
@@ -1305,13 +1505,26 @@ impl RelayForwarder {
     /// opposite window drops an event during a restart the caller asked for, which is the cheaper
     /// of the two failures. (Raised by an independent review.)
     fn subscribe_to_daemon(&self) {
-        drop(self.inner.events.lock().expect("event subscription mutex poisoned").take());
+        drop(
+            self.inner
+                .events
+                .lock()
+                .expect("event subscription mutex poisoned")
+                .take(),
+        );
         let inner = Arc::downgrade(&self.inner);
-        let subscription = self.inner.host.subscribe_events(Arc::new(move |event: &DaemonEvent| {
-            let Some(inner) = inner.upgrade() else { return };
-            RelayForwarder { inner }.on_daemon_event(event);
-        }));
-        *self.inner.events.lock().expect("event subscription mutex poisoned") = Some(subscription);
+        let subscription =
+            self.inner
+                .host
+                .subscribe_events(Arc::new(move |event: &DaemonEvent| {
+                    let Some(inner) = inner.upgrade() else { return };
+                    RelayForwarder { inner }.on_daemon_event(event);
+                }));
+        *self
+            .inner
+            .events
+            .lock()
+            .expect("event subscription mutex poisoned") = Some(subscription);
     }
 
     /// Everything a connect publishes, in the order it must be published in. See the module docs.
@@ -1320,7 +1533,11 @@ impl RelayForwarder {
 
         let summaries = self.inner.host.list_sessions();
         {
-            let mut owned = self.inner.owned_sessions.lock().expect("owned mutex poisoned");
+            let mut owned = self
+                .inner
+                .owned_sessions
+                .lock()
+                .expect("owned mutex poisoned");
             for summary in &summaries {
                 owned.insert(summary.session_id.clone());
             }
@@ -1339,25 +1556,40 @@ impl RelayForwarder {
             }
         }
 
-        let sessions: Vec<RegistrySession> =
-            summaries.iter().map(|summary| self.to_registry_session(summary)).collect();
+        let sessions: Vec<RegistrySession> = summaries
+            .iter()
+            .map(|summary| self.to_registry_session(summary))
+            .collect();
         // One probe pass, so the vendor list and the mode list in this hello describe the same
         // moment.
         let advertised = self.inner.host.advertisement();
-        let lease = self.inner.lease.lock().expect("lease mutex poisoned").clone();
+        let lease = self
+            .inner
+            .lease
+            .lock()
+            .expect("lease mutex poisoned")
+            .clone();
         self.uplink(&serde_json::json!(UplinkHello {
             // Omitted entirely when empty, and that is the compatibility contract rather than
             // tidiness: `adapters` absent means "this daemon does not advertise modes", so sending
             // `[]` would tell the relay and every client that the machine can execute no mode at
             // all.
-            adapters: if advertised.adapters.is_empty() { None } else { Some(advertised.adapters) },
+            adapters: if advertised.adapters.is_empty() {
+                None
+            } else {
+                Some(advertised.adapters)
+            },
             capabilities: advertised.capabilities,
             // Omitted when empty for exactly `adapters`' reason, and the case is more common here:
             // a machine's vendor model lists are harvested from sessions rather than probed, so a
             // daemon that has just started genuinely has nothing to say. `[]` would tell the relay
             // and every client "this machine can run no model at all", which would empty the picker
             // on every freshly restarted machine.
-            models: if advertised.models.is_empty() { None } else { Some(advertised.models) },
+            models: if advertised.models.is_empty() {
+                None
+            } else {
+                Some(advertised.models)
+            },
             fence_epoch: lease.as_ref().map(|lease| lease.fence_epoch),
             // Stated, never inferred: a client on the far side of the relay cannot read this
             // machine's platform, and guessing from its own is issue #33.
@@ -1491,11 +1723,361 @@ impl RelayForwarder {
     /// exactly the half-fix issue #103 was filed about. [`crate::rest::RelayRest::shares`] answers
     /// `None` rather than an empty list when the request fails, so a relay that is down or too old
     /// revokes nobody.
-    async fn refresh_grantees(&self) {
-        let token = self.token();
-        if let Ok(owner) = self.inner.rest.owner(&token).await {
-            let changed =
-                self.inner.grantees.lock().expect("grantees mutex poisoned").set_owner(&owner);
+    /// Drop the owner device keys this machine will not seal to, and log why.
+    ///
+    /// The judgement lives in [`crate::device_cert::admit_owner_devices`], which is a pure function
+    /// so it can be tested without standing up a relay; this only decides where the lines go and
+    /// hands the filtered answer back for the caller to use in place of the relay's.
+    fn admit_owner_devices(&self, owner: &MachineOwnerResponse) -> MachineOwnerResponse {
+        // The enrolment pin wins whenever there is one: it was recorded by an operator standing at
+        // the machine, and a first-use pin is the relay's word from some later moment.
+        let (pin, first_use) = match self.inner.pinned_owner_root.as_deref() {
+            Some(root) => (
+                Some(PinnedRoot {
+                    root: root.to_owned(),
+                    strict: true,
+                }),
+                false,
+            ),
+            // Under one per-binding key, never the relay-reported owner id: keyed by user id, a relay
+            // that reported a *different* owner -- an account it controls, with a root of its own --
+            // would find no pin for that id and be trusted on first use all over again. An enrolment
+            // pin is per binding for the same reason. A genuine ownership transfer is therefore
+            // refused until the pin is cleared, exactly as it is against an enrolment pin.
+            None => (
+                self.pin_root(OWNER_PIN_KEY, owner.upk.as_deref(), "owner"),
+                true,
+            ),
+        };
+        let admission = crate::device_cert::admit_owner_devices_pinned(
+            pin.as_ref(),
+            &self.inner.machine_id,
+            owner,
+        );
+        self.pin_owner_by_id(owner, pin.as_ref(), admission.certified_against_pin);
+        if first_use {
+            self.harden_pin(OWNER_PIN_KEY, pin.as_ref(), admission.certified_against_pin);
+        }
+        self.record_alerts(&owner.user_id, admission.alerts);
+        let lines = admission.lines;
+        /*
+         * **Only on a change**, and this is the difference between a warning and noise.
+         *
+         * The grantee directory is re-read on a timer for the life of the process, and the expected
+         * state after this ships is a fleet of uncertified devices -- so logging unconditionally
+         * would repeat the same lines every minute, forever, for a condition that is currently
+         * normal. Raised in review, against a comment in this very file arguing that a chatty audit
+         * is one whose real signal gets filtered out.
+         *
+         * Comparing the whole set rather than counting: a device going from uncertified to
+         * *wrongly* certified is the transition most worth hearing about, and it does not change
+         * how many lines there are.
+         */
+        let mut last = self
+            .inner
+            .last_owner_audit
+            .lock()
+            .expect("owner audit mutex poisoned");
+        if *last != lines {
+            for line in &lines {
+                self.log(line);
+            }
+            *last = lines;
+        }
+        admission.owner
+    }
+
+    /// Drop the sharee device keys this machine will not seal to, and log why (issue #924).
+    ///
+    /// The sharee twin of [`Self::admit_owner_devices`], and every path that makes someone a
+    /// grantee goes through it -- the live `share` push and the share list a refresh reads -- so a
+    /// relay-listed device the account did not certify never reaches the grantee map at all.
+    fn admit_share(&self, share: &MachineShareInfo) -> (MachineShareInfo, bool) {
+        let pin = self.pin_root(&share.user_id, share.upk.as_deref(), "sharee");
+        let admission =
+            crate::device_cert::admit_share_devices(pin.as_ref(), &self.inner.machine_id, share);
+        self.harden_pin(
+            &share.user_id,
+            pin.as_ref(),
+            admission.certified_against_pin,
+        );
+        let refused = !admission.alerts.is_empty();
+        self.record_alerts(&share.user_id, admission.alerts);
+        let mut audits = self
+            .inner
+            .last_share_audits
+            .lock()
+            .expect("share audit mutex poisoned");
+        let last = audits.entry(share.user_id.clone()).or_default();
+        if *last != admission.lines {
+            for line in &admission.lines {
+                self.log(line);
+            }
+            last.clone_from(&admission.lines);
+        }
+        (admission.share, refused)
+    }
+
+    /// Handle a live push the pins refused part of: prune what it no longer admits, then re-read the
+    /// share list and seal to the sharee from that (issue #924). See the `share` arm for why the
+    /// push itself is not applied.
+    fn defer_sharee(&self, admitted: &MachineShareInfo) {
+        // Pruned now rather than left for the refresh: a device held from before the pin turned
+        // strict must not keep receiving new keys if the refresh fails. Nothing is *added* here.
+        self.inner
+            .grantees
+            .lock()
+            .expect("grantees mutex poisoned")
+            .retain_devices(&admitted.user_id, &share_devices(admitted));
+        let spawn = {
+            let mut deferred = self
+                .inner
+                .deferred_sharees
+                .lock()
+                .expect("deferred sharees mutex poisoned");
+            deferred.0.insert(admitted.user_id.clone());
+            !std::mem::replace(&mut deferred.1, true)
+        };
+        if !spawn {
+            return;
+        }
+        // One worker, flagged as running until it finds nothing left to do: a push arriving while
+        // it refreshes only adds to the set, and the next round picks it up. The flag is cleared
+        // under the same lock that finds the set empty, so no push can be left with neither a
+        // worker nor a queued round. Raised in review: clearing it at the *start* of each task let
+        // a stream of pushes queue a task apiece.
+        let forwarder = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let users = {
+                    let mut deferred = forwarder
+                        .inner
+                        .deferred_sharees
+                        .lock()
+                        .expect("deferred sharees mutex poisoned");
+                    if deferred.0.is_empty()
+                        || forwarder.inner.uplink_finished.load(Ordering::SeqCst)
+                    {
+                        deferred.0.clear();
+                        deferred.1 = false;
+                        return;
+                    }
+                    std::mem::take(&mut deferred.0)
+                };
+                forwarder.refresh_grantees().await;
+                // What `admit_sharee` would have done for a sharee first seen in a push:
+                // `replace_shares` deliberately does not publish to a first sighting, so without
+                // this a new sharee whose first push was deferred would hold nothing until the next
+                // rotation. A repeat for one already sealed to costs duplicate rows the relay
+                // upserts.
+                for user_id in users {
+                    forwarder.publish_all_to_held(&user_id);
+                }
+            }
+        });
+    }
+
+    /// [`Self::publish_all_to`] with the devices read **under the sealing lock**, so a revocation
+    /// and re-grant between choosing and sealing cannot leave a stale device set to seal to.
+    fn publish_all_to_held(&self, grantee_user_id: &str) {
+        let sealing = self.inner.sealing.lock().expect("sealing mutex poisoned");
+        let devices = self
+            .inner
+            .grantees
+            .lock()
+            .expect("grantees mutex poisoned")
+            .devices_of_user(grantee_user_id);
+        if let Some(devices) = devices {
+            self.publish_all_sealing(&sealing, grantee_user_id, &devices);
+        }
+    }
+
+    /// A share naming this machine's **owner** is refused outright (issue #924).
+    ///
+    /// The relay never shares a machine with its own owner, so one that does is either broken or
+    /// hostile -- and applied, it would replace the owner's grantee entry with devices checked
+    /// against a *sharee* pin rather than the owner's, which is a way around the owner's pin.
+    fn names_the_owner(&self, share: &MachineShareInfo) -> bool {
+        let owner = self
+            .inner
+            .grantees
+            .lock()
+            .expect("grantees mutex poisoned")
+            .owner_user_id()
+            .map(str::to_owned);
+        if owner.as_deref() != Some(share.user_id.as_str()) {
+            return false;
+        }
+        self.log(&format!(
+            "relay: ignoring a share that names this machine's owner (machine={} user={}); an owner \
+             is never a sharee, and their keys are checked against the owner's pin alone",
+            self.inner.machine_id,
+            describe_payload_id(&share.user_id),
+        ));
+        true
+    }
+
+    /// The root pinned for this account, pinning `reported` first if nothing is pinned yet.
+    ///
+    /// `None` only for an account that has never been reported with a root: nothing to pin, and
+    /// nothing to verify against.
+    fn pin_root(&self, user_id: &str, reported: Option<&str>, noun: &str) -> Option<PinnedRoot> {
+        let reported = reported.filter(|root| !root.is_empty());
+        let existing = self.inner.root_pins.get(user_id);
+        match (existing, reported) {
+            (Some(pin), _) => Some(pin),
+            (None, None) => None,
+            (None, Some(root)) => {
+                let pin = self.inner.root_pins.trust(user_id, root);
+                self.log(&format!(
+                    "relay: pinned the {noun}'s account root on first use (machine={} user={}); \
+                     device keys for that account are checked against it from now on",
+                    self.inner.machine_id,
+                    describe_payload_id(user_id),
+                ));
+                Some(pin)
+            }
+        }
+    }
+
+    /// Pin the owner's root under their **user id** too, once a certificate proves the two belong
+    /// together.
+    ///
+    /// Without this, a relay could report a different owner for a while -- which moves who
+    /// `names_the_owner` protects -- and then send a share naming the real owner, whose id would
+    /// have no pin and be trusted on first use with a root the relay chose. Pinned by id, that
+    /// share is checked against the real owner's root and refused.
+    ///
+    /// **Only on a verified certificate**, never on a reported root that merely matches: the root
+    /// is public, so a relay could report any id beside it and permanently tie that id to the
+    /// wrong root. A certificate that verified against the pin names this very user id -- the
+    /// verifier checks `cert.userId` -- so it is the one thing here that authenticates the pairing.
+    /// Raised in review, twice.
+    fn pin_owner_by_id(
+        &self,
+        owner: &MachineOwnerResponse,
+        pin: Option<&PinnedRoot>,
+        certified: bool,
+    ) {
+        let Some(pin) = pin.filter(|_| certified) else {
+            return;
+        };
+        let held = self.inner.root_pins.trust(&owner.user_id, &pin.root);
+        if held.root == pin.root {
+            self.inner.root_pins.make_strict(&owner.user_id, &pin.root);
+        }
+    }
+
+    /// Make a first-use pin strict once a device has verified against it. See [`PinnedRoot`].
+    fn harden_pin(&self, user_id: &str, pin: Option<&PinnedRoot>, certified_against_pin: bool) {
+        if let Some(pin) = pin.filter(|pin| !pin.strict && certified_against_pin) {
+            self.inner.root_pins.make_strict(user_id, &pin.root);
+        }
+    }
+
+    fn record_alerts(&self, user_id: &str, alerts: Vec<String>) {
+        let mut all = self
+            .inner
+            .trust_alerts
+            .lock()
+            .expect("trust alerts mutex poisoned");
+        if alerts.is_empty() {
+            all.remove(user_id);
+        } else {
+            all.insert(user_id.to_owned(), alerts);
+        }
+    }
+
+    /// Drop the alerts of every account that is neither the owner nor in `shares`: a sharee who is
+    /// gone is no longer being sealed to, so a refusal about them is no longer news.
+    fn forget_alerts_except(&self, shares: &[MachineShareInfo]) {
+        let owner = self
+            .inner
+            .grantees
+            .lock()
+            .expect("grantees mutex poisoned")
+            .owner_user_id()
+            .map(str::to_owned);
+        self.inner
+            .trust_alerts
+            .lock()
+            .expect("trust alerts mutex poisoned")
+            .retain(|user_id, _| {
+                owner.as_deref() == Some(user_id.as_str())
+                    || shares.iter().any(|share| &share.user_id == user_id)
+            });
+    }
+
+    /// What this machine's owner should be told about the keys it refused to seal to (issue #924):
+    /// a device the account did not certify, or an account whose root no longer matches its pin.
+    ///
+    /// The current state rather than a history -- each admission of an account replaces that
+    /// account's lines, so a problem that has gone away stops being reported -- and never includes
+    /// key material. `cadred` surfaces it on `daemon.info`, which only the local owner is answered.
+    #[must_use]
+    pub fn trust_alerts(&self) -> Vec<String> {
+        self.inner
+            .trust_alerts
+            .lock()
+            .expect("trust alerts mutex poisoned")
+            .values()
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
+    /// Why the grantee refresh is failing, while it is: the owner lookup or the share list could
+    /// not be read on the most recent attempt. `None` once an attempt succeeds.
+    ///
+    /// Worth surfacing rather than only logging, because a failing refresh is silent in every other
+    /// respect: the uplink stays connected and keeps sealing to the last grantee set it read, so a
+    /// share revoked meanwhile (#870) keeps its access and a changed account root (#924) goes
+    /// unnoticed. `cadred` reports it on `daemon.info`, beside [`Self::trust_alerts`].
+    #[must_use]
+    pub fn relay_refresh_error(&self) -> Option<String> {
+        self.inner
+            .refresh_health
+            .lock()
+            .expect("refresh health mutex poisoned")
+            .failing
+            .as_ref()
+            .map(|failing| failing.error.clone())
+    }
+
+    /// Record one refresh attempt's outcome, logging a failure **rate-limited**: the first one at
+    /// once, then at most one line per [`REFRESH_FAILURE_LOG_INTERVAL`] while it persists, and one
+    /// line when it recovers. The refresh polls every minute and a persistent failure would
+    /// otherwise write a line per poll for as long as it lasts.
+    fn note_refresh_outcome(&self, error: Option<String>) {
+        let line = {
+            let mut health = self
+                .inner
+                .refresh_health
+                .lock()
+                .expect("refresh health mutex poisoned");
+            health.note(error, std::time::Instant::now())
+        };
+        if let Some(line) = line {
+            self.log(&line);
+        }
+    }
+
+    /// Answers whether the refresh dropped a grantee and therefore rotated every scope key
+    /// (issue #870; see [`Self::cut_off`]).
+    async fn refresh_grantees(&self) -> bool {
+        let _serial = self.inner.refreshing.lock().await;
+        let owner = self.inner.rest.owner().await;
+        let owner_error = owner.as_ref().err().map(ToString::to_string);
+        if let Ok(owner) = owner {
+            // Every use below is of the *admitted* answer, never the relay's: a key this machine
+            // refuses must not reach the grantee map, or the next rotation would seal to it.
+            let owner = self.admit_owner_devices(&owner);
+            let changed = self
+                .inner
+                .grantees
+                .lock()
+                .expect("grantees mutex poisoned")
+                .set_owner(&owner);
             self.inner.host.set_machine_owner(&owner.user_id);
             // Only on a change, so a poll over an unmoved directory publishes nothing. `start`
             // reads the owner once before calling this, so its refresh compares equal and
@@ -1520,7 +2102,12 @@ impl RelayForwarder {
         // Opened *before* the request goes out, so every live event that could race the answer is
         // seen. See `Inner::live_share_changes`.
         let watch = self.begin_share_watch();
-        let shares = self.inner.rest.shares(&token).await;
+        let shares = self.inner.rest.shares().await;
+        // Recorded before anything below can return early, and from both halves: an owner lookup
+        // that fails while the share list succeeds is still a refresh that is not happening.
+        self.note_refresh_outcome(
+            owner_error.or_else(|| shares.as_ref().err().map(ToString::to_string)),
+        );
         // **The commit runs with the watch lock held**, and that is not incidental. Reading `live`
         // and *then* applying the snapshot leaves a window an independent review found: a
         // `share.revoked` delivered between the two is in neither set, so the snapshot restores the
@@ -1530,11 +2117,24 @@ impl RelayForwarder {
         // to await from here on, so the section is short; `note_live_share_change` blocks on it,
         // which is exactly the serialization wanted: a live event lands either before the commit and
         // is honoured as `live`, or after it and overwrites it.
-        let mut watches =
-            self.inner.live_share_changes.lock().expect("live share watch mutex poisoned");
+        let mut watches = self
+            .inner
+            .live_share_changes
+            .lock()
+            .expect("live share watch mutex poisoned");
         let live = take_share_watch(&mut watches, watch);
         // Taken above rather than below, so a failed fetch still closes its watch.
-        let Ok(Some(shares)) = shares else { return };
+        let Ok(Some(shares)) = shares else {
+            return false;
+        };
+        // Filtered before anything reads it, for the owner's reason above: a device this machine
+        // refuses must not reach the grantee map, or the next rotation would seal to it.
+        let shares: Vec<MachineShareInfo> = shares
+            .iter()
+            .filter(|share| !self.names_the_owner(share))
+            .map(|share| self.admit_share(share).0)
+            .collect();
+        self.forget_alerts_except(&shares);
         let live_refs: BTreeSet<&str> = live.iter().map(String::as_str).collect();
         for share in &shares {
             if live_refs.contains(share.user_id.as_str()) {
@@ -1548,16 +2148,33 @@ impl RelayForwarder {
             .lock()
             .expect("grantees mutex poisoned")
             .replace_shares(&shares, &live_refs);
-        for user_id in refreshed.dropped {
-            self.inner.host.revoke_default_role(&user_id);
+        // Re-admitted only once the snapshot has made them grantees again, never before: see
+        // `cut_off`, which marks only users who hold nothing, so the two cannot interleave into a
+        // listed grantee left marked revoked.
+        for share in &shares {
+            if !live_refs.contains(share.user_id.as_str()) {
+                self.readmit(&share.user_id);
+            }
+        }
+        for user_id in &refreshed.dropped {
+            self.inner.host.revoke_default_role(user_id);
         }
         drop(watches);
+        // A grantee the snapshot dropped held every key this machine has published, exactly as a
+        // pushed revocation's does, so it is cut off the same way: its channel closed and the keys
+        // it holds rotated. This is the path that catches a revocation made while this uplink was
+        // down, or announced by a relay too old to push `share.revoked`.
+        let rotated = !refreshed.dropped.is_empty();
+        if rotated {
+            self.cut_off(&refreshed.dropped, true);
+        }
         // After the guard, unlike the owner's above: this is the only republish that depends on the
         // snapshot having been committed, and holding the watch lock across it would widen the
         // critical section the comment above calls short for no benefit.
         for (user_id, devices) in refreshed.republish {
             self.publish_all_to(&user_id, &devices);
         }
+        rotated
     }
 
     /// Re-read the grantee directory on a timer, so a device enrolled while this daemon sits idle
@@ -1614,32 +2231,45 @@ impl RelayForwarder {
     }
 
     fn note_live_share_change(&self, user_id: &str) {
-        for (_, seen) in
-            self.inner.live_share_changes.lock().expect("live share watch mutex poisoned").iter_mut()
+        for (_, seen) in self
+            .inner
+            .live_share_changes
+            .lock()
+            .expect("live share watch mutex poisoned")
+            .iter_mut()
         {
             seen.insert(user_id.to_owned());
         }
     }
 
-    /// Issue #103: drop a grantee and retract their machine-level role.
+    /// Issue #103: drop a grantee and retract their machine-level role -- and, since issue #870, cut
+    /// them off from what they already hold.
     ///
-    /// Removing them from [`Grantees`] is the durable half — every future
-    /// [`RelayForwarder::publish_grant`] iterates that set, so no *further* key reaches them, which
-    /// is the finding S1 named: without it the key for a session created **after** the revocation is
-    /// sealed to them, posted as `uplink.key.grant`, stored by the relay (which does not re-check
-    /// entitlement) and pushed to their room, with nothing logged. Keys already published cannot be
-    /// unpublished, which is why the relay stops routing their frames at the same moment; this is the
-    /// second line, not the only one.
+    /// Removing them from [`Grantees`] is the durable half: every future
+    /// [`RelayForwarder::publish_grant`] iterates that set, so no *further* key reaches them.
+    /// Without it the key for a session created **after** the revocation is sealed to them, posted
+    /// as `uplink.key.grant`, stored by the relay and pushed to their room, with nothing logged.
+    ///
+    /// That alone left them every key they had **already** been given, which is every key this
+    /// machine held, and a data channel that the relay's room re-check does not reach.
+    /// [`Self::cut_off`] closes both: the channel is detached, and the machine key and every owned
+    /// session key are rotated and re-sealed to the grantees that remain.
     ///
     /// The machine owner is never revocable: see [`Grantees::revoke`].
     fn revoke_sharee(&self, user_id: &str) {
-        {
+        let held_keys = {
             let mut grantees = self.inner.grantees.lock().expect("grantees mutex poisoned");
             if grantees.owner_user_id() == Some(user_id) {
                 return;
             }
-            grantees.revoke(user_id);
-        }
+            grantees.revoke(user_id)
+        };
+        self.record_alerts(user_id, Vec::new());
+        self.inner
+            .last_share_audits
+            .lock()
+            .expect("share audit mutex poisoned")
+            .remove(user_id);
         // Unconditional rather than gated on their having been a grantee. Every path that installs a
         // role also inserts the user into `Grantees` (`admit_sharee` admits after pushing the role,
         // and `refresh_grantees` pushes roles only for shares `replace_shares` then inserts), so the
@@ -1647,6 +2277,190 @@ impl RelayForwarder {
         // mean a future path that pushed a role without a key entitlement would leave a role nothing
         // retracts. `revoke_default_role` is idempotent, so asking twice costs a map write.
         self.inner.host.revoke_default_role(user_id);
+        // Rotation only when they actually held keys. The relay announces `share.revoked` on any
+        // change that could only narrow access, including for users who never had a grant here, and
+        // a rotation for each of those would churn every grantee's keys for nothing.
+        self.cut_off(&[user_id.to_owned()], held_keys);
+    }
+
+    /// Issue #870: what a revocation does beyond the key map and the role.
+    ///
+    /// - The user's data channel is closed and their signal bus dropped. The relay's room
+    ///   re-check stops their relay-routed frames, but an open WebRTC channel does not pass through
+    ///   the relay at all, so without this a revoked user kept a live path to the daemon for as
+    ///   long as the channel stayed up.
+    /// - They are remembered as revoked, so an offer still in flight cannot open a new channel.
+    /// - When they held keys (`rotate`), the machine key and every owned session key are replaced
+    ///   and re-sealed to the grantees that remain ([`Self::rotate_scope_keys`]), so nothing this
+    ///   machine says from now on opens under a key they hold.
+    ///
+    /// Must run inside a tokio runtime (every caller is on the uplink's event loop): closing a
+    /// channel is async, so it is a spawned task rather than a wait.
+    fn cut_off(&self, users: &[String], rotate: bool) {
+        {
+            // Marked only while they hold nothing, decided under the grantees lock: a live re-grant
+            // that has already put them back is newer than the revocation that got here second,
+            // and marking it would leave an entitled user refused and sealed nothing. A re-grant
+            // that lands after this clears the mark itself (`admit_sharee` re-admits *after*
+            // inserting the grantee, so the two cannot interleave the other way).
+            let grantees = self.inner.grantees.lock().expect("grantees mutex poisoned");
+            let mut revoked = self
+                .inner
+                .revoked_users
+                .lock()
+                .expect("revoked users mutex poisoned");
+            for user in users {
+                if !grantees.holds(user) {
+                    revoked.insert(user.clone());
+                }
+            }
+        }
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            for user in users {
+                let forwarder = self.clone();
+                let user = user.clone();
+                runtime.spawn(async move { forwarder.detach_channel(&user).await });
+            }
+        }
+        if rotate {
+            self.rotate_scope_keys();
+        }
+    }
+
+    /// A user this uplink revoked has been granted access again; their offers are welcome.
+    fn readmit(&self, user_id: &str) {
+        self.inner
+            .revoked_users
+            .lock()
+            .expect("revoked users mutex poisoned")
+            .remove(user_id);
+    }
+
+    /// Whether this uplink revoked `user_id` and has not re-admitted them.
+    fn is_revoked(&self, user_id: &str) -> bool {
+        self.inner
+            .revoked_users
+            .lock()
+            .expect("revoked users mutex poisoned")
+            .contains(user_id)
+    }
+
+    /// Replace the machine key and every owned session key, and re-seal them to the current
+    /// grantees (issue #870).
+    ///
+    /// # The choice, against DESIGN.md's Phase 3R
+    ///
+    /// The Phase 3R design made shares irrevocable because "without key rotation, removing a share
+    /// stops *future* keys but cannot un-leak already-granted ones", and deferred revocation to
+    /// per-user scope keys. Revocation shipped anyway, so the rotation is done here, with the keys
+    /// the protocol already has: one shared key per scope, rotated on revocation and re-sealed to
+    /// every remaining grantee device. That gives the revoked user no key to anything sealed after
+    /// this point, which is the property revocation needs. Per-user keys would buy something else
+    /// -- no re-seal fan-out, and a revocation that costs nobody else a key change -- and remain
+    /// the Phase 6 shape. What no scheme can do is un-leak what was sealed *before* the revocation;
+    /// the revoked user keeps whatever they already decrypted.
+    ///
+    /// # Order: grants first, keys second
+    ///
+    /// The new grants are queued on the uplink *before* the new keys are installed, so the grant
+    /// leaves this machine ahead of every frame sealed under its key, and the relay pushes a grant
+    /// before it reads the next uplink message -- so on the relay path the grant arrives first. A
+    /// reply on a data channel does not go through the relay and can overtake it; a client holding
+    /// a key that does not open a frame re-fetches its grants once and loses that frame, and the
+    /// next one opens. The reverse race -- a frame sealed under the old key that lands after
+    /// the new grant, most often one already queued on a data channel -- is covered by clients
+    /// keeping the key a grant replaced as an inbound fallback. The old keys are kept here too, for
+    /// [`RETIRED_KEY_GRACE`], for commands that grantees sealed before their new grant arrived.
+    ///
+    /// # Session keys under the archiver
+    ///
+    /// With `defer_session_grants` a session key belongs to an archive epoch, and replacing it
+    /// without claiming a new epoch would re-stamp the old epoch's grant with a key that does not
+    /// open that epoch's chunks. Session keys are therefore left alone in that mode (the machine key
+    /// is still rotated) and the gap is logged. No shipped build runs the archiver today.
+    fn rotate_scope_keys(&self) {
+        let _sealing = self.inner.sealing.lock().expect("sealing mutex poisoned");
+        let until = std::time::Instant::now() + RETIRED_KEY_GRACE;
+        let machine_key = generate_symmetric_key();
+        let mut sessions: Vec<(String, String, String)> = Vec::new();
+        if self.inner.defer_session_grants {
+            self.log(
+                "[cadred:relay] a revocation rotated the machine key but not the session keys: \
+                 this uplink defers session grants to the archiver, and a session key cannot be \
+                 replaced without claiming a new archive epoch",
+            );
+        } else {
+            for (session_id, old) in self.inner.keys.entries() {
+                if self.owns_session(&session_id) {
+                    sessions.push((session_id, old, generate_symmetric_key()));
+                }
+            }
+        }
+
+        self.publish_grant(&GrantScope::Machine, &machine_key);
+        for (session_id, _, fresh) in &sessions {
+            self.publish_grant(
+                &GrantScope::Session {
+                    session_id: session_id.clone(),
+                    key_id: self.inner.keys.key_id_of(session_id),
+                },
+                fresh,
+            );
+        }
+
+        let mut retired = Vec::with_capacity(sessions.len() + 1);
+        let old_machine_key = std::mem::replace(
+            &mut *self
+                .inner
+                .machine_key
+                .lock()
+                .expect("machine key mutex poisoned"),
+            machine_key,
+        );
+        if !old_machine_key.is_empty() {
+            retired.push(RetiredKey {
+                session_id: None,
+                key: old_machine_key,
+                until,
+            });
+        }
+        for (session_id, old, fresh) in sessions {
+            self.inner.keys.rotate(&session_id, &fresh, None);
+            retired.push(RetiredKey {
+                session_id: Some(session_id),
+                key: old,
+                until,
+            });
+        }
+        let rotated = retired.len();
+        {
+            let now = std::time::Instant::now();
+            let mut held = self
+                .inner
+                .retired_keys
+                .lock()
+                .expect("retired keys mutex poisoned");
+            held.retain(|key| key.until > now);
+            held.extend(retired);
+        }
+        self.log(&format!(
+            "[cadred:relay] a revocation rotated {rotated} scope key(s) and re-sealed them to the \
+             remaining grantees"
+        ));
+    }
+
+    /// The retired keys that may still open an inbound frame of this scope. See
+    /// [`RETIRED_KEY_GRACE`].
+    fn retired_keys_for(&self, session_id: Option<&str>) -> Vec<String> {
+        let now = std::time::Instant::now();
+        self.inner
+            .retired_keys
+            .lock()
+            .expect("retired keys mutex poisoned")
+            .iter()
+            .filter(|key| key.until > now && key.session_id.as_deref() == session_id)
+            .map(|key| key.key.clone())
+            .collect()
     }
 
     /// Register a sharee, push their role to the manager, and publish every current key to them.
@@ -1656,8 +2470,14 @@ impl RelayForwarder {
     /// machine they signed into first and nothing else — issue #180.
     fn admit_sharee(&self, share: &MachineShareInfo) {
         self.inner.host.set_default_role(&share.user_id, share.role);
-        let is_new =
-            self.inner.grantees.lock().expect("grantees mutex poisoned").admit(share);
+        let is_new = self
+            .inner
+            .grantees
+            .lock()
+            .expect("grantees mutex poisoned")
+            .admit(share);
+        // After the insert, never before: see `cut_off`, which marks only users who hold nothing.
+        self.readmit(&share.user_id);
         if !is_new {
             return;
         }
@@ -1673,8 +2493,37 @@ impl RelayForwarder {
     /// Extracted from `admit_sharee` so the owner path can share it rather than grow a second copy.
     /// Two copies is how the session half gets fixed in one and not the other.
     fn publish_all_to(&self, grantee_user_id: &str, devices: &[GranteeDevice]) {
+        // Decided and sent under the sealing lock (issue #870): a caller that chose this grantee
+        // before a revocation must not seal the keys that revocation just rotated to them.
+        let sealing = self.inner.sealing.lock().expect("sealing mutex poisoned");
+        self.publish_all_sealing(&sealing, grantee_user_id, devices);
+    }
+
+    /// The body of [`Self::publish_all_to`], for a caller already holding the sealing lock -- the
+    /// guard is taken as a witness so this cannot be called without it.
+    fn publish_all_sealing(
+        &self,
+        _sealing: &std::sync::MutexGuard<'_, ()>,
+        grantee_user_id: &str,
+        devices: &[GranteeDevice],
+    ) {
+        if self.is_revoked(grantee_user_id)
+            || !self
+                .inner
+                .grantees
+                .lock()
+                .expect("grantees mutex poisoned")
+                .holds(grantee_user_id)
+        {
+            return;
+        }
         for device in devices {
-            self.publish_grant_to(grantee_user_id, device, &GrantScope::Machine, &self.machine_key());
+            self.publish_grant_to(
+                grantee_user_id,
+                device,
+                &GrantScope::Machine,
+                &self.machine_key(),
+            );
         }
         for (session_id, key) in self.inner.keys.entries() {
             if !self.owns_session(&session_id) {
@@ -1749,13 +2598,19 @@ impl RelayForwarder {
             key,
         ) else {
             self.log(&format!(
-                "[cadred:relay] refused to seal a key to {grantee_user_id}{device}: their public \
+                "[cadred:relay] refused to seal a key to {user}{device}: their public \
                  key cannot carry a secret (malformed, or a low-order point). No grant was \
                  published.",
-                device = grantee_device
-                    .device_id
-                    .as_deref()
-                    .map_or_else(String::new, |id| format!(" device={id}")),
+                // Both ids are relay-supplied, so neither reaches the log unneutralised.
+                user = describe_payload_id(grantee_user_id),
+                device =
+                    grantee_device
+                        .device_id
+                        .as_deref()
+                        .map_or_else(String::new, |id| format!(
+                            " device={}",
+                            describe_payload_id(id)
+                        )),
             ));
             return;
         };
@@ -1803,7 +2658,11 @@ impl RelayForwarder {
         if self.client().is_none() {
             return;
         }
-        let session_id = if machine_scope { None } else { event_session_id(value) };
+        let session_id = if machine_scope {
+            None
+        } else {
+            event_session_id(value)
+        };
         let key = match &session_id {
             // Everything with no session id — `session.list.result`, `daemon.protocol.mismatch`,
             // `request.cancelled`, every `fs.*` and `project.*` reply — is machine-scoped.
@@ -1813,12 +2672,18 @@ impl RelayForwarder {
             None => self.machine_key(),
             Some(id) => self.ensure_session_key(id),
         };
-        let Ok(sealed) = secretbox_seal(&value.to_string(), &key) else { return };
+        let Ok(sealed) = secretbox_seal(&value.to_string(), &key) else {
+            return;
+        };
         let frame = RelayFrame {
             ciphertext: sealed.ciphertext,
             machine_id: self.inner.machine_id.clone(),
             nonce: sealed.nonce,
-            scope: if session_id.is_some() { FrameScope::Session } else { FrameScope::Machine },
+            scope: if session_id.is_some() {
+                FrameScope::Session
+            } else {
+                FrameScope::Machine
+            },
             sender_user_id: None,
             session_id: session_id.clone(),
             target_user_id: target_user_id.map(str::to_owned),
@@ -1839,9 +2704,11 @@ impl RelayForwarder {
         // carryable by **either** path, because the fallback is per frame and a chunk that fell to
         // the floor after being sized for a larger channel would be refused there instead.
         let limit = if channel_open {
-            channel.as_ref().map_or(MAX_DATACHANNEL_MESSAGE_BYTES, |channel| {
-                channel.message_limit().min(MAX_DATACHANNEL_MESSAGE_BYTES)
-            })
+            channel
+                .as_ref()
+                .map_or(MAX_DATACHANNEL_MESSAGE_BYTES, |channel| {
+                    channel.message_limit().min(MAX_DATACHANNEL_MESSAGE_BYTES)
+                })
         } else {
             MAX_DATACHANNEL_MESSAGE_BYTES
         };
@@ -1928,7 +2795,12 @@ impl RelayForwarder {
 
     /// This user's outbound channel, if one is attached.
     fn channel_for(&self, user_id: &str) -> Option<OutboundChannel> {
-        self.inner.channels.lock().expect("channels mutex poisoned").get(user_id).cloned()
+        self.inner
+            .channels
+            .lock()
+            .expect("channels mutex poisoned")
+            .get(user_id)
+            .cloned()
     }
 
     /// §7.11: a reply too large for one message, split into `transport.chunk` frames.
@@ -1959,16 +2831,23 @@ impl RelayForwarder {
         if is_transport_chunk(&envelope.header) {
             return false;
         }
-        let Some(frame) = from_binary_envelope(envelope) else { return false };
+        let Some(frame) = from_binary_envelope(envelope) else {
+            return false;
+        };
         let Some(chunks) = chunk_binary_frame(
             &frame.header,
             &frame.payload,
-            &ChunkOptions { message_limit: Some(limit), ..ChunkOptions::default() },
+            &ChunkOptions {
+                message_limit: Some(limit),
+                ..ChunkOptions::default()
+            },
         ) else {
             return false;
         };
         for chunk in chunks {
-            let Ok(chunk_value) = serde_json::to_value(&chunk) else { continue };
+            let Ok(chunk_value) = serde_json::to_value(&chunk) else {
+                continue;
+            };
             self.send_event(&chunk_value, target_user_id);
         }
         true
@@ -2016,12 +2895,14 @@ impl RelayForwarder {
             scope = describe_scope(frame.scope),
             // Both bounded: the session id is the sender's own string, and the stamped user id is
             // the relay's but still arrives over a socket.
-            sender = sender
-                .map_or_else(|| "an unstamped client".to_owned(), describe_payload_id),
+            sender = sender.map_or_else(|| "an unstamped client".to_owned(), describe_payload_id),
             session = frame
                 .session_id
                 .as_deref()
-                .map_or_else(String::new, |id| format!(" session={}", describe_payload_id(id))),
+                .map_or_else(String::new, |id| format!(
+                    " session={}",
+                    describe_payload_id(id)
+                )),
             reason = reason.as_str(),
         ));
     }
@@ -2049,7 +2930,11 @@ impl RelayForwarder {
     ) -> bool {
         let key = Self::drop_key(frame, sender, reason);
         let first = {
-            let mut reported = self.inner.reported_drops.lock().expect("reported drop mutex poisoned");
+            let mut reported = self
+                .inner
+                .reported_drops
+                .lock()
+                .expect("reported drop mutex poisoned");
             if reported.len() >= MAX_REPORTED_DROPS && !reported.contains(&key) {
                 reported.clear();
             }
@@ -2085,7 +2970,11 @@ impl RelayForwarder {
         match frame.scope {
             FrameScope::Machine => format!("machine/{}", reason.as_str()),
             FrameScope::Session => {
-                format!("session:{}/{}", frame.session_id.as_deref().unwrap_or_default(), reason.as_str())
+                format!(
+                    "session:{}/{}",
+                    frame.session_id.as_deref().unwrap_or_default(),
+                    reason.as_str()
+                )
             }
         }
     }
@@ -2101,6 +2990,12 @@ impl RelayForwarder {
     }
 
     async fn dispatch_frame(&self, frame: &RelayFrame, sender: Option<&str>) {
+        // Issue #870: nothing from a user this uplink has revoked is dispatched, whichever path it
+        // came by -- a frame the relay routed before its room re-check, one still buffered on a
+        // data channel being torn down, or one sealed under a key in its retirement grace.
+        if sender.is_some_and(|sender| self.is_revoked(sender)) {
+            return;
+        }
         if frame.machine_id != self.inner.machine_id {
             // Reported like the rest, and for the same reason: on the relay this cannot happen
             // without a routing defect, and on a WebRTC channel it is a peer addressing somebody
@@ -2131,7 +3026,13 @@ impl RelayForwarder {
         let mut candidates: Vec<(String, bool)> = Vec::new();
         let mut held_session_key = false;
         match frame.scope {
-            FrameScope::Machine => candidates.push((self.machine_key(), false)),
+            FrameScope::Machine => {
+                candidates.push((self.machine_key(), false));
+                // Issue #870: a grantee's command sealed before its rotated grant arrived.
+                for key in self.retired_keys_for(None) {
+                    candidates.push((key, false));
+                }
+            }
             FrameScope::Session => {
                 let Some(session_id) = frame.session_id.as_deref() else {
                     self.report_inbound_drop(
@@ -2148,16 +3049,25 @@ impl RelayForwarder {
                 if let Some(key) = self.inner.keys.get(session_id) {
                     held_session_key = true;
                     candidates.push((key, false));
+                    // Issue #870, as above. Only beside a key still held: a session that has ended
+                    // has no business opening anything under a key it had before.
+                    for key in self.retired_keys_for(Some(session_id)) {
+                        candidates.push((key, false));
+                    }
                 }
                 candidates.push((self.machine_key(), true));
+                for key in self.retired_keys_for(None) {
+                    candidates.push((key, true));
+                }
             }
         }
-        let sealed =
-            Sealed { nonce: frame.nonce.clone(), ciphertext: frame.ciphertext.clone() };
-        let Some((plain, via_machine_fallback)) = candidates
-            .iter()
-            .find_map(|(key, fallback)| secretbox_open(&sealed, key).map(|plain| (plain, *fallback)))
-        else {
+        let sealed = Sealed {
+            nonce: frame.nonce.clone(),
+            ciphertext: frame.ciphertext.clone(),
+        };
+        let Some((plain, via_machine_fallback)) = candidates.iter().find_map(|(key, fallback)| {
+            secretbox_open(&sealed, key).map(|plain| (plain, *fallback))
+        }) else {
             if frame.scope == FrameScope::Session && !held_session_key {
                 self.report_inbound_drop(
                     frame,
@@ -2230,7 +3140,13 @@ impl RelayForwarder {
             return;
         }
         if let Some(sender) = sender {
-            if self.inner.refused.lock().expect("refused mutex poisoned").contains(sender) {
+            if self
+                .inner
+                .refused
+                .lock()
+                .expect("refused mutex poisoned")
+                .contains(sender)
+            {
                 // **The sixth drop, and the one #186 did not reach.** It is the only one that
                 // *latches*: the mark is set by an incompatible `client.hello` and cleared by
                 // nothing but a compatible one, so a refused sender's every command disappears for
@@ -2291,7 +3207,11 @@ impl RelayForwarder {
         }
         match sender {
             Some(sender) => {
-                self.inner.refused.lock().expect("refused mutex poisoned").remove(sender);
+                self.inner
+                    .refused
+                    .lock()
+                    .expect("refused mutex poisoned")
+                    .remove(sender);
                 // ...and forget that their drops were reported, so a sender who is refused, comes
                 // back compatible, and is refused again is named the second time too. The same
                 // invariant `ensure_session_key` keeps for the no-key mark: a report is suppressed
@@ -2304,26 +3224,33 @@ impl RelayForwarder {
                     .remove(&format!("refused-sender:{sender}"));
                 // The **relay-verified** id wins over the one inside the hello. A client that
                 // claims someone else's userId here is answered as itself.
-                self.inner.identities.lock().expect("identities mutex poisoned").insert(
-                    sender.to_owned(),
-                    Viewer {
-                        name: hello.name.clone(),
-                        user_id: sender.to_owned(),
-                        // The hello carries no picture and could not be trusted with one: the
-                        // avatar is a relay-minted token, and the relay stamps it onto the viewer
-                        // rows it merges in itself (`AddRelayViewer`). Locally we only know the
-                        // name the caller declared.
-                        avatar: None,
-                    },
-                );
+                self.inner
+                    .identities
+                    .lock()
+                    .expect("identities mutex poisoned")
+                    .insert(
+                        sender.to_owned(),
+                        Viewer {
+                            name: hello.name.clone(),
+                            user_id: sender.to_owned(),
+                            // The hello carries no picture and could not be trusted with one: the
+                            // avatar is a relay-minted token, and the relay stamps it onto the viewer
+                            // rows it merges in itself (`AddRelayViewer`). Locally we only know the
+                            // name the caller declared.
+                            avatar: None,
+                        },
+                    );
             }
             None => {
-                *self.inner.legacy_identity.lock().expect("identity mutex poisoned") =
-                    Some(Viewer {
-                        name: hello.name.clone(),
-                        user_id: hello.user_id.clone(),
-                        avatar: None,
-                    });
+                *self
+                    .inner
+                    .legacy_identity
+                    .lock()
+                    .expect("identity mutex poisoned") = Some(Viewer {
+                    name: hello.name.clone(),
+                    user_id: hello.user_id.clone(),
+                    avatar: None,
+                });
             }
         }
     }
@@ -2337,25 +3264,37 @@ impl RelayForwarder {
         if !self.inner.host.handles_binary() {
             return;
         }
-        let Some(frame) = from_binary_envelope(envelope) else { return };
+        let Some(frame) = from_binary_envelope(envelope) else {
+            return;
+        };
         let id = sender.unwrap_or("").to_owned();
         // §7.11: a chunk is held, under a memory cap, until its group is whole and then dispatched
         // as the frame the client sent. An unsplit frame passes straight through and mints no
         // reassembler when this sender has never chunked — but is still fed to one that exists, so
         // ordinary traffic keeps sweeping a group its sender abandoned.
         let complete = {
-            let mut reassemblers =
-                self.inner.reassemblers.lock().expect("reassembler mutex poisoned");
+            let mut reassemblers = self
+                .inner
+                .reassemblers
+                .lock()
+                .expect("reassembler mutex poisoned");
             match reassemblers.get_mut(&id) {
                 Some(existing) => existing.accept(frame),
                 None if !is_transport_chunk(&frame.header) => Some(frame),
                 None => {
                     let log = Arc::clone(&self.inner.log);
-                    let who = if id.is_empty() { "unstamped sender".to_owned() } else { id.clone() };
-                    let reassembler = BinaryChunkReassembler::new(&ChunkReassemblerLimits::default())
-                        .with_drop_reporter(move |reason| {
-                            log(&format!("[cadred:relay] chunk dropped from {who}: {reason}"));
-                        });
+                    let who = if id.is_empty() {
+                        "unstamped sender".to_owned()
+                    } else {
+                        id.clone()
+                    };
+                    let reassembler =
+                        BinaryChunkReassembler::new(&ChunkReassemblerLimits::default())
+                            .with_drop_reporter(move |reason| {
+                                log(&format!(
+                                    "[cadred:relay] chunk dropped from {who}: {reason}"
+                                ));
+                            });
                     reassemblers.entry(id).or_insert(reassembler).accept(frame)
                 }
             }
@@ -2368,7 +3307,10 @@ impl RelayForwarder {
     /// The manager's handle for one relay sender. Must match [`Self::caller_for`] exactly, or a
     /// departure retires nothing.
     fn connection_id_for(&self, sender: &str) -> String {
-        format!("{MACHINE_SCOPE_CONNECTION_PREFIX}:{}:{sender}", self.inner.machine_id)
+        format!(
+            "{MACHINE_SCOPE_CONNECTION_PREFIX}:{}:{sender}",
+            self.inner.machine_id
+        )
     }
 
     /// The reply channel for one relay sender, or the legacy unstamped single slot.
@@ -2399,8 +3341,15 @@ impl RelayForwarder {
                 ),
             ),
             None => (
-                format!("{MACHINE_SCOPE_CONNECTION_PREFIX}:{}", self.inner.machine_id),
-                self.inner.legacy_identity.lock().expect("identity mutex poisoned").clone(),
+                format!(
+                    "{MACHINE_SCOPE_CONNECTION_PREFIX}:{}",
+                    self.inner.machine_id
+                ),
+                self.inner
+                    .legacy_identity
+                    .lock()
+                    .expect("identity mutex poisoned")
+                    .clone(),
             ),
         };
 
@@ -2410,14 +3359,22 @@ impl RelayForwarder {
         let event_target = target.clone();
         let event_forwarder = forwarder.clone();
         let reply = Arc::new(move |event: DaemonEvent| {
-            let Some(inner) = event_forwarder.upgrade() else { return };
-            let Ok(value) = serde_json::to_value(&event) else { return };
+            let Some(inner) = event_forwarder.upgrade() else {
+                return;
+            };
+            let Ok(value) = serde_json::to_value(&event) else {
+                return;
+            };
             RelayForwarder { inner }.send_event(&value, event_target.as_deref());
         });
         let binary = Arc::new(move |header: &BinaryFrameHeader, payload: &[u8]| {
-            let Some(inner) = forwarder.upgrade() else { return };
+            let Some(inner) = forwarder.upgrade() else {
+                return;
+            };
             let envelope = to_binary_envelope(header.clone(), payload);
-            let Ok(value) = serde_json::to_value(&envelope) else { return };
+            let Ok(value) = serde_json::to_value(&envelope) else {
+                return;
+            };
             RelayForwarder { inner }.send_event(&value, target.as_deref());
         });
 
@@ -2426,6 +3383,8 @@ impl RelayForwarder {
                 connection_id,
                 identity,
                 binding_id: Some(self.inner.binding_id.clone()),
+                // The relay stamped `identity`; nothing here is self-asserted.
+                local: false,
                 reply,
             },
             binary,
@@ -2469,7 +3428,10 @@ impl RelayForwarder {
     fn restamp_summaries(&self, event: &DaemonEvent, value: &mut serde_json::Value) {
         let stamp = |summary: &mut serde_json::Value, id: &str| {
             if let Some(object) = summary.as_object_mut() {
-                object.insert("machineId".to_owned(), serde_json::Value::String(id.to_owned()));
+                object.insert(
+                    "machineId".to_owned(),
+                    serde_json::Value::String(id.to_owned()),
+                );
             }
         };
         let id = &self.inner.machine_id;
@@ -2520,6 +3482,13 @@ impl RelayForwarder {
         if let Some(existing) = self.inner.keys.get(session_id) {
             return existing;
         }
+        // Minted and published under the sealing lock (issue #870), so a rotation cannot land
+        // between the two: it would replace this key and then have its own grant overwritten by
+        // this one's, leaving every grantee holding a key the machine no longer seals with.
+        let _sealing = self.inner.sealing.lock().expect("sealing mutex poisoned");
+        if let Some(existing) = self.inner.keys.get(session_id) {
+            return existing;
+        }
         let key = self.inner.keys.ensure(session_id);
         // The condition every drop reported for this session described has just changed. See
         // [`Self::report_inbound_drop`]: a mark left standing would silence the next genuine drop.
@@ -2557,7 +3526,9 @@ impl RelayForwarder {
     /// Neither is answered, both time out, and the log says why. See [`PendingSpawn::sender`] for
     /// why the entry stays behind rather than being deleted.
     fn remember_spawn(&self, command: &ClientCommand, sender: Option<&str>) {
-        let ClientCommand::SessionSpawn(spawn) = command else { return };
+        let ClientCommand::SessionSpawn(spawn) = command else {
+            return;
+        };
         let (Some(request_id), Some(sender)) = (spawn.request_id.as_deref(), sender) else {
             // An unstamped spawn keeps today's behaviour exactly: nothing is remembered, nothing is
             // mirrored, and the client is on its own. That is the pre-#181 contract, and a daemon
@@ -2567,8 +3538,11 @@ impl RelayForwarder {
         let mut collided = None;
         let mut evicted = None;
         {
-            let mut pending =
-                self.inner.pending_spawns.lock().expect("pending spawn mutex poisoned");
+            let mut pending = self
+                .inner
+                .pending_spawns
+                .lock()
+                .expect("pending spawn mutex poisoned");
             pending.retain(|_, entry| entry.at.elapsed() < PENDING_SPAWN_TTL);
             match pending.get_mut(request_id) {
                 // Already poisoned. Refreshed so the refusal outlives every spawn that could still
@@ -2589,8 +3563,10 @@ impl RelayForwarder {
                 None => {
                     if pending.len() >= MAX_PENDING_SPAWNS {
                         // Oldest first: the newest request is the one whose client is still waiting.
-                        if let Some(oldest) =
-                            pending.iter().min_by_key(|(_, entry)| entry.at).map(|(id, _)| id.clone())
+                        if let Some(oldest) = pending
+                            .iter()
+                            .min_by_key(|(_, entry)| entry.at)
+                            .map(|(id, _)| id.clone())
                         {
                             pending.remove(&oldest);
                             evicted = Some(oldest);
@@ -2665,8 +3641,11 @@ impl RelayForwarder {
         };
         let Some(request_id) = request_id else { return };
         let target = {
-            let mut pending =
-                self.inner.pending_spawns.lock().expect("pending spawn mutex poisoned");
+            let mut pending = self
+                .inner
+                .pending_spawns
+                .lock()
+                .expect("pending spawn mutex poisoned");
             match pending.get(request_id) {
                 // Poisoned by a collision: left in place, because the *other* spawn's answer is
                 // still to come and must find the refusal here rather than an empty slot somebody
@@ -2709,15 +3688,19 @@ impl RelayForwarder {
     }
 
     fn client(&self) -> Option<RelayClient> {
-        self.inner.client.lock().expect("client mutex poisoned").clone()
+        self.inner
+            .client
+            .lock()
+            .expect("client mutex poisoned")
+            .clone()
     }
 
     fn machine_key(&self) -> String {
-        self.inner.machine_key.lock().expect("machine key mutex poisoned").clone()
-    }
-
-    fn token(&self) -> String {
-        self.inner.token.lock().expect("token mutex poisoned").clone()
+        self.inner
+            .machine_key
+            .lock()
+            .expect("machine key mutex poisoned")
+            .clone()
     }
 
     fn log(&self, line: &str) {
@@ -2800,7 +3783,13 @@ fn describe_payload_type(value: &serde_json::Value) -> String {
 /// is a peer that can fill a disk one frame at a time.
 fn describe_payload_id(raw: &str) -> String {
     const MAX: usize = 64;
-    let mut truncated: String = raw.chars().take(MAX).collect();
+    // Control characters neutralised as well as the length bounded: a newline forges a log line and
+    // an escape sequence corrupts whatever reads the output.
+    let mut truncated: String = raw
+        .chars()
+        .take(MAX)
+        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+        .collect();
     if truncated.chars().count() < raw.chars().count() {
         truncated.push('…');
     }
@@ -2815,13 +3804,12 @@ fn describe_payload_id(raw: &str) -> String {
 /// unopenable by the session's viewers, with nothing to say so. A `binary.frame` carries its id one
 /// level in, in the header.
 fn event_session_id(value: &serde_json::Value) -> Option<String> {
-    let holder = if value.get("type").and_then(serde_json::Value::as_str)
-        == Some(BinaryEnvelope::TYPE)
-    {
-        value.get("header")?
-    } else {
-        value
-    };
+    let holder =
+        if value.get("type").and_then(serde_json::Value::as_str) == Some(BinaryEnvelope::TYPE) {
+            value.get("header")?
+        } else {
+            value
+        };
     holder.get("sessionId")?.as_str().map(str::to_owned)
 }
 
@@ -2897,7 +3885,12 @@ impl std::fmt::Debug for RelaySignaling {
 impl RelaySignaling {
     fn new(inner: std::sync::Weak<Inner>) -> Self {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        Self { inner, tx, rx: Mutex::new(Some(rx)), spare: Mutex::new(Vec::new()) }
+        Self {
+            inner,
+            tx,
+            rx: Mutex::new(Some(rx)),
+            spare: Mutex::new(Vec::new()),
+        }
     }
 
     /// Hand one inbound signal to the path, or hold it until the path subscribes.
@@ -2908,12 +3901,19 @@ impl RelaySignaling {
 
 impl SignalingChannel for RelaySignaling {
     fn send_signal(&self, msg: SignalMessage) {
-        let Some(inner) = self.inner.upgrade() else { return };
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
         RelayForwarder { inner }.send_signal(&msg);
     }
 
     fn subscribe(&self) -> tokio::sync::mpsc::UnboundedReceiver<SignalMessage> {
-        if let Some(rx) = self.rx.lock().expect("signal receiver mutex poisoned").take() {
+        if let Some(rx) = self
+            .rx
+            .lock()
+            .expect("signal receiver mutex poisoned")
+            .take()
+        {
             return rx;
         }
         // A second subscribe is a programming error (`WebRtcDataPath::start` calls this once), and
@@ -2922,17 +3922,87 @@ impl SignalingChannel for RelaySignaling {
         // path's driver see `None` and **exit**, killing an exchange rather than merely starving
         // it. Parking the sender here leaves the second subscriber silent and harmless.
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        self.spare.lock().expect("spare sender mutex poisoned").push(tx);
+        self.spare
+            .lock()
+            .expect("spare sender mutex poisoned")
+            .push(tx);
         rx
     }
 }
 
-/// The relay client's `TokenSource`, backed by challenge/verify — and caching the result where the
-/// REST calls can read it, because `/machines/:id/shares` on a reconnect needs the *current*
-/// bearer, not the one `start` obtained.
+/// How often a grantee refresh that keeps failing is logged again. See
+/// [`RelayForwarder::note_refresh_outcome`].
+const REFRESH_FAILURE_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The grantee refresh's failure state. See [`RelayForwarder::relay_refresh_error`].
+#[derive(Debug, Default)]
+struct RefreshHealth {
+    failing: Option<RefreshFailing>,
+}
+
+#[derive(Debug)]
+struct RefreshFailing {
+    error: String,
+    since: std::time::Instant,
+    last_logged: std::time::Instant,
+    /// Failed attempts since the last line, which that line was not written for.
+    unlogged: u32,
+    attempts: u32,
+}
+
+impl RefreshHealth {
+    /// Fold in one attempt, answering the line to log, if any.
+    fn note(&mut self, error: Option<String>, now: std::time::Instant) -> Option<String> {
+        let Some(error) = error else {
+            let failing = self.failing.take()?;
+            return Some(format!(
+                "[cadred:relay] grantee refresh recovered after {} failed attempt(s) over {}s",
+                failing.attempts,
+                now.duration_since(failing.since).as_secs()
+            ));
+        };
+        let Some(failing) = self.failing.as_mut() else {
+            self.failing = Some(RefreshFailing {
+                error: error.clone(),
+                since: now,
+                last_logged: now,
+                unlogged: 0,
+                attempts: 1,
+            });
+            return Some(format!(
+                "[cadred:relay] warn: could not refresh this machine's owner and share list from \
+                 the relay: {error} - share revocations and device changes will not apply until it \
+                 succeeds"
+            ));
+        };
+        failing.attempts += 1;
+        failing.error = error;
+        if now.duration_since(failing.last_logged) < REFRESH_FAILURE_LOG_INTERVAL {
+            failing.unlogged += 1;
+            return None;
+        }
+        let line = format!(
+            "[cadred:relay] warn: the owner and share list refresh is still failing after {}s \
+             ({} attempt(s), {} not logged): {}",
+            now.duration_since(failing.since).as_secs(),
+            failing.attempts,
+            failing.unlogged,
+            failing.error
+        );
+        failing.last_logged = now;
+        failing.unlogged = 0;
+        Some(line)
+    }
+}
+
+/// The relay client's `TokenSource`, backed by challenge/verify.
+///
+/// It mints through the same `RelayRest` the REST calls use, so every token it mints for a
+/// connection becomes the one `/owner`, `/shares` and `/ice-servers` present too -- there is no second
+/// copy to fall behind. Those calls also refresh the token on their own while the socket stays up;
+/// see [`crate::rest`].
 struct RestTokens {
     rest: RelayRest,
-    cached: Arc<Inner>,
 }
 
 impl std::fmt::Debug for RestTokens {
@@ -2944,22 +4014,67 @@ impl std::fmt::Debug for RestTokens {
 #[async_trait::async_trait]
 impl cadre_relay_client::TokenSource for RestTokens {
     async fn token(&self) -> Result<String, String> {
-        let token = self.rest.authenticate().await.map_err(|err| err.to_string())?;
-        *self.cached.token.lock().expect("token mutex poisoned") = token.clone();
-        Ok(token)
+        self.rest
+            .authenticate()
+            .await
+            .map_err(|err| err.to_string())
     }
 
     /// The possession proof (#153), delegated to the same `RelayRest` that mints the token — which
     /// is where the machine key already lives. A machine uplink is challenged on every connection,
     /// so this runs as often as `token` does.
     async fn prove_possession(&self, nonce: &str) -> Result<cadre_relay_client::Proof, String> {
-        self.rest.prove_possession(nonce).map_err(|err| err.to_string())
+        self.rest
+            .prove_possession(nonce)
+            .map_err(|err| err.to_string())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refresh that keeps failing is logged once, then at most once per interval, then once on
+    /// recovery -- not once per poll.
+    #[test]
+    fn a_persistent_refresh_failure_is_logged_rate_limited_and_its_recovery_once() {
+        let mut health = RefreshHealth::default();
+        let start = std::time::Instant::now();
+        let at = |secs: u64| start + std::time::Duration::from_secs(secs);
+        let err = || Some("relay GET /machines/:id/owner failed: 401".to_owned());
+
+        let first = health
+            .note(err(), at(0))
+            .expect("the first failure is logged");
+        assert!(first.contains("warn") && first.contains("401"), "{first}");
+        // Every minute for nine minutes: silent.
+        for minute in 1..10 {
+            assert_eq!(health.note(err(), at(minute * 60)), None);
+        }
+        let again = health
+            .note(err(), at(600))
+            .expect("logged again once the interval has passed");
+        assert!(
+            again.contains("still failing") && again.contains("9 not logged"),
+            "{again}"
+        );
+        assert_eq!(health.note(err(), at(660)), None);
+
+        let recovered = health.note(None, at(720)).expect("recovery is logged");
+        assert!(recovered.contains("recovered after 12"), "{recovered}");
+        assert!(health.failing.is_none());
+        // And a healthy poll after that says nothing.
+        assert_eq!(health.note(None, at(780)), None);
+    }
+
+    /// A relay-supplied id cannot forge a log line or smuggle an escape sequence into one.
+    #[test]
+    fn a_payload_id_is_bounded_and_has_no_control_characters() {
+        let described = describe_payload_id("u-1\nrelay: forged\u{1b}[2J");
+        assert!(!described.chars().any(char::is_control), "{described:?}");
+        assert!(described.starts_with("u-1"));
+        assert!(describe_payload_id(&"x".repeat(200)).chars().count() <= 65);
+    }
 
     /// The three shapes `sendEvent` has to tell apart, and the one that used to be got wrong: a
     /// reply with no session id at all.

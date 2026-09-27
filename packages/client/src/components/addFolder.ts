@@ -1,5 +1,8 @@
-import type { OrgProjectNode } from "@cadre/protocol";
-import { claimFor, relayHeldClaim, type ClaimSources, type FolderClaim } from "./folderClaims.js";
+import type { OrgProjectNode, ProjectInfo } from "@cadre/protocol";
+import { normalizePath } from "./machine-overview.js";
+import {
+  claimFor, localProjectFolders, localProjectOf, relayHeldClaim, type ClaimSources, type FolderClaim,
+} from "./folderClaims.js";
 
 /**
  * Registering a folder, in one place, with the one-folder-one-project rule applied.
@@ -23,6 +26,21 @@ export interface AddFolderRequest {
    * entity to file anything under.
    */
   orgProject?: OrgProjectNode;
+  /**
+   * The **local** project to file the folder under (#914) -- the local workspace's "add folder to
+   * project". Ignored when `orgProject` is named: a shared workspace's grouping is its org tree.
+   */
+  localProject?: LocalProjectTarget;
+}
+
+/**
+ * A local project, as the add needs it: its root folder's daemon project when that is registered,
+ * and its own folder either way -- an inferred entry is a project nobody has registered yet, and
+ * adding a folder to it registers it first.
+ */
+export interface LocalProjectTarget {
+  projectId?: string;
+  path: string;
 }
 
 export type AddFolderOutcome =
@@ -54,7 +72,11 @@ export type AddFolderOutcome =
 
 /** The subset of `Controller` this needs, so tests can supply four functions instead of a store. */
 export interface AddFolderController {
-  addDaemonProject(machineId: string, path: string): Promise<{ projectId: string; path: string }>;
+  addDaemonProject(
+    machineId: string,
+    path: string,
+    parentProjectId?: string,
+  ): Promise<{ projectId: string; path: string; parentProjectId?: string }>;
   createCheckout(
     projectId: string,
     body: { machineId: string; path: string; daemonProjectId?: string },
@@ -99,8 +121,11 @@ export async function addFolder(
   controller: AddFolderController,
   confirmMove: (claim: FolderClaim) => Promise<boolean>,
 ): Promise<AddFolderOutcome> {
-  const { machineId, path, orgProject } = request;
+  const { machineId, path, orgProject, localProject } = request;
   const claim = claimFor(machineId, path, sources);
+  if (orgProject === undefined && localProject !== undefined) {
+    return addToLocalProject(machineId, path, localProject, claim, sources, controller, confirmMove);
+  }
 
   // Already where it was asked for. For an org target the checkout may still be missing its daemon
   // side -- registered on the relay by someone else, never registered on this machine -- and that is
@@ -205,4 +230,85 @@ export async function addFolder(
     checkout = await controller.createCheckout(orgProject.projectId, body);
   }
   return { kind: "added", projectId, path: registered.path, checkoutId: checkout.checkoutId };
+}
+
+/**
+ * The local arm of {@link addFolder}: file `path` under `target`, **moving** it if another local
+ * project holds it (#914).
+ *
+ * The rule is the one a shared workspace applies -- a folder belongs to one project per workspace --
+ * and so is its enforcement: the daemon's registry is the single writer of a folder's filing, the
+ * way the relay's unique index is for a checkout, so this only decides what to *ask* first.
+ *
+ * **What is confirmed.** A move out of a project that still has other folders, through the same
+ * `confirmMove` a shared workspace uses. A folder that is its own project and holds nothing else is
+ * the project the local workspace made for it automatically; moving it deletes that emptied project,
+ * which is the whole point of the gesture, so it is not a question worth a dialog.
+ */
+async function addToLocalProject(
+  machineId: string,
+  path: string,
+  target: LocalProjectTarget,
+  claim: FolderClaim,
+  sources: ClaimSources,
+  controller: AddFolderController,
+  confirmMove: (claim: FolderClaim) => Promise<boolean>,
+): Promise<AddFolderOutcome> {
+  if (normalizePath(path) === normalizePath(target.path) && target.projectId !== undefined) {
+    return { kind: "already", projectId: target.projectId };
+  }
+  const projects = [...sources.projects];
+  const isTarget = (root: ProjectInfo): boolean => target.projectId !== undefined
+    ? root.projectId === target.projectId
+    : normalizePath(root.path) === normalizePath(target.path);
+  if (claim.kind === "daemon") {
+    const holder = localProjectOf(claim.project, projects);
+    if (isTarget(holder)) return { kind: "already", projectId: claim.project.projectId };
+    if (localProjectFolders(holder, projects).length > 1) {
+      if (!(await confirmMove({ kind: "daemon", project: holder }))) return { kind: "cancelled" };
+    }
+  } else if (claim.kind === "free") {
+    /*
+      **A folder inside a registered one** -- Browse to `<repo>/src`, or to a worktree inside the
+      repository. The daemon registers a repository at its root, so this add will very likely land on
+      the registered folder and move *it*; asked about here, by containment, so a project that keeps
+      other folders is not emptied of its root without the question a shared workspace asks.
+
+      Only ever a reason to ask, never to answer "already": the path might be a repository of its own
+      nested inside a plain folder, which the daemon would register separately.
+    */
+    const container = containingFolder(machineId, path, projects);
+    if (container !== undefined) {
+      const holder = localProjectOf(container, projects);
+      if (!isTarget(holder) && localProjectFolders(holder, projects).length > 1) {
+        if (!(await confirmMove({ kind: "daemon", project: holder }))) return { kind: "cancelled" };
+      }
+    }
+  }
+  // An inferred project has no record yet: registering its folder is what makes it one.
+  const parentProjectId = target.projectId ?? (await controller.addDaemonProject(machineId, target.path)).projectId;
+  const registered = await controller.addDaemonProject(machineId, path, parentProjectId);
+  /*
+    **Did the daemon file it?** It answers with the folder's own record, which names the project it
+    is filed under -- or *is* that project, when the path resolved to the target's own folder. A
+    daemon older than the field drops what it does not know and registers the folder as a project
+    of its own, and reporting that as success is the silent no-op this check exists to prevent.
+  */
+  if (registered.projectId !== parentProjectId && registered.parentProjectId !== parentProjectId) {
+    throw new Error("this machine's CADRE daemon is too old to add folders to a project — update CADRE on it");
+  }
+  return { kind: "added", projectId: registered.projectId, path: registered.path };
+}
+
+/** The innermost registered folder on `machineId` containing `path` (but not equal to it). */
+function containingFolder(machineId: string, path: string, projects: readonly ProjectInfo[]): ProjectInfo | undefined {
+  const target = normalizePath(path);
+  let best: ProjectInfo | undefined;
+  for (const project of projects) {
+    if (project.machineId !== machineId) continue;
+    const root = normalizePath(project.path);
+    if (!root || !target.startsWith(`${root}/`)) continue;
+    if (best === undefined || root.length > normalizePath(best.path).length) best = project;
+  }
+  return best;
 }

@@ -24,7 +24,10 @@ use serde_json::json;
 
 #[test]
 fn a_known_member_decodes_to_its_own_variant() {
-    assert_eq!(serde_json::from_value::<ToolKind>(json!("read")).unwrap(), ToolKind::Read);
+    assert_eq!(
+        serde_json::from_value::<ToolKind>(json!("read")).unwrap(),
+        ToolKind::Read
+    );
     assert_eq!(
         serde_json::from_value::<ToolCallStatus>(json!("in_progress")).unwrap(),
         ToolCallStatus::InProgress
@@ -102,14 +105,20 @@ fn an_unknown_never_holds_a_member_that_has_a_variant() {
     // The converse: a member with no variant is always `Unknown`, never silently matched to a
     // near neighbour.
     assert!(!ToolKind::from("reads".to_owned()).is_known());
-    assert!(!ToolKind::from("Read".to_owned()).is_known(), "matching is case-sensitive");
+    assert!(
+        !ToolKind::from("Read".to_owned()).is_known(),
+        "matching is case-sensitive"
+    );
 }
 
 #[test]
 fn the_known_members_are_reachable_as_data() {
     assert!(ToolKind::KNOWN.contains(&"switch_mode"));
     assert_eq!(ToolKind::KNOWN.len(), 10);
-    assert_eq!(ToolCallStatus::KNOWN, &["pending", "in_progress", "completed", "failed"]);
+    assert_eq!(
+        ToolCallStatus::KNOWN,
+        &["pending", "in_progress", "completed", "failed"]
+    );
 }
 
 /// The carriers, not just the enums: an unknown value must not cost the caller the rest of the
@@ -139,7 +148,10 @@ fn an_unknown_member_does_not_cost_the_rest_of_the_message() {
     .unwrap();
     assert_eq!(error.message, "refused");
     assert_eq!(
-        error.denied.as_ref().map(cadre_protocol::generated::ModeRefusalReason::as_str),
+        error
+            .denied
+            .as_ref()
+            .map(cadre_protocol::generated::ModeRefusalReason::as_str),
         Some("vendor-requires-login")
     );
 
@@ -147,7 +159,12 @@ fn an_unknown_member_does_not_cost_the_rest_of_the_message() {
         "code": "EACCES", "message": "refused", "denied": "quota-exceeded",
     }))
     .unwrap();
-    assert_eq!(fs.denied.as_ref().map(cadre_protocol::generated::FsDenialReason::as_str), Some("quota-exceeded"));
+    assert_eq!(
+        fs.denied
+            .as_ref()
+            .map(cadre_protocol::generated::FsDenialReason::as_str),
+        Some("quota-exceeded")
+    );
 
     let span: InjectedSpan =
         serde_json::from_value(json!({ "kind": "mcp_resource", "chars": 12 })).unwrap();
@@ -194,10 +211,26 @@ fn the_two_forward_compatibility_mechanisms_stay_disjoint() {
     // rather than a compatibility one: `catch`-degrading an unknown mode to `ask` would have an
     // older client draw "every request goes to a person" over a session where that is false, so the
     // string is kept and `permission_mode_grants_all` is what refuses to act on it.
-    // 23 since `AgentQuestionKind`, whose openness is the extension point for questions that are
+    // Plus `AgentQuestionKind`, whose openness is the extension point for questions that are
     // not choices: `text`, `number` and `boolean` — what an MCP `elicitation/create` form needs —
     // become addable without a breaking change, and a client meeting one degrades to
     // "answer in the notes, or skip" rather than discarding a question and leaving a session
     // blocked with nothing on screen to explain why.
-    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 23);
+    //
+    // 24 since `ProviderProbeState`, and its openness is the compatibility argument at its sharpest
+    // because a client *acts* on this one: the value decides whether a vendor can be selected in a
+    // new chat. A closed enum meeting a newer daemon's fifth state would fail the parse and take the
+    // whole `machine.providers.result` with it — every vendor's configuration, on a page whose job
+    // is to fix exactly that. Open, an unreadable verdict degrades to "no usable verdict", which
+    // `vendorSelectable` treats as the daemon having said nothing and leaves the vendor selectable.
+    //
+    // 26 with `ProviderExecutableMethod` and `ProviderExecutableState`, for the same argument one
+    // section up the same page: a closed enum meeting a newer daemon's method or verdict would fail
+    // the whole providers frame, so an older client could not even see the setting it was meant to
+    // fix. Open, an unknown method renders as its own word and an unknown verdict hides nothing.
+    //
+    // 27 with `SessionSpawnSource` (#977): vendors add entry points faster than the list grows, and
+    // a newer daemon's answer is still a word worth showing on the session card. Its reader must
+    // never *hide* an unknown one, which `SessionSpawnSource::is_automated` guarantees.
+    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 27);
 }

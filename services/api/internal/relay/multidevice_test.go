@@ -12,9 +12,9 @@ import (
 
 	"golang.org/x/crypto/nacl/box"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/db"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/dbtest"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 // One human, two machines: issue #180.

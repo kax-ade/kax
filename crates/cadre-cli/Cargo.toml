@@ -69,6 +69,14 @@ cadre-crypto = { path = "../cadre-crypto" }
 # CLI wrote.
 sha2 = { workspace = true }
 
+# `cadre plugin pack` writes the archive the daemon's own unpacker reads
+# (`cadred::plugins::unpack`), so the writer is pinned to the same crates and the same versions as
+# that reader: one opinion about what a package archive is, in one lockfile entry each. Nothing here
+# *reads* an archive — the daemon does that, and its `unpack_archive` is what the pack tests read
+# their own output back through.
+flate2 = "1"
+tar = "0.4"
+
 # `pty.input` is base64 on the wire and `pty.output`/`pty.snapshot` arrive that way. Node's
 # `Buffer.from(x, "base64")` is *forgiving* and the receive-side schema carries no base64 regex, so
 # the decode here is deliberately built on the no-pad engine plus a filter rather than on the
@@ -86,7 +94,7 @@ uuid = { workspace = true }
 # `control::spawn_detached`, which measured the caller hanging forever on it. There is no stable
 # `std` API for clearing that flag, so this is the one place the crate leaves safe Rust.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_System_Console"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
 
 # `tcgetattr`/`cfmakeraw`/`tcsetattr` and one `TIOCGWINSZ` ioctl, for `cadre run`'s local terminal.
 # `std` answers "is this a TTY" (`IsTerminal`) and nothing else, and a terminal library would be a
@@ -97,6 +105,10 @@ libc = "0.2"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+# `tests/loopback_auth.rs` (#746) dials the real daemon with a hand-set `Origin` header, which the
+# crate's own `TransportClient` deliberately cannot send — a native client never does.
+tokio-tungstenite = "0.30"
+futures = { workspace = true }
 # One test, one constant: `run_wrapper` re-declares `PTY_OUTPUT_BINARY_TYPE` because the Rust
 # original lives in the *daemon* half (`cadre-daemon/src/pty/mod.rs`), which this crate reaches
 # only transitively. The dev-dependency is what makes the second copy an assertion rather than a

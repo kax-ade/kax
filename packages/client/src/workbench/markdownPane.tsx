@@ -225,12 +225,13 @@ function ModeButton({ mode, current, onSelect }: ModeButtonProps) {
           // rest sit on the translucent `bg-accent` wash, which is a wider gap than the ring plus
           // `bg-background` gave (that pair was the same colour as the pane behind it, so the ring
           // was the only thing saying "button").
-          ? "rounded bg-muted px-2 py-0.5 text-xs font-medium text-foreground"
+          // The ring on both arms: selecting a mode used to take its focus indicator away with it.
+          ? `rounded-md bg-muted px-2 py-0.5 text-xs font-medium text-foreground ${FOCUS_RING_ALWAYS}`
           // `FOCUS_RING_ALWAYS`, not `focus:ring-2 focus:ring-ring`: Tailwind's ring is a
           // box-shadow, so it does not survive forced-colors mode, and `--ring` unmeasured is the
           // defect `theme/contrast.ts` exists to prevent. Plain `:focus` because the palette
           // switch is clicked, and a click on a `<button>` does not always set `:focus-visible`.
-          : `rounded bg-accent px-2 py-0.5 text-xs font-medium text-muted-foreground hover:text-foreground ${FOCUS_RING_ALWAYS}`
+          : `rounded-md bg-accent px-2 py-0.5 text-xs font-medium text-muted-foreground hover:text-foreground ${FOCUS_RING_ALWAYS}`
       }
     >
       {t(MARKDOWN_MODE_LABEL_KEYS[mode])}
@@ -490,6 +491,10 @@ async function resolveServices() {
 }
 
 type MarkdownServices = Awaited<ReturnType<typeof resolveServices>>;
+
+/** The workbench problem a failed view-mode registration raises (#750). */
+export const MARKDOWN_VIEW_MODES_UNAVAILABLE =
+  "Markdown preview modes are unavailable: the Source / Preview / Side by side controls did not load";
 
 /**
  * Register the markdown preview editor, its input, its serializer, the title-bar toggle and the
@@ -1478,8 +1483,9 @@ export function registerMarkdownEditor(): Promise<Disposable> {
     })().catch((err: unknown) => {
       // These are affordances; losing them must not surface as an unhandled rejection with no
       // context. The pane, the resolver and the serializer are already registered by here, so the
-      // preview still works - the toggle and the sync are what is missing.
-      console.error("[cadre] could not register the markdown preview view modes", err);
+      // preview still works - the toggle and the sync are what is missing, and a user looking for
+      // the Source/Preview buttons is owed the reason they are not there (#750).
+      reportWorkbenchProblem(MARKDOWN_VIEW_MODES_UNAVAILABLE, err, { offerReload: true });
     });
 
     /**

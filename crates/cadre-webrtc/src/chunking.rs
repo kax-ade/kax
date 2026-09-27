@@ -285,7 +285,11 @@ static GROUP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// `Relaxed` is the right ordering: the only requirement is that no two calls return the same
 /// number, which `fetch_add` gives on its own. Nothing is published through this counter.
 fn next_group_id() -> String {
-    format!("chk-{}-{}", sender_prefix(), to_base36(GROUP_COUNTER.fetch_add(1, Ordering::Relaxed) + 1))
+    format!(
+        "chk-{}-{}",
+        sender_prefix(),
+        to_base36(GROUP_COUNTER.fetch_add(1, Ordering::Relaxed) + 1)
+    )
 }
 
 /// The per-process prefix both id generators share, so two senders on one channel cannot collide
@@ -445,7 +449,9 @@ pub fn chunk_binary_frame(
     let budget = payload_budget(
         carrier_bytes,
         routing_bytes,
-        options.message_limit.unwrap_or(MAX_DATACHANNEL_MESSAGE_BYTES),
+        options
+            .message_limit
+            .unwrap_or(MAX_DATACHANNEL_MESSAGE_BYTES),
     );
     if budget <= 0 {
         // The routing scope alone will not fit: the floor is the only path.
@@ -482,7 +488,11 @@ static TEXT_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// the `txt-` marker is a wire concern — the far end treats the wrapper's `requestId` as an opaque
 /// group key — so the *format* is not fenced by a vector, only its uniqueness.
 fn next_text_id() -> String {
-    format!("txt-{}-{}", sender_prefix(), to_base36(TEXT_COUNTER.fetch_add(1, Ordering::Relaxed) + 1))
+    format!(
+        "txt-{}-{}",
+        sender_prefix(),
+        to_base36(TEXT_COUNTER.fetch_add(1, Ordering::Relaxed) + 1)
+    )
 }
 
 /// Split an oversized **text** frame — a `session.event`, a command — into the same carriers
@@ -824,8 +834,13 @@ impl BinaryChunkReassembler {
         let Some(seq) = seq.filter(|s| (0..=MAX_CHUNK_SEQ).contains(s)) else {
             // `String(undefined)` is "undefined" in the TypeScript's message, and the vector
             // records it, so `None` has to render the same way rather than as Rust's "None".
-            let shown = frame.header.seq.map_or_else(|| "undefined".to_owned(), |s| s.to_string());
-            self.on_drop(&format!("chunk for {request_id} has an unusable seq {shown}"));
+            let shown = frame
+                .header
+                .seq
+                .map_or_else(|| "undefined".to_owned(), |s| s.to_string());
+            self.on_drop(&format!(
+                "chunk for {request_id} has an unusable seq {shown}"
+            ));
             return None;
         };
         let size = frame.payload.len();
@@ -854,7 +869,9 @@ impl BinaryChunkReassembler {
             }
         } else {
             if !self.make_room(charge, None) {
-                self.on_drop(&format!("no room for a new group {request_id} of {size} bytes"));
+                self.on_drop(&format!(
+                    "no room for a new group {request_id} of {size} bytes"
+                ));
                 return None;
             }
             let rank = self.next_rank;
@@ -877,7 +894,10 @@ impl BinaryChunkReassembler {
         }
 
         let touched = (self.now)();
-        let group = self.groups.get_mut(&request_id).expect("just inserted or already present");
+        let group = self
+            .groups
+            .get_mut(&request_id)
+            .expect("just inserted or already present");
         // Copied, not retained: `frame.payload` is a slice of the decoder's buffer (`Bytes` keeps
         // the whole inbound message alive for as long as any slice of it lives), and holding it
         // would pin the whole message for as long as the group is open. Exactly the TypeScript's
@@ -908,7 +928,9 @@ impl BinaryChunkReassembler {
             joined.extend_from_slice(group.chunks.get(&i).expect("density just checked"));
         }
         let Some(rebuilt) = decode_binary_frame(joined) else {
-            self.on_drop(&format!("{request_id} reassembled into something that is not a binary frame"));
+            self.on_drop(&format!(
+                "{request_id} reassembled into something that is not a binary frame"
+            ));
             return None;
         };
         if is_transport_chunk(&rebuilt.header) {

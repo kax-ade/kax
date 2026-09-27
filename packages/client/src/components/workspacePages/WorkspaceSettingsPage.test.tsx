@@ -22,26 +22,6 @@ const SERVER: JoinedServer = {
   displayName: "Me",
 };
 
-/** The three routes the share panels walk: a challenge, a verify, and the user directory. */
-const relayFetch: typeof fetch = async (input) => {
-  const url = new URL(
-    typeof input === "string" || input instanceof URL ? input.toString() : input.url,
-  );
-  const known = url.pathname === "/users" || url.pathname.startsWith("/auth/");
-  const body =
-    url.pathname === "/auth/challenge"
-      ? { challengeId: "c-1", nonce: "Y2hhbGxlbmdl" }
-      : url.pathname === "/auth/verify"
-        ? { token: "t-1" }
-        : url.pathname === "/users"
-          ? [{ userId: "u-bea", displayName: "Bea", online: true }]
-          : { error: "not found" };
-  return new Response(JSON.stringify(body), {
-    status: known ? 200 : 404,
-    headers: { "content-type": "application/json" },
-  });
-};
-
 function workspaceNode(role: WorkspaceRole): OrgWorkspaceNode {
   return {
     workspaceId: "ws-core",
@@ -83,7 +63,7 @@ function seed(role: WorkspaceRole | undefined, overrides: Partial<Controller> = 
 function mount(seeded: ReturnType<typeof seed>, props: { anchor?: "invite" } = {}) {
   return render(
     <AppProvider value={{ store: seeded.store, controller: seeded.controller }}>
-      <WorkspaceSettingsPage {...props} fetchImpl={relayFetch} />
+      <WorkspaceSettingsPage {...props} />
     </AppProvider>,
   );
 }
@@ -272,6 +252,19 @@ describe("WorkspaceSettingsPage invites", () => {
     expect(invite.textContent).toContain("expires in 15 minutes");
     // Minting again is offered, because a code is single-use and the second person needs a second one.
     expect(button("create invite").textContent).toContain("Create another invite");
+  });
+
+  /*
+   * #138: no `cadre:` scheme is registered with the OS, so "open the link" sends a teammate to a
+   * click that does nothing. The instruction has to name the one place the link does work.
+   */
+  it("tells the inviter the link is pasted into + → Join, never opened", () => {
+    mount(seed("owner"));
+
+    const instructions = screen.getByText(/Send them the link or the code/).textContent ?? "";
+    expect(instructions).toContain("+ → Join");
+    expect(instructions).toMatch(/paste/i);
+    expect(instructions).not.toMatch(/\bopen\b|\bclick\b/i);
   });
 
   /*

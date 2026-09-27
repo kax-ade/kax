@@ -47,11 +47,15 @@ import {
   type WorkspaceRoute,
 } from "./route.js";
 import { LocalHomePage } from "./LocalHomePage.js";
+import { WorkspaceHomePage } from "./WorkspaceHomePage.js";
 import { MachineSettingsPage } from "./MachineSettingsPage.js";
 import { MembersPage } from "./MembersPage.js";
+import { ArchivedPage } from "./ArchivedPage.js";
 import { PluginStorePage } from "./PluginStorePage.js";
 import { SearchPage } from "./SearchPage.js";
 import { WorkspaceSettingsPage } from "./WorkspaceSettingsPage.js";
+import { FOCUS_RING } from "../ui/focus.js";
+import { HIT_TARGET_24 } from "../ui/hit-target.js";
 
 const TITLES: Record<PlainWorkspacePageId | "home", MessageKey> = {
   home: "workspace.page.homeTitle",
@@ -59,13 +63,21 @@ const TITLES: Record<PlainWorkspacePageId | "home", MessageKey> = {
   plugins: "workspace.page.pluginsTitle",
   settings: "workspace.page.settingsTitle",
   members: "workspace.page.membersTitle",
+  archived: "workspace.page.archivedTitle",
 };
 
 export function WorkspacePageHost({
   fetchImpl,
   onOpenSettings,
+  underneath: underneathProp,
 }: {
   fetchImpl?: typeof fetch;
+  /**
+   * What closing a page will reveal, from `AppShell`, which is what decides it: a conversation or a
+   * draft, a content editor (a file, a plugin tab), or -- with none of those -- home again. Without
+   * it the host infers from the store alone, which cannot see editors.
+   */
+  underneath?: "conversation" | "editor" | "home";
   /**
    * Open the app's own settings at a section. Passed through to the local home page, whose setup
    * checklist links to the daemon URL when no engine can be reached. The machine page and the plugin
@@ -81,6 +93,9 @@ export function WorkspacePageHost({
   const t = useT();
   const route = useWorkspaceRoute();
   const activeSessionId = useSessionState((s) => s.activeSessionId);
+  const activeDraftMachineId = useSessionState((s) => s.activeDraftMachineId);
+  /** Home is the local machine's page in the local workspace and the start page elsewhere (#944). */
+  const local = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind === "local");
 
   /*
    * Close when the user goes to a conversation - and *only* then.
@@ -148,8 +163,11 @@ export function WorkspacePageHost({
   }, [route]);
 
   if (!route) return null;
-  const title = titleOf(route, t);
-  const back = backOf(route);
+  const title = route.page === "home" && !local ? t("workspace.page.startTitle") : titleOf(route, t);
+  const revealed =
+    underneathProp ?? (activeSessionId !== undefined || activeDraftMachineId !== undefined ? "conversation" : "home");
+  const underneath: Underneath = revealed === "home" ? (local ? "home" : "start") : revealed;
+  const back = backOf(route, underneath);
 
   return (
     <div
@@ -184,7 +202,7 @@ export function WorkspacePageHost({
           <button
             type="button"
             aria-label={t(back.labelKey)}
-            className="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+            className={`shrink-0 rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground ${HIT_TARGET_24} ${FOCUS_RING}`}
             onClick={back.go}
           >
             <ChevronLeft className="h-4 w-4" aria-hidden />
@@ -195,13 +213,15 @@ export function WorkspacePageHost({
       {/* `min-h-0` so the body, not the column, is what scrolls - without it a long roster grows
           the flex item and pushes the header off the top of the panel. */}
       <div className="min-h-0 flex-1 overflow-hidden">
-        {route.page === "home" ? <LocalHomePage onOpenSettings={onOpenSettings} /> : null}
+        {route.page === "home" && local ? <LocalHomePage onOpenSettings={onOpenSettings} /> : null}
+        {route.page === "home" && !local ? <WorkspaceHomePage /> : null}
         {route.page === "search" ? <SearchPage /> : null}
         {route.page === "plugins" ? <PluginStorePage preferredMachineId={route.machineId} /> : null}
         {route.page === "settings" ? (
-          <WorkspaceSettingsPage anchor={route.anchor} nonce={route.nonce} fetchImpl={fetchImpl} />
+          <WorkspaceSettingsPage anchor={route.anchor} nonce={route.nonce} />
         ) : null}
         {route.page === "members" ? <MembersPage fetchImpl={fetchImpl} /> : null}
+        {route.page === "archived" ? <ArchivedPage /> : null}
         {/*
           Keyed on the machine and *only* the machine. Opening a second machine's settings must not
           inherit the first's rail position, so the id remounts. The section and the vendor must not,
@@ -244,7 +264,33 @@ function titleOf(route: WorkspaceRoute, t: ReturnType<typeof useT>): string {
  * A pair rather than two functions, so the label and the action cannot disagree: a `<` that says
  * "back to workspace settings" and lands on the chat is worse than either.
  */
-function backOf(route: WorkspaceRoute): { labelKey: MessageKey; go: () => void } | null {
+/**
+ * What dismissing a workspace page reveals, from the facts `AppShell` holds.
+ *
+ * A focused file or plugin tab comes first: focusing one leaves `activeSessionId` where it was (it is
+ * what reopens the chat when that tab closes) and clears `sessionEditorActive`, so a remembered
+ * session is not what is on screen. Then a conversation or draft; then any content editor, which
+ * keeps home away (`keepsHomeAway`); and with none of those, home again.
+ */
+export function pageUnderneathOf(facts: {
+  sessionOpen: boolean;
+  draftOpen: boolean;
+  editorOpen: boolean;
+  sessionEditorActive: boolean | undefined;
+}): "conversation" | "editor" | "home" {
+  if (facts.editorOpen && facts.sessionEditorActive === false) return "editor";
+  if (facts.sessionOpen || facts.draftOpen) return "conversation";
+  return facts.editorOpen ? "editor" : "home";
+}
+
+/**
+ * What closing a page reveals, for the label to name. With no conversation, draft or content editor
+ * open, `AppShell` puts the home page back -- "This machine" in a local workspace, "Start" in a shared
+ * one -- so a `<` that said "back to the conversation" there named a conversation that is not open.
+ */
+type Underneath = "conversation" | "editor" | "home" | "start";
+
+function backOf(route: WorkspaceRoute, underneath: Underneath = "conversation"): { labelKey: MessageKey; go: () => void } | null {
   // Home has nowhere to go back *to*: it is the empty editor for a local workspace, so closing it
   // reveals nothing and `AppShell` reopens it on the next render. `null` rather than a no-op handler,
   // so the header can leave the control out entirely instead of drawing a dead one.
@@ -256,7 +302,15 @@ function backOf(route: WorkspaceRoute): { labelKey: MessageKey; go: () => void }
       go: () => openWorkspacePage("settings", returnTo),
     };
   }
-  return { labelKey: "workspace.page.backAria", go: () => closeWorkspacePage() };
+  const labelKey: MessageKey =
+    underneath === "home"
+      ? "workspace.page.backToHomeAria"
+      : underneath === "start"
+        ? "workspace.page.backToStartAria"
+        : underneath === "editor"
+          ? "workspace.page.backToEditorAria"
+          : "workspace.page.backAria";
+  return { labelKey, go: () => closeWorkspacePage() };
 }
 
 /** The back gesture itself, for the keyboard route in. A page with no back ignores Escape. */

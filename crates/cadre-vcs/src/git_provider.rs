@@ -447,7 +447,9 @@ pub fn validate_ref(git_ref: &str, what: &'static str) -> Result<()> {
     } else if git_ref.contains('\0') {
         Some("it contains a NUL byte")
     } else if git_ref.contains(FORBIDDEN) {
-        Some("git forbids ^ ~ : ? * [ \\ and space in a ref name, and reads them as revision syntax")
+        Some(
+            "git forbids ^ ~ : ? * [ \\ and space in a ref name, and reads them as revision syntax",
+        )
     } else if git_ref.contains("..") || git_ref.contains("@{") {
         Some("`..` and `@{` are revision syntax, not part of a ref name")
     } else if git_ref.chars().any(char::is_control) {
@@ -696,7 +698,7 @@ mod tests {
     fn parses_the_measured_worktree_list_transcript() {
         // Captured verbatim from `git worktree list --porcelain -z` (NULs shown as `@` there):
         // `worktree C:/…/vcsprobe@HEAD 04afdfd…@branch refs/heads/main@@`
-        let stdout = "worktree C:/Users/ADMIN/AppData/Local/Temp/vcsprobe\0\
+        let stdout = "worktree C:/Users/you/AppData/Local/Temp/vcsprobe\0\
                       HEAD 04afdfd8fd442dc6269e5f4123b591a93183e929\0\
                       branch refs/heads/main\0\0";
         let worktrees = parse_worktree_list(stdout);
@@ -705,7 +707,7 @@ mod tests {
         assert!(worktrees[0].is_primary);
         assert_eq!(
             worktrees[0].path,
-            normalize("C:/Users/ADMIN/AppData/Local/Temp/vcsprobe")
+            normalize("C:/Users/you/AppData/Local/Temp/vcsprobe")
         );
     }
 
@@ -733,7 +735,8 @@ mod tests {
 
     #[test]
     fn an_empty_worktree_path_does_not_steal_the_primary_flag() {
-        let worktrees = parse_worktree_list("worktree \0worktree /real\0branch refs/heads/main\0\0");
+        let worktrees =
+            parse_worktree_list("worktree \0worktree /real\0branch refs/heads/main\0\0");
         assert_eq!(worktrees.len(), 1);
         assert_eq!(worktrees[0].git_ref, "main");
         assert!(worktrees[0].is_primary);
@@ -773,7 +776,10 @@ mod tests {
         }
         // …and the shapes real branches take are still accepted.
         for good in ["main", "feat/x", "release-1.2.3", "user/JIRA-42_fix"] {
-            assert!(validate_ref(good, "a ref").is_ok(), "{good:?} is a legal branch name");
+            assert!(
+                validate_ref(good, "a ref").is_ok(),
+                "{good:?} is a legal branch name"
+            );
         }
     }
 }

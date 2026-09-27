@@ -70,9 +70,15 @@ impl ClaudeHome {
             Some(dir) => {
                 let dir = PathBuf::from(dir);
                 let json = dir.join(".claude.json");
-                Self { config_dir: dir, json }
+                Self {
+                    config_dir: dir,
+                    json,
+                }
             }
-            None => Self { config_dir: home.join(".claude"), json: home.join(".claude.json") },
+            None => Self {
+                config_dir: home.join(".claude"),
+                json: home.join(".claude.json"),
+            },
         }
     }
 }
@@ -151,12 +157,16 @@ pub fn ambient_mcp_servers(
                 if approvals.allows(&name) {
                     approved.insert(name, config);
                 } else {
-                    out.skipped.push(format!("{}: `{name}` is not approved for this project", mcp_json.display()));
+                    out.skipped.push(format!(
+                        "{}: `{name}` is not approved for this project",
+                        mcp_json.display()
+                    ));
                 }
             }
             layers.push(("project", approved));
         } else {
-            out.skipped.push(format!("{}: no `mcpServers` object", mcp_json.display()));
+            out.skipped
+                .push(format!("{}: no `mcpServers` object", mcp_json.display()));
         }
     }
 
@@ -165,13 +175,21 @@ pub fn ambient_mcp_servers(
         let disabled: Vec<String> = j
             .get("disabledMcpServers")
             .and_then(Value::as_array)
-            .map(|d| d.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .map(|d| {
+                d.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
             .unwrap_or_default();
         if let Some(user) = j.get("mcpServers").and_then(Value::as_object) {
             let mut kept = Map::new();
             for (name, config) in server_entries(user, &home.json, &mut out.skipped) {
                 if disabled.contains(&name) {
-                    out.skipped.push(format!("{}: `{name}` is in disabledMcpServers", home.json.display()));
+                    out.skipped.push(format!(
+                        "{}: `{name}` is in disabledMcpServers",
+                        home.json.display()
+                    ));
                 } else {
                     kept.insert(name, config);
                 }
@@ -197,7 +215,10 @@ pub fn ambient_mcp_servers(
             }
         }
     }
-    let installed = home.config_dir.join("plugins").join("installed_plugins.json");
+    let installed = home
+        .config_dir
+        .join("plugins")
+        .join("installed_plugins.json");
     if let Some(doc) = read_object(files, &installed, &mut out.skipped) {
         let mut plugin_servers = Map::new();
         if let Some(plugins) = doc.get("plugins").and_then(Value::as_object) {
@@ -211,15 +232,21 @@ pub fn ambient_mcp_servers(
                         Some("project") => entry
                             .get("projectPath")
                             .and_then(Value::as_str)
-                            .is_some_and(|p| same_path(p, &cwd.to_string_lossy(), case_insensitive_paths)),
+                            .is_some_and(|p| {
+                                same_path(p, &cwd.to_string_lossy(), case_insensitive_paths)
+                            }),
                         _ => true,
                     };
                     if !applies {
                         continue;
                     }
-                    let Some(install) = entry.get("installPath").and_then(Value::as_str) else { continue };
+                    let Some(install) = entry.get("installPath").and_then(Value::as_str) else {
+                        continue;
+                    };
                     let manifest = PathBuf::from(install).join(".mcp.json");
-                    let Some(text) = files.read(&manifest) else { continue };
+                    let Some(text) = files.read(&manifest) else {
+                        continue;
+                    };
                     let parsed: Value = match serde_json::from_str(&text) {
                         Ok(v) => v,
                         Err(e) => {
@@ -235,7 +262,9 @@ pub fn ambient_mcp_servers(
                         .cloned()
                         .unwrap_or_default();
                     for (server, config) in server_entries(&servers, &manifest, &mut out.skipped) {
-                        plugin_servers.entry(format!("plugin:{plugin}:{server}")).or_insert(config);
+                        plugin_servers
+                            .entry(format!("plugin:{plugin}:{server}"))
+                            .or_insert(config);
                     }
                 }
             }
@@ -258,7 +287,10 @@ pub fn ambient_mcp_servers(
 /// Lay `session` (CADRE's own `SpawnArgs.mcpServers`) over `ambient`: the session's entry wins a
 /// name, whole — the position `--mcp-config` was measured to take against the CLI's own files.
 #[must_use]
-pub fn merge_session_over(ambient: Map<String, Value>, session: Map<String, Value>) -> Map<String, Value> {
+pub fn merge_session_over(
+    ambient: Map<String, Value>,
+    session: Map<String, Value>,
+) -> Map<String, Value> {
     let mut out = ambient;
     for (name, config) in session {
         out.insert(name, config);
@@ -276,10 +308,17 @@ struct Approvals {
 
 impl Approvals {
     fn absorb(&mut self, doc: &Map<String, Value>) {
-        if doc.get("enableAllProjectMcpServers").and_then(Value::as_bool) == Some(true) {
+        if doc
+            .get("enableAllProjectMcpServers")
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
             self.all = true;
         }
-        for (key, into) in [("enabledMcpjsonServers", &mut self.enabled), ("disabledMcpjsonServers", &mut self.disabled)] {
+        for (key, into) in [
+            ("enabledMcpjsonServers", &mut self.enabled),
+            ("disabledMcpjsonServers", &mut self.disabled),
+        ] {
             if let Some(list) = doc.get(key).and_then(Value::as_array) {
                 into.extend(list.iter().filter_map(Value::as_str).map(str::to_string));
             }
@@ -295,7 +334,11 @@ impl Approvals {
     }
 }
 
-fn read_object(files: &dyn FileReader, path: &Path, skipped: &mut Vec<String>) -> Option<Map<String, Value>> {
+fn read_object(
+    files: &dyn FileReader,
+    path: &Path,
+    skipped: &mut Vec<String>,
+) -> Option<Map<String, Value>> {
     let text = files.read(path)?;
     match serde_json::from_str::<Value>(&text) {
         Ok(Value::Object(map)) => Some(map),
@@ -319,7 +362,11 @@ fn read_object(files: &dyn FileReader, path: &Path, skipped: &mut Vec<String>) -
 /// to start. Validating here would make CADRE's idea of a valid server the one that counts, and
 /// the vendor's is the one that does; the spawn does not fail either way. (An independent review
 /// proposed the stricter check; rejected on that measurement.)
-fn server_entries(map: &Map<String, Value>, from: &Path, skipped: &mut Vec<String>) -> Map<String, Value> {
+fn server_entries(
+    map: &Map<String, Value>,
+    from: &Path,
+    skipped: &mut Vec<String>,
+) -> Map<String, Value> {
     let mut out = Map::new();
     for (name, config) in map {
         if config.is_object() {
@@ -334,7 +381,11 @@ fn server_entries(map: &Map<String, Value>, from: &Path, skipped: &mut Vec<Strin
 /// Every `projects` entry that names `cwd`, exact spelling first and the rest in a stable order —
 /// so the result does not depend on `serde_json::Map`'s iteration order, which is insertion order
 /// when any crate in the build turns on `preserve_order`.
-fn project_entries_for(projects: &Map<String, Value>, cwd: &Path, case_insensitive: bool) -> Vec<Map<String, Value>> {
+fn project_entries_for(
+    projects: &Map<String, Value>,
+    cwd: &Path,
+    case_insensitive: bool,
+) -> Vec<Map<String, Value>> {
     let wanted = cwd.to_string_lossy();
     let mut matches: Vec<(&String, &Map<String, Value>)> = projects
         .iter()
@@ -343,9 +394,14 @@ fn project_entries_for(projects: &Map<String, Value>, cwd: &Path, case_insensiti
         .collect();
     matches.sort_by(|(a, _), (b, _)| {
         // The spelling the CLI would itself look up (`process.cwd()`) comes first; ties by name.
-        (a.as_str() != wanted).cmp(&(b.as_str() != wanted)).then_with(|| a.cmp(b))
+        (a.as_str() != wanted)
+            .cmp(&(b.as_str() != wanted))
+            .then_with(|| a.cmp(b))
     });
-    matches.into_iter().map(|(_, entry)| entry.clone()).collect()
+    matches
+        .into_iter()
+        .map(|(_, entry)| entry.clone())
+        .collect()
 }
 
 /// Two path spellings of one directory: separators normalised, one trailing separator forgiven,
@@ -354,7 +410,11 @@ fn same_path(a: &str, b: &str, case_insensitive: bool) -> bool {
     let norm = |s: &str| {
         let s = s.replace('\\', "/");
         let s = s.strip_suffix('/').unwrap_or(&s).to_string();
-        if case_insensitive { s.to_lowercase() } else { s }
+        if case_insensitive {
+            s.to_lowercase()
+        } else {
+            s
+        }
     };
     norm(a) == norm(b)
 }
@@ -458,7 +518,12 @@ mod tests {
 
     impl Files {
         fn new(entries: &[(&str, Value)]) -> Self {
-            Self(entries.iter().map(|(p, v)| (norm(p), v.to_string())).collect())
+            Self(
+                entries
+                    .iter()
+                    .map(|(p, v)| (norm(p), v.to_string()))
+                    .collect(),
+            )
         }
         fn with_text(mut self, path: &str, text: &str) -> Self {
             self.0.insert(norm(path), text.to_string());
@@ -479,11 +544,17 @@ mod tests {
     const CWD: &str = "C:/work/proj";
 
     fn home() -> ClaudeHome {
-        ClaudeHome { config_dir: PathBuf::from("C:/Users/ann/.claude"), json: PathBuf::from("C:/Users/ann/.claude.json") }
+        ClaudeHome {
+            config_dir: PathBuf::from("C:/Users/ann/.claude"),
+            json: PathBuf::from("C:/Users/ann/.claude.json"),
+        }
     }
 
     fn env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     fn read(files: &Files) -> AmbientMcp {
@@ -522,8 +593,14 @@ mod tests {
         )]);
         let out = read(&files);
         assert_eq!(names(&out), ["perforce", "pycharm"]);
-        assert_eq!(out.servers["perforce"]["command"], json!("C:\\tools\\p4-mcp-server.exe"));
-        assert_eq!(out.skipped, vec!["C:/Users/ann/.claude.json: `monolith` is in disabledMcpServers"]);
+        assert_eq!(
+            out.servers["perforce"]["command"],
+            json!("C:\\tools\\p4-mcp-server.exe")
+        );
+        assert_eq!(
+            out.skipped,
+            vec!["C:/Users/ann/.claude.json: `monolith` is in disabledMcpServers"]
+        );
     }
 
     #[test]
@@ -540,12 +617,21 @@ mod tests {
         )]);
         let out = read(&files);
         assert_eq!(names(&out), ["only-user", "shared", "unreal"]);
-        assert_eq!(out.servers["shared"]["command"], json!("local-copy"), "whole entry from the higher scope");
+        assert_eq!(
+            out.servers["shared"]["command"],
+            json!("local-copy"),
+            "whole entry from the higher scope"
+        );
         // Case, too, on Windows: the CLI's keys keep whatever case the shell used.
-        let upper = ambient_mcp_servers(&files, &home(), Path::new("c:/WORK/proj/"), &env(&[]), true);
+        let upper =
+            ambient_mcp_servers(&files, &home(), Path::new("c:/WORK/proj/"), &env(&[]), true);
         assert!(upper.servers.contains_key("unreal"), "{upper:?}");
-        let exact = ambient_mcp_servers(&files, &home(), Path::new("c:/WORK/proj"), &env(&[]), false);
-        assert!(!exact.servers.contains_key("unreal"), "case-sensitive platforms compare exactly");
+        let exact =
+            ambient_mcp_servers(&files, &home(), Path::new("c:/WORK/proj"), &env(&[]), false);
+        assert!(
+            !exact.servers.contains_key("unreal"),
+            "case-sensitive platforms compare exactly"
+        );
     }
 
     /// `.mcp.json` needs approval, and the approval can come from either of the two places the CLI
@@ -558,30 +644,54 @@ mod tests {
         // Approved by name in ~/.claude.json's project entry.
         let files = Files::new(&[
             ("C:/work/proj/.mcp.json", mcp.clone()),
-            ("C:/Users/ann/.claude.json", json!({ "projects": { "C:/work/proj": { "enabledMcpjsonServers": ["a"] } } })),
+            (
+                "C:/Users/ann/.claude.json",
+                json!({ "projects": { "C:/work/proj": { "enabledMcpjsonServers": ["a"] } } }),
+            ),
         ]);
         assert_eq!(names(&read(&files)), ["a"]);
 
         // Approved by the blanket flag in settings.local.json, minus one disabled in settings.json.
         let files = Files::new(&[
             ("C:/work/proj/.mcp.json", mcp.clone()),
-            ("C:/work/proj/.claude/settings.local.json", json!({ "enableAllProjectMcpServers": true })),
-            ("C:/work/proj/.claude/settings.json", json!({ "disabledMcpjsonServers": ["c"] })),
+            (
+                "C:/work/proj/.claude/settings.local.json",
+                json!({ "enableAllProjectMcpServers": true }),
+            ),
+            (
+                "C:/work/proj/.claude/settings.json",
+                json!({ "disabledMcpjsonServers": ["c"] }),
+            ),
         ]);
         let out = read(&files);
         assert_eq!(names(&out), ["a", "b", "d"]);
-        assert!(out.skipped.iter().any(|s| s.contains("`c` is not approved")), "{:?}", out.skipped);
+        assert!(
+            out.skipped
+                .iter()
+                .any(|s| s.contains("`c` is not approved")),
+            "{:?}",
+            out.skipped
+        );
 
         // Enabled in one place and disabled in another: disabled wins.
         let files = Files::new(&[
             ("C:/work/proj/.mcp.json", mcp),
-            ("C:/Users/ann/.claude.json", json!({ "projects": { "C:/work/proj": { "enabledMcpjsonServers": ["a", "b"] } } })),
-            ("C:/work/proj/.claude/settings.local.json", json!({ "disabledMcpjsonServers": ["b"] })),
+            (
+                "C:/Users/ann/.claude.json",
+                json!({ "projects": { "C:/work/proj": { "enabledMcpjsonServers": ["a", "b"] } } }),
+            ),
+            (
+                "C:/work/proj/.claude/settings.local.json",
+                json!({ "disabledMcpjsonServers": ["b"] }),
+            ),
         ]);
         assert_eq!(names(&read(&files)), ["a"]);
 
         // No approval anywhere: nothing loads, and each refusal is recorded.
-        let files = Files::new(&[("C:/work/proj/.mcp.json", json!({ "mcpServers": { "a": { "command": "a" } } }))]);
+        let files = Files::new(&[(
+            "C:/work/proj/.mcp.json",
+            json!({ "mcpServers": { "a": { "command": "a" } } }),
+        )]);
         let out = read(&files);
         assert!(out.servers.is_empty());
         assert_eq!(out.skipped.len(), 1);
@@ -593,13 +703,18 @@ mod tests {
     #[test]
     fn plugin_servers_load_for_enabled_plugins_that_apply_here() {
         let files = Files::new(&[
-            ("C:/Users/ann/.claude/settings.json", json!({ "enabledPlugins": {
+            (
+                "C:/Users/ann/.claude/settings.json",
+                json!({ "enabledPlugins": {
                 "playwright@claude-plugins-official": true,
                 "github@claude-plugins-official": true,
                 "unreal@some-market": true,
                 "off@claude-plugins-official": false,
-            } })),
-            ("C:/Users/ann/.claude/plugins/installed_plugins.json", json!({ "version": 2, "plugins": {
+            } }),
+            ),
+            (
+                "C:/Users/ann/.claude/plugins/installed_plugins.json",
+                json!({ "version": 2, "plugins": {
                 "playwright@claude-plugins-official": [{ "scope": "user", "installPath": "C:\\Users\\ann\\.claude\\plugins\\cache\\pw\\1.0.0" }],
                 "github@claude-plugins-official": [{ "scope": "user", "installPath": "C:/Users/ann/.claude/plugins/cache/gh/1.0.0" }],
                 "unreal@some-market": [
@@ -608,38 +723,75 @@ mod tests {
                 ],
                 "off@claude-plugins-official": [{ "scope": "user", "installPath": "C:/Users/ann/.claude/plugins/cache/off/1" }],
                 "no-mcp@claude-plugins-official": [{ "scope": "user", "installPath": "C:/Users/ann/.claude/plugins/cache/nomcp/1" }],
-            } })),
-            ("C:/Users/ann/.claude/plugins/cache/pw/1.0.0/.mcp.json", json!({ "playwright": { "command": "npx", "args": ["@playwright/mcp@latest"] } })),
-            ("C:/Users/ann/.claude/plugins/cache/gh/1.0.0/.mcp.json", json!({ "mcpServers": { "github": { "type": "http", "url": "https://api.githubcopilot.com/mcp/" } } })),
-            ("C:/Users/ann/.claude/plugins/cache/ue/1/.mcp.json", json!({ "unreal": { "command": "ue-mcp" } })),
-            ("C:/Users/ann/.claude/plugins/cache/off/1/.mcp.json", json!({ "off": { "command": "never" } })),
+            } }),
+            ),
+            (
+                "C:/Users/ann/.claude/plugins/cache/pw/1.0.0/.mcp.json",
+                json!({ "playwright": { "command": "npx", "args": ["@playwright/mcp@latest"] } }),
+            ),
+            (
+                "C:/Users/ann/.claude/plugins/cache/gh/1.0.0/.mcp.json",
+                json!({ "mcpServers": { "github": { "type": "http", "url": "https://api.githubcopilot.com/mcp/" } } }),
+            ),
+            (
+                "C:/Users/ann/.claude/plugins/cache/ue/1/.mcp.json",
+                json!({ "unreal": { "command": "ue-mcp" } }),
+            ),
+            (
+                "C:/Users/ann/.claude/plugins/cache/off/1/.mcp.json",
+                json!({ "off": { "command": "never" } }),
+            ),
         ]);
         let out = read(&files);
         assert_eq!(
             names(&out),
-            ["plugin:github:github", "plugin:playwright:playwright", "plugin:unreal:unreal"],
-            "{:?}", out.skipped
+            [
+                "plugin:github:github",
+                "plugin:playwright:playwright",
+                "plugin:unreal:unreal"
+            ],
+            "{:?}",
+            out.skipped
         );
-        assert_eq!(out.servers["plugin:playwright:playwright"]["args"], json!(["@playwright/mcp@latest"]));
+        assert_eq!(
+            out.servers["plugin:playwright:playwright"]["args"],
+            json!(["@playwright/mcp@latest"])
+        );
 
         // Another directory: the project-scoped plugin no longer applies.
-        let elsewhere = ambient_mcp_servers(&files, &home(), Path::new("C:/other"), &env(&[]), true);
-        assert_eq!(names(&elsewhere), ["plugin:github:github", "plugin:playwright:playwright"]);
+        let elsewhere =
+            ambient_mcp_servers(&files, &home(), Path::new("C:/other"), &env(&[]), true);
+        assert_eq!(
+            names(&elsewhere),
+            ["plugin:github:github", "plugin:playwright:playwright"]
+        );
     }
 
     #[test]
     fn the_scopes_stack_local_over_project_over_user_over_plugins() {
         let files = Files::new(&[
-            ("C:/Users/ann/.claude.json", json!({
-                "mcpServers": { "x": { "command": "user" }, "y": { "command": "user" }, "z": { "command": "user" } },
-                "projects": { "C:/work/proj": {
-                    "mcpServers": { "x": { "command": "local" } },
-                    "enableAllProjectMcpServers": true,
-                } },
-            })),
-            ("C:/work/proj/.mcp.json", json!({ "mcpServers": { "x": { "command": "project" }, "y": { "command": "project" } } })),
-            ("C:/Users/ann/.claude/settings.json", json!({ "enabledPlugins": { "p@m": true } })),
-            ("C:/Users/ann/.claude/plugins/installed_plugins.json", json!({ "plugins": { "p@m": [{ "scope": "user", "installPath": "C:/p" }] } })),
+            (
+                "C:/Users/ann/.claude.json",
+                json!({
+                    "mcpServers": { "x": { "command": "user" }, "y": { "command": "user" }, "z": { "command": "user" } },
+                    "projects": { "C:/work/proj": {
+                        "mcpServers": { "x": { "command": "local" } },
+                        "enableAllProjectMcpServers": true,
+                    } },
+                }),
+            ),
+            (
+                "C:/work/proj/.mcp.json",
+                json!({ "mcpServers": { "x": { "command": "project" }, "y": { "command": "project" } } }),
+            ),
+            (
+                "C:/Users/ann/.claude/settings.json",
+                json!({ "enabledPlugins": { "p@m": true } }),
+            ),
+            (
+                "C:/Users/ann/.claude/plugins/installed_plugins.json",
+                json!({ "plugins": { "p@m": [{ "scope": "user", "installPath": "C:/p" }] } }),
+            ),
             ("C:/p/.mcp.json", json!({ "q": { "command": "plugin" } })),
         ]);
         let out = read(&files);
@@ -651,8 +803,16 @@ mod tests {
 
     #[test]
     fn the_session_lays_over_the_ambient_set_and_wins_a_name() {
-        let ambient: Map<String, Value> = json!({ "a": { "command": "ambient" }, "b": { "command": "ambient" } }).as_object().unwrap().clone();
-        let session: Map<String, Value> = json!({ "b": { "command": "session" }, "c": { "command": "session" } }).as_object().unwrap().clone();
+        let ambient: Map<String, Value> =
+            json!({ "a": { "command": "ambient" }, "b": { "command": "ambient" } })
+                .as_object()
+                .unwrap()
+                .clone();
+        let session: Map<String, Value> =
+            json!({ "b": { "command": "session" }, "c": { "command": "session" } })
+                .as_object()
+                .unwrap()
+                .clone();
         let merged = merge_session_over(ambient, session);
         let mut keys: Vec<&String> = merged.keys().collect();
         keys.sort();
@@ -664,43 +824,78 @@ mod tests {
     #[test]
     fn environment_references_expand_and_unset_ones_stay_visible() {
         let files = Files::new(&[
-            ("C:/Users/ann/.claude.json", json!({ "projects": { "C:/work/proj": { "enableAllProjectMcpServers": true } } })),
-            ("C:/work/proj/.mcp.json", json!({ "mcpServers": { "gh": {
+            (
+                "C:/Users/ann/.claude.json",
+                json!({ "projects": { "C:/work/proj": { "enableAllProjectMcpServers": true } } }),
+            ),
+            (
+                "C:/work/proj/.mcp.json",
+                json!({ "mcpServers": { "gh": {
                 "type": "http", "url": "${GH_URL:-https://api.githubcopilot.com/mcp/}",
                 "headers": { "Authorization": "Bearer ${GITHUB_PERSONAL_ACCESS_TOKEN}" },
                 "args": ["--home", "${HOME}", "${MISSING}"],
-            } } })),
+            } } }),
+            ),
         ]);
         let out = ambient_mcp_servers(
-            &files, &home(), Path::new(CWD),
-            &env(&[("GITHUB_PERSONAL_ACCESS_TOKEN", "ghp_x"), ("HOME", "/home/ann")]),
+            &files,
+            &home(),
+            Path::new(CWD),
+            &env(&[
+                ("GITHUB_PERSONAL_ACCESS_TOKEN", "ghp_x"),
+                ("HOME", "/home/ann"),
+            ]),
             true,
         );
         let gh = &out.servers["gh"];
-        assert_eq!(gh["url"], json!("https://api.githubcopilot.com/mcp/"), "default taken when unset");
+        assert_eq!(
+            gh["url"],
+            json!("https://api.githubcopilot.com/mcp/"),
+            "default taken when unset"
+        );
         assert_eq!(gh["headers"]["Authorization"], json!("Bearer ghp_x"));
-        assert_eq!(gh["args"], json!(["--home", "/home/ann", "${MISSING}"]), "unset without default stays literal");
+        assert_eq!(
+            gh["args"],
+            json!(["--home", "/home/ann", "${MISSING}"]),
+            "unset without default stays literal"
+        );
     }
 
     #[test]
     fn a_file_that_is_not_json_is_skipped_with_its_error_and_nothing_else_is_lost() {
-        let files = Files::new(&[("C:/Users/ann/.claude.json", json!({ "mcpServers": { "ok": { "command": "ok" }, "bad": "not an object" } }))])
-            .with_text("C:/work/proj/.mcp.json", "{ this is not json");
+        let files = Files::new(&[(
+            "C:/Users/ann/.claude.json",
+            json!({ "mcpServers": { "ok": { "command": "ok" }, "bad": "not an object" } }),
+        )])
+        .with_text("C:/work/proj/.mcp.json", "{ this is not json");
         let out = read(&files);
         assert_eq!(names(&out), ["ok"]);
         assert_eq!(out.skipped.len(), 2, "{:?}", out.skipped);
         assert!(out.skipped.iter().any(|s| s.contains(".mcp.json")));
-        assert!(out.skipped.iter().any(|s| s.contains("`bad` is not an object")));
+        assert!(out
+            .skipped
+            .iter()
+            .any(|s| s.contains("`bad` is not an object")));
     }
 
     #[test]
     fn the_config_dir_moves_with_the_environment_variable() {
-        let plain = ClaudeHome::from_env(&env(&[("USERPROFILE", "C:\\Users\\ann"), ("HOME", "/home/ann")]));
-        let expected_home = if cfg!(windows) { PathBuf::from("C:\\Users\\ann") } else { PathBuf::from("/home/ann") };
+        let plain = ClaudeHome::from_env(&env(&[
+            ("USERPROFILE", "C:\\Users\\ann"),
+            ("HOME", "/home/ann"),
+        ]));
+        let expected_home = if cfg!(windows) {
+            PathBuf::from("C:\\Users\\ann")
+        } else {
+            PathBuf::from("/home/ann")
+        };
         assert_eq!(plain.config_dir, expected_home.join(".claude"));
         assert_eq!(plain.json, expected_home.join(".claude.json"));
 
-        let moved = ClaudeHome::from_env(&env(&[("CLAUDE_CONFIG_DIR", "D:/cfg"), ("USERPROFILE", "C:\\Users\\ann")]));
+        let moved = ClaudeHome::from_env(&env(&[
+            ("CLAUDE_CONFIG_DIR", "D:/cfg"),
+            ("USERPROFILE", "C:\\Users\\ann"),
+        ]));
         assert_eq!(moved.config_dir, PathBuf::from("D:/cfg"));
         assert_eq!(moved.json, PathBuf::from("D:/cfg").join(".claude.json"));
     }
@@ -709,17 +904,37 @@ mod tests {
     fn expand_str_handles_the_edges() {
         let e = env(&[("A", "1"), ("EMPTY", ""), ("HOME", "/home/ann")]);
         assert_eq!(expand_str("${A}${A}", &e), "11");
-        assert_eq!(expand_str("x${A", &e), "x${A", "an unterminated reference is left alone");
-        assert_eq!(expand_str("${B:-}", &e), "", "an empty default is a default");
-        assert_eq!(expand_str("${B:-a:-b}", &e), "a:-b", "only the first `:-` splits");
+        assert_eq!(
+            expand_str("x${A", &e),
+            "x${A",
+            "an unterminated reference is left alone"
+        );
+        assert_eq!(
+            expand_str("${B:-}", &e),
+            "",
+            "an empty default is a default"
+        );
+        assert_eq!(
+            expand_str("${B:-a:-b}", &e),
+            "a:-b",
+            "only the first `:-` splits"
+        );
         assert_eq!(expand_str("plain", &e), "plain");
         // Shell semantics, raised by an independent review: empty is unset for `:-`, and a default
         // may nest a reference — so the closing brace is the matching one, not the first one.
         assert_eq!(expand_str("${EMPTY:-fallback}", &e), "fallback");
-        assert_eq!(expand_str("${EMPTY}", &e), "", "no default: empty stays empty");
+        assert_eq!(
+            expand_str("${EMPTY}", &e),
+            "",
+            "no default: empty stays empty"
+        );
         assert_eq!(expand_str("${ROOT:-${HOME}/bin}", &e), "/home/ann/bin");
         assert_eq!(expand_str("${ROOT:-${NOPE:-x}}/y", &e), "x/y");
-        assert_eq!(expand_str("${A:-${HOME}}", &e), "1", "a set variable never reaches its default");
+        assert_eq!(
+            expand_str("${A:-${HOME}}", &e),
+            "1",
+            "a set variable never reaches its default"
+        );
     }
 
     /// The real split on this machine: one spelling of the same directory carries the approvals,
@@ -729,11 +944,17 @@ mod tests {
     #[test]
     fn both_spellings_of_one_directory_are_read_together() {
         let files = Files::new(&[
-            ("C:/Users/ann/.claude.json", json!({ "projects": {
+            (
+                "C:/Users/ann/.claude.json",
+                json!({ "projects": {
                 "C:/work/proj": { "mcpServers": { "local-a": { "command": "a" } }, "enabledMcpjsonServers": [], "disabledMcpjsonServers": [] },
                 "C:\\work\\proj": { "enabledMcpjsonServers": ["project-b"], "disabledMcpjsonServers": ["project-c"] },
-            } })),
-            ("C:/work/proj/.mcp.json", json!({ "mcpServers": { "project-b": { "command": "b" }, "project-c": { "command": "c" } } })),
+            } }),
+            ),
+            (
+                "C:/work/proj/.mcp.json",
+                json!({ "mcpServers": { "project-b": { "command": "b" }, "project-c": { "command": "c" } } }),
+            ),
         ]);
         let out = read(&files);
         assert_eq!(names(&out), ["local-a", "project-b"], "{:?}", out.skipped);
@@ -747,9 +968,16 @@ mod tests {
                 "C:/work/proj": { "mcpServers": { "x": { "command": "slash-copy" } } },
             } }),
         )]);
-        let slash = ambient_mcp_servers(&files, &home(), Path::new("C:/work/proj"), &env(&[]), true);
+        let slash =
+            ambient_mcp_servers(&files, &home(), Path::new("C:/work/proj"), &env(&[]), true);
         assert_eq!(slash.servers["x"]["command"], json!("slash-copy"));
-        let back = ambient_mcp_servers(&files, &home(), Path::new("C:\\work\\proj"), &env(&[]), true);
+        let back = ambient_mcp_servers(
+            &files,
+            &home(),
+            Path::new("C:\\work\\proj"),
+            &env(&[]),
+            true,
+        );
         assert_eq!(back.servers["x"]["command"], json!("backslash-copy"));
     }
 }

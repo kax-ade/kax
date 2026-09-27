@@ -1,3 +1,4 @@
+import { sessionPinKey } from "../store/sessionPins.js";
 import type {
   MachineInfo,
   OrgCheckoutInfo,
@@ -7,16 +8,19 @@ import type {
   SessionEventMsg,
   SessionSummary,
   VcsHealth,
+  WorktreeInfo,
 } from "@cadre/protocol";
 import {
   NO_DIRECTORY_KEY,
   groupSessionsByMachine,
   normalizePath,
   registrableFolder,
+  sessionFolder,
   type ProjectGroup,
 } from "./machine-overview.js";
 import { machineSessionWindowSpan, type MachineSessionView } from "../store/machineSessionView.js";
 import { topLevelSessions } from "../store/subagents.js";
+import { partitionAutomated, type AutomatedFilter } from "../store/automated.js";
 import { t } from "../i18n/index.js";
 
 /**
@@ -114,25 +118,18 @@ export interface HostGroup {
    */
   known: boolean;
   /**
-   * This machine, offered *before* it has a relay identity at all.
+   * This row came from a **persisted snapshot**, or was live until the relay went away.
    *
-   * The one row whose `machineId` is a local sentinel rather than a relay id
-   * ({@link PENDING_LOCAL_MACHINE_ID}), because there is nothing to name yet: clicking it enrols the
-   * box first and spawns second. `known` is false for the same reason it is false on a synthetic
-   * group -- the roster does not have this id -- but the two are opposites in intent, so callers must
-   * branch on `pending` rather than on `known`. A synthetic row is a report; this is an offer.
+   * Beside {@link known} rather than folded into it, because they are different sentences a reader
+   * needs told differently. `known: false` is "the roster does not name this machine" — a synthetic
+   * row, invented by a session or a checkout, about which nothing at all is known. This is "the
+   * relay is unreachable, so what you are looking at is from the last time it answered", and it has
+   * a *date* to give.
+   *
+   * Both file the row under OFFLINE and both refuse the `+`. Only this one earns a mark on the row.
    */
-  pending?: true;
+  seeded: boolean;
 }
-
-/**
- * The `machineId` of the pending row.
- *
- * A sentinel rather than a real id, and it has to be unmistakable: every relay machine id is minted
- * by the relay, so a `:` keeps this out of that space and makes an accidental spawn against it fail
- * loudly at the daemon rather than silently address someone else's machine.
- */
-export const PENDING_LOCAL_MACHINE_ID = "pending:this-machine";
 
 /**
  * **The machine roster, split by liveness and sorted by name** -- the order the chat list draws.
@@ -152,12 +149,7 @@ export const PENDING_LOCAL_MACHINE_ID = "pending:this-machine";
  * sidebar chooses to stack rows. Ordering for display is a presentation concern, so it is computed
  * from `hosts` rather than baked into it, and `hosts` keeps saying what it has always said.
  *
- * # Three buckets, because `online: false` is not one fact
- *
- * `pending` is checked **first and separately**. It is the offer to enrol *this* box, whose id is a
- * local sentinel and whose `online: false` exists only because the field is a boolean -- it has no
- * liveness to report, so putting it under OFFLINE would be a claim about a machine the relay has
- * never heard of. It sorts last, after both categories, as an offer rather than a row.
+ * # Two buckets; setup is not a third liveness state
  *
  * A **synthetic or checkout-only** row (`known: false`) does go under OFFLINE, and this is the one
  * concession the split makes: the honest answer for it is "we were never told". The category is a
@@ -181,45 +173,21 @@ export const PENDING_LOCAL_MACHINE_ID = "pending:this-machine";
 export interface HostCategories {
   online: HostGroup[];
   offline: HostGroup[];
-  /** The enrol offer, drawn after both categories. At most one, and often none. */
-  pending: HostGroup[];
 }
 
 export function categorizeHosts(hosts: HostGroup[]): HostCategories {
   const online: HostGroup[] = [];
   const offline: HostGroup[] = [];
-  const pending: HostGroup[] = [];
   for (const host of hosts) {
-    (host.pending === true ? pending : host.online ? online : offline).push(host);
+    (host.online ? online : offline).push(host);
   }
   const byName = (a: HostGroup, b: HostGroup) =>
     a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.machineId.localeCompare(b.machineId);
   online.sort(byName);
   offline.sort(byName);
-  pending.sort(byName);
-  return { online, offline, pending };
+  return { online, offline };
 }
 
-
-/**
- * What the client knows about a local machine that is not on this relay yet.
- *
- * Supplied by `useEnrolThisMachine`, which owns the decision: it is set only when the active context
- * is a relay and `bindingState` (see `daemon/enrolment.ts`) came back `"unbound"`. `"unknown"` must
- * not produce a row -- offering to enrol a machine that is already enrolled creates a second relay
- * row for the same box.
- */
-export interface PendingLocalMachine {
-  /** What to call it before the relay names it. This machine's hostname, in practice. */
-  name: string;
-  /**
-   * Machine ids the local daemon holds bindings for on *this relay*, whatever workspace they are
-   * scoped to. Suppresses the offer when one of them is already listed: a box enrolled for a sibling
-   * workspace is `"unbound"` for this one, and drawing it twice under one relay reads as two
-   * machines.
-   */
-  enrolledMachineIds?: string[];
-}
 
 /**
  * Whether a machine belongs to a workspace, from the client's point of view.
@@ -264,6 +232,26 @@ export interface DiscoveredFolder {
   lastActiveAt: string;
 }
 
+/**
+ * One machine's sessions for one project entry — the walk's own working set, published.
+ *
+ * {@link ChatListModel.hosts} answers "where does the *active* project run", which is the question a
+ * project-scoped sidebar asks. A machine-scoped one asks the transpose: given this machine, what is
+ * on it and which project does each piece belong to. The pass below already computes exactly that on
+ * its way to `entry.sessionCount` and then throws away every triple but the active entry's, so this
+ * reports what was already derived rather than deriving it a second way.
+ *
+ * Independent of `activeKey`, deliberately — which is what lets the `activeKey` fallback at the
+ * bottom of {@link buildChatListModel} reuse the outer pass's buckets instead of taking the re-run's.
+ */
+export interface SessionBucket {
+  machineId: string;
+  /** The {@link ProjectEntry.key} these sessions belong to. */
+  entryKey: string;
+  /** In the order the grouping emitted them; the display tree applies its own sort. */
+  sessions: SessionSummary[];
+}
+
 export interface ChatListModel {
   /**
    * Projects first - the active workspace's, when an org tree names them, else the daemon's
@@ -285,6 +273,11 @@ export interface ChatListModel {
    */
   discovered: DiscoveredFolder[];
   /**
+   * How many top-level sessions {@link ChatListInput.automated} left out — what the list's "N hidden"
+   * line offers to reveal. `0` when nothing was hidden, including when nothing was asked.
+   */
+  hiddenAutomated: number;
+  /**
    * The active entry's sessions, by host - and the hosts it could be started on, which is not the
    * same set. A machine is listed when it holds sessions in this project, when it holds a path the
    * project could be started in, or when the project is a relay one and the machine is in the
@@ -293,6 +286,28 @@ export interface ChatListModel {
    * directory, where there is no project to start anything in.
    */
   hosts: HostGroup[];
+  /**
+   * Every `(machine, entry)` pair that holds sessions, for the machine-scoped sidebar.
+   *
+   * Additive: no existing field changes meaning because this one exists. See {@link SessionBucket}.
+   */
+  buckets: SessionBucket[];
+  /**
+   * **Every machine this client knows of, unfiltered by any project** — what the machine switcher
+   * lists.
+   *
+   * Not `hosts`, and the difference is load-bearing now that the active project is *derived* rather
+   * than chosen. `hosts` answers "where does the active project run", so it is scoped to one entry:
+   * in a relay context a machine holding sessions in some *other* project, with no checkout of the
+   * active one, is correctly absent from it. Selecting a machine from that list would therefore have
+   * made such a machine unreachable — and with nothing selected, "the active one" is whichever entry
+   * the fallback happened to pick, so which machines vanished would have depended on something the
+   * reader never chose.
+   *
+   * Same naming and the same `known`/`seeded` rules as `hosts`; only the listing test differs, and
+   * `sessions` is every session on the machine rather than one project's.
+   */
+  rosterHosts: HostGroup[];
 }
 
 export interface ChatListInput {
@@ -304,8 +319,23 @@ export interface ChatListInput {
    * is the state this reduces to, the machine id. See `SettingsState.machineNames`.
    */
   machineNames?: Record<string, string>;
+  /**
+   * Machines whose row came from a **persisted snapshot** rather than from the relay.
+   *
+   * Optional and empty by default, which is every existing caller, fixture and screenshot. See
+   * {@link HostGroup.seeded} for why this is beside `known` rather than folded into it.
+   */
+  seededMachines?: ReadonlySet<string>;
   sessions: SessionSummary[];
   projects: ProjectInfo[];
+  /**
+   * The daemon's worktree listing, keyed by project id — what folds a **sibling** checkout into the
+   * project it was cut from instead of listing it as a look-alike of its own.
+   *
+   * Optional and empty by default: with no listing every project keeps only its own directory, which
+   * is exactly what this module did before the field existed. See {@link projectIdForCwd}.
+   */
+  worktrees?: ReadonlyMap<string, WorktreeInfo[]>;
   /** Titles, and dating a session the daemon sent no `modifiedAt` for. */
   transcripts: Map<string, SessionEventMsg[]>;
   /**
@@ -323,16 +353,10 @@ export interface ChatListInput {
   /** The active workspace. Falls back to the tree's first, the way the explorer does. */
   workspaceId?: string;
   /**
-   * This machine, when it could be added to the active workspace but has not been. Renders one extra
-   * host row; see {@link PendingLocalMachine} for who decides and {@link HostGroup.pending} for what
-   * the row means.
-   */
-  pendingLocalMachine?: PendingLocalMachine;
-  /**
    * Which context the window is on, deciding whether unclaimed folders are offered as projects.
    *
-   * `local` is today's behaviour and the default: every unclaimed session directory becomes an
-   * `inferred` entry. `relay` suppresses them, because a workspace's project list is that
+   * `local` is the default: an unclaimed session directory may become an `inferred` entry, and
+   * {@link ChatListInput.inferredFolders} decides which ones do. `relay` suppresses them, because a workspace's project list is that
    * workspace's projects and nothing else (design 2026-08-21 §2 D3). They are still computed and
    * still reported, as {@link ChatListModel.discovered}.
    *
@@ -352,6 +376,28 @@ export interface ChatListInput {
    * registering the folder promotes it into the workspace.
    */
   contextKind?: "local" | "relay";
+  /**
+   * Which unclaimed folders a **local** context lists as `inferred` entries (#944).
+   *
+   * `"all"` is the behaviour before #944: every folder a session ran in became a project on its own.
+   * A set lists only the entry keys in it -- the folders an install that upgraded was already
+   * showing (see `SettingsState.localKeptFolders`) -- and an empty set lists none, which is what a
+   * fresh install starts with: a local workspace holds what the user created or imported and
+   * nothing else. A folder that is not listed is still reported in {@link ChatListModel.discovered},
+   * which is what "Import all local sessions" and "Add folder…" offer from.
+   *
+   * Ignored in a relay context, which lists no inferred entry whatever this says (D3). Optional and
+   * `"all"` by default so a caller that says nothing gets exactly what it got before the field
+   * existed; the app passes the store's answer.
+   */
+  inferredFolders?: "all" | ReadonlySet<string>;
+  /**
+   * What to do with sessions scripts and agents started (#977). Applied **before** anything else
+   * reads the roster, so the list, the project groupings, the discovered folders the import offers
+   * and every count agree about what exists. Absent shows everything, for the same reason
+   * `inferredFolders` defaults to `"all"`: a caller that says nothing gets what it got before.
+   */
+  automated?: AutomatedFilter;
 }
 
 /**
@@ -458,16 +504,25 @@ function time(iso: string): number {
  */
 export function applyMachineSessionView(
   sessions: SessionSummary[],
-  view: MachineSessionView,
+  /*
+    The two fields it actually reads, not the whole view.
+
+    `groupBy` decides what the *headings* are and cannot change what is in a list or what order it
+    is in, so accepting it here would be claiming an input this function does not have. Narrowing
+    says so in the type, and keeps every caller that only has a sort and a window — which is most of
+    them — able to call it without inventing a grouping to satisfy the signature.
+  */
+  view: Pick<MachineSessionView, "sort" | "window">,
   transcripts: Map<string, SessionEventMsg[]>,
   liveEventAt: Map<string, string> | undefined,
   now: number,
   keepSessionId?: string,
+  pinnedSessions: Readonly<Record<string, true>> = {},
 ): SessionSummary[] {
   const span = machineSessionWindowSpan(view.window);
   const since = span === undefined ? undefined : now - span;
   const visible = sessions.filter((session) => {
-    if (session.sessionId === keepSessionId) return true;
+    if (session.sessionId === keepSessionId || pinnedSessions[sessionPinKey(session.machineId, session.sessionId)]) return true;
     /*
       **Held back until the daemon has decided what to call it.**
 
@@ -491,6 +546,9 @@ export function applyMachineSessionView(
   });
 
   return visible.sort((a, b) => {
+    const pinRank = Number(!!pinnedSessions[sessionPinKey(b.machineId, b.sessionId)])
+      - Number(!!pinnedSessions[sessionPinKey(a.machineId, a.sessionId)]);
+    if (pinRank !== 0) return pinRank;
     /*
       The done-last partition first, unchanged from the grouping sort this re-sorts from. It is not
       one of the two orders on offer: "finished" is a different claim from "old", and a session
@@ -796,7 +854,9 @@ function orgMatchForGroup(index: OrgIndex, group: ProjectGroup, machineId: strin
   if (group.projectId !== null) {
     const byId = index.byDaemonProject.get(`${machineId}:${group.projectId}`);
     if (byId !== undefined) return byId;
-    return path ? orgMatchForPath(index, path) : undefined;
+    if (path) return orgMatchForPath(index, path);
+    const cwd = group.sessions[0]?.cwd;
+    return cwd ? orgMatchForPath(index, cwd, true) : undefined;
   }
   if (group.key === NO_DIRECTORY_KEY) return undefined;
   return orgMatchForPath(index, group.key.slice(NO_DIRECTORY_KEY.length), true);
@@ -824,13 +884,27 @@ function orgMatchForGroup(index: OrgIndex, group: ProjectGroup, machineId: strin
  */
 export function buildChatListModel(input: ChatListInput): ChatListModel {
   const {
-    machines, machineNames = {}, projects, transcripts, liveEventAt, activeKey, org, workspaceId, pendingLocalMachine,
-    contextKind = "local",
+    machines, machineNames = {}, projects, transcripts, liveEventAt, activeKey, org, workspaceId,
+    contextKind = "local", seededMachines = new Set<string>(), worktrees = new Map<string, WorktreeInfo[]>(),
+    inferredFolders = "all", automated,
   } = input;
+  /** Whether an inferred entry is one this context lists. See {@link ChatListInput.inferredFolders}. */
+  const listsInferred = (entry: ProjectEntry): boolean =>
+    contextKind !== "relay" && (inferredFolders === "all" || inferredFolders.has(entry.key));
   // A subagent is listed under the chat that started it (`SubagentStrip`, the previewer's empty
   // page), not beside it - see `topLevelSessions` for the one case that still lists a child here.
-  const sessions = topLevelSessions(input.sessions);
-  const groups = groupSessionsByMachine(machines, sessions, projects);
+  const { visible: listed, hidden: hiddenAutomated } = partitionAutomated(input.sessions, automated);
+  const sessions = topLevelSessions(listed);
+  /**
+   * The local workspace's rules (#914): sessions grouped by repository, and folders filed under a
+   * project listed as that project's. Neither applies in a shared workspace, whose grouping is its
+   * org tree -- an org tree is a relay artefact, so its absence is part of the test, as it is for
+   * the always-listed local machine row below.
+   */
+  const localRules = contextKind === "local" && org === undefined;
+  const groups = groupSessionsByMachine(machines, sessions, projects, worktrees, localRules);
+  /** The folder a bucket's sessions are in, by the same rule the grouping used. */
+  const folderOf = (session: SessionSummary): string => (localRules ? sessionFolder(session) : session.cwd);
 
   /** Every daemon project, so an org checkout can resolve to the record its actions address. */
   const daemonProjects = new Map<string, ProjectInfo>();
@@ -851,16 +925,57 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
    * would never have more than one host to group.
    */
   const byPath = new Map<string, ProjectEntry>();
+  /**
+   * Folders filed under another project, by their own id -> the entry of the project they are in.
+   *
+   * **The local workspace's multi-folder projects** (#914). There a project is a root folder plus
+   * every folder the daemon has filed under it (`ProjectInfo.parentProjectId`), so a filed folder is
+   * a checkout of its project's entry rather than an entry of its own -- which is also what makes
+   * "the emptied project is deleted" true: a folder that was its project's only one takes that
+   * project with it when it moves. Kept apart from `registered` so the entry is listed once.
+   *
+   * Local only: a shared workspace's grouping is its org tree, and a daemon's filing is not a
+   * statement about any workspace but this one.
+   */
+  const filed = new Map<string, ProjectEntry>();
+  const localFiling = localRules;
+  const parentOf = (project: ProjectInfo): ProjectInfo | undefined => {
+    if (!localFiling || project.parentProjectId === undefined) return undefined;
+    // A parent on another machine, or one this client has not been told about, files nothing: the
+    // folder stands as its own project rather than disappearing into a project nobody can see.
+    const parent = daemonProjects.get(`${project.machineId}:${project.parentProjectId}`);
+    return parent === undefined || parent.projectId === project.projectId ? undefined : parent;
+  };
+  const listProject = (project: ProjectInfo, entry: ProjectEntry): void => {
+    attachCheckout(entry, { project });
+    const path = normalizePath(project.path);
+    if (path && !byPath.has(path)) byPath.set(path, entry);
+  };
   for (const project of projects) {
     // The org tree already speaks for this checkout; adding the daemon's own copy is exactly the
     // one-entry-per-machine duplication the tree exists to collapse.
     if (index && orgMatchForPath(index, project.path) !== undefined) continue;
     if (index && index.byDaemonProject.has(`${project.machineId}:${project.projectId}`)) continue;
+    if (parentOf(project) !== undefined) continue;
     const entry = entryFor(project.projectId, project.name, project.path, "registered");
-    attachCheckout(entry, { project });
     registered.set(project.projectId, entry);
-    const path = normalizePath(project.path);
-    if (path && !byPath.has(path)) byPath.set(path, entry);
+    listProject(project, entry);
+  }
+  // Second, so every project's entry exists before a folder is filed into it, in any order.
+  for (const project of projects) {
+    const parent = parentOf(project);
+    if (parent === undefined) continue;
+    const entry = registered.get(parent.projectId);
+    if (entry === undefined) {
+      // Filed under a folder that is itself filed (the daemon keeps one level; an older state file
+      // might not): list it on its own rather than drop it.
+      const own = entryFor(project.projectId, project.name, project.path, "registered");
+      registered.set(project.projectId, own);
+      listProject(project, own);
+      continue;
+    }
+    filed.set(project.projectId, entry);
+    listProject(project, entry);
   }
   const inferred = new Map<string, ProjectEntry>();
   /** Keyed `machineId:cwd:<path>` - per machine, unlike `inferred`. See {@link DiscoveredFolder}. */
@@ -916,6 +1031,16 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
 
   /** sessions of the active entry, per machine, in machine order. */
   const hosts: HostGroup[] = [];
+  /**
+   * Every entry's sessions, per machine — the same triples, none discarded.
+   *
+   * JSON-keyed rather than separator-joined, for the reason `pins.ts` spells out: an entry key is
+   * `cwd:/work/cadre` and already contains a colon, so any single-character join is ambiguous and
+   * two different pairs could collide into one heading.
+   */
+  const buckets = new Map<string, SessionBucket>();
+  /** Every machine, project-independent. See {@link ChatListModel.rosterHosts}. */
+  const rosterHosts: HostGroup[] = [];
 
   for (const group of groups) {
     const matched: SessionSummary[] = [];
@@ -930,7 +1055,7 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
         if (orgMatch === null) continue;
         entry = orgMatch;
       } else if (project.projectId !== null) {
-        entry = registered.get(project.projectId);
+        entry = registered.get(project.projectId) ?? filed.get(project.projectId);
         if (!entry) {
           // A session naming a project the list does not carry: keep it visible under its own name
           // rather than dropping it into "Not in project".
@@ -945,7 +1070,10 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
       } else {
         entry = inferred.get(project.key);
         if (!entry) {
-          entry = entryFor(project.key, project.name, project.sessions[0]?.cwd, "inferred");
+          // The repository the sessions are in, which the key was built from -- not the first
+          // session's cwd, which may be a worktree or a subdirectory of it (#914).
+          const first = project.sessions[0];
+          entry = entryFor(project.key, project.name, first === undefined ? undefined : folderOf(first), "inferred");
           inferred.set(project.key, entry);
         }
         /*
@@ -954,7 +1082,8 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
           a machine nothing can reach, and `project.add` needs somewhere to send the command, so a
           folder discovered on one could never be acted on.
         */
-        const cwd = project.sessions[0]?.cwd;
+        const first = project.sessions[0];
+        const cwd = first === undefined ? undefined : folderOf(first);
         // `registrableFolder` drops the paths that can never be a project however many sessions ran
         // there -- see its own note on why the filter stops at filesystem roots.
         if (cwd && group.known && registrableFolder(cwd)) {
@@ -990,8 +1119,38 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
         fallback below only re-runs the pass when there is an entry to fall back to, so there is
         nothing else to catch it. That is the scoping leaking rather than an ordering nicety.
       */
-      const listable = contextKind !== "relay" || entry.kind !== "inferred";
+      const listable = entry.kind !== "inferred" || listsInferred(entry);
       if (entry.key === activeKey && listable) matched.push(...project.sessions);
+      /*
+        The same triple, kept for every entry rather than only the active one.
+
+        Merged rather than pushed, because two `ProjectGroup`s on one machine can resolve to one
+        entry — the `byPath` arm folds a second machine's checkout of a registered path into the
+        project it belongs to, and a session naming a project id whose path also matches takes the
+        same route. Two buckets for one heading would draw that heading twice.
+      */
+      if (listable && project.sessions.length > 0) {
+        const key = JSON.stringify([group.machine.machineId, entry.key]);
+        const held = buckets.get(key);
+        if (held) held.sessions.push(...project.sessions);
+        else buckets.set(key, { machineId: group.machine.machineId, entryKey: entry.key, sessions: [...project.sessions] });
+      }
+    }
+    /*
+      The roster row, emitted before the listing test below rather than inside it: this list is
+      "every machine", so the only reason to leave one out would be not knowing about it.
+    */
+    {
+      const seeded = seededMachines.has(group.machine.machineId);
+      rosterHosts.push({
+        machineId: group.machine.machineId,
+        name: nameFor(group.machine.machineId, group.machine.name),
+        online: seeded ? false : group.machine.online,
+        known: group.known && !seeded,
+        seeded,
+        sessions: group.sessions,
+        paths: candidates.get(group.machine.machineId) ?? [],
+      });
     }
     const paths = candidates.get(group.machine.machineId) ?? [];
     /*
@@ -1031,13 +1190,32 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
         && group.known
         && machineForWorkspace(group.machine, index?.activeWorkspaceId));
     if (listed) {
+      const seeded = seededMachines.has(group.machine.machineId);
       hosts.push({
         machineId: group.machine.machineId,
         name: nameFor(group.machine.machineId, group.machine.name),
-        online: group.machine.online,
-        // The group's own answer, not a second lookup in `roster`: they agree by construction, and
-        // one of them would eventually stop agreeing. See `MachineGroup.known`.
-        known: group.known,
+        /*
+          **A cached row reports no liveness**, whatever the snapshot recorded.
+
+          `online: true` is precisely what a snapshot taken while the relay was answering holds, and
+          it is precisely the claim that has since stopped being checkable — so carrying it through
+          would put a green dot and an ONLINE heading over a machine no command can reach.
+          `categorizeHosts` splits on this field, so this is also what files the row under OFFLINE,
+          exactly as the synthetic rows below are constructed to.
+        */
+        online: seeded ? false : group.machine.online,
+        /*
+          The group's own answer, not a second lookup in `roster`: they agree by construction, and
+          one of them would eventually stop agreeing. See `MachineGroup.known`.
+
+          **And a seeded row is not `known` either**, which is what does most of the work here
+          rather than the mark: `known` already refuses the `+` and already carries the "liveness
+          unknown" title, so a cached machine inherits the treatment a synthetic one gets without a
+          second condition threaded through every reader. The distinction between the two is for the
+          reader, not for the code — see `HostGroup.seeded`.
+        */
+        known: group.known && !seeded,
+        seeded,
         sessions: matched.sort((a, b) => {
           /*
             Two keys, and the second one is the *whole* of the old comparator rather than a variant
@@ -1074,56 +1252,39 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
     rather than to drop the project's only checkout.
 
     `known` is false, so `MachineSpawnButton` refuses with the sentence it already has for a machine
-    the workspace list does not carry. Offline for the same reason the pending row is: liveness is the
-    relay's statement, and there is no row here making one.
+    the workspace list does not carry. It is placed offline because liveness is the relay's statement,
+    and there is no roster row here making one.
   */
   for (const [machineId, paths] of candidates) {
+    if (!rosterHosts.some((host) => host.machineId === machineId)) {
+      rosterHosts.push({
+        machineId,
+        name: nameFor(machineId, machineId),
+        online: false,
+        known: roster.has(machineId) && !seededMachines.has(machineId),
+        seeded: seededMachines.has(machineId),
+        sessions: [],
+        paths,
+      });
+    }
     if (hosts.some((host) => host.machineId === machineId)) continue;
     hosts.push({
       machineId,
       name: nameFor(machineId, machineId),
       online: false,
-      known: roster.has(machineId),
+      known: roster.has(machineId) && !seededMachines.has(machineId),
+      seeded: seededMachines.has(machineId),
       sessions: [],
       paths,
-    });
-  }
-
-  /*
-    And one row for this machine, when it is not on this relay yet.
-
-    Gated on the same `orgProject` the workspace arm uses: the offer is "start working in this
-    project on your own box", so without a relay project there is no sentence for it to finish. A
-    machine that already has a row here -- enrolled for a sibling workspace on the same relay -- is
-    already visible, so it is not offered twice. Discoverability when the workspace has no projects
-    at all is `MachinesSection`'s job, not this list's.
-  */
-  if (
-    pendingLocalMachine !== undefined
-    && activeEntry?.orgProject !== undefined
-    && !hosts.some((host) => (pendingLocalMachine.enrolledMachineIds ?? []).includes(host.machineId))
-  ) {
-    hosts.push({
-      machineId: PENDING_LOCAL_MACHINE_ID,
-      name: pendingLocalMachine.name,
-      // Online is what the *relay* sees, and the relay has never heard of this machine. Claiming
-      // otherwise would put a green dot on a row that cannot be reached until it is enrolled.
-      online: false,
-      known: false,
-      pending: true,
-      sessions: [],
-      // No paths: the workspace's projects are virtual until a checkout exists here, so the spawn
-      // flow asks for a directory -- which is what it already does for an enrolled machine with
-      // nothing checked out.
-      paths: [],
     });
   }
 
   const entries = [
     ...(index?.entries ?? []),
     ...registered.values(),
-    // Unclaimed folders are projects only in a local context (D3). They are still in `discovered`.
-    ...(contextKind === "relay" ? [] : inferred.values()),
+    // Unclaimed folders are projects only in a local context (D3), and there only the ones it keeps
+    // (#944). Every one of them is still in `discovered`.
+    ...[...inferred.values()].filter(listsInferred),
     ...(none ? [none] : []),
   ];
   /*
@@ -1146,13 +1307,21 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
   // from the re-run: `entries` and `discovered` do not depend on `activeKey`, and a relay context
   // makes that load-bearing rather than merely tidy - the re-run's own fallback would otherwise be
   // resolved against a list whose inferred entries were never in it.
+  //
+  // `buckets` joins that list for the same reason and with a stronger guarantee: it is computed for
+  // every entry, so `activeKey` cannot influence it at all. Taking the re-run's would be a wasted
+  // recomputation of an identical value.
+  const collected = [...buckets.values()];
   if (active && active.key !== activeKey) {
     return {
       entries,
       active,
       discovered: found,
       hosts: buildChatListModel({ ...input, activeKey: active.key }).hosts,
+      buckets: collected,
+      rosterHosts,
+      hiddenAutomated,
     };
   }
-  return { entries, active, discovered: found, hosts };
+  return { entries, active, discovered: found, hosts, buckets: collected, rosterHosts, hiddenAutomated };
 }

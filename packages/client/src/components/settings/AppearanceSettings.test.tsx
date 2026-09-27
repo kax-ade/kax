@@ -27,6 +27,10 @@ describe("AppearanceSettings", () => {
 
     await user.click(screen.getByRole("button", { name: "dark" }));
     expect(store.getState().themeMode).toBe("dark");
+    // The chosen mode is announced, not only painted.
+    expect(screen.getByRole("button", { name: "dark" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "light" }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByRole("group", { name: "Mode" })).toBeDefined();
 
     await user.click(screen.getByLabelText("display font"));
     await user.click(await screen.findByText("Instrument Serif"));

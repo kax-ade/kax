@@ -74,6 +74,15 @@ export function ServerMenu() {
   async function signOut(serverId: string) {
     await controller.disconnectContext(serverId);
     removeServer(serverId);
+    /*
+      And the offline cache for this membership, which would otherwise outlive it: a snapshot holds
+      the roster, every project path and every session name. Unlike the device keypair - kept on
+      purpose, since archive grants are sealed to it - this is a copy of data the relay hands over
+      again on the next sign-in, so there is nothing to preserve by keeping it.
+
+      After `removeServer`, so a failed clear cannot leave the row on screen.
+    */
+    await controller.forgetRelayCache?.(serverId);
   }
 
   function switchTo(serverId: string): void {
@@ -120,12 +129,12 @@ export function ServerMenu() {
           {servers.length === 0 ? (
             // A label, not a disabled row: nothing here is unavailable - there is simply nothing
             // joined yet, and the one thing to press is right below the separator.
-            <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+            <DropdownMenuLabel className="text-xs font-normal normal-case tracking-normal">
               {t("connection.serverMenu.noServers")}
             </DropdownMenuLabel>
           ) : (
             <>
-              <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+              <DropdownMenuLabel>
                 {t("connection.serverMenu.serversLabel")}
               </DropdownMenuLabel>
               {/* The shown server, not the active context: on Local the latter matches no row and
@@ -163,8 +172,8 @@ export function ServerMenu() {
                         {/* Host first, because the row names a server. Who you are on it is the
                             qualifier - which is the other way round from #194, where the row named
                             an account and the host qualified it. */}
-                        <span className="block truncate">{host}</span>
-                        <span className="block truncate text-xs text-muted-foreground">{t("connection.serverMenu.rowWho", { who })}</span>
+                        <span className="block [overflow-wrap:anywhere]">{host}</span>
+                        <span className="block break-words text-xs text-muted-foreground">{t("connection.serverMenu.rowWho", { who })}</span>
                       </span>
                     </DropdownMenuRadioItem>
                   );

@@ -136,3 +136,29 @@ describe("what a chip says", () => {
     })).toEqual([{ machineId: "m-1", path: "C:/work/notes", label: "notes" }]);
   });
 });
+
+// Two checkouts of one repository used to be two chips reading `cadre`; each takes as many parent
+// segments as it needs to be told apart, and a label nobody shares stays a basename.
+describe("recent chip labels", () => {
+  it("tells checkouts with the same basename apart", () => {
+    const chips = recentChips({
+      groups: [{ machineId: "m-1", name: "Studio", online: true, folders: [{ path: "C:/work/cadre" }, { path: "D:/scratch/cadre" }, { path: "D:/scratch/api" }] }],
+      recent: [{ machineId: "m-1", cwd: "C:/work/cadre" }, { machineId: "m-1", cwd: "D:/scratch/cadre" }, { machineId: "m-1", cwd: "D:/scratch/api" }],
+      machineId: "m-1",
+      selected: undefined,
+    });
+    expect(chips.map((chip) => chip.label)).toEqual(["work/cadre", "scratch/cadre", "api"]);
+  });
+});
+
+it("resolves a collision however deep the shared prefix goes", () => {
+  const a = "C:/a/b/c/d/e/f/g/h/i/repo";
+  const b = "D:/a/b/c/d/e/f/g/h/i/repo";
+  const chips = recentChips({
+    groups: [{ machineId: "m-1", name: "Studio", online: true, folders: [{ path: a }, { path: b }] }],
+    recent: [{ machineId: "m-1", cwd: a }, { machineId: "m-1", cwd: b }],
+    machineId: "m-1",
+    selected: undefined,
+  });
+  expect(new Set(chips.map((chip) => chip.label)).size).toBe(2);
+});

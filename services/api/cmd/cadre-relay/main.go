@@ -45,12 +45,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/db"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/lifecycle"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/org"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/relay"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/observe"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/relay"
+	apiserver "github.com/AlayaGear/gear-cadre/services/api/internal/server"
 )
 
 // How long an in-flight connection gets once a shutdown signal arrives.
@@ -67,7 +69,20 @@ const shutdownGrace = 3 * time.Second
 const startupBudget = 30 * time.Second
 
 func main() {
-	logger := log.New(os.Stderr, "cadre-relay ", 0)
+	// Structured JSON on stderr (#749). An unreadable observability setting is reported through a
+	// plain logger, because the structured one is what it failed to configure.
+	settings, err := observe.LoadSettings(os.Getenv)
+	if err != nil {
+		log.New(os.Stderr, "cadre-relay ", 0).Printf("fatal: %v", err)
+		os.Exit(1)
+	}
+	structured := observe.NewLogger(os.Stderr, "cadre-relay", settings.Level)
+	sharedLogger = structured
+	// Also the default, so the stdlib `log.Printf` still in openKeySet and anything a dependency
+	// logs land in the same JSON stream instead of a second, unstructured one.
+	slog.SetDefault(structured)
+	// The startup line and the fatal line stay Printf-shaped; each becomes one JSON record.
+	logger := observe.StdLogger(structured, slog.LevelInfo)
 
 	// One subcommand, matched exactly, and everything else falls through to the server. The
 	// binary has never taken arguments, so an unrecognised one is left alone rather than made
@@ -80,13 +95,13 @@ func main() {
 		return
 	}
 
-	if err := run(logger); err != nil {
-		logger.Printf("fatal: %v", err)
+	if err := run(logger, settings); err != nil {
+		structured.Error("fatal", "error", err.Error())
 		os.Exit(1)
 	}
 }
 
-func run(logger *log.Logger) error {
+func run(logger *log.Logger, settings observe.Settings) error {
 	cfg, err := relay.LoadConfig(relay.OSEnv)
 	if err != nil {
 		// The multi-problem error formats one line per problem, so a fresh .env is fixed in one
@@ -127,7 +142,7 @@ func run(logger *log.Logger) error {
 	// deployment and is not a degraded one: see internal/relay/cluster.go. Opened before the
 	// server so that a Redis that cannot be reached fails the boot rather than leaving a relay that
 	// reports itself multi-node and silently is not.
-	cluster, redisPing, orgBus, err := openCluster(cfg, logging())
+	cluster, redisPing, orgBus, rateLimitStore, err := openCluster(cfg, logging())
 	if err != nil {
 		return err
 	}
@@ -141,11 +156,15 @@ func run(logger *log.Logger) error {
 		// The inbound half of spec §7. Nil is a real gap rather than a configuration -- see
 		// openCluster and internal/relay/orgbus.go.
 		OrgBus: orgBus,
-		Logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		Logger: logging(),
 		// The per-client bound on the REST surface. `/health` and the WebSocket ingress are
 		// exempt; relay.ExemptPaths carries the argument for each, and in particular why a
 		// rejected upgrade is not the same thing to a client as a rejected request.
-		RateLimit: relay.RateLimit{Global: cfg.RateLimit, Trust: cfg.TrustProxy},
+		RateLimit: relay.RateLimit{Global: cfg.RateLimit, Trust: cfg.TrustProxy, Shared: rateLimitStore},
+		// The connection cap on the WebSocket ingress, which the request limiter above exempts.
+		Sockets: cfg.Sockets,
+		// The running-session quota per machine (#747).
+		MaxRunningSessionsPerMachine: cfg.MaxRunningSessionsPerMachine,
 	})
 	if err != nil {
 		return err
@@ -200,7 +219,7 @@ func run(logger *log.Logger) error {
 	// It needs no priming -- it derives from the live database each sweep and remembers nothing.
 	visibility, err := relay.NewVisibilityWatcher(relay.VisibilityConfig{
 		Server:   server,
-		Logger:   slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		Logger:   logging(),
 		Interval: cfg.VisibilityInterval,
 	})
 	if err != nil {
@@ -246,8 +265,21 @@ func run(logger *log.Logger) error {
 		return err
 	}
 
+	// The observability chain, outermost: request id, access line, request metrics and the
+	// `requestId` in error bodies -- in front of the rate limiter, so a 429 is logged and counted.
+	// `/health` and `/ready` log at debug: a healthcheck every few seconds would bury the rest.
+	handler := observe.NewMiddleware(logging(), relay.HealthPath, relay.ReadyPath).
+		Wrap(server.Handler(reporter, archive, machines))
+	server.RegisterMetrics()
+	observe.RegisterBuildInfo("cadre-relay", apiserver.APIVersion)
+	observe.RegisterDBPools(databases.pools)
+	observe.RegisterDependencyProbes(map[string]func(context.Context) error{
+		"postgres": databases.ping,
+		"redis":    redisPing,
+	})
+
 	httpServer := &http.Server{
-		Handler: server.Handler(reporter, archive, machines),
+		Handler: handler,
 		// ReadHeaderTimeout only. The other three would apply to the hijacked WebSocket
 		// connection and kill every long-lived socket at the deadline: `WriteTimeout` in
 		// particular is an absolute deadline from the start of the connection, not an idle
@@ -259,14 +291,26 @@ func run(logger *log.Logger) error {
 	// Everything on this line is public: the address, the pinned `iss`, the audiences that appear
 	// in every token, and the cluster's node id and key prefix -- which are on every fan-out
 	// message anyway. Not here: the DSNs, either of them, which carry passwords.
-	logger.Printf("listening on %s path=%s health=%s (iss=%q aud=%q/%q keys=%s store=%s registry=%s floor=%s visibility=%s cluster=%s archive=%s archive-gc=%s rate-limit=%d/%s trust-proxy=%s)",
+	logger.Printf("listening on %s path=%s health=%s (iss=%q aud=%q/%q keys=%s store=%s registry=%s floor=%s visibility=%s cluster=%s archive=%s archive-gc=%s rate-limit=%d/%s rate-limit-store=%s sockets=pending-per-ip:%d,per-ip:%d,node:%d trust-proxy=%s)",
 		listener.Addr(), relay.Path, relay.HealthPath, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience, describeKeys,
 		databases.describeStore, databases.describeRegistry, databases.describeFloor,
 		cfg.VisibilityInterval, describeCluster(cfg), describeArchive, describeArchiveGC,
-		cfg.RateLimit.Max, cfg.RateLimit.Window, describeTrust(cfg.TrustProxy))
+		cfg.RateLimit.Max, cfg.RateLimit.Window, rateLimitStore.Describe(),
+		cfg.Sockets.PendingPerClient, cfg.Sockets.PerClient, cfg.Sockets.Total, describeTrust(cfg.TrustProxy))
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	// The internal listener: `/metrics` and `/ready`, on an address no proxy routes. Off unless
+	// CADRE_METRICS_ADDR names one. See observe.Serve for why a port rather than a token.
+	metricsAddr, err := observe.Serve(ctx, settings.MetricsAddr,
+		observe.InternalHandler(reporter.Readiness()), logging())
+	if err != nil {
+		return err
+	}
+	if metricsAddr != "" {
+		logger.Printf("metrics listening on %s (/metrics, /ready; internal only -- do not route it publicly)", metricsAddr)
+	}
 
 	go visibility.Run(ctx)
 	// The daemon half of §7's reconciling backstop, and it runs on every deployment for the reason
@@ -286,7 +330,7 @@ func run(logger *log.Logger) error {
 	// guard nobody exercises.
 	fence, err := relay.NewFenceGuard(relay.FenceConfig{
 		Server: server,
-		Logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		Logger: logging(),
 	})
 	if err != nil {
 		return err
@@ -309,7 +353,7 @@ func run(logger *log.Logger) error {
 			Server: server,
 			Store:  databases.lifecycle,
 			Reader: databases.epoch,
-			Logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
+			Logger: logging(),
 		})
 		if err != nil {
 			return err
@@ -354,10 +398,17 @@ func run(logger *log.Logger) error {
 	}
 }
 
+// sharedLogger is main's structured logger, set once before run.
+var sharedLogger *slog.Logger
+
 // logging is the one handler configuration every subsystem here is given, written once so that
 // moving the level moves it everywhere rather than in five places minus the one that was missed.
 func logging() *slog.Logger {
-	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	if sharedLogger == nil {
+		// Only reachable from a test that calls a helper without going through main.
+		return slog.New(slog.DiscardHandler)
+	}
+	return sharedLogger
 }
 
 // openCluster resolves the multi-node seam, and returns the health route's Redis probe alongside
@@ -386,9 +437,9 @@ func logging() *slog.Logger {
 // relay is ever the only process, because `cadre-api` always serves the 31 routes that raise these
 // events. So `nil` here is a relay that keeps a revoked role on a daemon until it reconnects, and
 // `/health` reports `orgbus: "disabled"` and degrades, where `redis: "disabled"` does not.
-func openCluster(cfg *relay.ServiceConfig, logger *slog.Logger) (*relay.Cluster, func(context.Context) error, relay.OrgBus, error) {
+func openCluster(cfg *relay.ServiceConfig, logger *slog.Logger) (*relay.Cluster, func(context.Context) error, relay.OrgBus, ratelimit.Shared, error) {
 	if cfg.RedisURL == "" {
-		return nil, nil, nil, nil
+		return nil, nil, nil, ratelimit.Shared{}, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), startupBudget)
 	defer cancel()
@@ -396,7 +447,7 @@ func openCluster(cfg *relay.ServiceConfig, logger *slog.Logger) (*relay.Cluster,
 		URL: cfg.RedisURL, Prefix: cfg.RedisPrefix, NodeID: cfg.NodeID,
 	})
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, ratelimit.Shared{}, err
 	}
 	cluster := relay.NewCluster(relay.ClusterConfig{
 		NodeID: cfg.NodeID,
@@ -409,7 +460,9 @@ func openCluster(cfg *relay.ServiceConfig, logger *slog.Logger) (*relay.Cluster,
 	// relay nodes, `org` from cadre-api. Closed by Cluster.Close, which is why it is not deferred
 	// separately -- a second Close on the same client is an error return rather than a panic, but
 	// closing a live connection out from under the subscriber would not be.
-	return cluster, shared.Ping, shared, nil
+	//
+	// And a fourth: the rate limiter's counters (#747), so the REST limit holds across nodes.
+	return cluster, shared.Ping, shared, shared.RateLimitStore("relay", logger), nil
 }
 
 // openArchive resolves §6's archive control plane, and returns the startup line's description of
@@ -541,6 +594,8 @@ type databases struct {
 	lifecycle *lifecycle.Store
 	// epoch is the read-only handle the floor and the watcher share, nil alongside floor.
 	epoch *sql.DB
+	// pools is every *sql.DB this process opened, by name, for the pool-saturation metrics.
+	pools map[string]*sql.DB
 
 	describeStore    string
 	describeRegistry string
@@ -564,7 +619,7 @@ func openDatabases(cfg *relay.ServiceConfig) (*databases, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), startupBudget)
 	defer cancel()
 
-	resolved := &databases{lifecycle: lifecycle.NewStore(cfg.Schema)}
+	resolved := &databases{lifecycle: lifecycle.NewStore(cfg.Schema), pools: map[string]*sql.DB{}}
 
 	// One pool when the lattice and the floor are the same database, which is the production
 	// shape today. Two only when they have genuinely been split.
@@ -589,6 +644,7 @@ func openDatabases(cfg *relay.ServiceConfig) (*databases, error) {
 			return nil, err
 		}
 		resolved.closers = append(resolved.closers, func() { _ = database.Close() })
+		resolved.pools["reader"], resolved.pools["writer"] = database.Reader, database.Writer
 		latticeDB = database
 		// One call, both stores, and the pools paired inside it. See relay.NewPostgresStores for
 		// why handing each store its own pool at this call site is a mistake worth making
@@ -633,6 +689,7 @@ func openDatabases(cfg *relay.ServiceConfig) (*databases, error) {
 		}
 		resolved.closers = append(resolved.closers, func() { _ = database.Close() })
 		resolved.epoch = database.Reader
+		resolved.pools["epoch"] = database.Reader
 		resolved.describeFloor = cfg.Schema + ".authorization_epoch (read-only, own pool)"
 	}
 	if resolved.epoch != nil {

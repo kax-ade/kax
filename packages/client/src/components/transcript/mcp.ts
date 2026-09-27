@@ -28,6 +28,16 @@ export interface McpServerRow {
 
 export interface McpStatus {
   servers: readonly McpServerRow[];
+  /**
+   * The seq of the `mcp_status` event this roster was read from.
+   *
+   * **The only stable way to ask "did a new roster arrive".** Everything else about this object is
+   * rebuilt whenever the transcript array changes identity — which a live session does on every
+   * token of output — so a reader watching the rows themselves cannot tell a fresh answer from a
+   * re-fold of the same one. The refresh control in `McpPanel` waits on exactly that distinction:
+   * keyed on the rows, its "checking…" would clear on the next unrelated event.
+   */
+  seq: number;
 }
 
 /** The five states the protocol names, in the order the panel lists them: problems first. */
@@ -74,7 +84,7 @@ export function mcpStatusOf(events: readonly SessionEventMsg[]): McpStatus | und
         error: text(server.error, 400),
       });
     }
-    roster = { servers };
+    roster = { servers, seq: event.seq };
   }
 
   return roster;
@@ -89,7 +99,12 @@ export interface McpSummary {
   pending: number;
 }
 
-export function summarize(status: McpStatus): McpSummary {
+/**
+ * Takes the rows rather than the whole {@link McpStatus}: counting has nothing to do with which
+ * event the roster came from, and asking for the seq would make every caller carry one to get a
+ * total.
+ */
+export function summarize(status: Pick<McpStatus, "servers">): McpSummary {
   let connected = 0;
   let broken = 0;
   let pending = 0;

@@ -505,9 +505,62 @@ export type RoomRequest = z.infer<typeof RoomRequest>;
  * join filters `id <> ''`, so it cannot happen; a consumer that wants to be sure should collapse by
  * id rather than assume, as `cadre-forwarder`'s `devices_of` does.
  */
+/**
+ * What a device certificate asserts, and the exact bytes that get signed.
+ *
+ * # Why every field is in here
+ *
+ * A signature is only as narrow as the statement it covers, and each member closes a substitution
+ * that would otherwise be free to anyone holding one valid certificate:
+ *
+ * - `userId` — without it, a certificate issued for one account verifies for another under the
+ *   same root, which matters the moment one human holds two accounts.
+ * - `deviceId` and `devicePublicKey` — both, because they are the two halves a relay could
+ *   mismatch. Signing the key alone lets a relay re-file it under a different device row; signing
+ *   the id alone lets it swap the key underneath.
+ * - `upk` — the root the issuer *believed* it was signing under. A daemon pins one; a certificate
+ *   naming a different root is a certificate from a different account generation, and this is what
+ *   makes that visible rather than a signature that simply fails to verify for unclear reasons.
+ * - `issuedAt` — not an expiry (these do not expire; revocation is the device row's `revokedAt`),
+ *   but it makes two certificates for one device orderable, which is what an audit needs.
+ *
+ * # Canonical JSON, and why the ordering is written down
+ *
+ * The signed bytes are `JSON.stringify` over the members **in the order declared here**, which is
+ * the order `Object.keys` yields for an object literal built in this order. Two implementations
+ * that serialise the same values differently produce different bytes and every verification fails,
+ * so the order is part of the format rather than an implementation detail. Anything that
+ * re-orders these fields is a breaking change to the wire.
+ */
+export const DeviceCertBody = z.object({
+  userId: UserId,
+  deviceId: z.string().min(1),
+  devicePublicKey: z.string().min(1),
+  upk: z.string().min(1),
+  issuedAt: Timestamp,
+});
+export type DeviceCertBody = z.infer<typeof DeviceCertBody>;
+
 export const DeviceKey = z.object({
   deviceId: z.string().min(1).optional(),
   publicKey: z.string().min(1),
+  /**
+   * The account root's signature over this device key, and the thing that makes the key mean
+   * anything.
+   *
+   * Without it, "whose devices are these" is a question only the relay answers, so a relay that
+   * added a row to its own device table would be sealed a key grant by every daemon that trusted
+   * the list. The signature is made by the user's root (whose public half is
+   * `User.recoveryPublicKey`), which the relay does not hold and therefore cannot forge.
+   *
+   * `sig` is over the canonical JSON of {@link DeviceCertBody}, base64. Optional, and absent means
+   * **uncertified rather than invalid**: every device enrolled before certificates existed has no
+   * signature, and a daemon that refused those outright would stop sealing to the whole existing
+   * fleet on upgrade. What a daemon does with an uncertified device is its own policy -- see
+   * `cadre-forwarder`'s pinning -- and the migration path is that it warns before it refuses.
+   */
+  cert: DeviceCertBody.optional(),
+  sig: z.string().min(1).optional(),
 });
 export type DeviceKey = z.infer<typeof DeviceKey>;
 
@@ -525,6 +578,20 @@ export const MachineOwnerResponse = z.object({
   publicKey: z.string().min(1), // owner ed25519 (b64), the oldest live device
   devices: z.array(DeviceKey).optional(),
   displayName: z.string(),
+  /**
+   * The owner's root public key (`User.recoveryPublicKey`), which is what a device certificate is
+   * verified against.
+   *
+   * Sent so a daemon can *pin* it at enrolment and compare on every later read. Note what pinning
+   * defends against and what it does not: the relay hands this out, so a hostile relay can lie the
+   * first time. What it cannot do is lie **differently later** -- a daemon that recorded the value
+   * at enrolment will not accept a substituted root afterwards, which is what turns "trust the
+   * relay forever" into "trust it once, on a machine the operator was standing at".
+   *
+   * Optional because a relay predating it sends nothing, and an account that never provisioned
+   * recovery has no root at all.
+   */
+  upk: z.string().min(1).optional(),
 });
 export type MachineOwnerResponse = z.infer<typeof MachineOwnerResponse>;
 
@@ -547,6 +614,16 @@ export const MachineShareInfo = z.object({
   publicKey: z.string().min(1),
   devices: z.array(DeviceKey).optional(),
   displayName: z.string(),
+  /**
+   * The sharee's root public key (`User.recoveryPublicKey`), for {@link MachineOwnerResponse}'s
+   * `upk` reason: a daemon pins it the first time it sees this sharee, and from then on seals only
+   * to devices whose certificate verifies against that pin (issue #924). Without it the sharee's
+   * device list is the relay's word alone.
+   *
+   * Optional because a relay predating it sends nothing, and an account that never provisioned
+   * recovery has no root at all.
+   */
+  upk: z.string().min(1).optional(),
 });
 export type MachineShareInfo = z.infer<typeof MachineShareInfo>;
 
@@ -601,6 +678,17 @@ export const RegisterResponse = z.object({
 });
 export type RegisterResponse = z.infer<typeof RegisterResponse>;
 
+/**
+ * `GET /auth/config`: what a sign-in page needs to know about this deployment *before* it
+ * registers anyone. `emailVerificationRequired` is the same fact `RegisterResponse` reports after
+ * the fact; a page reads it here to decide whether to offer the flows that need mail at all --
+ * address reclaim (#880) is one, and is off whenever this is false.
+ */
+export const AuthConfigResponse = z.object({
+  emailVerificationRequired: z.boolean(),
+});
+export type AuthConfigResponse = z.infer<typeof AuthConfigResponse>;
+
 export const LoginRequest = z.object({
   email: z.string().email(),
   password: z.string().min(1),
@@ -624,10 +712,23 @@ export type RefreshResponse = z.infer<typeof RefreshResponse>;
 export const LogoutRequest = z.object({ refreshToken: z.string().min(1) });
 export type LogoutRequest = z.infer<typeof LogoutRequest>;
 
+/**
+ * Proof that the caller holds the secret half of a key it is binding to an account (#871): a
+ * challenge from `POST /auth/challenge`, issued for that key, and the key's signature over its
+ * nonce. The relay consumes the challenge, so a proof is single-use.
+ */
+export const KeyProof = z.object({
+  challengeId: z.string().min(1),
+  signature: z.string().min(1),
+});
+export type KeyProof = z.infer<typeof KeyProof>;
+
 export const DeviceRegisterRequest = z.object({
   publicKey: z.string().min(1),
   kind: DeviceKind,
   name: z.string().min(1),
+  /** Proof of possession of `publicKey`. Optional for older clients unless the relay requires it. */
+  proof: KeyProof.optional(),
 });
 export type DeviceRegisterRequest = z.infer<typeof DeviceRegisterRequest>;
 
@@ -646,11 +747,33 @@ export type DeviceInfo = z.infer<typeof DeviceInfo>;
 export const WorkspaceRole = z.enum(["owner", "admin", "member", "viewer"]);
 export type WorkspaceRole = z.infer<typeof WorkspaceRole>;
 
+/**
+ * Who a workspace trusts with its sessions.
+ *
+ * - `trusted` — the relay operator is trusted: TLS protects traffic in transit and the relay's
+ *   authorization keeps members apart. **Every workspace is one**; migration 00021 moved every
+ *   existing workspace to it.
+ * - `private` — the zero-trust mode, where the relay sees only ciphertext. A **future feature**:
+ *   the relay refuses to create one (`POST /workspaces` answers 400 "private workspaces are not
+ *   available yet") and its database refuses the value outright. See DESIGN.md §10.
+ *
+ * Optional on the read shapes so a relay that predates the field still parses; read an absent
+ * value as `trusted` ({@link workspaceTrustMode}).
+ */
+export const WorkspaceTrustMode = z.enum(["trusted", "private"]);
+export type WorkspaceTrustMode = z.infer<typeof WorkspaceTrustMode>;
+
+/** A workspace's trust mode, reading a relay that predates the field as `trusted`. */
+export function workspaceTrustMode(workspace: { trustMode?: WorkspaceTrustMode }): WorkspaceTrustMode {
+  return workspace.trustMode ?? "trusted";
+}
+
 export const WorkspaceInfo = z.object({
   workspaceId: z.string(),
   name: z.string(),
   createdAt: Timestamp,
   role: WorkspaceRole, // the caller's effective role in this workspace
+  trustMode: WorkspaceTrustMode.optional(),
 });
 export type WorkspaceInfo = z.infer<typeof WorkspaceInfo>;
 
@@ -867,7 +990,11 @@ export const OrgProjectInfo = z.object({
 });
 export type OrgProjectInfo = z.infer<typeof OrgProjectInfo>;
 
-export const WorkspaceCreateRequest = z.object({ name: z.string().min(1) });
+/** `trustMode` defaults to `trusted`; `private` is refused until private mode ships. */
+export const WorkspaceCreateRequest = z.object({
+  name: z.string().min(1),
+  trustMode: WorkspaceTrustMode.optional(),
+});
 export type WorkspaceCreateRequest = z.infer<typeof WorkspaceCreateRequest>;
 
 export const WorkspaceUpdateRequest = z.object({ name: z.string().min(1) });
@@ -1025,6 +1152,8 @@ export type EnrollMachineWithKeyResponse = z.infer<typeof EnrollMachineWithKeyRe
 export const DeviceAuthStartRequest = z.object({
   deviceKind: DeviceKind,
   devicePublicKey: z.string().min(1).optional(),
+  /** Proof of possession of `devicePublicKey` (#871); meaningless without it. */
+  proof: KeyProof.optional(),
 });
 export type DeviceAuthStartRequest = z.infer<typeof DeviceAuthStartRequest>;
 
@@ -1074,12 +1203,76 @@ export const RecoveryProvisionRequest = z.object({
 });
 export type RecoveryProvisionRequest = z.infer<typeof RecoveryProvisionRequest>;
 
+/** The passphrase kinds that can open a user's root key. See {@link RecoveryStatusResponse}. */
+export const RootWrapKindSchema = z.enum(["password", "code"]);
+export type RootWrapKind = z.infer<typeof RootWrapKindSchema>;
+
 export const RecoveryStatusResponse = z.object({
   provisioned: z.boolean(),
   recoveryPublicKey: z.string().nullable(),
   devicesMissingWrap: z.array(z.string()), // deviceIds of this user's active devices with no wrap yet
+  /**
+   * Which passphrases can reach this account's root, sorted.
+   *
+   * **`.optional()` rather than `.default([])`, and the difference is not cosmetic.** A `.default`
+   * makes the field optional on input and *required* on the inferred output type -- which would be
+   * a lie here, because `getRecoveryStatus` casts the JSON (`as RecoveryStatusResponse`) instead of
+   * parsing it, so no default is ever applied at runtime. A relay predating `UserRootWrap` omits
+   * the field, the type would claim an array, and the first `.includes()` would throw on
+   * `undefined`. Optional makes the compiler force the guard that reality requires.
+   */
+  rootWrapKinds: z.array(RootWrapKindSchema).optional(),
+  /**
+   * True when no `password` wrap exists, i.e. when the password cannot reach the root.
+   *
+   * Redundant with `rootWrapKinds` by construction, and sent anyway so that the security claim has
+   * exactly one definition -- the server's `recovery.SecureTier` -- rather than one per client that
+   * re-derives it.
+   *
+   * Optional for the same reason as the field above, and note which way an absent value has to be
+   * read: **not** as `true`. "This relay did not tell me" and "this account's password cannot reach
+   * its root" are different facts, and conflating them would advertise a security property that was
+   * never asserted. A client with no answer should say so rather than claim the stronger tier.
+   */
+  secure: z.boolean().optional(),
+  /**
+   * True when the user switched to secure tier on purpose (#872), as opposed to an account that is
+   * secure only because it has never adopted normal tier -- the two look the same in
+   * `rootWrapKinds`. A client must not adopt normal tier on its own while this is true; the relay
+   * refuses the write anyway. Absent from a relay predating the field, which a client reads as
+   * "not known" and treats by the older rule.
+   */
+  secureTierChosen: z.boolean().optional(),
 });
 export type RecoveryStatusResponse = z.infer<typeof RecoveryStatusResponse>;
+
+/** `GET /auth/recovery/root-wrap/{kind}`: one wrap of the root, with the key it is a wrap of. */
+export const RootWrapResponse = z.object({
+  recoveryPublicKey: z.string(),
+  kind: RootWrapKindSchema,
+  wrap: z.string(),
+});
+export type RootWrapResponse = z.infer<typeof RootWrapResponse>;
+
+/**
+ * The body of `PUT /auth/recovery/root-wrap/{kind}`, carrying the wrap and **nothing else**.
+ *
+ * The same deliberate absence as {@link RecoveryCodeWrapReplaceRequest} below: no field for a
+ * `recoveryPublicKey`, because writing a new one beside a new wrap orphans every `ArchiveKeyWrap`,
+ * `UserRecoveryWrap` and `RecoveryShare` sealed to the old one -- silently and unrecoverably. The
+ * kind is the path segment rather than a member, so a request cannot name one kind in its URL and
+ * another in its body.
+ */
+export const RootWrapPutRequest = z.object({
+  wrap: z.string().min(1),
+  /**
+   * Marks a `password` wrap as the user's explicit switch to normal tier (#872). An account that
+   * chose secure tier accepts a password wrap only with this set, which also clears the choice; an
+   * automatic adoption or a heal leaves it out.
+   */
+  chooseNormalTier: z.boolean().optional(),
+});
+export type RootWrapPutRequest = z.infer<typeof RootWrapPutRequest>;
 
 /**
  * A replacement for `User.recoveryCodeWrap`, carrying the wrap and **deliberately nothing else**.
@@ -1342,6 +1535,13 @@ export const SessionForkEvent = z.object({
   vendor: ArchiveVendorSchema,
   cwd: z.string().optional(),
   workspaceId: z.string(),
+  /**
+   * The user who asked for the fork, as the relay authenticated them (issue #875). A fork starts an
+   * agent on this machine, so the daemon applies the same role gate to it that it applies to a
+   * spawn, and refuses a fork that does not say who asked. Optional only so that an older relay's
+   * event still parses -- and is then refused.
+   */
+  requestedBy: z.string().min(1).optional(),
 });
 export type SessionForkEvent = z.infer<typeof SessionForkEvent>;
 
@@ -1408,6 +1608,7 @@ export const OrgWorkspaceNode = z.object({
   name: z.string(),
   role: WorkspaceRole,
   createdAt: Timestamp,
+  trustMode: WorkspaceTrustMode.optional(),
   projects: z.array(OrgProjectNode),
 });
 export type OrgWorkspaceNode = z.infer<typeof OrgWorkspaceNode>;

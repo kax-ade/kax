@@ -14,7 +14,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cadre_fs::{FsAccess, ReplyContext};
-use cadre_protocol::generated::{BinaryFrameHeader, DaemonEvent, PluginCall, PluginError, PluginResult};
+use cadre_protocol::generated::{
+    BinaryFrameHeader, DaemonEvent, PluginCall, PluginError, PluginResult,
+};
 use serde::{Deserialize, Serialize};
 
 use super::authz::{StudioAuthorizer, Workspace};
@@ -23,9 +25,9 @@ use super::supervisor::{ServiceLocator, ServiceReply, Supervisor};
 use super::tokens::{DownloadToken, DownloadTokens, ServiceFacts, TokenCaller, TOKEN_TTL_MS};
 use super::{StudioError, StudioResult};
 
-pub const ASSET_STUDIO_PLUGIN_ID: &str = "asset-studio";
-pub const ASSET_STUDIO_SERVICE_CONTRIBUTION: &str = "asset-studio.service";
-pub const ASSET_STUDIO_EDITOR_CONTRIBUTION: &str = "asset-studio.editor";
+pub const ASSET_STUDIO_PLUGIN_ID: &str = "cadre.asset-studio";
+pub const ASSET_STUDIO_SERVICE_CONTRIBUTION: &str = "cadre.asset-studio.service";
+pub const ASSET_STUDIO_EDITOR_CONTRIBUTION: &str = "cadre.asset-studio.editor";
 /// `BinaryFrameHeader.type` for download content — the one binary stream this plugin has.
 pub const ASSET_STUDIO_DOWNLOAD_CHUNK: &str = "plugin.asset-studio.download.chunk";
 /// Under the relay's 1 MiB socket cap once base64-wrapped, with room for the envelope.
@@ -33,26 +35,68 @@ pub const DOWNLOAD_CHUNK_BYTES: usize = 256 * 1024;
 /// One `readDownload` window; the service caps its own reads at this too.
 const SERVICE_READ_BYTES: u64 = 4 * 1024 * 1024;
 
-pub const CONTRIBUTIONS: [&str; 2] = [ASSET_STUDIO_SERVICE_CONTRIBUTION, ASSET_STUDIO_EDITOR_CONTRIBUTION];
+pub const CONTRIBUTIONS: [&str; 2] = [
+    ASSET_STUDIO_SERVICE_CONTRIBUTION,
+    ASSET_STUDIO_EDITOR_CONTRIBUTION,
+];
 
 /// The verbs the service implements, and which of them spend disk, credit or history.
 pub const METHODS: &[&str] = &[
-    "transfer.assemble", "resource.list", "resource.inspect", "resource.state", "resource.download", "resource.save", "document.history", "document.download", "document.save",
-  "readiness", "listProjects", "createProject", "getProject", "renameProject", "archiveProject",
-    "saveCanvas", "importPath", "accept", "createAsset", "editAsset", "startOperation", "getOperation",
-    "cancelOperation", "export", "exportPack", "downloadToken", "download",
+    "transfer.assemble",
+    "resource.list",
+    "resource.inspect",
+    "resource.state",
+    "resource.download",
+    "resource.save",
+    "document.history",
+    "document.download",
+    "document.save",
+    "readiness",
+    "listProjects",
+    "createProject",
+    "getProject",
+    "renameProject",
+    "archiveProject",
+    "saveCanvas",
+    "importPath",
+    "accept",
+    "createAsset",
+    "editAsset",
+    "startOperation",
+    "getOperation",
+    "cancelOperation",
+    "export",
+    "exportPack",
+    "downloadToken",
+    "download",
 ];
 const WRITE_METHODS: &[&str] = &[
-    "transfer.assemble", "resource.save", "document.save",
-  "createProject", "renameProject", "archiveProject", "saveCanvas", "importPath", "accept",
-    "createAsset", "editAsset", "startOperation", "cancelOperation", "export", "exportPack",
+    "transfer.assemble",
+    "resource.save",
+    "document.save",
+    "createProject",
+    "renameProject",
+    "archiveProject",
+    "saveCanvas",
+    "importPath",
+    "accept",
+    "createAsset",
+    "editAsset",
+    "startOperation",
+    "cancelOperation",
+    "export",
+    "exportPack",
 ];
 /// The three verbs that call a paid provider, and so the only ones handed a credential.
 const CREDENTIAL_METHODS: &[&str] = &["createAsset", "editAsset", "startOperation"];
 
 #[must_use]
 pub fn access_of(method: &str) -> FsAccess {
-    if WRITE_METHODS.contains(&method) { FsAccess::Write } else { FsAccess::Read }
+    if WRITE_METHODS.contains(&method) {
+        FsAccess::Write
+    } else {
+        FsAccess::Read
+    }
 }
 
 /// `<state_dir>/asset-studio.json`. Every field optional; the defaults are the upstream package's.
@@ -84,7 +128,7 @@ impl Default for StudioConfig {
 impl StudioConfig {
     #[must_use]
     pub fn read(state_dir: &Path) -> Self {
-        std::fs::read_to_string(state_dir.join("asset-studio.json"))
+        std::fs::read_to_string(state_dir.join("cadre.asset-studio.json"))
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default()
@@ -125,7 +169,9 @@ struct Inner {
 
 impl std::fmt::Debug for Router {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Router").field("tokens", &self.inner.tokens).finish_non_exhaustive()
+        f.debug_struct("Router")
+            .field("tokens", &self.inner.tokens)
+            .finish_non_exhaustive()
     }
 }
 
@@ -139,12 +185,20 @@ impl Router {
         node_runtime: Arc<crate::node_runtime::NodeRuntimeStore>,
         locate: ServiceLocator,
     ) -> Self {
-        let launcher = Arc::new(super::supervisor::NodeLauncher::new(node_runtime, ASSET_STUDIO_PLUGIN_ID, locate));
+        let launcher = Arc::new(super::supervisor::NodeLauncher::new(
+            node_runtime,
+            ASSET_STUDIO_PLUGIN_ID,
+            locate,
+        ));
         Self::with_supervisor(authorizer, state_dir, Arc::new(Supervisor::new(launcher)))
     }
 
     #[must_use]
-    pub fn with_supervisor(authorizer: StudioAuthorizer, state_dir: impl Into<PathBuf>, supervisor: Arc<Supervisor>) -> Self {
+    pub fn with_supervisor(
+        authorizer: StudioAuthorizer,
+        state_dir: impl Into<PathBuf>,
+        supervisor: Arc<Supervisor>,
+    ) -> Self {
         let state_dir = state_dir.into();
         Self {
             inner: Arc::new(Inner {
@@ -163,13 +217,17 @@ impl Router {
     /// the next operation runs with. Set before the router is shared.
     #[must_use]
     pub fn with_credentials(mut self, credentials: StudioCredentials) -> Self {
-        Arc::get_mut(&mut self.inner).expect("set before the router is shared").credentials = credentials;
+        Arc::get_mut(&mut self.inner)
+            .expect("set before the router is shared")
+            .credentials = credentials;
         self
     }
 
     #[must_use]
     pub fn with_clock(mut self, now_ms: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
-        Arc::get_mut(&mut self.inner).expect("set before the router is shared").now_ms = now_ms;
+        Arc::get_mut(&mut self.inner)
+            .expect("set before the router is shared")
+            .now_ms = now_ms;
         self
     }
 
@@ -202,7 +260,11 @@ impl Router {
     }
 
     pub fn set_enabled(&self, enabled: bool) {
-        if enabled { self.inner.supervisor.enable() } else { self.disable() }
+        if enabled {
+            self.inner.supervisor.enable()
+        } else {
+            self.disable()
+        }
     }
 
     fn ensure_sweeper(&self) {
@@ -211,7 +273,8 @@ impl Router {
         }
         if self.inner.sweeper.set(()).is_ok() {
             let router = self.clone();
-            let period = std::time::Duration::from_millis(u64::try_from(TOKEN_TTL_MS / 4).unwrap_or(75_000));
+            let period =
+                std::time::Duration::from_millis(u64::try_from(TOKEN_TTL_MS / 4).unwrap_or(75_000));
             tokio::spawn(async move {
                 let mut ticker = tokio::time::interval(period);
                 ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -232,7 +295,12 @@ impl Router {
 
     /// The same, under the generation the caller read beside its own enabled check, so a
     /// `disable` that lands between that check and this call is caught rather than borrowed from.
-    pub async fn handle_authorized(&self, call: PluginCall, ctx: Arc<dyn ReplyContext>, generation: u64) {
+    pub async fn handle_authorized(
+        &self,
+        call: PluginCall,
+        ctx: Arc<dyn ReplyContext>,
+        generation: u64,
+    ) {
         self.ensure_sweeper();
         let outcome = match self.resolve(&call, ctx.as_ref(), generation).await {
             Ok(caller) => self.dispatch(&call, &caller, ctx.as_ref()).await,
@@ -241,49 +309,100 @@ impl Router {
         reply(ctx.as_ref(), &call, outcome);
     }
 
-    async fn resolve(&self, call: &PluginCall, ctx: &dyn ReplyContext, generation: u64) -> StudioResult<Caller> {
+    async fn resolve(
+        &self,
+        call: &PluginCall,
+        ctx: &dyn ReplyContext,
+        generation: u64,
+    ) -> StudioResult<Caller> {
         if call.plugin_id != ASSET_STUDIO_PLUGIN_ID {
-            return Err(StudioError::denied("no-policy", "That call is not addressed to the Asset Studio."));
+            return Err(StudioError::denied(
+                "no-policy",
+                "That call is not addressed to the Asset Studio.",
+            ));
         }
         if !CONTRIBUTIONS.contains(&call.contribution_id.as_str()) {
-            return Err(StudioError::denied("no-policy", "The Asset Studio has no such contribution."));
+            return Err(StudioError::denied(
+                "no-policy",
+                "The Asset Studio has no such contribution.",
+            ));
         }
         let session_id = call.context.session_id.clone();
         let requester = cadre_fs::requester_of(ctx);
-        let workspace = self.inner.authorizer.resolve_context(&call.context, &requester, access_of(&call.method)).await?;
-        Ok(Caller { workspace, session_id, connection_id: ctx.connection_id().to_string(), generation })
+        let workspace = self
+            .inner
+            .authorizer
+            .resolve_context(&call.context, &requester, access_of(&call.method))
+            .await?;
+        Ok(Caller {
+            workspace,
+            session_id,
+            connection_id: ctx.connection_id().to_string(),
+            generation,
+        })
     }
 
-    async fn dispatch(&self, call: &PluginCall, caller: &Caller, ctx: &dyn ReplyContext) -> StudioResult<serde_json::Value> {
+    async fn dispatch(
+        &self,
+        call: &PluginCall,
+        caller: &Caller,
+        ctx: &dyn ReplyContext,
+    ) -> StudioResult<serde_json::Value> {
         let method = call.method.as_str();
         if !METHODS.contains(&method) {
-            return Err(StudioError::new("UNKNOWN_METHOD", format!("The Asset Studio has no '{method}' method.")));
+            return Err(StudioError::new(
+                "UNKNOWN_METHOD",
+                format!("The Asset Studio has no '{method}' method."),
+            ));
         }
         let params = call.params.clone().unwrap_or(serde_json::Value::Null);
         match method {
             "getProject" => self.get_project(caller, call, params).await,
-            "resource.download" | "document.download" | "export" | "exportPack" | "downloadToken" => {
+            "resource.download" | "document.download" | "export" | "exportPack"
+            | "downloadToken" => {
                 let token = self.mint(caller, call, method, params).await?;
                 Ok(serde_json::to_value(token).unwrap_or_default())
             }
             "download" => self.download(caller, call, params, ctx).await,
-            _ => Ok(self.service(caller, method, params, Vec::new()).await?.value),
+            _ => Ok(self
+                .service(caller, method, params, Vec::new())
+                .await?
+                .value),
         }
     }
 
     /// One frame to the child. Everything authorisation decided is in the workspace and the write
     /// bit; the credential travels only for the verbs that spend it.
-    async fn service(&self, caller: &Caller, op: &str, params: serde_json::Value, blob: Vec<u8>) -> StudioResult<ServiceReply> {
+    async fn service(
+        &self,
+        caller: &Caller,
+        op: &str,
+        params: serde_json::Value,
+        blob: Vec<u8>,
+    ) -> StudioResult<ServiceReply> {
         let config = StudioConfig::read(&self.inner.state_dir);
         let secret = CREDENTIAL_METHODS
             .contains(&op)
             .then(|| self.inner.credentials.resolve(&config.credential_profile))
             .flatten();
-        let present = secret.is_some() || self.inner.credentials.resolve(&config.credential_profile).is_some();
+        let present = secret.is_some()
+            || self
+                .inner
+                .credentials
+                .resolve(&config.credential_profile)
+                .is_some();
         let body = serde_json::json!({ "config": config.for_service(present), "params": params });
         self.inner
             .supervisor
-            .call(caller.generation, op, &caller.workspace.root, caller.workspace.can_write(), body, secret, blob)
+            .call(
+                caller.generation,
+                op,
+                &caller.workspace.root,
+                caller.workspace.can_write(),
+                body,
+                secret,
+                blob,
+            )
             .await
     }
 
@@ -299,34 +418,64 @@ impl Router {
         }
     }
 
-    fn issue(&self, caller: &Caller, call: &PluginCall, epoch: u64, facts: &ServiceFacts) -> StudioResult<DownloadToken> {
-        let ceiling = StudioConfig::read(&self.inner.state_dir).max_bytes.saturating_mul(8);
-        self.inner
-            .tokens
-            .issue(&self.token_caller(caller, call, epoch), &caller.workspace.root, facts, ceiling, (self.inner.now_ms)())
+    fn issue(
+        &self,
+        caller: &Caller,
+        call: &PluginCall,
+        epoch: u64,
+        facts: &ServiceFacts,
+    ) -> StudioResult<DownloadToken> {
+        let ceiling = StudioConfig::read(&self.inner.state_dir)
+            .max_bytes
+            .saturating_mul(8);
+        self.inner.tokens.issue(
+            &self.token_caller(caller, call, epoch),
+            &caller.workspace.root,
+            facts,
+            ceiling,
+            (self.inner.now_ms)(),
+        )
     }
 
     /// `getProject`: the service answers `{ project, previews: [facts] }`; the client receives
     /// `{ project, previews: { versionId: token } }`.
-    async fn get_project(&self, caller: &Caller, call: &PluginCall, params: serde_json::Value) -> StudioResult<serde_json::Value> {
+    async fn get_project(
+        &self,
+        caller: &Caller,
+        call: &PluginCall,
+        params: serde_json::Value,
+    ) -> StudioResult<serde_json::Value> {
         #[derive(Deserialize)]
         struct Answer {
             project: serde_json::Value,
             #[serde(default)]
             previews: Vec<ServiceFacts>,
         }
-        let answered = self.service(caller, "getProject", params, Vec::new()).await?;
+        let answered = self
+            .service(caller, "getProject", params, Vec::new())
+            .await?;
         let answer: Answer = decode(answered.value)?;
         let mut previews = serde_json::Map::new();
         for facts in &answer.previews {
-            let Some(version_id) = facts.target.get("versionId").and_then(|v| v.as_str()) else { continue };
+            let Some(version_id) = facts.target.get("versionId").and_then(|v| v.as_str()) else {
+                continue;
+            };
             let token = self.issue(caller, call, answered.epoch, facts)?;
-            previews.insert(version_id.to_string(), serde_json::to_value(token).unwrap_or_default());
+            previews.insert(
+                version_id.to_string(),
+                serde_json::to_value(token).unwrap_or_default(),
+            );
         }
         Ok(serde_json::json!({ "project": answer.project, "previews": previews }))
     }
 
-    async fn mint(&self, caller: &Caller, call: &PluginCall, method: &str, params: serde_json::Value) -> StudioResult<DownloadToken> {
+    async fn mint(
+        &self,
+        caller: &Caller,
+        call: &PluginCall,
+        method: &str,
+        params: serde_json::Value,
+    ) -> StudioResult<DownloadToken> {
         let answered = self.service(caller, method, params, Vec::new()).await?;
         let facts: ServiceFacts = decode(answered.value)?;
         self.issue(caller, call, answered.epoch, &facts)
@@ -334,28 +483,56 @@ impl Router {
 
     /// `download`: redeem, then read the file through the service one window at a time and
     /// forward it as 256 KiB frames. The daemon never holds more than a window.
-    async fn download(&self, caller: &Caller, call: &PluginCall, params: serde_json::Value, ctx: &dyn ReplyContext) -> StudioResult<serde_json::Value> {
+    async fn download(
+        &self,
+        caller: &Caller,
+        call: &PluginCall,
+        params: serde_json::Value,
+        ctx: &dyn ReplyContext,
+    ) -> StudioResult<serde_json::Value> {
         if !ctx.supports_binary() {
-            return Err(StudioError::denied("no-binary-channel", "This connection cannot carry bulk payloads."));
+            return Err(StudioError::denied(
+                "no-binary-channel",
+                "This connection cannot carry bulk payloads.",
+            ));
         }
-        let token = params.get("token").and_then(|t| t.as_str()).unwrap_or_default();
+        let token = params
+            .get("token")
+            .and_then(|t| t.as_str())
+            .unwrap_or_default();
         let epoch = self.inner.supervisor.epoch();
-        let record = self.inner.tokens.redeem(token, &self.token_caller(caller, call, epoch), (self.inner.now_ms)())?;
+        let record = self.inner.tokens.redeem(
+            token,
+            &self.token_caller(caller, call, epoch),
+            (self.inner.now_ms)(),
+        )?;
         if record.workspace != caller.workspace.root {
-            return Err(StudioError::recoverable("DOWNLOAD_INVALID", "Download token is invalid or expired."));
+            return Err(StudioError::recoverable(
+                "DOWNLOAD_INVALID",
+                "Download token is invalid or expired.",
+            ));
         }
         let mut stream = DownloadStream::new(ctx, call);
         let mut offset = 0u64;
         while offset < record.byte_length {
             let length = SERVICE_READ_BYTES.min(record.byte_length - offset);
-            let window = serde_json::json!({ "target": record.target, "offset": offset, "length": length });
-            let answered = self.service(caller, "readDownload", window, Vec::new()).await?;
+            let window =
+                serde_json::json!({ "target": record.target, "offset": offset, "length": length });
+            let answered = self
+                .service(caller, "readDownload", window, Vec::new())
+                .await?;
             if answered.epoch != epoch {
-                return Err(StudioError::recoverable("DOWNLOAD_INVALID", "The download was interrupted by a service restart."));
+                return Err(StudioError::recoverable(
+                    "DOWNLOAD_INVALID",
+                    "The download was interrupted by a service restart.",
+                ));
             }
             let got = answered.blob.len() as u64;
             if got > length {
-                return Err(StudioError::new("INTERNAL_ERROR", "The service answered with more bytes than were asked for."));
+                return Err(StudioError::new(
+                    "INTERNAL_ERROR",
+                    "The service answered with more bytes than were asked for.",
+                ));
             }
             offset += got;
             stream.push(&answered.blob);
@@ -364,19 +541,24 @@ impl Router {
             }
         }
         let (chunks, byte_length) = stream.finish();
-        Ok(serde_json::json!({ "filename": record.filename, "mime": record.mime, "byteLength": byte_length, "chunks": chunks }))
+        Ok(
+            serde_json::json!({ "filename": record.filename, "mime": record.mime, "byteLength": byte_length, "chunks": chunks }),
+        )
     }
 }
 
 fn decode<T: for<'de> Deserialize<'de>>(value: serde_json::Value) -> StudioResult<T> {
     serde_json::from_value(value).map_err(|error| {
-        StudioError::new("INTERNAL_ERROR", format!("The Asset Studio service answered with something unexpected: {error}"))
+        StudioError::new(
+            "INTERNAL_ERROR",
+            format!("The Asset Studio service answered with something unexpected: {error}"),
+        )
     })
 }
 
 /// Bytes in, [`DOWNLOAD_CHUNK_BYTES`] frames out, the last one marked `final`. Frames precede the
 /// result, which states how many there were. An empty file sends none and reports `chunks: 0`.
-struct DownloadStream<'a> {
+pub(crate) struct DownloadStream<'a> {
     ctx: &'a dyn ReplyContext,
     call: &'a PluginCall,
     pending: Vec<u8>,
@@ -385,11 +567,17 @@ struct DownloadStream<'a> {
 }
 
 impl<'a> DownloadStream<'a> {
-    fn new(ctx: &'a dyn ReplyContext, call: &'a PluginCall) -> Self {
-        Self { ctx, call, pending: Vec::new(), seq: 0, sent: 0 }
+    pub(crate) fn new(ctx: &'a dyn ReplyContext, call: &'a PluginCall) -> Self {
+        Self {
+            ctx,
+            call,
+            pending: Vec::new(),
+            seq: 0,
+            sent: 0,
+        }
     }
 
-    fn push(&mut self, bytes: &[u8]) {
+    pub(crate) fn push(&mut self, bytes: &[u8]) {
         self.pending.extend_from_slice(bytes);
         while self.pending.len() > DOWNLOAD_CHUNK_BYTES {
             let chunk: Vec<u8> = self.pending.drain(..DOWNLOAD_CHUNK_BYTES).collect();
@@ -397,7 +585,7 @@ impl<'a> DownloadStream<'a> {
         }
     }
 
-    fn finish(mut self) -> (i64, u64) {
+    pub(crate) fn finish(mut self) -> (i64, u64) {
         if !self.pending.is_empty() {
             let last = std::mem::take(&mut self.pending);
             self.emit(&last, true);
@@ -430,7 +618,11 @@ impl<'a> DownloadStream<'a> {
 /// `plugin.result` carrying `{ ok: true, value }` or `{ ok: false, error }` — the studio's own
 /// vocabulary, which its UI matches on (`code`, `recoverable`, `denial`). Shared with
 /// `crate::plugins::node_service`, whose frames map the same envelope onto their own results.
-pub(crate) fn reply(ctx: &dyn ReplyContext, call: &PluginCall, outcome: StudioResult<serde_json::Value>) {
+pub(crate) fn reply(
+    ctx: &dyn ReplyContext,
+    call: &PluginCall,
+    outcome: StudioResult<serde_json::Value>,
+) {
     let result = match outcome {
         Ok(value) => serde_json::json!({ "ok": true, "value": value }),
         Err(error) => serde_json::json!({ "ok": false, "error": error }),
@@ -489,7 +681,11 @@ mod tests {
     fn call(method: &str) -> PluginCall {
         PluginCall {
             r#type: PluginCall::TYPE.to_string(),
-            context: PluginContextRef { workspace_path: None, machine_id: "m1".into(), session_id: Some("s1".into()) },
+            context: PluginContextRef {
+                workspace_path: None,
+                machine_id: "m1".into(),
+                session_id: Some("s1".into()),
+            },
             plugin_id: ASSET_STUDIO_PLUGIN_ID.into(),
             contribution_id: ASSET_STUDIO_EDITOR_CONTRIBUTION.into(),
             instance_id: Some("tab-1".into()),
@@ -501,7 +697,10 @@ mod tests {
 
     #[test]
     fn the_access_split_includes_workspace_writes_and_keeps_browsing_read_only() {
-        let writes = METHODS.iter().filter(|m| access_of(m) == FsAccess::Write).count();
+        let writes = METHODS
+            .iter()
+            .filter(|m| access_of(m) == FsAccess::Write)
+            .count();
         assert_eq!(writes, 15);
         assert_eq!(access_of("resource.list"), FsAccess::Read);
         assert_eq!(access_of("resource.save"), FsAccess::Write);
@@ -514,19 +713,32 @@ mod tests {
     #[test]
     fn a_studio_failure_is_a_result_and_an_unroutable_call_is_an_error() {
         let wire = Wire::default();
-        reply(&wire, &call("x"), Err(StudioError::denied("read-only-role", "no")));
+        reply(
+            &wire,
+            &call("x"),
+            Err(StudioError::denied("read-only-role", "no")),
+        );
         reply(&wire, &call("listProjects"), Ok(serde_json::json!([])));
         reply_unroutable(&wire, &call("listProjects"), "off");
         let events = wire.events.lock().unwrap();
-        let DaemonEvent::PluginResult(denied) = &events[0] else { panic!("{:?}", events[0]) };
+        let DaemonEvent::PluginResult(denied) = &events[0] else {
+            panic!("{:?}", events[0])
+        };
         let result = denied.result.clone().unwrap();
         assert_eq!(result["ok"], false);
         assert_eq!(result["error"]["code"], "FORBIDDEN");
         assert_eq!(result["error"]["denial"], "read-only-role");
         assert_eq!(denied.request_id.as_deref(), Some("req-1"));
-        let DaemonEvent::PluginResult(ok) = &events[1] else { panic!("{:?}", events[1]) };
-        assert_eq!(ok.result.clone().unwrap(), serde_json::json!({ "ok": true, "value": [] }));
-        let DaemonEvent::PluginError(error) = &events[2] else { panic!("{:?}", events[2]) };
+        let DaemonEvent::PluginResult(ok) = &events[1] else {
+            panic!("{:?}", events[1])
+        };
+        assert_eq!(
+            ok.result.clone().unwrap(),
+            serde_json::json!({ "ok": true, "value": [] })
+        );
+        let DaemonEvent::PluginError(error) = &events[2] else {
+            panic!("{:?}", events[2])
+        };
         assert_eq!(error.message, "off");
     }
 
@@ -540,11 +752,17 @@ mod tests {
         let (chunks, sent) = stream.finish();
         assert_eq!((chunks, sent), (3, DOWNLOAD_CHUNK_BYTES as u64 * 2 + 10));
         let frames = wire.frames.lock().unwrap();
-        assert_eq!(frames.iter().map(|(h, n)| (h.seq, h.r#final, *n)).collect::<Vec<_>>(), vec![
-            (Some(0), Some(false), DOWNLOAD_CHUNK_BYTES),
-            (Some(1), Some(false), DOWNLOAD_CHUNK_BYTES),
-            (Some(2), Some(true), 10),
-        ]);
+        assert_eq!(
+            frames
+                .iter()
+                .map(|(h, n)| (h.seq, h.r#final, *n))
+                .collect::<Vec<_>>(),
+            vec![
+                (Some(0), Some(false), DOWNLOAD_CHUNK_BYTES),
+                (Some(1), Some(false), DOWNLOAD_CHUNK_BYTES),
+                (Some(2), Some(true), 10),
+            ]
+        );
         assert_eq!(frames[0].0.r#type, ASSET_STUDIO_DOWNLOAD_CHUNK);
         assert_eq!(frames[0].0.session_id.as_deref(), Some("s1"));
         let empty = DownloadStream::new(&wire, &call).finish();
@@ -555,9 +773,20 @@ mod tests {
     fn the_config_defaults_and_hides_the_credential() {
         let dir = std::env::temp_dir().join(format!("cadre-studio-config-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("asset-studio.json"), r#"{"provider":"deterministic","maxBytes":1024}"#).unwrap();
+        std::fs::write(
+            dir.join("cadre.asset-studio.json"),
+            r#"{"provider":"deterministic","maxBytes":1024}"#,
+        )
+        .unwrap();
         let config = StudioConfig::read(&dir);
-        assert_eq!((config.provider.as_str(), config.max_bytes, config.max_concurrent), ("deterministic", 1024, 2));
+        assert_eq!(
+            (
+                config.provider.as_str(),
+                config.max_bytes,
+                config.max_concurrent
+            ),
+            ("deterministic", 1024, 2)
+        );
         let wire = config.for_service(true);
         assert_eq!(wire["credentialPresent"], true);
         assert_eq!(wire["credentialProfile"], "OPENAI_API_KEY");

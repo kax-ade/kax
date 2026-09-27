@@ -11,9 +11,9 @@
 
 import { z } from "zod";
 
-export const ASSET_STUDIO_PLUGIN_ID = "asset-studio";
-export const ASSET_STUDIO_EDITOR_CONTRIBUTION = "asset-studio.editor";
-export const ASSET_STUDIO_SERVICE_CONTRIBUTION = "asset-studio.service";
+export const ASSET_STUDIO_PLUGIN_ID = "cadre.asset-studio";
+export const ASSET_STUDIO_EDITOR_CONTRIBUTION = "cadre.asset-studio.editor";
+export const ASSET_STUDIO_SERVICE_CONTRIBUTION = "cadre.asset-studio.service";
 /** `BinaryFrameHeader.type` of a download chunk. */
 export const ASSET_STUDIO_DOWNLOAD_CHUNK = "plugin.asset-studio.download.chunk";
 /** The largest single image the studio accepts. */

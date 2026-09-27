@@ -6,7 +6,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/jsonx"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/jsonx"
 )
 
 /*

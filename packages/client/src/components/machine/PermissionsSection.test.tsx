@@ -115,7 +115,8 @@ describe("machine permissions section", () => {
     renderSection(fetchImpl);
     const toggle = await screen.findByLabelText("Share this machine");
 
-    expect((toggle as HTMLInputElement).checked).toBe(true);
+    expect(toggle.getAttribute("role")).toBe("switch");
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
     expect(screen.getByText("Shared. The roles below decide what each person may do.")).toBeTruthy();
 
     await userEvent.click(toggle);
@@ -136,7 +137,7 @@ describe("machine permissions section", () => {
     renderSection(fetchImpl);
 
     const toggle = await screen.findByLabelText("Share this machine");
-    expect((toggle as HTMLInputElement).checked).toBe(false);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
     expect(screen.getByText("Not shared. Only you can see this machine.")).toBeTruthy();
     // The grid stays usable, so the roles can be set before the switch is thrown.
     expect((screen.getByLabelText("permission for the member role") as HTMLButtonElement).disabled)

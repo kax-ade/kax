@@ -28,7 +28,7 @@ func sharesFixture() *FixtureStore {
 		Users: []FixtureUser{
 			{ID: testOwner, DisplayName: "Owner", PublicKey: "pk-owner"},
 			{ID: testAdmin, DisplayName: "Admin", PublicKey: "pk-admin"},
-			{ID: "u-viewer", DisplayName: "Viewer", PublicKey: "pk-viewer"},
+			{ID: "u-viewer", DisplayName: "Viewer", PublicKey: "pk-viewer", RecoveryPublicKey: "upk-viewer"},
 			{ID: "u-keyless", DisplayName: "Keyless"},
 			{ID: testStranger, DisplayName: "Stranger", PublicKey: "pk-stranger"},
 		},
@@ -333,5 +333,23 @@ func TestADerivationFailureIsNotAnEmptyShareSet(t *testing.T) {
 	// the backstop diffs against, so a swallowed read error would revoke every share on the machine.
 	if len(shares) != 0 {
 		t.Fatalf("a failed derivation returned %d shares", len(shares))
+	}
+}
+
+// A derived share carries the sharee's account root, so the daemon can pin it on first sight and
+// refuse any device the relay lists that the root did not certify (issue #924). Without it the
+// sharee's device list is the relay's word alone. An account with no root sends none, rather than an
+// empty pin that every certificate would fail against.
+func TestADerivedShareCarriesTheShareesRoot(t *testing.T) {
+	shares, err := computeMachineShares(context.Background(), sharesFixture(), testMachine)
+	if err != nil {
+		t.Fatalf("computeMachineShares: %v", err)
+	}
+	byUser := sharesByUser(t, shares)
+	if got := byUser["u-viewer"].UPK; got != "upk-viewer" {
+		t.Fatalf("the viewer's share carries root %q, want upk-viewer", got)
+	}
+	if got := byUser[testAdmin].UPK; got != "" {
+		t.Fatalf("a rootless account's share carries root %q, want none", got)
 	}
 }

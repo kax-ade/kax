@@ -19,7 +19,7 @@ describe("mcpStatusOf", () => {
   it("is undefined for a session nothing has described, and not an empty roster", () => {
     expect(mcpStatusOf([evt(1, "status", { phase: "init" })])).toBeUndefined();
     // The vendor said "none" — that is a statement, and it is kept.
-    expect(mcpStatusOf([roster(1, [])])).toEqual({ servers: [] });
+    expect(mcpStatusOf([roster(1, [])])).toEqual({ servers: [], seq: 1 });
   });
 
   it("keeps the newest roster whole: a replacement, not a merge", () => {
@@ -34,16 +34,24 @@ describe("mcpStatusOf", () => {
     // `docs` is gone because the newest roster does not list it — not carried forward.
     expect(mcpStatusOf(events)).toEqual({
       servers: [{ name: "weather", status: "connected", origin: "session", tools: 3 }],
+      seq: 3,
     });
   });
 
+  /*
+    The seq stays on the last *good* roster, which is the half that matters to a reader waiting on
+    one: `McpPanel` clears its "checking…" when the seq moves, so a malformed answer moving it
+    would report a refresh as answered by a roster that was thrown away.
+  */
   it("ignores a malformed roster and leaves the last good one standing", () => {
     const good = roster(1, [{ name: "weather", status: "connected" }]);
     expect(mcpStatusOf([good, roster(2, "all of them")])).toEqual({
       servers: [{ name: "weather", status: "connected" }],
+      seq: 1,
     });
     expect(mcpStatusOf([good, evt(3, "mcp_status", null)])).toEqual({
       servers: [{ name: "weather", status: "connected" }],
+      seq: 1,
     });
   });
 

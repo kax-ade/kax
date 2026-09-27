@@ -203,13 +203,19 @@ async fn live_ask_user_question_reaches_the_permission_gate() {
                         .get("question")
                         .and_then(|v| v.as_str())
                         .unwrap_or_else(|| panic!("questions[{i}] has no `question` text: {q}"));
-                    assert!(!text.is_empty(), "questions[{i}] has an empty `question`: {q}");
+                    assert!(
+                        !text.is_empty(),
+                        "questions[{i}] has an empty `question`: {q}"
+                    );
                     let options = q
                         .get("options")
                         .unwrap_or_else(|| panic!("questions[{i}] has no `options`: {q}"))
                         .as_array()
                         .unwrap_or_else(|| panic!("questions[{i}] `options` is not an array: {q}"));
-                    assert!(!options.is_empty(), "questions[{i}] has no options to pick: {q}");
+                    assert!(
+                        !options.is_empty(),
+                        "questions[{i}] has no options to pick: {q}"
+                    );
                     let labels: Vec<String> = options
                         .iter()
                         .enumerate()
@@ -226,13 +232,19 @@ async fn live_ask_user_question_reaches_the_permission_gate() {
                     // Optional by the tool's own schema, so printed rather than asserted: a vendor
                     // omitting an optional field is not drift. `preview` was absent throughout the
                     // measured ask even though the schema carries it.
-                    let multi = q.get("multiSelect").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let multi = q
+                        .get("multiSelect")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
                     eprintln!(
                         "=== question[{i}] multiSelect={multi} (stated={}) header={:?} \
                          previews={} text={text:?} options={labels:?}",
                         q.get("multiSelect").is_some(),
                         q.get("header").and_then(|h| h.as_str()),
-                        options.iter().filter(|o| o.get("preview").is_some()).count(),
+                        options
+                            .iter()
+                            .filter(|o| o.get("preview").is_some())
+                            .count(),
                     );
 
                     // First option for a single-select; the first two, `", "`-joined, for a
@@ -257,7 +269,10 @@ async fn live_ask_user_question_reaches_the_permission_gate() {
                         answers.insert(text.to_string(), serde_json::Value::String(value));
                     }
                 }
-                assert!(!answers.is_empty(), "constructed no answers from {questions:?}");
+                assert!(
+                    !answers.is_empty(),
+                    "constructed no answers from {questions:?}"
+                );
 
                 let mut updated = input.clone();
                 let updated_obj = updated
@@ -328,23 +343,35 @@ async fn live_ask_user_question_reaches_the_permission_gate() {
                             );
                             // Correlated, not "the most recent one": an incidental tool's result
                             // must never stand in for the question's.
-                            if answered.as_ref().is_some_and(|a| a.tool_use_id == *tool_use_id) {
+                            if answered
+                                .as_ref()
+                                .is_some_and(|a| a.tool_use_id == *tool_use_id)
+                            {
                                 question_result = Some((content.clone(), *is_error));
                             }
                         }
                     }
                 }
                 if let Message::Result(result) = &message {
-                    eprintln!("=== result: subtype={} is_error={}", result.subtype, result.is_error);
+                    eprintln!(
+                        "=== result: subtype={} is_error={}",
+                        result.subtype, result.is_error
+                    );
                     eprintln!("=== result payload: {result:#?}");
                     turn = Some((
-                        result.result.clone().unwrap_or_else(|| result.subtype.clone()),
+                        result
+                            .result
+                            .clone()
+                            .unwrap_or_else(|| result.subtype.clone()),
                         result.is_error,
                     ));
                     break;
                 }
             }
-            Event::Closed { status, stderr_tail } => {
+            Event::Closed {
+                status,
+                stderr_tail,
+            } => {
                 panic!("the child exited before the turn finished: {status:?} {stderr_tail}")
             }
         }

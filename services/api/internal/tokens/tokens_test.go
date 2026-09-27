@@ -380,3 +380,27 @@ func TestNewIssuerRefusesAnUnusablePolicy(t *testing.T) {
 		}
 	}
 }
+
+// #869: the device binding is a user-token claim, and it travels as a pair.
+func TestTheDeviceBindingIsAUserClaimAndAPair(t *testing.T) {
+	issuer, err := NewIssuer(testSigner(t), IssuerConfig{
+		Issuer: "cadre-api", UserAudience: "cadre-relay", MachineAudience: "cadre-relay-uplink",
+		AccessTokenTTL: 300 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewIssuer: %v", err)
+	}
+	zero := int64(0)
+	for name, principal := range map[string]Principal{
+		"machine": {Kind: KindMachine, ID: "m", KeyThumbprint: "jkt", DeviceID: "d", DeviceAze: &zero},
+		"no-dze":  {Kind: KindUser, ID: "u", DeviceID: "d"},
+		"no-did":  {Kind: KindUser, ID: "u", DeviceAze: &zero},
+	} {
+		if _, err := issuer.IssueAccessToken(principal); err == nil {
+			t.Errorf("%s: minted a token with a malformed device binding", name)
+		}
+	}
+	if _, err := issuer.IssueAccessToken(Principal{Kind: KindUser, ID: "u", DeviceID: "d", DeviceAze: &zero}); err != nil {
+		t.Errorf("a well-formed device binding was refused: %v", err)
+	}
+}

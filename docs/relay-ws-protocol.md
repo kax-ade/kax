@@ -221,8 +221,20 @@ indistinguishable. `session.leave` always succeeds.
 
 A `frame` or `signal` is forwarded to the machine's uplink **only if this connection is in the
 matching room** (`machine:<machineId>` for `scope: "machine"`, `session:<sessionId>` for
-`scope: "session"`); otherwise it is dropped in silence. The relay overwrites `senderUserId` with
-the identity it authenticated and strips `targetUserId`. Neither field is trusted from a client.
+`scope: "session"`) **and that room was joined against the same `machineId`**. For a session scope
+that is the machine the session runs on, as `session.join` resolved it. Anything else is dropped in
+silence. The relay overwrites `senderUserId` with the identity it authenticated and strips
+`targetUserId`. Neither field is trusted from a client.
+
+A `machine:` or `session:` room is held only while the lattice still grants it. When a user's rooms
+are re-derived (an org event, a share change, or the periodic sweep), every such room is re-checked,
+and one the user may no longer read is left. A `session:` room takes its relay viewer with it: the
+roster entry is removed, the session's `presence` is re-sent, and the machine gets `viewer.left` once
+the user's last connection to that session is gone. Two limits apply:
+
+- The room is left **silently**, as a visibility room is. The client learns of the revocation from
+  the `org` and `registry` events it already receives.
+- A read failure keeps the room, and the next re-check asks again.
 
 ### 4.2 Client → relay, machine principal
 
@@ -231,6 +243,14 @@ the identity it authenticated and strips `targetUserId`. Neither field is truste
 | `uplink` | `UplinkMessage` (`uplink.hello`, `uplink.session.upsert`, `uplink.session.removed`, `uplink.key.grant`, `uplink.presence`) |
 | `frame` | `RelayFrame` whose `machineId` is this machine's own; anything else is dropped |
 | `signal` | `SignalMessage` with a `targetUserId`; without one it is dropped |
+
+A machine's session-scoped `frame` is also dropped when the session's row names another machine. A
+session with no row is allowed, because a daemon's "unknown session" refusal is exactly that frame.
+A `frame` or `signal` with a `targetUserId` is dropped when that user may not read this machine.
+These checks are cached per connection, and a failed store read drops the frame.
+
+A session-scoped `frame` from a machine, and the `presence` and `mention.state` events for a
+session, reach only the connections in `session:<sessionId>` that joined it against that machine.
 
 A machine may not send `room`. See §5 for what happens if it tries.
 

@@ -1,11 +1,25 @@
+import { openPluginEditor } from "./_plugin-menu.js";
 import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 import { canvasPixels, drawPixel } from "./_pixels.js";
 
+/**
+ * Put the window in a project, the only way a reader now can: open a conversation in it.
+ *
+ * There is no project selector. The scope chain is machine-then-project and the active project is
+ * derived from the focused session tab, so "switch project" is a consequence of opening a chat
+ * somewhere else rather than a control you press. The group carries the project's name, so this
+ * addresses the rows under one heading rather than guessing at DOM adjacency.
+ */
+async function enterProject(page: import("@playwright/test").Page, project: string): Promise<void> {
+  await page.getByRole("group", { name: project, exact: true })
+    .getByRole("button", { name: /^open session / }).first().click();
+}
+
+
 test("chat and project switches preserve the tab and keep each project's saved pixels separate", async ({ page }) => {
   await gotoScenario(page, "plugin-sidebar-isolation");
-  const sidebar = page.getByRole("region", { name: "Plugins", exact: true });
-  const open = () => sidebar.getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
+  const open = () => openPluginEditor(page, "2D Asset Studio");
   await open();
   const studio = page.locator('iframe[title="2D Asset Studio"]').contentFrame();
   const canvas = studio.getByLabel("Pixel canvas", { exact: true });
@@ -19,13 +33,11 @@ test("chat and project switches preserve the tab and keep each project's saved p
   await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
   const count = async () => (await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).flatMap((g) => g.typeIds).filter((id) => id === "cadre.pluginEditor").length;
   expect(await count()).toBe(1);
-  await page.getByRole("button", { name: "active workspace", exact: true }).click();
-  await page.getByRole("menuitem", { name: /Other Game/ }).click();
+  await enterProject(page, "Other Game");
   await open();
   await expect.poll(() => canvasPixels(canvas)).toEqual(original);
   expect(await count()).toBe(2);
-  await page.getByRole("button", { name: "active workspace", exact: true }).click();
-  await page.getByRole("menuitem", { name: "select project cadre", exact: true }).click();
+  await enterProject(page, "cadre");
   await open();
   await expect.poll(() => canvasPixels(canvas)).toEqual(edited);
   expect(await count()).toBe(2);
@@ -50,14 +62,14 @@ test("an old session draft is migrated once, without leaking into a second conne
 
 test("another connection's disabled roster cannot close the original project's tab", async ({ page }) => {
   await gotoScenario(page, "plugin-sidebar-standalone");
-  await page.getByRole("region", { name: "Plugins", exact: true }).getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
+  await openPluginEditor(page, "2D Asset Studio");
   const frame = page.locator('iframe[title="2D Asset Studio"]');
   await expect(frame.contentFrame().getByLabel("Pixel canvas", { exact: true })).toBeVisible();
   await page.evaluate(async () => {
     const modulePath = "/src/plugins/hostRuntime.ts";
     const host = await import(/* @vite-ignore */ modulePath);
     host.setPluginHostRuntime({ ...host.pluginHostRuntime(), currentContextId: () => "another-connection" });
-    window.__cadreWorkbench!.setMachinePluginEnabled("asset-studio", false);
+    window.__cadreWorkbench!.setMachinePluginEnabled("cadre.asset-studio", false);
     await window.__cadreWorkbench!.buddySettled();
   });
   await expect(frame).toHaveCount(0);
@@ -67,7 +79,7 @@ test("another connection's disabled roster cannot close the original project's t
     const modulePath = "/src/plugins/hostRuntime.ts";
     const host = await import(/* @vite-ignore */ modulePath);
     host.setPluginHostRuntime({ ...host.pluginHostRuntime(), currentContextId: () => "local" });
-    window.__cadreWorkbench!.setMachinePluginEnabled("asset-studio", true);
+    window.__cadreWorkbench!.setMachinePluginEnabled("cadre.asset-studio", true);
   });
   await expect(frame.contentFrame().getByLabel("Pixel canvas", { exact: true })).toBeVisible();
 });

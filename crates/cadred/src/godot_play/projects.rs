@@ -38,6 +38,25 @@ fn io_error(error: std::io::Error) -> StudioError {
     StudioError::recoverable("PROJECT_IO", error.to_string())
 }
 
+pub fn resolve_directory(root: &Path, path: &str) -> StudioResult<Value> {
+    let root = root.canonicalize().map_err(io_error)?;
+    let selected = Path::new(path);
+    if !selected.is_absolute() {
+        return Err(StudioError::new(
+            "INVALID_PATH",
+            "Select an absolute directory.",
+        ));
+    }
+    let selected = selected.canonicalize().map_err(io_error)?;
+    if !selected.starts_with(root) || !selected.is_dir() {
+        return Err(StudioError::new(
+            "INVALID_PATH",
+            "Choose a directory inside the registered project.",
+        ));
+    }
+    Ok(json!({"path":selected}))
+}
+
 fn read_project_config(project: &Path) -> StudioResult<String> {
     let config = contained(project, "project.godot")?;
     let metadata = std::fs::metadata(&config).map_err(io_error)?;
@@ -232,6 +251,27 @@ fn supported_version(version: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn resolves_selected_aliases_without_leaving_the_registered_root() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let nested = root.path().join("games/猫咪");
+        std::fs::create_dir_all(&nested).unwrap();
+        let alias = outside.path().join("alias");
+        std::os::unix::fs::symlink(root.path(), &alias).unwrap();
+        assert_eq!(
+            resolve_directory(root.path(), alias.join("games/猫咪").to_str().unwrap()).unwrap()
+                ["path"],
+            nested.canonicalize().unwrap().to_str().unwrap()
+        );
+        assert!(resolve_directory(root.path(), outside.path().to_str().unwrap()).is_err());
+        assert!(resolve_directory(root.path(), ".").is_err());
+        std::fs::write(root.path().join("file"), "").unwrap();
+        assert!(
+            resolve_directory(root.path(), root.path().join("file").to_str().unwrap()).is_err()
+        );
+    }
     #[test]
     fn accepts_only_the_supported_official_stable_series() {
         assert!(supported_version("4.7.stable.official.5b4e0cb0f"));

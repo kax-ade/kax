@@ -1,6 +1,6 @@
 # Relay sign-in and the join/create workspace dialog
 
-Design for [#135](https://github.com/AlayaCapybara/gear-cadre/issues/135), plus the
+Design for [#135](https://github.com/AlayaGear/gear-cadre/issues/135), plus the
 Altcha proof-of-work gate on registration that was added to the issue's scope after it
 was filed.
 
@@ -86,7 +86,7 @@ workspace") when there are zero accounts or none is selected.
 
 - **Create** — name → `controller.createWorkspace`, unchanged, then auto-pin as today.
 - **Join** — in this issue, only the existing invite-code field. Public workspace
-  discovery and acceptable invitations are [#136](https://github.com/AlayaCapybara/gear-cadre/issues/136);
+  discovery and acceptable invitations are [#136](https://github.com/AlayaGear/gear-cadre/issues/136);
   the tab is built to hold them but ships with one control.
 
 ## 5. `SignInDialog`

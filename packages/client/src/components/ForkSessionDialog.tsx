@@ -7,6 +7,7 @@ import { unwrapArchiveSessionKey, type DecryptInputs } from "../crypto/archive-r
 import { forkArchive, getArchiveContents, postKeyGrant } from "../relay/archive.js";
 import { useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
+import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "./relayOffline.js";
 import { selectActiveServer, type JoinedServer } from "../store/context.js";
 import type { SessionState } from "../store/store.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
@@ -48,6 +49,8 @@ export function ForkSessionDialog({
   const [targetMachineId, setTargetMachineId] = useState(targetMachines[0]?.machineId ?? "");
   const [cwdInput, setCwdInput] = useState(cwd ?? "");
   const [busy, setBusy] = useState(false);
+  // Forking reads the archive and posts a key grant - both relay calls (`relay/archive.ts`).
+  const relayOffline = useRelayOffline();
   const [error, setError] = useState<string>();
   const [successSessionId, setSuccessSessionId] = useState<string>();
 
@@ -115,7 +118,7 @@ export function ForkSessionDialog({
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent showCloseButton={false} className="max-w-md">
         <DialogHeader className="flex-row items-center justify-between space-y-0 text-left">
-          <DialogTitle className="text-sm">{t("session.forkSessionDialog.title")}</DialogTitle>
+          <DialogTitle>{t("session.forkSessionDialog.title")}</DialogTitle>
           <Button variant="ghost" size="icon" aria-label={t("session.forkSessionDialog.closeAria")} onClick={onClose}>
             <X aria-hidden className="h-4 w-4" />
           </Button>
@@ -151,22 +154,33 @@ export function ForkSessionDialog({
             <Input
               id={`fork-cwd-${sessionId}`}
               aria-label={t("session.forkSessionDialog.cwdAria")}
+              className="font-mono md:text-xs"
               value={cwdInput}
               onChange={(event) => setCwdInput(event.target.value)}
             />
           </div>
 
-          <Button disabled={busy || !server || !targetMachine} aria-busy={busy} onClick={() => void submit()}>
+          {/* A fork reads an archive and posts a key grant, both relay calls, so an outage refuses
+              it - and it must be refused *here* rather than failing after the reader has filled in
+              a target and a working directory. */}
+          <Button
+            disabled={busy || !server || !targetMachine || relayOffline}
+            title={relayOffline ? t(RELAY_OFFLINE_TOOLTIP) : undefined}
+            aria-busy={busy}
+            aria-describedby={relayOffline ? `fork-offline-${sessionId}` : undefined}
+            onClick={() => void submit()}
+          >
             <GitFork aria-hidden className="h-4 w-4" />
             {busy ? t("session.forkSessionDialog.forking") : t("session.forkSessionDialog.fork")}
           </Button>
+          {/* Said, not only hovered: a disabled Button takes no pointer or focus, so its title is unreachable. */}
+          {relayOffline ? <p id={`fork-offline-${sessionId}`} className="text-xs text-muted-foreground">{t(RELAY_OFFLINE_TOOLTIP)}</p> : null}
 
-          {successSessionId ? (
-            <p className="text-xs text-muted-foreground">
-              {t("session.forkSessionDialog.forkRequested", { sessionId: successSessionId })}
-            </p>
-          ) : null}
-          {error ? <p className="text-xs text-destructive">{error}</p> : null}
+          {/* Always mounted, so the confirmation is announced when it arrives. */}
+          <p role="status" className="text-xs text-muted-foreground empty:hidden">
+            {successSessionId ? t("session.forkSessionDialog.forkRequested", { sessionId: successSessionId }) : ""}
+          </p>
+          {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
         </div>
       </DialogContent>
     </Dialog>

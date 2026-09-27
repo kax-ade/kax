@@ -25,6 +25,8 @@
 //! | [`error_file`] | `daemon-control/error-file.ts` |
 //! | [`log_sink`] | `daemon-control/log-sink.ts` |
 //! | [`format`] | `cli.ts`'s `formatDaemonStatus` |
+//! | [`panic_hook`] | nothing — the Node CLI died with a stack trace (#750) |
+//! | [`uninstall`] | nothing — removal was the installer's problem (#750) |
 //! | [`exe`] | replaces `daemon-control/engine.ts` — see that module for the decision |
 //! | [`verbs`] | `cli.ts`'s client half, plus `fanout.ts`, `format.ts`, `session-client.ts` and `run.ts` |
 //!
@@ -67,7 +69,9 @@ pub mod exe;
 pub mod format;
 pub mod log_sink;
 pub mod mirror;
+pub mod panic_hook;
 pub mod probe;
+pub mod uninstall;
 pub mod up;
 pub mod usage;
 pub mod verbs;

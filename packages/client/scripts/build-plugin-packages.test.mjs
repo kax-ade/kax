@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildPackage, listPackages, frameOutputs, inferredHostTriple, packageIconFile, pnpmArchitecture, requiredServiceFiles } from "./build-plugin-packages.mjs";
+import { buildPackage, listPackages, frameOutputs, inferredHostTriple, packageIconFile, pnpmArchitecture, requiredServiceFiles, serviceInstallSettings } from "./build-plugin-packages.mjs";
 
 test("packageIconFile probes the package root and prefers svg; a manifest never names the file", () => {
   const root = mkdtempSync(join(tmpdir(), "cadre-pkg-icon-"));
@@ -43,18 +43,20 @@ test("without rustc the host triple is inferred from node, and pnpmArchitecture 
 });
 
 test("requiredServiceFiles names the entry, the IPC helper and the target's native paths, and nothing for a package without a service entry", () => {
-  const assetStudio = { id: "asset-studio", contributions: [{ kind: "service", id: "s", runtime: "native", entry: "service/service.mjs" }] };
+  const assetStudio = { id: "cadre.asset-studio", contributions: [{ kind: "service", id: "s", runtime: "native", entry: "service/service.mjs" }] };
   assert.deepEqual(requiredServiceFiles(assetStudio, "aarch64-apple-darwin"), [
     "service.mjs", "cadre-ipc.mjs", join("node_modules", "@img", "sharp-darwin-arm64"), join("node_modules", "saxes", "saxes.js"),
   ]);
-  const uiStudio = { id: "ui-studio", contributions: [{ kind: "service", id: "s", runtime: "node", entry: "service/service.mjs" }] };
+  const uiStudio = { id: "cadre.ui-studio", contributions: [{ kind: "service", id: "s", runtime: "node", entry: "service/service.mjs" }] };
   assert.ok(requiredServiceFiles(uiStudio, "x86_64-pc-windows-msvc").includes("cadre-ipc.mjs"), "every node service ships the helper");
   // A `daemon` service names an entry too: its compiled-in router supervises the Node child.
-  const gearZero = { id: "gear-zero-sync", contributions: [{ kind: "service", id: "s", runtime: "daemon", entry: "service/service.mjs" }] };
+  const gearZero = { id: "cadre.gear-zero-sync", contributions: [{ kind: "service", id: "s", runtime: "daemon", entry: "service/service.mjs" }] };
   assert.deepEqual(requiredServiceFiles(gearZero, "aarch64-apple-darwin"), [
-    "service.mjs", "cadre-ipc.mjs", join("node_modules", "playwright-core", "package.json"),
+    "service.mjs", "cadre-ipc.mjs", join("node_modules", "playwright-core", "package.json"), join("node_modules", "pngjs", "package.json"),
   ]);
-  assert.deepEqual(requiredServiceFiles({ id: "godot-play", contributions: [{ kind: "service", id: "s", runtime: "native" }] }, "x86_64-pc-windows-msvc"), []);
+  const gearZeroHelp = { ...gearZero, id: "cadre.gear-zero-help" };
+  assert.deepEqual(requiredServiceFiles(gearZeroHelp, "aarch64-apple-darwin"), requiredServiceFiles(gearZero, "aarch64-apple-darwin"));
+  assert.deepEqual(requiredServiceFiles({ id: "cadre.godot-play", contributions: [{ kind: "service", id: "s", runtime: "native" }] }, "x86_64-pc-windows-msvc"), []);
   assert.throws(() => requiredServiceFiles({ id: "stranger", contributions: [{ kind: "service", id: "s", runtime: "node", entry: "service/service.mjs" }] }, "x86_64-pc-windows-msvc"), /lists no files for it/);
 });
 
@@ -67,4 +69,12 @@ test("a package whose service step fails is left without a manifest, so nothing 
   assert.equal(existsSync(join(dir, "dist", "icon.svg")), true, "the build had started");
   assert.equal(existsSync(join(dir, "dist", "manifest.json")), false, "but the manifest is written last");
   assert.deepEqual(listPackages(dir).map((p) => p.id), [], "and dist/ is not a package");
+});
+
+test("a service's install settings name the target, not the host, and tolerate skipped build scripts", () => {
+  // The flags this replaced (`--config.supportedArchitectures.os=...`) were ignored by pnpm, so a
+  // cross-target build resolved the host's `sharp`. The workspace-file form is the one pnpm reads.
+  const settings = serviceInstallSettings(pnpmArchitecture("x86_64-pc-windows-msvc"));
+  assert.match(settings, /^supportedArchitectures:\n {2}os: \[win32\]\n {2}cpu: \[x64\]\n/);
+  assert.match(settings, /^strictDepBuilds: false$/m);
 });

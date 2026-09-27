@@ -1,10 +1,11 @@
+import { selectEnabledAppPlugins } from "../store/enabledAppPlugins.js";
 import type { SessionState } from "../store/store.js";
 import { BUILTIN_THEMES } from "./builtins/index.js";
 import { mergeThemes } from "./load.js";
 import { pluginThemes } from "./pluginThemes.js";
 import type { Theme } from "./schema.js";
 
-type ThemeSources = Pick<SessionState, "installedPlugins" | "userThemes">;
+type ThemeSources = Pick<SessionState, "installedPlugins" | "disabledAppPlugins" | "userThemes">;
 
 /**
  * Stands in for "this install has never recorded which plugins it has", so the second cache level
@@ -42,7 +43,7 @@ const cache = new WeakMap<object, WeakMap<object, Theme[]>>();
  */
 export function selectAvailableThemes(state: ThemeSources): Theme[] {
   const user = state.userThemes;
-  const installed = state.installedPlugins ?? NOT_RECORDED;
+  const installed = selectEnabledAppPlugins(state) ?? NOT_RECORDED;
   let byInstalled = cache.get(user);
   if (!byInstalled) {
     byInstalled = new WeakMap();

@@ -239,6 +239,13 @@ export const machine = {
     // The hover, where the state has to be said out loud. Status, then the offer.
     startTitle: "Private — only you can see this machine. Click to share it with your workspace.",
     stopTitle: "Shared with your workspace. Click to make it private.",
+    // The state alone, for the mark drawn inside another control (the machine switcher), where a
+    // click does something else and "Click to…" would be a false promise.
+    stateShared: "Shared with your workspace",
+    statePrivate: "Private — only you can see this machine",
+    // A refused write, reported through the workbench problems strip: a sidebar row has no room to
+    // say it, and the mark snapping back on its own reads as a click that did not register.
+    changeFailed: "Could not change sharing for this machine",
 
     heading: "Sharing",
     // Says what "off" means in terms of *people* rather than of permissions, because that is the
@@ -380,6 +387,8 @@ export const machine = {
    */
   providers: {
     lead: "How {{machine}} signs in to each agent, and which models it can start them with.",
+    /** Beside the Experimental chip on Gemini's page (#752): the alpha's agents are Claude and Codex. */
+    experimentalVendor: "{{vendor}} support is experimental in this alpha. Claude and Codex are the supported agents; {{vendor}} may not sign in or start reliably.",
 
     loading: "Reading this machine's providers…",
     /** A read that never answered, with the daemon's or the timeout's own sentence. */
@@ -392,6 +401,72 @@ export const machine = {
     retry: "Try again",
     /** Offline: nothing to ask, and nothing to write to. Said before a read is even attempted. */
     offline: "{{machine}} is offline, so its providers cannot be read or changed.",
+
+    /**
+     * **Which program, and which build of it** — the block at the top of each vendor's page.
+     *
+     * It answers two questions nothing else here can. *Which* `claude`: `CADRE_CLAUDE_PATH` outranks
+     * the `PATH` search and a version manager may put a shim in front, so a machine with several
+     * installations gives no clue from anywhere else on the page. And *which build*: `claude`
+     * updates itself in place, which makes this the question a reader asks immediately after the
+     * upgrade that changed their model list.
+     */
+    executable: {
+      /** Not "Command": the section chooses a *program*, and names the path of the one it found. */
+      heading: "Executable / CLI",
+      /** No path resolved. The daemon's `detail` beside this names what was looked for. */
+      notFound: "CADRE could not find {{vendor}} on this machine.",
+      /** Beside the path. Terse because the path is the long half of the row. */
+      version: "v{{version}}",
+      methodAria: "how CADRE finds the {{vendor}} executable",
+      methodHeading: "Find it by",
+      methodAuto: "Auto-detect",
+      methodAutoHint: "Search this machine's PATH for {{command}}.",
+      methodPath: "Path",
+      methodPathHint: "Launch one executable you choose.",
+      methodEnv: "Environment variable",
+      /** `{{name}}` is `CADRE_CLAUDE_PATH` and its siblings. */
+      methodEnvHint: "Launch what {{name}} names in the CADRE daemon's environment.",
+      methodEnvValue: "{{name}} is {{value}}.",
+      methodEnvUnset: "{{name}} is not set for the daemon. Set it and restart the daemon to use this.",
+      /**
+       * The same fact on the machine this window runs on, where the restart is one click away — so
+       * the instruction is dropped from this sentence and made a link in the one below it.
+       */
+      methodEnvUnsetHere: "{{name}} is not set for the daemon.",
+      /**
+       * Beside the variable method, **only for this machine's own daemon** — the one the app can
+       * restart. `<restart>` is the link; where it falls in the sentence is the translator's call.
+       */
+      methodEnvRestart: "The daemon reads it when it starts, so <restart>restart the daemon</restart> after setting or changing it. The CADRE app must have it too, since the app is what starts the daemon.",
+      restartConfirmAria: "confirm restarting the daemon on this machine",
+      /** The confirmation a restart gets, because it ends every session the daemon is running. */
+      restartConfirmKnown_one: "Restarting ends the session running on this machine.",
+      restartConfirmKnown_other: "Restarting ends the {{count}} sessions running on this machine.",
+      restartConfirmNone: "No sessions are running, so nothing will be interrupted.",
+      restartConfirmUnknown: "Any session running on this machine will end.",
+      restartConfirm: "Restart daemon",
+      restartCancel: "Cancel",
+      restarting: "Restarting the daemon…",
+      /** A method a newer daemon offers that this client does not know. */
+      methodUnknown: "{{method}} (set by a newer version of CADRE)",
+      pathAria: "path to the {{vendor}} executable",
+      pathPlaceholder: "Absolute path to the {{command}} executable",
+      browse: "Browse…",
+      browseAria: "browse this machine for the {{vendor}} executable",
+      save: "Use this path",
+      saveAria: "use this path for {{vendor}}",
+      saveFailed: "Could not change the {{vendor}} executable: {{message}}",
+      /** Beside a found program whose `--version` has not answered yet. */
+      checking: "Checking…",
+      /** `--version` was not read, but the program was accepted — see `ProviderExecutableState`. */
+      unverified: "Found, but its version could not be confirmed. It will still be used.",
+      /** The OS will not run it, or it rejected `--version` outright. */
+      rejected: "This cannot be launched as {{vendor}}: {{detail}}",
+      /** Everything below is hidden until a usable program is found. */
+      configureFirst:
+        "Authentication and models appear here once CADRE can find {{vendor}}. Choose how to find it above.",
+    },
 
     auth: {
       heading: "Authentication",
@@ -438,6 +513,23 @@ export const machine = {
       /** The daemon's own sentence, for a file that exists and could not be read. */
       referenceUnreadable: "{{vendor}}'s own configuration could not be read: {{detail}}",
       /** Gemini: CADRE reads no configuration for it, which is not the same as finding none. */
+      /**
+       * The probe row. **`testPass` is the only string on this page that may say a vendor works** —
+       * everything else here describes configuration, and configuration is not evidence.
+       *
+       * `route` is the wire word (`cli` / `settings-file` / `profile`), untranslated for the reason
+       * the vendor ids are: it names the mode radio above, and a translated copy of it would stop
+       * matching the control it refers to.
+       */
+      test: "Test",
+      testRunning: "Sending a test message to {{vendor}}…",
+      testUntested: "Not tested yet.",
+      testPass: "A test message worked via {{route}} · {{at}}",
+      /** `reason` is the vendor's own error, never a sentence composed by CADRE. */
+      testFail: "A test message failed via {{route}} — {{reason}}",
+      testUnsupported: "This machine's daemon is too old to test a provider.",
+      /** The command itself did not get through — a different failure from the turn failing. */
+      testFailed: "{{vendor}} could not be tested: {{detail}}",
       referenceNone: "CADRE reads none of Gemini's own configuration, so there is nothing to show here.",
       /** The field is absent: an older daemon, which is a different silence again. */
       referenceUnknown: "This machine's daemon does not report what {{vendor}} is set up with.",
@@ -689,6 +781,13 @@ export const machine = {
       /** Says where an added id lives, because the file is hand-editable and the daemon is the writer. */
       customLead: "Ids you add are kept in this machine's config and written by its daemon, so a restart keeps them.",
       addPlaceholder: "Model id",
+      /**
+       * **Optional, and the placeholder says so** — an id is a perfectly good thing to call a
+       * model, and a required name would make this form refuse a paste. What it buys is a custom
+       * row that reads like a harvested one instead of a bare slug beside "Sonnet 5".
+       */
+      addNamePlaceholder: "Name (optional)",
+      addNameAria: "what to call this {{vendor}} model",
       add: "Add",
       /** On the field. */
       addAria: "add a {{vendor}} model id",

@@ -135,7 +135,11 @@ impl Default for SearchBudget {
     /// recently", and so the client's per-request deadline (which must be longer) stays under the
     /// few seconds a person will wait with a spinner up.
     fn default() -> Self {
-        Self { max_sessions: 500, max_bytes: 64 * 1024 * 1024, deadline: Duration::from_secs(3) }
+        Self {
+            max_sessions: 500,
+            max_bytes: 64 * 1024 * 1024,
+            deadline: Duration::from_secs(3),
+        }
     }
 }
 
@@ -303,7 +307,14 @@ impl SearchQuery {
         let anchor = spans.first().map_or(0, |(start, _)| *start);
         let (excerpt, ranges) = excerpt_around(&chars, anchor, &spans);
         let score = self.score(&author, spans.len(), ts_ms);
-        Some(EventMatch { kind: event.kind, author, has, excerpt, ranges, score })
+        Some(EventMatch {
+            kind: event.kind,
+            author,
+            has,
+            excerpt,
+            ranges,
+            score,
+        })
     }
 
     /// Term frequency × author weight, gently decayed by age.
@@ -323,7 +334,8 @@ impl SearchQuery {
             SearchAuthor::Unknown(_) => 1.0,
         };
         let base = weight * (1.0 + (occurrences as f64).ln_1p());
-        let age_days = f64::from(u32::try_from((self.now_ms - ts_ms).max(0) / 86_400_000).unwrap_or(u32::MAX));
+        let age_days =
+            f64::from(u32::try_from((self.now_ms - ts_ms).max(0) / 86_400_000).unwrap_or(u32::MAX));
         let recency = 1.0 / (1.0 + age_days / 30.0);
         base * (0.5 + 0.5 * recency)
     }
@@ -347,7 +359,12 @@ pub struct EventMatch {
 impl EventMatch {
     /// Attach the session identity and the instant, producing the wire hit.
     #[must_use]
-    pub fn into_hit(self, origin: HitOrigin<'_>, ts: Timestamp, seq: Option<i64>) -> SessionSearchHit {
+    pub fn into_hit(
+        self,
+        origin: HitOrigin<'_>,
+        ts: Timestamp,
+        seq: Option<i64>,
+    ) -> SessionSearchHit {
         SessionSearchHit {
             author: self.author,
             cwd: origin.cwd.map(str::to_owned),
@@ -537,12 +554,16 @@ impl Cursor {
     /// the other three are positions *within* a target, and applying them to a target that could
     /// not be named would resume at an offset into whichever session happens to sit at index zero.
     fn parse(raw: Option<&str>) -> Self {
-        let Some(raw) = raw else { return Self::default() };
+        let Some(raw) = raw else {
+            return Self::default();
+        };
         // `splitn(6, ..)` rather than `split`, so a session id containing a colon lands in the
         // final field whole instead of being cut in half.
         let mut parts = raw.splitn(6, ':');
         let target = parts.next().unwrap_or_default();
-        let Ok(target) = target.parse::<usize>() else { return Self::default() };
+        let Ok(target) = target.parse::<usize>() else {
+            return Self::default();
+        };
         let line = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
         let event = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
         // **The four-field cursor an older daemon issued**, whose fourth field is the session id
@@ -567,7 +588,14 @@ impl Cursor {
                 // Re-join, because `splitn(6, ..)` may have cut an id that contains colons — the
                 // old format's own `splitn(4, ..)` would have kept it whole.
                 let rest: Vec<&str> = std::iter::once(fourth).chain(parts).collect();
-                Self { target, line, event, offset: 0, head_mtime: 0, session: rest.join(":") }
+                Self {
+                    target,
+                    line,
+                    event,
+                    offset: 0,
+                    head_mtime: 0,
+                    session: rest.join(":"),
+                }
             }
         }
     }
@@ -594,11 +622,18 @@ impl Cursor {
     /// the target is read from the top: a hit already returned may come back, and a repeat the user
     /// can see beats a silent hole in the results.
     fn resume(&self, targets: &[SearchTarget]) -> (usize, Skip) {
-        let within = Skip { lines: self.line, events: self.event, offset: self.offset };
+        let within = Skip {
+            lines: self.line,
+            events: self.event,
+            offset: self.offset,
+        };
         if self.session.is_empty() {
             return (self.target, within);
         }
-        if targets.get(self.target).is_some_and(|t| t.session_id == self.session) {
+        if targets
+            .get(self.target)
+            .is_some_and(|t| t.session_id == self.session)
+        {
             return (self.target, within);
         }
         match targets.iter().position(|t| t.session_id == self.session) {
@@ -640,7 +675,11 @@ fn head_mtime_of(targets: &[SearchTarget]) -> i64 {
 /// Exposed so the host sorts the *same* list it hands in — a cursor issued against one order and
 /// resumed against another silently skips or repeats a session.
 pub fn order_targets(targets: &mut [SearchTarget]) {
-    targets.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms).then_with(|| a.session_id.cmp(&b.session_id)));
+    targets.sort_by(|a, b| {
+        b.modified_ms
+            .cmp(&a.modified_ms)
+            .then_with(|| a.session_id.cmp(&b.session_id))
+    });
 }
 
 /// Scan `targets` in order, blocking, until the query is satisfied or a budget is spent.
@@ -679,8 +718,10 @@ pub fn search_transcripts_from(
     let query = SearchQuery::compile(cmd, now_ms);
     let start = Instant::now();
     let resume = Cursor::parse(cmd.cursor.as_deref());
-    let wanted: Option<Vec<&str>> =
-        cmd.session_ids.as_ref().map(|ids| ids.iter().map(String::as_str).collect());
+    let wanted: Option<Vec<&str>> = cmd
+        .session_ids
+        .as_ref()
+        .map(|ids| ids.iter().map(String::as_str).collect());
     // Unknown-record reporting is off: a search is a read-only sweep over files another subsystem
     // already tails, so warning here would double every mirror warning and say nothing new.
     let opts = TranscriptNormalizeOptions::raw(false);
@@ -717,7 +758,11 @@ pub fn search_transcripts_from(
             break;
         }
 
-        let skip = if index == resume_target { resume_within } else { Skip::default() };
+        let skip = if index == resume_target {
+            resume_within
+        } else {
+            Skip::default()
+        };
         let scan = scan_target(target, &query, &opts, budget, start, skip, &mut out);
         if let ScanStop::Stopped { next } = scan {
             stopped_at = Some((index, next));
@@ -775,7 +820,10 @@ pub fn search_transcripts_from(
                 event: at.1.events,
                 offset: at.1.offset,
                 head_mtime: head_mtime_of(targets),
-                session: targets.get(at.0).map(|t| t.session_id.clone()).unwrap_or_default(),
+                session: targets
+                    .get(at.0)
+                    .map(|t| t.session_id.clone())
+                    .unwrap_or_default(),
             }
             .encode(),
         );
@@ -825,7 +873,11 @@ fn scan_target(
     skip: Skip,
     out: &mut SearchOutcome,
 ) -> ScanStop {
-    let Skip { lines: skip_lines, events: skip_events, offset: skip_offset } = skip;
+    let Skip {
+        lines: skip_lines,
+        events: skip_events,
+        offset: skip_offset,
+    } = skip;
     // Gemini has no transcript normalizer in this crate — there is no mirror for that vendor yet —
     // so its sessions are absent from a search rather than searched with the wrong reader. Returned
     // before the open so nothing is counted as scanned: `scannedSessions` claims to report reads.
@@ -891,8 +943,11 @@ fn scan_target(
           in a JSONL file is precisely a position preceded by `\n`. Anything else falls back to
           counting lines, which is slower and always correct.
         */
-        let long_enough =
-            reader.get_ref().metadata().map(|meta| meta.len() >= skip_offset).unwrap_or(false);
+        let long_enough = reader
+            .get_ref()
+            .metadata()
+            .map(|meta| meta.len() >= skip_offset)
+            .unwrap_or(false);
         // Reading the probe byte **moves the file position**, so both outcomes have to put it back
         // deliberately — the reposition below is not tidiness. Without it a *rejected* offset left
         // the reader sitting at `skip_offset`, and the fallback then counted lines from the middle
@@ -996,7 +1051,11 @@ fn scan_target(
             // already charged to the budget; paying for them twice is the cheaper error — and with a
             // usable offset it is not paid at all, since the seek lands on `line_start`.
             return ScanStop::Stopped {
-                next: Skip { lines: index - 1, events: 0, offset: line_start },
+                next: Skip {
+                    lines: index - 1,
+                    events: 0,
+                    offset: line_start,
+                },
             };
         }
 
@@ -1008,7 +1067,9 @@ fn scan_target(
         if trimmed.is_empty() {
             continue;
         }
-        let Ok(record) = serde_json::from_str::<Value>(trimmed) else { continue };
+        let Ok(record) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
 
         // The date filter runs before the normalizer, and that ordering is the cheapest win in the
         // file: an out-of-window line costs one JSON parse instead of a parse plus a normalize plus
@@ -1033,7 +1094,11 @@ fn scan_target(
         // content block per part. The quota is therefore checked *between* events, not after the
         // line: filling it half way through and resuming at the next line would drop the rest of
         // this record's matches, and there would be nothing in the reply to say so.
-        let already = if index == skip_lines + 1 { skip_events } else { 0 };
+        let already = if index == skip_lines + 1 {
+            skip_events
+        } else {
+            0
+        };
         for (offset, event) in events.iter().enumerate().skip(already) {
             /*
               **The deadline, checked per event and not only per line.** The ceiling above runs
@@ -1049,7 +1114,11 @@ fn scan_target(
             */
             if start.elapsed() >= budget.deadline {
                 return ScanStop::Stopped {
-                    next: Skip { lines: index - 1, events: offset, offset: line_start },
+                    next: Skip {
+                        lines: index - 1,
+                        events: offset,
+                        offset: line_start,
+                    },
                 };
             }
             // `unsearched` is set when the matcher could not see the whole of this event's text —
@@ -1086,7 +1155,11 @@ fn scan_target(
                     // The last event of this line. Whether that is a truncation depends on whether
                     // anything follows, which only the next read can say — see `pending` above. The
                     // resume is the *next* line, so no events need skipping.
-                    pending = Some(Skip { lines: index, events: 0, offset: pos });
+                    pending = Some(Skip {
+                        lines: index,
+                        events: 0,
+                        offset: pos,
+                    });
                     break;
                 }
             }
@@ -1156,7 +1229,9 @@ fn read_line_capped_to(
                 // content, so `at == 0` with nothing skipped is a complete line.
                 let dropped = skipped.saturating_add(at);
                 return Ok((
-                    held.saturating_add(skipped).saturating_add(at).saturating_add(1),
+                    held.saturating_add(skipped)
+                        .saturating_add(at)
+                        .saturating_add(1),
                     dropped == 0,
                 ));
             }
@@ -1303,7 +1378,10 @@ fn searchable_text(event: &NormalizedEvent) -> (String, bool) {
         // established precedent beats inventing a second policy here.
         EventKind::Goal => {
             let objective = str_field(data, "objective").unwrap_or_default();
-            match data.get("lastCheck").and_then(|check| str_field(check, "reason")) {
+            match data
+                .get("lastCheck")
+                .and_then(|check| str_field(check, "reason"))
+            {
                 Some(reason) => format!("{objective}\n{reason}"),
                 None => objective,
             }
@@ -1342,7 +1420,12 @@ fn searchable_text(event: &NormalizedEvent) -> (String, bool) {
             let mut parts: Vec<String> = data
                 .get("answers")
                 .and_then(Value::as_array)
-                .map(|answers| answers.iter().filter_map(|a| str_field(a, "other")).collect())
+                .map(|answers| {
+                    answers
+                        .iter()
+                        .filter_map(|a| str_field(a, "other"))
+                        .collect()
+                })
                 .unwrap_or_default();
             parts.extend(str_field(data, "notes"));
             parts.join("\n")
@@ -1372,7 +1455,10 @@ fn searchable_text(event: &NormalizedEvent) -> (String, bool) {
 }
 
 fn str_field(data: &Value, key: &str) -> Option<String> {
-    data.get(key).and_then(Value::as_str).map(str::to_owned).filter(|s| !s.is_empty())
+    data.get(key)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .filter(|s| !s.is_empty())
 }
 
 /// Append every string leaf of a tool input, depth- and size-bounded.
@@ -1444,9 +1530,7 @@ fn classify_has(event: &NormalizedEvent, text: &str) -> Vec<SearchHas> {
     if matches!(event.kind, EventKind::ToolCall | EventKind::ToolResult) {
         has.push(SearchHas::Tool);
     }
-    if event.kind == EventKind::Error
-        || event.data.get("isError") == Some(&Value::Bool(true))
-    {
+    if event.kind == EventKind::Error || event.data.get("isError") == Some(&Value::Bool(true)) {
         has.push(SearchHas::Error);
     }
     has
@@ -1461,8 +1545,11 @@ fn classify_has(event: &NormalizedEvent, text: &str) -> Vec<SearchHas> {
 /// saves.
 fn looks_like_path(text: &str) -> bool {
     text.split_whitespace().any(|token| {
-        let token = token.trim_matches(|c: char| !c.is_alphanumeric() && c != '/' && c != '\\' && c != '.');
-        let Some(last) = token.rsplit(['/', '\\']).next() else { return false };
+        let token =
+            token.trim_matches(|c: char| !c.is_alphanumeric() && c != '/' && c != '\\' && c != '.');
+        let Some(last) = token.rsplit(['/', '\\']).next() else {
+            return false;
+        };
         token.len() > last.len() && last.len() > 2 && last.contains('.') && !last.ends_with('.')
     })
 }
@@ -1614,12 +1701,18 @@ mod tests {
         let mut out = Vec::new();
 
         let (read, whole) = read_line_capped_to(&mut reader, &mut out, 8).expect("first line");
-        assert_eq!(read, 17, "the bytes came off the disk, so the budget is charged for all of them");
+        assert_eq!(
+            read, 17,
+            "the bytes came off the disk, so the budget is charged for all of them"
+        );
         assert_eq!(out.len(), 8, "only the cap is held in memory");
         // And it says so, which is what lets `scan_target` set `truncated`. Before #461 this loss was
         // named in `MAX_LINE_BYTES`' own comment and in nothing the caller ever received, so a term
         // sitting in a 20 MB tool result came back as "complete, no results".
-        assert!(!whole, "a line over the cap was not fully searched, and the caller is told");
+        assert!(
+            !whole,
+            "a line over the cap was not fully searched, and the caller is told"
+        );
 
         // And the next read starts on a record boundary rather than mid-line.
         out.clear();
@@ -1629,7 +1722,12 @@ mod tests {
         assert_eq!(out, b"short\n");
 
         out.clear();
-        assert_eq!(read_line_capped_to(&mut reader, &mut out, 8).expect("eof").0, 0);
+        assert_eq!(
+            read_line_capped_to(&mut reader, &mut out, 8)
+                .expect("eof")
+                .0,
+            0
+        );
 
         // A last line of exactly the cap, with no trailing newline, is *not* a casualty of the cap:
         // it is held whole, so the caller searches it like any other. Only a line that actually
@@ -1657,6 +1755,7 @@ mod tests {
             session_ids: None,
             terms: terms.iter().map(|t| (*t).to_owned()).collect(),
             r#type: SessionSearchCmd::TYPE.to_owned(),
+            exclude_automated: None,
         }
     }
 
@@ -1758,7 +1857,11 @@ mod tests {
         let targets = vec![target(path, "s1", T_2026_08_20)];
 
         let phrase = run(&targets, &cmd(&["red pipeline"]));
-        assert_eq!(phrase.hits.len(), 1, "the phrase matches word order, not just presence");
+        assert_eq!(
+            phrase.hits.len(),
+            1,
+            "the phrase matches word order, not just presence"
+        );
         // The same two words as separate terms match both lines.
         assert_eq!(run(&targets, &cmd(&["red", "pipeline"])).hits.len(), 2);
     }
@@ -1766,7 +1869,11 @@ mod tests {
     #[test]
     fn matching_ignores_case_on_both_sides() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = write_claude(dir.path(), "s1.jsonl", &[claude_user(T_2026_08_20, "Deploy the PIPELINE")]);
+        let path = write_claude(
+            dir.path(),
+            "s1.jsonl",
+            &[claude_user(T_2026_08_20, "Deploy the PIPELINE")],
+        );
         let targets = vec![target(path, "s1", T_2026_08_20)];
         assert_eq!(run(&targets, &cmd(&["DEPLOY", "pipeline"])).hits.len(), 1);
     }
@@ -1780,12 +1887,20 @@ mod tests {
             &[
                 claude_user(T_2026_08_20, "what about the deploy"),
                 claude_assistant(T_2026_08_20 + 1, "the deploy succeeded"),
-                claude_tool_call(T_2026_08_20 + 2, "Bash", serde_json::json!({ "command": "deploy.sh" })),
+                claude_tool_call(
+                    T_2026_08_20 + 2,
+                    "Bash",
+                    serde_json::json!({ "command": "deploy.sh" }),
+                ),
             ],
         );
         let targets = vec![target(path, "s1", T_2026_08_20)];
 
-        assert_eq!(run(&targets, &cmd(&["deploy"])).hits.len(), 3, "unfiltered sees all three");
+        assert_eq!(
+            run(&targets, &cmd(&["deploy"])).hits.len(),
+            3,
+            "unfiltered sees all three"
+        );
 
         let mut only_user = cmd(&["deploy"]);
         only_user.authors = Some(vec![SearchAuthor::User]);
@@ -1821,17 +1936,31 @@ mod tests {
         window.after = Some(T_2026_08_20);
         window.before = Some(T_2026_08_20 + DAY);
         let hits = run(&targets, &window).hits;
-        assert_eq!(hits.len(), 1, "`after` includes its instant and `before` excludes it");
+        assert_eq!(
+            hits.len(),
+            1,
+            "`after` includes its instant and `before` excludes it"
+        );
         assert!(hits[0].excerpt.contains("twentieth"));
     }
 
     #[test]
     fn a_session_older_than_the_lower_bound_is_never_opened() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let stale = write_claude(dir.path(), "old.jsonl", &[claude_user(T_2026_08_20 - 30 * DAY, "deploy")]);
-        let fresh = write_claude(dir.path(), "new.jsonl", &[claude_user(T_2026_08_20, "deploy")]);
-        let mut targets =
-            vec![target(stale, "old", T_2026_08_20 - 30 * DAY), target(fresh, "new", T_2026_08_20)];
+        let stale = write_claude(
+            dir.path(),
+            "old.jsonl",
+            &[claude_user(T_2026_08_20 - 30 * DAY, "deploy")],
+        );
+        let fresh = write_claude(
+            dir.path(),
+            "new.jsonl",
+            &[claude_user(T_2026_08_20, "deploy")],
+        );
+        let mut targets = vec![
+            target(stale, "old", T_2026_08_20 - 30 * DAY),
+            target(fresh, "new", T_2026_08_20),
+        ];
         order_targets(&mut targets);
 
         let mut recent = cmd(&["deploy"]);
@@ -1849,13 +1978,19 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         // The fence sits ~560 chars ahead of the term, so the excerpt window cannot reach it —
         // which is exactly the case a client classifying from the excerpt would get wrong.
-        let fence = format!("```rust\nfn x() {{}}\n```\n{} deploy now", "filler ".repeat(80));
+        let fence = format!(
+            "```rust\nfn x() {{}}\n```\n{} deploy now",
+            "filler ".repeat(80)
+        );
         let path = write_claude(
             dir.path(),
             "s1.jsonl",
             &[
                 claude_assistant(T_2026_08_20, &fence),
-                claude_user(T_2026_08_20 + 1, "deploy see crates/cadre-adapter/src/search.rs"),
+                claude_user(
+                    T_2026_08_20 + 1,
+                    "deploy see crates/cadre-adapter/src/search.rs",
+                ),
                 claude_user(T_2026_08_20 + 2, "deploy per https://example.test/runbook"),
             ],
         );
@@ -1883,7 +2018,11 @@ mod tests {
     fn ranges_are_utf16_offsets_into_the_excerpt() {
         let dir = tempfile::tempdir().expect("tempdir");
         // Two astral-plane emoji ahead of the term: 2 chars, 4 UTF-16 code units.
-        let path = write_claude(dir.path(), "s1.jsonl", &[claude_user(T_2026_08_20, "🚀🚀 deploy now")]);
+        let path = write_claude(
+            dir.path(),
+            "s1.jsonl",
+            &[claude_user(T_2026_08_20, "🚀🚀 deploy now")],
+        );
         let targets = vec![target(path, "s1", T_2026_08_20)];
         let hits = run(&targets, &cmd(&["deploy"])).hits;
         assert_eq!(hits.len(), 1);
@@ -1894,13 +2033,20 @@ mod tests {
         let units: Vec<u16> = hits[0].excerpt.encode_utf16().collect();
         let start = usize::try_from(range.start).expect("offset");
         let len = usize::try_from(range.len).expect("len");
-        assert_eq!(String::from_utf16_lossy(&units[start..start + len]), "deploy");
+        assert_eq!(
+            String::from_utf16_lossy(&units[start..start + len]),
+            "deploy"
+        );
     }
 
     #[test]
     fn overlapping_terms_merge_into_one_range() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = write_claude(dir.path(), "s1.jsonl", &[claude_user(T_2026_08_20, "deployment day")]);
+        let path = write_claude(
+            dir.path(),
+            "s1.jsonl",
+            &[claude_user(T_2026_08_20, "deployment day")],
+        );
         let targets = vec![target(path, "s1", T_2026_08_20)];
         let hits = run(&targets, &cmd(&["deploy", "deployment"])).hits;
         assert_eq!(hits.len(), 1);
@@ -1924,14 +2070,18 @@ mod tests {
         browse.authors = Some(vec![SearchAuthor::User]);
         let hits = run(&targets, &browse).hits;
         assert_eq!(hits.len(), 1);
-        assert!(hits[0].ranges.is_empty(), "nothing was matched, so nothing is highlighted");
+        assert!(
+            hits[0].ranges.is_empty(),
+            "nothing was matched, so nothing is highlighted"
+        );
     }
 
     #[test]
     fn the_limit_truncates_and_the_cursor_resumes_without_repeating() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let lines: Vec<String> =
-            (0..10).map(|i| claude_user(T_2026_08_20 + i, &format!("deploy number {i}"))).collect();
+        let lines: Vec<String> = (0..10)
+            .map(|i| claude_user(T_2026_08_20 + i, &format!("deploy number {i}")))
+            .collect();
         let path = write_claude(dir.path(), "s1.jsonl", &lines);
         let targets = vec![target(path, "s1", T_2026_08_20)];
 
@@ -1940,31 +2090,53 @@ mod tests {
         let page = run(&targets, &first);
         assert_eq!(page.hits.len(), 4);
         assert!(page.truncated, "a scan stopped by a budget says so");
-        let cursor = page.next_cursor.clone().expect("a truncated scan offers a resume point");
+        let cursor = page
+            .next_cursor
+            .clone()
+            .expect("a truncated scan offers a resume point");
 
         let mut second = cmd(&["deploy"]);
         second.limit = Some(20);
         second.cursor = Some(cursor);
         let rest = run(&targets, &second);
-        assert_eq!(rest.hits.len(), 6, "the resume picks up after the four already returned");
+        assert_eq!(
+            rest.hits.len(),
+            6,
+            "the resume picks up after the four already returned"
+        );
         assert!(!rest.truncated);
         assert!(rest.next_cursor.is_none());
 
-        let seen: std::collections::BTreeSet<&str> =
-            page.hits.iter().chain(rest.hits.iter()).map(|h| h.excerpt.as_str()).collect();
-        assert_eq!(seen.len(), 10, "the two pages together cover the history exactly once");
+        let seen: std::collections::BTreeSet<&str> = page
+            .hits
+            .iter()
+            .chain(rest.hits.iter())
+            .map(|h| h.excerpt.as_str())
+            .collect();
+        assert_eq!(
+            seen.len(),
+            10,
+            "the two pages together cover the history exactly once"
+        );
     }
 
     #[test]
     fn a_full_scan_is_not_truncated() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = write_claude(dir.path(), "s1.jsonl", &[claude_user(T_2026_08_20, "deploy")]);
+        let path = write_claude(
+            dir.path(),
+            "s1.jsonl",
+            &[claude_user(T_2026_08_20, "deploy")],
+        );
         let targets = vec![target(path, "s1", T_2026_08_20)];
         let outcome = run(&targets, &cmd(&["deploy"]));
         assert!(!outcome.truncated);
         assert!(outcome.next_cursor.is_none());
         assert_eq!(outcome.scanned_sessions, 1);
-        assert!(outcome.scanned_bytes > 0, "the cost of the answer is reported");
+        assert!(
+            outcome.scanned_bytes > 0,
+            "the cost of the answer is reported"
+        );
     }
 
     #[test]
@@ -1981,7 +2153,10 @@ mod tests {
         }
         order_targets(&mut targets);
 
-        let budget = SearchBudget { max_sessions: 2, ..SearchBudget::default() };
+        let budget = SearchBudget {
+            max_sessions: 2,
+            ..SearchBudget::default()
+        };
         let outcome = search_transcripts(&targets, &cmd(&["deploy"]), &budget, T_2026_08_20 + DAY);
         assert_eq!(outcome.scanned_sessions, 2);
         assert_eq!(outcome.hits.len(), 2);
@@ -1997,15 +2172,28 @@ mod tests {
     #[test]
     fn the_newest_sessions_are_the_ones_a_truncated_scan_covered() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let old = write_claude(dir.path(), "old.jsonl", &[claude_user(T_2026_08_20 - 10 * DAY, "deploy")]);
-        let new = write_claude(dir.path(), "new.jsonl", &[claude_user(T_2026_08_20, "deploy")]);
+        let old = write_claude(
+            dir.path(),
+            "old.jsonl",
+            &[claude_user(T_2026_08_20 - 10 * DAY, "deploy")],
+        );
+        let new = write_claude(
+            dir.path(),
+            "new.jsonl",
+            &[claude_user(T_2026_08_20, "deploy")],
+        );
         // Handed in oldest-first on purpose: `order_targets` is what the cursor contract rests on.
-        let mut targets =
-            vec![target(old, "old", T_2026_08_20 - 10 * DAY), target(new, "new", T_2026_08_20)];
+        let mut targets = vec![
+            target(old, "old", T_2026_08_20 - 10 * DAY),
+            target(new, "new", T_2026_08_20),
+        ];
         order_targets(&mut targets);
         assert_eq!(targets[0].session_id, "new");
 
-        let budget = SearchBudget { max_sessions: 1, ..SearchBudget::default() };
+        let budget = SearchBudget {
+            max_sessions: 1,
+            ..SearchBudget::default()
+        };
         let outcome = search_transcripts(&targets, &cmd(&["deploy"]), &budget, T_2026_08_20 + DAY);
         assert_eq!(outcome.hits.len(), 1);
         assert_eq!(outcome.hits[0].session_id, "new");
@@ -2014,8 +2202,16 @@ mod tests {
     #[test]
     fn the_session_filter_narrows_to_the_named_sessions() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let a = write_claude(dir.path(), "a.jsonl", &[claude_user(T_2026_08_20, "deploy from a")]);
-        let b = write_claude(dir.path(), "b.jsonl", &[claude_user(T_2026_08_20, "deploy from b")]);
+        let a = write_claude(
+            dir.path(),
+            "a.jsonl",
+            &[claude_user(T_2026_08_20, "deploy from a")],
+        );
+        let b = write_claude(
+            dir.path(),
+            "b.jsonl",
+            &[claude_user(T_2026_08_20, "deploy from b")],
+        );
         let mut targets = vec![target(a, "a", T_2026_08_20), target(b, "b", T_2026_08_20)];
         order_targets(&mut targets);
 
@@ -2024,14 +2220,22 @@ mod tests {
         let outcome = run(&targets, &only_b);
         assert_eq!(outcome.hits.len(), 1);
         assert_eq!(outcome.hits[0].session_id, "b");
-        assert_eq!(outcome.scanned_sessions, 1, "the other session is not even opened");
+        assert_eq!(
+            outcome.scanned_sessions, 1,
+            "the other session is not even opened"
+        );
     }
 
     #[test]
     fn the_human_turn_is_searched_and_its_injected_context_is_not() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let injected = "<system-reminder>the deployment secret is hunter2</system-reminder>\nwhat broke?";
-        let path = write_claude(dir.path(), "s1.jsonl", &[claude_user(T_2026_08_20, injected)]);
+        let injected =
+            "<system-reminder>the deployment secret is hunter2</system-reminder>\nwhat broke?";
+        let path = write_claude(
+            dir.path(),
+            "s1.jsonl",
+            &[claude_user(T_2026_08_20, injected)],
+        );
         let targets = vec![target(path, "s1", T_2026_08_20)];
 
         assert_eq!(
@@ -2052,7 +2256,11 @@ mod tests {
             dir.path(),
             "s1.jsonl",
             &[
-                claude_tool_call(T_2026_08_20, "Bash", serde_json::json!({ "command": "deploy" })),
+                claude_tool_call(
+                    T_2026_08_20,
+                    "Bash",
+                    serde_json::json!({ "command": "deploy" }),
+                ),
                 claude_user(T_2026_08_20 + 1, "deploy"),
                 claude_assistant(T_2026_08_20 + 2, "deploy"),
             ],
@@ -2061,7 +2269,10 @@ mod tests {
         let hits = run(&targets, &cmd(&["deploy"])).hits;
         assert_eq!(hits.len(), 3);
         let order: Vec<SearchAuthor> = hits.iter().map(|h| h.author.clone()).collect();
-        assert_eq!(order, vec![SearchAuthor::User, SearchAuthor::Agent, SearchAuthor::Tool]);
+        assert_eq!(
+            order,
+            vec![SearchAuthor::User, SearchAuthor::Agent, SearchAuthor::Tool]
+        );
     }
 
     #[test]
@@ -2085,7 +2296,11 @@ mod tests {
     #[test]
     fn a_hit_carries_the_denormalized_session_identity() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = write_claude(dir.path(), "s1.jsonl", &[claude_user(T_2026_08_20, "deploy")]);
+        let path = write_claude(
+            dir.path(),
+            "s1.jsonl",
+            &[claude_user(T_2026_08_20, "deploy")],
+        );
         let targets = vec![target(path, "s1", T_2026_08_20)];
         let hit = run(&targets, &cmd(&["deploy"])).hits.remove(0);
         assert_eq!(hit.session_id, "s1");
@@ -2093,8 +2308,15 @@ mod tests {
         assert_eq!(hit.vendor, Vendor::Claude);
         assert_eq!(hit.session_name.as_deref(), Some("name-s1"));
         assert_eq!(hit.cwd.as_deref(), Some("/w"));
-        assert_eq!(hit.ts, iso(T_2026_08_20), "the vendor's own timestamp, echoed verbatim");
-        assert!(hit.seq.is_none(), "a file line number is not a stream position");
+        assert_eq!(
+            hit.ts,
+            iso(T_2026_08_20),
+            "the vendor's own timestamp, echoed verbatim"
+        );
+        assert!(
+            hit.seq.is_none(),
+            "a file line number is not a stream position"
+        );
     }
 
     #[test]
@@ -2199,7 +2421,10 @@ mod tests {
         let targets = vec![target(path, "s1", T_2026_08_20)];
         // One byte: every line overshoots it, so the ceiling is spent before the first line could
         // ever be searched.
-        let budget = SearchBudget { max_bytes: 1, ..SearchBudget::default() };
+        let budget = SearchBudget {
+            max_bytes: 1,
+            ..SearchBudget::default()
+        };
 
         let mut seen = Vec::new();
         let mut cursor: Option<String> = None;
@@ -2207,8 +2432,15 @@ mod tests {
             let mut command = cmd(&["deploy"]);
             command.cursor = cursor.clone();
             let out = search_transcripts(&targets, &command, &budget, T_2026_08_20 + DAY);
-            assert_eq!(out.hits.len(), 1, "step {step} searched exactly the one line it paid for");
-            let next = out.next_cursor.clone().expect("a truncated scan carries a resume point");
+            assert_eq!(
+                out.hits.len(),
+                1,
+                "step {step} searched exactly the one line it paid for"
+            );
+            let next = out
+                .next_cursor
+                .clone()
+                .expect("a truncated scan carries a resume point");
             assert_ne!(
                 Some(&next),
                 cursor.as_ref(),
@@ -2217,7 +2449,11 @@ mod tests {
             seen.push(out.hits[0].excerpt.clone());
             cursor = Some(next);
         }
-        assert_eq!(seen, vec!["deploy one", "deploy two", "deploy three"], "each page moved on");
+        assert_eq!(
+            seen,
+            vec!["deploy one", "deploy two", "deploy three"],
+            "each page moved on"
+        );
 
         // And the paging terminates rather than running on: the fourth call reaches the end of the
         // file, so it reports neither a truncation nor a cursor.
@@ -2227,7 +2463,10 @@ mod tests {
         assert_eq!(out.hits.len(), 1, "the fourth line");
         assert_eq!(out.hits[0].excerpt, "deploy four");
         assert!(!out.truncated, "the scan ended at the end of the history");
-        assert!(out.next_cursor.is_none(), "so there is nothing to resume from");
+        assert!(
+            out.next_cursor.is_none(),
+            "so there is nothing to resume from"
+        );
     }
 
     /// One transcript line, several events — and a quota that runs out between two of them.
@@ -2257,7 +2496,10 @@ mod tests {
         let page_one = run(&targets, &first);
         assert_eq!(page_one.hits.len(), 2, "the quota is two");
         assert!(page_one.truncated, "and the line had more");
-        let cursor = page_one.next_cursor.clone().expect("a resume point inside the line");
+        let cursor = page_one
+            .next_cursor
+            .clone()
+            .expect("a resume point inside the line");
         assert_eq!(
             cursor, "0:0:2:0:1787313600000:s1",
             "same line, two of its events already returned; the offset is 0 because this *is* the \
@@ -2296,13 +2538,20 @@ mod tests {
             write_claude(
                 dir.path(),
                 "s1.jsonl",
-                &[claude_user(T_2026_08_20, "deploy one"), claude_user(T_2026_08_20, "deploy two")],
+                &[
+                    claude_user(T_2026_08_20, "deploy one"),
+                    claude_user(T_2026_08_20, "deploy two"),
+                ],
             ),
             "s1",
             T_2026_08_20,
         );
         let s2 = target(
-            write_claude(dir.path(), "s2.jsonl", &[claude_user(T_2026_08_20 - DAY, "deploy far")]),
+            write_claude(
+                dir.path(),
+                "s2.jsonl",
+                &[claude_user(T_2026_08_20 - DAY, "deploy far")],
+            ),
             "s2",
             T_2026_08_20 - DAY,
         );
@@ -2316,7 +2565,10 @@ mod tests {
         // Line one of `s1` is fully consumed, so the resume is line two — expressed as "skip one
         // line, seek to byte 104" rather than the older "re-read line one, skip its first event".
         // Same position; the seek is what stops a resume paying for the prefix again.
-        assert_eq!(cursor, "0:1:0:104:1787313600000:s1", "it finished line one of `s1`");
+        assert_eq!(
+            cursor, "0:1:0:104:1787313600000:s1",
+            "it finished line one of `s1`"
+        );
 
         // `s1` is deleted between the two pages — swept, archived, or its machine unshared — and
         // `s2` slides into index 0 with a cursor pointing at line one of a file it never had.
@@ -2344,7 +2596,11 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut targets = vec![
             target(
-                write_claude(dir.path(), "s1.jsonl", &[claude_user(T_2026_08_20, "deploy one")]),
+                write_claude(
+                    dir.path(),
+                    "s1.jsonl",
+                    &[claude_user(T_2026_08_20, "deploy one")],
+                ),
                 "s1",
                 T_2026_08_20,
             ),
@@ -2369,7 +2625,11 @@ mod tests {
 
         // A brand new session appears, newer than either, and takes index 0 from `s1`.
         targets.push(target(
-            write_claude(dir.path(), "s0.jsonl", &[claude_user(T_2026_08_20 + DAY, "deploy zero")]),
+            write_claude(
+                dir.path(),
+                "s0.jsonl",
+                &[claude_user(T_2026_08_20 + DAY, "deploy zero")],
+            ),
             "s0",
             T_2026_08_20 + DAY,
         ));
@@ -2402,9 +2662,15 @@ mod tests {
         assert_eq!(Cursor::parse(Some("x:y")), at(0, 0, 0, 0, 0, ""));
         // A cursor from a build that had only two fields still resumes at the right line.
         assert_eq!(Cursor::parse(Some("3:17")), at(3, 17, 0, 0, 0, ""));
-        assert_eq!(Cursor::parse(Some("3:17:2:4096:99:s-1")), at(3, 17, 2, 4096, 99, "s-1"));
+        assert_eq!(
+            Cursor::parse(Some("3:17:2:4096:99:s-1")),
+            at(3, 17, 2, 4096, 99, "s-1")
+        );
         // A session id with a colon in it survives, because the last field is not split.
-        assert_eq!(Cursor::parse(Some("1:2:3:40:5:a:b")), at(1, 2, 3, 40, 5, "a:b"));
+        assert_eq!(
+            Cursor::parse(Some("1:2:3:40:5:a:b")),
+            at(1, 2, 3, 40, 5, "a:b")
+        );
         assert_eq!(at(1, 2, 3, 40, 5, "a:b").encode(), "1:2:3:40:5:a:b");
 
         /*
@@ -2417,7 +2683,10 @@ mod tests {
         assert_eq!(Cursor::parse(Some("3:17:2:s-1")), at(3, 17, 2, 0, 0, "s-1"));
         // Including one whose id contains colons, which the old format's own `splitn(4, ..)` kept
         // whole and this must too.
-        assert_eq!(Cursor::parse(Some("1:2:3:claude:abc:def")), at(1, 2, 3, 0, 0, "claude:abc:def"));
+        assert_eq!(
+            Cursor::parse(Some("1:2:3:claude:abc:def")),
+            at(1, 2, 3, 0, 0, "claude:abc:def")
+        );
     }
 
     // ── #461: paging that makes progress ──────────────────────────────────────────────────────
@@ -2446,11 +2715,20 @@ mod tests {
         let path = write_claude(dir.path(), "long.jsonl", &lines);
         let one_line = std::fs::metadata(&path).expect("meta").len() / 20;
         let targets = vec![target(path, "s1", T_2026_08_20)];
-        let budget = SearchBudget { max_bytes: one_line * 4, ..SearchBudget::default() };
+        let budget = SearchBudget {
+            max_bytes: one_line * 4,
+            ..SearchBudget::default()
+        };
 
         let page_one = search_transcripts(&targets, &cmd(&["deploy"]), &budget, T_2026_08_20 + DAY);
-        assert!(page_one.hits.len() > 1, "the first page reads from the top and always worked");
-        let cursor = page_one.next_cursor.clone().expect("a budget stop carries a resume point");
+        assert!(
+            page_one.hits.len() > 1,
+            "the first page reads from the top and always worked"
+        );
+        let cursor = page_one
+            .next_cursor
+            .clone()
+            .expect("a budget stop carries a resume point");
 
         let mut second = cmd(&["deploy"]);
         second.cursor = Some(cursor);
@@ -2464,7 +2742,11 @@ mod tests {
         // And it moved on rather than repeating: no excerpt appears on both pages.
         let first: Vec<&str> = page_one.hits.iter().map(|h| h.excerpt.as_str()).collect();
         for hit in &page_two.hits {
-            assert!(!first.contains(&hit.excerpt.as_str()), "{} repeated across pages", hit.excerpt);
+            assert!(
+                !first.contains(&hit.excerpt.as_str()),
+                "{} repeated across pages",
+                hit.excerpt
+            );
         }
     }
 
@@ -2480,7 +2762,10 @@ mod tests {
         let path = write_claude(
             dir.path(),
             "short.jsonl",
-            &[claude_user(T_2026_08_20, "deploy one"), claude_user(T_2026_08_20 + 1, "deploy two")],
+            &[
+                claude_user(T_2026_08_20, "deploy one"),
+                claude_user(T_2026_08_20 + 1, "deploy two"),
+            ],
         );
         let targets = vec![target(path, "s1", T_2026_08_20)];
 
@@ -2497,11 +2782,22 @@ mod tests {
             }
             .encode(),
         );
-        let out =
-            search_transcripts(&targets, &command, &SearchBudget::default(), T_2026_08_20 + DAY);
+        let out = search_transcripts(
+            &targets,
+            &command,
+            &SearchBudget::default(),
+            T_2026_08_20 + DAY,
+        );
 
-        assert_eq!(out.hits.len(), 1, "line one skipped by count, line two searched");
-        assert_eq!(out.hits[0].excerpt, "deploy two", "and it is the right line, not a half-record");
+        assert_eq!(
+            out.hits.len(),
+            1,
+            "line one skipped by count, line two searched"
+        );
+        assert_eq!(
+            out.hits[0].excerpt, "deploy two",
+            "and it is the right line, not a half-record"
+        );
     }
 
     /// **A misaligned offset is refused, not seeked to.** The cursor arrives from the caller.
@@ -2543,8 +2839,12 @@ mod tests {
             }
             .encode(),
         );
-        let out =
-            search_transcripts(&targets, &command, &SearchBudget::default(), T_2026_08_20 + DAY);
+        let out = search_transcripts(
+            &targets,
+            &command,
+            &SearchBudget::default(),
+            T_2026_08_20 + DAY,
+        );
 
         let found: Vec<&str> = out.hits.iter().map(|h| h.excerpt.as_str()).collect();
         assert_eq!(
@@ -2574,8 +2874,16 @@ mod tests {
     fn a_full_page_that_finishes_the_last_target_offers_no_further_page() {
         let dir = tempfile::tempdir().expect("tempdir");
         // No match in either file, so nothing the scan finds can fill the quota; the seed does.
-        let a = write_claude(dir.path(), "a.jsonl", &[claude_user(T_2026_08_20, "nothing here")]);
-        let b = write_claude(dir.path(), "b.jsonl", &[claude_user(T_2026_08_20, "nor here")]);
+        let a = write_claude(
+            dir.path(),
+            "a.jsonl",
+            &[claude_user(T_2026_08_20, "nothing here")],
+        );
+        let b = write_claude(
+            dir.path(),
+            "b.jsonl",
+            &[claude_user(T_2026_08_20, "nor here")],
+        );
 
         let seed = || SearchOutcome {
             hits: (0..2)
@@ -2602,21 +2910,42 @@ mod tests {
 
         // One target, fully scanned: there is no next target, so there is nothing to resume at.
         let one = vec![target(a.clone(), "s1", T_2026_08_20)];
-        let out =
-            search_transcripts_from(seed(), &one, &full, &SearchBudget::default(), T_2026_08_20 + DAY);
+        let out = search_transcripts_from(
+            seed(),
+            &one,
+            &full,
+            &SearchBudget::default(),
+            T_2026_08_20 + DAY,
+        );
         assert_eq!(out.hits.len(), 2, "the page is the seed");
-        assert!(out.next_cursor.is_none(), "there is no next target to resume at");
-        assert!(!out.truncated, "and nothing was left unread, so nothing was truncated");
+        assert!(
+            out.next_cursor.is_none(),
+            "there is no next target to resume at"
+        );
+        assert!(
+            !out.truncated,
+            "and nothing was left unread, so nothing was truncated"
+        );
 
         // Two targets, and the guard must not over-correct: the second one really is unscanned, so a
         // cursor pointing at it is right. Without this half the test would pass against a build that
         // simply stopped issuing cursors here.
-        let two = vec![target(a, "s1", T_2026_08_20), target(b, "s2", T_2026_08_20 - 1)];
-        let out =
-            search_transcripts_from(seed(), &two, &full, &SearchBudget::default(), T_2026_08_20 + DAY);
+        let two = vec![
+            target(a, "s1", T_2026_08_20),
+            target(b, "s2", T_2026_08_20 - 1),
+        ];
+        let out = search_transcripts_from(
+            seed(),
+            &two,
+            &full,
+            &SearchBudget::default(),
+            T_2026_08_20 + DAY,
+        );
         assert!(out.truncated, "the second target was never opened");
         assert!(
-            out.next_cursor.as_deref().is_some_and(|c| c.starts_with("1:0:0:0:")),
+            out.next_cursor
+                .as_deref()
+                .is_some_and(|c| c.starts_with("1:0:0:0:")),
             "and the cursor names it: {:?}",
             out.next_cursor
         );
@@ -2638,7 +2967,10 @@ mod tests {
         let path = write_claude(
             dir.path(),
             "s1.jsonl",
-            &[claude_user(T_2026_08_20, "deploy one"), claude_user(T_2026_08_20 + 1, "deploy two")],
+            &[
+                claude_user(T_2026_08_20, "deploy one"),
+                claude_user(T_2026_08_20 + 1, "deploy two"),
+            ],
         );
         let targets = vec![target(path, "s1", T_2026_08_20)];
 
@@ -2646,8 +2978,14 @@ mod tests {
         exact.limit = Some(2); // exactly the number of hits in the only file
         let out = run(&targets, &exact);
         assert_eq!(out.hits.len(), 2);
-        assert!(!out.truncated, "the corpus was read in full, so nothing was truncated");
-        assert!(out.next_cursor.is_none(), "and there is no further page to offer");
+        assert!(
+            !out.truncated,
+            "the corpus was read in full, so nothing was truncated"
+        );
+        assert!(
+            out.next_cursor.is_none(),
+            "and there is no further page to offer"
+        );
 
         // One short, where the truncation is genuine: the flag and the cursor must both appear, or
         // the deferral above would have turned a real stop into a silent loss.
@@ -2655,7 +2993,10 @@ mod tests {
         short.limit = Some(1);
         let out = run(&targets, &short);
         assert_eq!(out.hits.len(), 1);
-        assert!(out.truncated, "the second hit was not shown, and the reply says so");
+        assert!(
+            out.truncated,
+            "the second hit was not shown, and the reply says so"
+        );
         let cursor = out.next_cursor.expect("and names where to pick it up");
 
         let mut rest = cmd(&["deploy"]);
@@ -2674,11 +3015,21 @@ mod tests {
     #[test]
     fn a_target_newer_than_the_cursors_watermark_reports_a_truncation() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let a = write_claude(dir.path(), "a.jsonl", &[claude_user(T_2026_08_20, "deploy a")]);
-        let b = write_claude(dir.path(), "b.jsonl", &[claude_user(T_2026_08_20, "deploy b")]);
+        let a = write_claude(
+            dir.path(),
+            "a.jsonl",
+            &[claude_user(T_2026_08_20, "deploy a")],
+        );
+        let b = write_claude(
+            dir.path(),
+            "b.jsonl",
+            &[claude_user(T_2026_08_20, "deploy b")],
+        );
         // `s-new` has been written since the cursor was issued; `s-old` has not.
-        let mut targets =
-            vec![target(a, "s-old", T_2026_08_20), target(b, "s-new", T_2026_08_20 + DAY)];
+        let mut targets = vec![
+            target(a, "s-old", T_2026_08_20),
+            target(b, "s-new", T_2026_08_20 + DAY),
+        ];
         order_targets(&mut targets);
 
         let watermarked = |head_mtime: i64| {
@@ -2723,16 +3074,26 @@ mod tests {
     #[test]
     fn a_vendor_this_crate_cannot_read_is_reported_rather_than_skipped_silently() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = write_claude(dir.path(), "g.jsonl", &[claude_user(T_2026_08_20, "deploy one")]);
+        let path = write_claude(
+            dir.path(),
+            "g.jsonl",
+            &[claude_user(T_2026_08_20, "deploy one")],
+        );
         let mut gemini = target(path, "s-g", T_2026_08_20);
         gemini.vendor = Vendor::Gemini;
 
         let out = run(&[gemini], &cmd(&["deploy"]));
 
-        assert!(out.hits.is_empty(), "still not searched with the wrong reader");
+        assert!(
+            out.hits.is_empty(),
+            "still not searched with the wrong reader"
+        );
         assert_eq!(out.scanned_sessions, 0, "and still not claimed as read");
         assert!(out.truncated, "but no longer silent about it");
-        assert!(out.next_cursor.is_none(), "and paging cannot help, so none is offered");
+        assert!(
+            out.next_cursor.is_none(),
+            "and paging cannot help, so none is offered"
+        );
     }
 
     /// A transcript that **vanished** is not a truncation; one that will not **open** is.
@@ -2744,9 +3105,16 @@ mod tests {
     fn an_unreadable_transcript_is_reported_but_a_missing_one_is_not() {
         let dir = tempfile::tempdir().expect("tempdir");
 
-        let gone = target(dir.path().join("never-existed.jsonl"), "s-gone", T_2026_08_20);
+        let gone = target(
+            dir.path().join("never-existed.jsonl"),
+            "s-gone",
+            T_2026_08_20,
+        );
         let out = run(&[gone], &cmd(&["deploy"]));
-        assert!(!out.truncated, "a vanished transcript is an empty session, not a hidden one");
+        assert!(
+            !out.truncated,
+            "a vanished transcript is an empty session, not a hidden one"
+        );
         assert_eq!(out.scanned_sessions, 0);
 
         // A directory in place of a file. Windows refuses the `open` outright; Unix opens it and
@@ -2754,7 +3122,10 @@ mod tests {
         // set the flag — which is why this asserts the outcome rather than the errno.
         let as_dir = target(dir.path().to_path_buf(), "s-dir", T_2026_08_20);
         let out = run(&[as_dir], &cmd(&["deploy"]));
-        assert!(out.truncated, "a transcript that exists and would not read is a real gap");
+        assert!(
+            out.truncated,
+            "a transcript that exists and would not read is a real gap"
+        );
     }
 
     /// The tail of a message past `MATCH_MAX_CHARS` is not searched, and the reply says so.
@@ -2771,8 +3142,15 @@ mod tests {
         let targets = vec![target(path, "s1", T_2026_08_20)];
 
         let found = run(&targets, &cmd(&["deploy"]));
-        assert_eq!(found.hits.len(), 1, "the head of the message is searched as usual");
-        assert!(found.truncated, "and the part that was not searched is reported");
+        assert_eq!(
+            found.hits.len(),
+            1,
+            "the head of the message is searched as usual"
+        );
+        assert!(
+            found.truncated,
+            "and the part that was not searched is reported"
+        );
 
         let missed = run(&targets, &cmd(&["needle-in-the-tail"]));
         assert!(missed.hits.is_empty(), "the term really is out of reach");
@@ -2792,24 +3170,37 @@ mod tests {
         for _ in 0..9 {
             deep = serde_json::json!({ "wrapped": deep });
         }
-        let path =
-            write_claude(dir.path(), "s1.jsonl", &[claude_tool_call(T_2026_08_20, "Bash", deep)]);
+        let path = write_claude(
+            dir.path(),
+            "s1.jsonl",
+            &[claude_tool_call(T_2026_08_20, "Bash", deep)],
+        );
         let targets = vec![target(path, "s1", T_2026_08_20)];
 
         let out = run(&targets, &cmd(&["needle-at-the-bottom"]));
         assert!(out.hits.is_empty(), "the depth cap really does hide it");
-        assert!(out.truncated, "so the reply does not claim to have read the whole input");
+        assert!(
+            out.truncated,
+            "so the reply does not claim to have read the whole input"
+        );
 
         // And a shallow input is *not* reported, or the flag would be permanently on for every tool
         // call in the corpus.
         let shallow = write_claude(
             dir.path(),
             "s2.jsonl",
-            &[claude_tool_call(T_2026_08_20, "Bash", serde_json::json!({ "command": "deploy" }))],
+            &[claude_tool_call(
+                T_2026_08_20,
+                "Bash",
+                serde_json::json!({ "command": "deploy" }),
+            )],
         );
         let out = run(&[target(shallow, "s2", T_2026_08_20)], &cmd(&["deploy"]));
         assert_eq!(out.hits.len(), 1);
-        assert!(!out.truncated, "an input that fits was fully searched, and says nothing");
+        assert!(
+            !out.truncated,
+            "an input that fits was fully searched, and says nothing"
+        );
     }
 
     /// **A hit the cursor consumed is never dropped from the page.** The #461 invariant.
@@ -2856,17 +3247,30 @@ mod tests {
             T_2026_08_20 + DAY,
         );
 
-        assert_eq!(out.hits.len(), 3, "the page is exactly full, so nothing was truncated away");
+        assert_eq!(
+            out.hits.len(),
+            3,
+            "the page is exactly full, so nothing was truncated away"
+        );
         // The consumed file hit is the highest-scoring line, and it is present. Under the old
         // `limit * 8` cap the seed alone could exceed `limit`, the scan would stop after this hit, and
         // `finish` would then have dropped it while the cursor had already moved past it.
         assert!(
             out.hits.iter().any(|h| h.session_id == "s-file"),
             "the file hit the cursor advanced past is on the page: {:?}",
-            out.hits.iter().map(|h| h.session_id.as_str()).collect::<Vec<_>>()
+            out.hits
+                .iter()
+                .map(|h| h.session_id.as_str())
+                .collect::<Vec<_>>()
         );
         // And both seeded hits survived too, which is what "truncated nothing" means.
-        assert_eq!(out.hits.iter().filter(|h| h.session_id.starts_with("s-live")).count(), 2);
+        assert_eq!(
+            out.hits
+                .iter()
+                .filter(|h| h.session_id.starts_with("s-live"))
+                .count(),
+            2
+        );
     }
 
     /// The `ts` tie-break compares **instants**, not the vendor's strings.
@@ -2933,7 +3337,10 @@ mod tests {
             },
             T_2026_08_20,
         );
-        assert!(query.may_contain(T_2026_08_20), "an mtime after `before` proves nothing");
+        assert!(
+            query.may_contain(T_2026_08_20),
+            "an mtime after `before` proves nothing"
+        );
     }
 
     #[test]
@@ -2992,24 +3399,39 @@ mod tests {
     fn an_excerpt_is_a_window_with_the_match_inside_it() {
         let query = SearchQuery::compile(&cmd(&["needle"]), T_2026_08_20);
         let long = format!("{} needle {}", "a".repeat(2000), "b".repeat(2000));
-        let event = NormalizedEvent::new(EventKind::AssistantText, serde_json::json!({ "text": long }));
+        let event = NormalizedEvent::new(
+            EventKind::AssistantText,
+            serde_json::json!({ "text": long }),
+        );
         let matched = query.match_event(&event, T_2026_08_20).expect("a hit");
-        assert!(matched.excerpt.chars().count() <= EXCERPT_MAX_CHARS + 2, "plus the two ellipses");
+        assert!(
+            matched.excerpt.chars().count() <= EXCERPT_MAX_CHARS + 2,
+            "plus the two ellipses"
+        );
         assert!(matched.excerpt.starts_with('…') && matched.excerpt.ends_with('…'));
         let range = &matched.ranges[0];
         let units: Vec<u16> = matched.excerpt.encode_utf16().collect();
         let start = usize::try_from(range.start).expect("offset");
         let len = usize::try_from(range.len).expect("len");
-        assert_eq!(String::from_utf16_lossy(&units[start..start + len]), "needle");
+        assert_eq!(
+            String::from_utf16_lossy(&units[start..start + len]),
+            "needle"
+        );
     }
 
     #[test]
     fn a_match_at_the_end_of_a_long_message_keeps_its_leading_context() {
         let query = SearchQuery::compile(&cmd(&["needle"]), T_2026_08_20);
         let long = format!("{} needle", "a".repeat(2000));
-        let event = NormalizedEvent::new(EventKind::AssistantText, serde_json::json!({ "text": long }));
+        let event = NormalizedEvent::new(
+            EventKind::AssistantText,
+            serde_json::json!({ "text": long }),
+        );
         let matched = query.match_event(&event, T_2026_08_20).expect("a hit");
-        assert!(matched.excerpt.ends_with("needle"), "no trailing ellipsis when the window reached the end");
+        assert!(
+            matched.excerpt.ends_with("needle"),
+            "no trailing ellipsis when the window reached the end"
+        );
         assert!(matched.excerpt.starts_with('…'));
         assert!(matched.excerpt.chars().count() > EXCERPT_LEAD_CHARS);
     }
@@ -3039,14 +3461,19 @@ mod tests {
             EventKind::Status,
             serde_json::json!({ "phase": "thinking", "detail": "deploy next" }),
         );
-        let text = NormalizedEvent::new(EventKind::AssistantText, serde_json::json!({ "text": "deploy" }));
+        let text = NormalizedEvent::new(
+            EventKind::AssistantText,
+            serde_json::json!({ "text": "deploy" }),
+        );
         assert!(query.match_event(&status, T_2026_08_20).is_some());
         assert!(query.match_event(&text, T_2026_08_20).is_none());
     }
 
     #[test]
     fn a_path_is_recognised_and_ordinary_prose_is_not() {
-        assert!(looks_like_path("see crates/cadre-adapter/src/search.rs for the scan"));
+        assert!(looks_like_path(
+            "see crates/cadre-adapter/src/search.rs for the scan"
+        ));
         assert!(looks_like_path(r"open D:\cadre\DESIGN.md"));
         assert!(!looks_like_path("the deploy went fine, e.g. today"));
         assert!(!looks_like_path("no paths here at all"));
@@ -3100,13 +3527,27 @@ mod tests {
             hits: vec![ring_hit("s-live", T_2026_08_20, 1_000.0)],
             ..SearchOutcome::default()
         };
-        let out = search_transcripts_from(seed, &targets, &command, &SearchBudget::default(), T_2026_08_20 + DAY);
-        assert_eq!(out.hits.len(), 1, "the page is one hit wide: {:?}", out.hits);
+        let out = search_transcripts_from(
+            seed,
+            &targets,
+            &command,
+            &SearchBudget::default(),
+            T_2026_08_20 + DAY,
+        );
+        assert_eq!(
+            out.hits.len(),
+            1,
+            "the page is one hit wide: {:?}",
+            out.hits
+        );
         assert_eq!(
             out.hits[0].session_id, "s-live",
             "the ring hit outranked the file hit, so it is the one that survives the cap"
         );
-        assert_eq!(out.scanned_sessions, 1, "the file was still opened and counted");
+        assert_eq!(
+            out.scanned_sessions, 1,
+            "the file was still opened and counted"
+        );
 
         // ...and the same call with a low-scoring seed keeps the file hit instead, which is what
         // makes the assertion above about *ranking* rather than about seeds winning by construction.
@@ -3114,7 +3555,13 @@ mod tests {
             hits: vec![ring_hit("s-live", T_2026_08_20, 0.001)],
             ..SearchOutcome::default()
         };
-        let out = search_transcripts_from(weak, &targets, &command, &SearchBudget::default(), T_2026_08_20 + DAY);
+        let out = search_transcripts_from(
+            weak,
+            &targets,
+            &command,
+            &SearchBudget::default(),
+            T_2026_08_20 + DAY,
+        );
         assert_eq!(out.hits.len(), 1);
         assert_eq!(out.hits[0].session_id, "s-file");
     }
@@ -3127,9 +3574,16 @@ mod tests {
     #[test]
     fn the_seeds_truncation_survives_a_scan_that_completes() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = write_claude(dir.path(), "s.jsonl", &[claude_user(T_2026_08_20, "deploy")]);
+        let path = write_claude(
+            dir.path(),
+            "s.jsonl",
+            &[claude_user(T_2026_08_20, "deploy")],
+        );
         let targets = vec![target(path, "s", T_2026_08_20)];
-        let seed = SearchOutcome { truncated: true, ..SearchOutcome::default() };
+        let seed = SearchOutcome {
+            truncated: true,
+            ..SearchOutcome::default()
+        };
 
         let out = search_transcripts_from(
             seed,
@@ -3139,7 +3593,13 @@ mod tests {
             T_2026_08_20 + DAY,
         );
         assert_eq!(out.hits.len(), 1, "the scan itself ran to the end");
-        assert!(out.next_cursor.is_none(), "and it stopped at the end of the history, not on a budget");
-        assert!(out.truncated, "but the answer is still incomplete, and the reply has to say so");
+        assert!(
+            out.next_cursor.is_none(),
+            "and it stopped at the end of the history, not on a budget"
+        );
+        assert!(
+            out.truncated,
+            "but the answer is still incomplete, and the reply has to say so"
+        );
     }
 }

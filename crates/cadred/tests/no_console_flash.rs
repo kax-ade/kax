@@ -29,6 +29,14 @@ use std::path::{Path, PathBuf};
 /// Files that spawn without hiding a console, and why each is allowed to.
 const ALLOWED: &[(&str, &str)] = &[
     (
+        "cadred/src/gear_zero_assets.rs",
+        "Assets rejects non-local and non-macOS callers before revealing a project file in Finder",
+    ),
+    (
+        "cadred/src/gear_zero_api.rs",
+        "Shared Gear Zero device login opens the system browser only after the local macOS gate",
+    ),
+    (
         "cadred/src/gear_zero_sync/mod.rs",
         "Gear Zero Sync rejects non-macOS callers before opening the system browser",
     ),
@@ -85,7 +93,11 @@ const ALLOWED: &[(&str, &str)] = &[
 /// else, which is the evidence that the rest of the tree is now covered.
 fn is_shipped_source(path: &Path) -> bool {
     let text = path.to_string_lossy().replace('\\', "/");
-    let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+    let stem = path
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
     text.contains("/src/")
         && !text.contains("/tests/")
         && !text.contains("/examples/")
@@ -95,12 +107,18 @@ fn is_shipped_source(path: &Path) -> bool {
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         // `target*` holds build output, including vendored sources that are not ours to police.
         if path.is_dir() {
-            let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
             if name.starts_with("target") {
                 continue;
             }
@@ -165,13 +183,19 @@ fn every_spawn_decides_about_the_console() {
     let mut files = Vec::new();
     walk(&crates, &mut files);
     walk(&tauri, &mut files);
-    assert!(files.len() > 50, "walked {} files -- the scan found nothing to check", files.len());
+    assert!(
+        files.len() > 50,
+        "walked {} files -- the scan found nothing to check",
+        files.len()
+    );
 
     let mut offenders = Vec::new();
     let mut allowed_seen = Vec::new();
 
     for file in &files {
-        let Ok(text) = fs::read_to_string(file) else { continue };
+        let Ok(text) = fs::read_to_string(file) else {
+            continue;
+        };
         // The doc-comment mention in `cadre-acp` is not a spawn; require the call shape.
         if !text.lines().any(|line| spawn_calls(line) > 0) {
             continue;

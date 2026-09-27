@@ -19,7 +19,8 @@ export function useActiveWorkspace(): ActiveWorkspace {
   const role = useSessionState((s) => selectActiveWorkspace(s).role);
   const createdAt = useSessionState((s) => selectActiveWorkspace(s).createdAt);
   const local = useSessionState((s) => selectActiveWorkspace(s).local);
-  return { workspaceId, name, role, createdAt, local };
+  const trustMode = useSessionState((s) => selectActiveWorkspace(s).trustMode);
+  return { workspaceId, name, role, createdAt, local, trustMode };
 }
 
 /**

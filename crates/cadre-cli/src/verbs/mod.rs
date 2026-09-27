@@ -11,9 +11,12 @@
 //! | [`invite`] | `invite.ts` |
 //! | [`login_verb`] | `cli.ts`'s `login` and `pair` dispatch |
 //! | [`accounts_verb`] | nothing — the credential store the desktop app reads, added with #203 §F |
+//! | [`recovery_key_verb`] | nothing — `cadre accounts export-recovery-key`, the key file #649 asks for |
 //! | [`logout_verb`] | nothing — `cli.ts`'s `logout` was declined, and this is issue #203 §F's verb instead |
 //! | [`enroll_verb`] | `cli.ts`'s `parseInviteArgs`, `parseWorkspacesArgs`, `runEnrollmentCommand` |
 //! | [`machine_verb`] | nothing — `cadre machine add`, which mints and redeems in one process (#51) |
+//! | [`plugin_verb`] | nothing — `cadre plugin pack \| install \| list`, the developer's route into the package installer |
+//! | [`plugin_publish`] | nothing — `cadre plugin publish`, the other end of the same route (spec §4.4) |
 //! | [`spawn_verb`], [`attach_verb`], [`run_verb`] | the three verb bodies in `cli.ts` |
 //!
 //! # The two things every verb here shares
@@ -22,8 +25,6 @@
 //! port keeps returning to: a second copy of a user-visible string is a string that drifts, and
 //! both CLIs answer the same machine until PR 7.
 
-pub mod ps;
-pub mod ps_verb;
 pub mod accounts_verb;
 pub mod attach_verb;
 pub mod enroll_verb;
@@ -32,6 +33,11 @@ pub mod login_verb;
 pub mod logout_verb;
 pub mod machine_verb;
 pub mod pair;
+pub mod plugin_publish;
+pub mod plugin_verb;
+pub mod ps;
+pub mod ps_verb;
+pub mod recovery_key_verb;
 pub mod relay_rest;
 pub mod run_verb;
 pub mod run_wrapper;
@@ -53,6 +59,17 @@ pub(crate) const NOT_LOGGED_IN: &str = "error: not logged in - run `cadre login 
 /// `||`, not `??`: an empty username falls through to `"cli"`. Rust has no `userInfo()`, so this
 /// is the environment lookup [`crate::autostart::RealHost::detect`] already uses, in the same
 /// order, and the empty-string case is what makes the two spellings agree.
+/// The machine key pins every relay verb shares (issue #876): `known_machines.json` in the state
+/// directory, keyed by relay URL. Trust on first use; see `cadre_forwarder::FileMachineKeyPins`.
+pub(crate) fn machine_key_pins(
+    relay_url: &str,
+) -> std::sync::Arc<dyn cadre_forwarder::MachineKeyPinStore> {
+    std::sync::Arc::new(cadre_forwarder::FileMachineKeyPins::new(
+        cadred::paths::default_config_dir().join("known_machines.json"),
+        relay_url,
+    ))
+}
+
 pub(crate) fn default_identity() -> String {
     let user = std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))

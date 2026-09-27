@@ -8,6 +8,7 @@ import { subagentsOf } from "../store/subagents.js";
 import { openShell, openSubagent } from "./openSubagent.js";
 import { sessionTitle } from "./session-list.js";
 import { agentBoard, joinSubagents, type ShellRow } from "./transcript/board.js";
+import { truncateForTooltip } from "../lib/tooltip.js";
 
 /** Product names, untranslated - see `SessionPanel`'s copy of the same table. */
 const VENDOR_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
@@ -100,7 +101,7 @@ function SubagentRow({
         data-session-id={child.sessionId}
         onClick={() => void onOpen(child.sessionId)}
         className="flex w-full items-center gap-2 py-0.5 text-left hover:text-foreground"
-        title={t("session.subagents.open", { title })}
+        title={truncateForTooltip(t("session.subagents.open", { title }))}
       >
         <span className="shrink-0 text-muted-foreground">{VENDOR_LABELS[child.vendor] ?? child.vendor}</span>
         <span className="truncate">{title}</span>
@@ -128,7 +129,7 @@ function ShellStripRow({
         data-task-id={row.taskId}
         onClick={() => void onOpen(sessionId, row.taskId)}
         className="flex w-full items-center gap-2 py-0.5 text-left hover:text-foreground"
-        title={t("session.shells.open", { title: row.label })}
+        title={truncateForTooltip(t("session.shells.open", { title: row.label }))}
       >
         <Terminal aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         {/* `input.description`, else the command's first line — model output, rendered as text. */}

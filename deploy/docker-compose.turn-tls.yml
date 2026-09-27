@@ -1,0 +1,132 @@
+# TURN over TLS on :443, beside the relay on the same address (#748).
+#
+#   docker compose -f docker-compose.yml -f docker-compose.turn-tls.yml up -d
+#
+# Needs, in .env: CADRE_TURN_DOMAIN (a second DNS name for this host, e.g. turn.example.com),
+# and TURN_TLS_URL=turns:<that name>:443?transport=tcp so the relay hands it to clients.
+#
+# ## Why an override, and what it changes
+#
+# The networks TURN-over-TLS exists for block UDP and pass only what looks like HTTPS, so the
+# listener that matters is :443 - which caddy already holds. One address cannot give :443 to
+# two processes, so this puts a TCP multiplexer in front of both:
+#
+#   :443/tcp -> edge (nginx stream, ssl_preread: routes on the TLS server name, decrypts nothing)
+#                 SNI = CADRE_TURN_DOMAIN -> coturn's TLS listener (5349 on the host)
+#                 anything else           -> caddy:443, with a PROXY protocol header
+#   :443/udp -> caddy (HTTP/3), unchanged
+#   :80      -> caddy (ACME HTTP-01, redirects), unchanged
+#
+# Everything else in the base file is untouched, and without this override the stack is exactly
+# what it was: caddy's extra config is imported by glob and matches nothing unless mounted here.
+#
+# Certificates: caddy obtains and renews one for CADRE_TURN_DOMAIN (caddy/turn-tls/site.caddy),
+# and coturn reads it out of caddy's volume and reloads it on renewal
+# (coturn/turn-tls-entrypoint.sh). One ACME client, one renewal schedule.
+#
+# The cost worth knowing: every HTTPS connection now takes one more local hop through nginx.
+# caddy still sees the real client address (PROXY protocol, believed only from the edge's own
+# network), so the services' rate limiters and TRUST_PROXY=1 are unaffected. coturn does not
+# speak PROXY protocol and sees the edge as its client for TLS connections; its per-user quotas
+# key on the credential and still hold.
+
+services:
+  edge:
+    image: nginx:1.30.5-alpine
+    ports: ["443:443"]
+    environment:
+      CADRE_TURN_DOMAIN: ${CADRE_TURN_DOMAIN:?set CADRE_TURN_DOMAIN to the TURN name (see docker-compose.turn-tls.yml)}
+      # coturn runs on the host's network, so the edge reaches it through the host gateway.
+      CADRE_TURN_TLS_UPSTREAM: ${CADRE_TURN_TLS_UPSTREAM:-host.docker.internal:5349}
+      # The image's entrypoint renders templates/ into this directory (a tmpfs, below). Only
+      # CADRE_* names are substituted, so nginx's own $variables pass through.
+      NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx/stream.d
+      NGINX_ENVSUBST_FILTER: "^CADRE_"
+    volumes:
+      - ./edge/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./edge/templates:/etc/nginx/templates:ro
+    tmpfs: ["/etc/nginx/stream.d"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    # A fixed address, because caddy believes a PROXY header from this one address only.
+    networks:
+      edge:
+        ipv4_address: ${CADRE_EDGE_IP:-198.18.253.2}
+    depends_on: [caddy]
+    restart: unless-stopped
+    # docker-compose.yml's x-logging, repeated: a YAML anchor does not cross files.
+    logging:
+      driver: json-file
+      options:
+        max-size: "${CADRE_LOG_MAX_SIZE:-10m}"
+        max-file: "${CADRE_LOG_MAX_FILE:-5}"
+    deploy:
+      resources:
+        limits: { cpus: "${CADRE_EDGE_CPUS:-1}", memory: "${CADRE_EDGE_MEMORY:-128m}", pids: 64 }
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    # The master process is alive. Not a connection to :443: nginx would forward that empty
+    # connection to caddy, which logs a failed handshake for every probe. nginx refuses to start
+    # at all if it cannot bind, so a live master is a bound listener.
+    healthcheck:
+      test: ["CMD-SHELL", "kill -0 $$(cat /tmp/nginx.pid)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  caddy:
+    # 443/tcp belongs to the edge now. `!override` because compose appends sequences across
+    # files, and the base file's 443:443 would otherwise survive and collide with the edge.
+    ports: !override
+      - "80:80"
+      - "443:443/udp"
+    environment:
+      CADRE_TURN_DOMAIN: ${CADRE_TURN_DOMAIN:?set CADRE_TURN_DOMAIN}
+      CADRE_EDGE_IP: ${CADRE_EDGE_IP:-198.18.253.2}
+    volumes:
+      - ./caddy/turn-tls/global.caddy:/etc/caddy/global.d/turn-tls.caddy:ro
+      - ./caddy/turn-tls/site.caddy:/etc/caddy/sites.d/turn-tls.caddy:ro
+    # The edge network is how the edge reaches caddy, and the only network a PROXY header is
+    # believed from. `default` has to be named too, or caddy would lose its upstreams.
+    networks: [default, edge]
+
+  coturn:
+    # Root only until turnserver has bound and dropped to nobody:nogroup - the entrypoint
+    # needs it to read caddy's 0600 key. See coturn/turn-tls-entrypoint.sh.
+    user: "0:0"
+    # What root is needed for, and nothing else: CHOWN for the key's group, SETUID/SETGID for
+    # turnserver's drop to nobody, KILL to signal it once it runs as another user. It shares the
+    # host's network namespace and reads caddy's volume, so the rest are dropped.
+    # NET_BIND_SERVICE is not about ports here (3478 and 5349 need none): the image marks
+    # /usr/bin/turnserver with that file capability, and exec of a binary whose file
+    # capabilities exceed the bounding set fails with EPERM - measured in the drill, run
+    # 36067759388, as "turnserver: Operation not permitted".
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID, KILL, NET_BIND_SERVICE]
+    entrypoint: ["/bin/bash", "/usr/local/bin/cadre-turn-tls"]
+    volumes:
+      - ./coturn/turn-tls-entrypoint.sh:/usr/local/bin/cadre-turn-tls:ro
+      - caddydata:/caddy:ro
+    tmpfs: ["/run/coturn-tls"]
+    environment:
+      CADRE_TURN_DOMAIN: ${CADRE_TURN_DOMAIN:?set CADRE_TURN_DOMAIN}
+    # The base check (STUN on 3478) plus the TLS listener this override adds: coturn keeps
+    # running with its TLS listener off if the certificate cannot be loaded, and 3478 alone would
+    # stay green through that.
+    healthcheck:
+      test: ["CMD", "bash", "-c", "turnutils_stunclient -p 3478 127.0.0.1 >/dev/null && exec 3<>/dev/tcp/127.0.0.1/5349"]
+
+networks:
+  edge:
+    # Fixed, because caddy/turn-tls/global.caddy names it: a PROXY header is believed from this
+    # subnet and nowhere else. The default is in 198.18.0.0/15, a reserved benchmarking range:
+    # outside Docker's default address pools (172.17-31/16, 192.168/16), so it cannot collide
+    # with a network Docker allocated itself, and outside the 10/8 most cloud VPCs use. Change
+    # it only if it collides with something on the host.
+    #
+    # `ip_range` keeps Docker's own allocations to the upper half, so nothing that starts before
+    # the edge can be handed its fixed address (.2).
+    ipam:
+      config:
+        - subnet: ${CADRE_EDGE_SUBNET:-198.18.253.0/28}
+          ip_range: ${CADRE_EDGE_IP_RANGE:-198.18.253.8/29}

@@ -10,8 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/cuid"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/db"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/cuid"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
 )
 
 // PostgresArchiveStore is the archive control plane against Postgres.

@@ -12,7 +12,7 @@
  * Every function takes `fetchImpl` last, which is this package's convention and its test seam.
  */
 
-import type { AltchaChallenge } from "../altcha/solve.js";
+import type { AltchaChallenge } from "@cadre/crypto/altcha";
 import { relayFailure } from "./errors.js";
 
 /** What `POST /auth/login` answers. */
@@ -74,6 +74,16 @@ export async function login(
       throw new Error("That email or password was not recognised.");
     }
     if (res.status === 403) {
+      // Two 403s with different remedies: an operator's suspension (#747) is not something the
+      // person can fix by clicking a link, so it must not be reported as an unconfirmed address.
+      // Read directly rather than through `clone`: every branch here throws its own sentence, so
+      // nothing reads the body after this.
+      const body = (await Promise.resolve()
+        .then(() => res.json())
+        .catch(() => ({}))) as { error?: unknown };
+      if (body.error === "account suspended") {
+        throw new Error("This account has been suspended by the relay's operator.");
+      }
       throw new Error(
         "This account's email address has not been confirmed yet. Use the link the relay sent you, then sign in.",
       );
@@ -153,4 +163,72 @@ export async function fetchAltchaChallenge(
   if (res.status === 501 || res.status === 404) return null;
   if (!res.ok) throw await relayFailure("Preparing the verification check", res);
   return (await res.json()) as AltchaChallenge;
+}
+
+/** A workspace that blocks an account's deletion, as `DELETE /auth/account` names it. */
+export interface BlockingWorkspace {
+  id: string;
+  name: string;
+  /** `"sole owner"` (others use it and nobody else owns it) or `"in use"` (it holds someone else's machine or archive). */
+  reason: string;
+}
+
+/**
+ * What asking the relay to delete an account can come to. Every refusal the route makes is a named
+ * outcome rather than a thrown error, because each one is something the person can act on -- and a
+ * generic "request failed: 409" is exactly the dead end the route's own refusal body exists to avoid.
+ */
+export type DeleteAccountOutcome =
+  | { kind: "deleted" }
+  | { kind: "password-required" }
+  | { kind: "password-incorrect" }
+  | { kind: "workspace-in-use"; workspaces: BlockingWorkspace[] }
+  | { kind: "administrator" }
+  /** 401: this membership's token is no longer accepted -- it has to sign in again first. */
+  | { kind: "signed-out" };
+
+/**
+ * `DELETE /auth/account`: delete the signed-in account and everything it owns on this relay.
+ *
+ * The password is required by the route -- a bearer token alone cannot destroy an account -- and a
+ * wrong one is 403, not 401, so the token this client holds stays valid. Anything the route does not
+ * name as a refusal is thrown through `relayFailure`, like every other call here.
+ */
+export async function deleteAccount(
+  relayUrl: string,
+  token: string,
+  password: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<DeleteAccountOutcome> {
+  const res = await fetchImpl(`${relayUrl.replace(/\/+$/, "")}/auth/account`, {
+    method: "DELETE",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ password }),
+    // The body carries the password: a redirect would re-send it to wherever it points.
+    redirect: "error",
+  });
+  if (res.ok) return { kind: "deleted" };
+  if (res.status === 401) return { kind: "signed-out" };
+  if (res.status === 403 || res.status === 409) {
+    const body = (await res.clone().json().catch(() => ({}))) as {
+      error?: unknown;
+      workspaces?: unknown;
+    };
+    if (body.error === "password required") return { kind: "password-required" };
+    if (body.error === "password incorrect") return { kind: "password-incorrect" };
+    if (body.error === "workspace in use") {
+      const workspaces = Array.isArray(body.workspaces)
+        ? body.workspaces.filter(
+            (w): w is BlockingWorkspace =>
+              typeof w === "object" &&
+              w !== null &&
+              typeof (w as BlockingWorkspace).id === "string" &&
+              typeof (w as BlockingWorkspace).name === "string",
+          )
+        : [];
+      return { kind: "workspace-in-use", workspaces };
+    }
+    if (body.error === "administrator accounts are deleted by an operator") return { kind: "administrator" };
+  }
+  throw await relayFailure("deleting the account", res);
 }

@@ -32,15 +32,15 @@ export function EngineStarting({ url }: { url: string }): ReactElement {
   return (
     <section
       aria-label={t("connection.engineStarting.sectionAria")}
-      className="mx-auto flex h-full max-w-xl flex-col justify-center px-6 py-10"
+      className="mx-auto flex h-full max-w-xl flex-col overflow-y-auto px-6 py-10 [&>*:first-child]:mt-auto [&>*:last-child]:mb-auto"
     >
       <div className="surface-pop rounded-md bg-card p-6 shadow-lg">
         <h1 className="flex items-center gap-2 font-display text-xl font-semibold tracking-tight">
           <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" aria-hidden />
           {t("connection.engineStarting.title")}
         </h1>
-        <p className="mt-2 text-sm text-muted-foreground">{t("connection.engineStarting.body")}</p>
-        <p className="mt-2 select-all rounded-md bg-background px-3 py-2 font-mono text-sm">{url}</p>
+        <p role="status" className="mt-2 text-sm text-muted-foreground">{t("connection.engineStarting.body")}</p>
+        <p className="mt-2 select-all rounded-md bg-background px-3 py-2 font-mono text-sm [overflow-wrap:anywhere]">{url}</p>
       </div>
     </section>
   );

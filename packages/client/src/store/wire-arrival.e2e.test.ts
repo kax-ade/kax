@@ -37,7 +37,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DaemonEventMsg } from "@cadre/protocol";
-import { DAEMON_TEST_TIMEOUT_MS, startDaemon, type RunningDaemon } from "../test-support/rust-daemon.js";
+import { DAEMON_TEST_TIMEOUT_MS, helloFor, startDaemon, type RunningDaemon } from "../test-support/rust-daemon.js";
 import { createEngine } from "../engine/engine.js";
 import { createSessionStore } from "./store.js";
 import { createController } from "./controller.js";
@@ -130,7 +130,8 @@ describe("how title frames arrive off a real wire", () => {
     engine = createEngine();
     engine.onEvent(record);
     createController(store, engine);
-    await engine.connect(daemon.url);
+    // Authenticated: the daemon requires its loopback token by default (#746).
+    await engine.connect(daemon.url, { handshake: () => helloFor(daemon!.url, "u-wire", "wire") });
 
     const observed = daemon;
     // Titles are a pass *behind* adoption, so this waits for the second wave rather than the first:
@@ -147,7 +148,6 @@ describe("how title frames arrive off a real wire", () => {
     const frames = turns.reduce((sum, n) => sum + n, 0);
     const busiest = Math.max(...turns);
     const mean = frames / turns.length;
-    // eslint-disable-next-line no-console -- the measurement is the output of this test
     console.log(
       `[wire] ${frames} titled frames (of ${COUNT} transcripts) over ${turns.length} turns: `
       + `mean ${mean.toFixed(1)} per turn, busiest ${busiest}, `
@@ -212,7 +212,7 @@ describe("whether a second boot pays for titles again", () => {
       const own = createEngine();
       createController(store, own);
       try {
-        await own.connect(which.url);
+        await own.connect(which.url, { handshake: () => helloFor(which.url, "u-wire", "wire") });
         await until();
       } finally {
         own.disconnect();
@@ -273,7 +273,6 @@ describe("whether a second boot pays for titles again", () => {
       "the second boot must be observed running titling passes for its count to mean anything",
     ).toBeGreaterThan(0);
 
-    // eslint-disable-next-line no-console -- the measurement is the output of this test
     console.log(`[wire] titles derived: ${first} on a cold boot, ${again} on a second over the same state`);
     expect(first).toBeGreaterThan(0);
     // The claim `mirror_title.rs` makes: a restart inherits the memo instead of rebuilding it.

@@ -1,14 +1,14 @@
+import { loadSessionPins, sessionPinKey } from "./sessionPins.js";
+import { loadPluginPins, loadProjectPins, pluginPinKey, projectPinKey } from "./pins.js";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { MachineDialFailure, TransportInfo } from "@cadre/transport/client";
 import type {
   DaemonEventMsg,
   FileStatusEntry,
   MachineAccess,
-  MachineInfo,
   MachineModel,
   MachinePermission,
   MachinePluginStateMsg,
-  PluginScopeLevelMsg,
   NodeRuntimeResolutionMsg,
   OrgEvent,
   OrgTree,
@@ -23,10 +23,15 @@ import type {
   WorktreeInfo,
   WorktreeStatus,
 } from "@cadre/protocol";
+import { DEFAULT_REGISTRY_URL } from "@cadre/protocol";
+import { parseRegistryUrl } from "../plugins/registryUrl.js";
+import type { PluginCatalogSnapshot } from "../plugins/catalogCheck.js";
 import {
+  collapseDuplicateIdentities,
   deriveServerId,
   emptyContext,
   projectActive,
+  sameAccount,
   type ActiveScope,
   type ConnectionState,
   type ContextId,
@@ -36,10 +41,13 @@ import {
   type JoinedServer,
   type PinnedWorkspace,
   type RelayContext,
+  type RelayReachability,
   type SessionHistorySlice,
 } from "./context.js";
+import type { RelaySnapshot } from "./relaySnapshot.js";
 import {
   DEFAULT_MACHINE_SESSION_VIEW,
+  machineSessionViewsEqual,
   isDefaultMachineSessionView,
   loadMachineSessionViews,
   type MachineSessionView,
@@ -49,14 +57,19 @@ import {
   emptySelectionMemory,
   forgetContext,
   loadSelectionMemory,
+  recallMachine,
   recallProject,
   recallSession,
+  forgetSession,
+  rememberMachine,
   rememberProject,
   rememberSession,
   scopeKey,
   type SelectionMemory,
 } from "./selectionMemory.js";
 import { readPluginWidgetPrefs, type PluginWidgetPrefs } from "../workbench/pluginWidgets.js";
+import { migratedPluginId, migratedPluginThemeId } from "../plugins/builtinPluginIds.js";
+import { clearWorkbenchProblem, reportWorkbenchProblem } from "../workbench/problems.js";
 import {
   clearDraft,
   draftIsDurable,
@@ -72,6 +85,7 @@ import type { Theme, ThemeMode } from "../theme/schema.js";
 import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 import { isLocaleSetting, type LocaleSetting } from "../i18n/locale.js";
 import { DEFAULT_LOG_LEVEL, isLogLevel, type LogLevel } from "../components/transcript/levels.js";
+import { keptFolderAdditions } from "../components/keptFolders.js";
 // Types only, and from a module that imports no VS Code: the store holds buddy
 // mode's per-session memory (I4) but knows nothing about editor groups.
 import type { BuddyReferenceMemory } from "../workbench/buddyLayout.js";
@@ -88,7 +102,7 @@ export type { ConnectionState } from "./context.js";
  * member would arrive as `undefined`, typed as a `string`, and `useKeybindings` would then compare
  * every keypress against it.
  */
-export interface KeyBindings { navBack: string; navForward: string; openSearch: string }
+export interface KeyBindings { navBack: string; navForward: string; openSearch: string; closeSession: string }
 
 /**
  * A command of this session's that did not take effect.
@@ -150,6 +164,12 @@ export const DEFAULT_KEYBINDINGS: KeyBindings = {
   // Discord's and VS Code's chord for the same idea - search across everything rather than within
   // what is open. Taken deliberately: a user who reaches for it here means the thing it means there.
   openSearch: "Ctrl+Shift+F",
+  /*
+    The platform's own close-tab chord (#975): Cmd+W on macOS, Ctrl+W elsewhere. `w` in lower case
+    because `eventToCombo` records `KeyboardEvent.key`, which is `w` unless Shift is held. It only
+    ever closes the *view* of a chat: the session keeps running and stays in the sidebar.
+  */
+  closeSession: typeof navigator !== "undefined" && /Mac/i.test(navigator.platform) ? "Meta+w" : "Ctrl+w",
 };
 
 /** How many past queries the recent list keeps. Long enough to be useful, short enough to scan. */
@@ -214,6 +234,40 @@ export const UNCHANGED: unique symbol = Symbol("patchContext.unchanged");
 
 export interface SessionState {
   daemonUrl: string;
+  /**
+   * The plugin registry the Store browses, as typed in Settings › Connection.
+   *
+   * One registry, not a list (spec 2026-09-08 §3.5): a catalog row's *Get* names one base and the
+   * daemon is handed that base, so two would need a source per row and a rule for which wins an id
+   * collision — decisions this release has no need to make.
+   *
+   * Always a value: {@link DEFAULT_REGISTRY_URL} out of the box, so a fresh install browses the
+   * official catalog rather than an empty page. Held to {@link parseRegistryUrl} on the way in from
+   * the field *and* on the way in from storage, because the document is a file a person can edit and
+   * a base the client cannot address makes the catalog silently empty.
+   */
+  registryUrl: string;
+  /**
+   * The last thing the registry said, and which base said it. **In memory**, so a relaunch starts
+   * with nothing known and reads the catalog once; see {@link shouldCheckCatalog} for why that is
+   * the rule rather than a timer.
+   */
+  pluginCatalog?: PluginCatalogSnapshot;
+  /**
+   * When the catalog was last read *successfully*, RFC 3339. Persisted, because the once-a-day
+   * bound has to survive the page being closed and the app being restarted — a timer would restart
+   * with the component and bound nothing.
+   *
+   * A failure deliberately does **not** stamp this: the in-memory snapshot is what stops a refusal
+   * being re-asked within the run, and a relaunch is the retry.
+   */
+  pluginCatalogCheckedAt?: string;
+  /**
+   * How many installed packages have a newer, runnable version — what the workspace nav's Plugins
+   * entry badges. In memory and written by the Store, which is the only surface that knows which
+   * machine's roster the catalog was compared against.
+   */
+  pluginUpdateCount: number;
   userId: string;
   name: string;
   servers: JoinedServer[];
@@ -264,6 +318,9 @@ export interface SessionState {
    * told otherwise" would flash the pet at every fresh boot until the roster landed.
    */
   installedPlugins?: string[];
+  zeroPluginsSplitVersion?: number;
+  /** Installed app-level plugins temporarily turned off on this client. */
+  disabledAppPlugins?: string[];
   /**
    * Where each plugin widget sits and whether it is showing, keyed by `JSON.stringify([pluginId,
    * contributionId])`. Lived in its own `localStorage` key before the GUI document existed;
@@ -285,6 +342,42 @@ export interface SessionState {
    * document does not grow an entry per machine the user has ever expanded.
    */
   machineSessionViews: Record<string, MachineSessionView>;
+  pinnedSessions: Record<string, true>;
+  /**
+   * Projects the reader keeps at the top of the list, by `ProjectEntry.key`. See `store/pins.ts`.
+   */
+  pinnedProjects: Record<string, true>;
+  /** Plugin contributions the reader keeps above the chats, keyed per machine. */
+  pinnedPlugins: Record<string, true>;
+  /**
+   * The machine the sidebar is scoped to -- the window's top-level selection.
+   *
+   * Projected from {@link selectionMemory} per workspace rather than stored flat, exactly as
+   * `activeProjectKey` is: a machine of one relay workspace names nothing in the next.
+   * `undefined` before a roster has arrived, which the sidebar reports rather than guessing at.
+   */
+  activeMachineId?: string;
+  /**
+   * Whether the focused editor tab is a **session** at all.
+   *
+   * The active project is derived from the focused tab, and a plugin tab, Settings or the Plugin
+   * Store has none -- so the sidebar needs to tell "this session, in this project" apart from
+   * "something that is not a session". `activeSessionId` cannot answer it: the mirror leaves the
+   * last session in place when a non-session tab takes focus, deliberately, because closing a
+   * plugin tab should put the reader back on the chat they were in.
+   *
+   * **Tri-state, and the third state is the one that matters.** `undefined` means *no editor has
+   * reported yet* -- the window has just opened and the editor part has not said what is in it.
+   * That is not the same as "something which is not a session is focused", and collapsing the two
+   * cost a regression: the sidebar cleared `activeProjectKey` on mount, before any tab existed, and
+   * `useRememberedSession` reads that key to find which session to restore -- so the session a
+   * reader left open was silently not restored. While it is `undefined` the derivation leaves the
+   * key alone and whatever the boot restored stands.
+   *
+   * Not persisted. It describes the window right now, and a restored `true` would claim a session
+   * tab is focused before any tab exists.
+   */
+  sessionEditorActive?: boolean;
   /**
    * The last name each machine was seen under, by machine id.
    *
@@ -317,6 +410,41 @@ export interface SessionState {
    * store to watch every project list for the purpose.
    */
   lastFolders: Record<string, string>;
+  /**
+   * The unclaimed folders the local workspace still lists as projects (#944), by chat-list entry
+   * key (`cwd:<folder>`).
+   *
+   * **A local workspace no longer turns every folder a session ran in into a project.** It lists
+   * what the user created or imported, plus these. A fresh install keeps none, and "Import all local
+   * sessions" is how its folders come in. An install that upgraded keeps the folders it was showing:
+   * see {@link localKeptBefore}, which fills this list as the daemon reports its sessions.
+   *
+   * Nothing here writes to the daemon. Registering a folder widens what its conversations may be
+   * published to (`cadred::mirror::publish_scope`), so an upgrade must not register anything the
+   * user did not ask for. Keeping a folder listed is a client-side view; importing it is the user's
+   * action.
+   */
+  localKeptFolders: readonly string[];
+  /**
+   * When this install upgraded past #944, or `undefined` for one that started after it.
+   *
+   * Set once, the first time a settings document written before #944 is read, and written back. From
+   * then on every local session whose conversation was last written at or before this moment has its
+   * folder added to {@link localKeptFolders} (`keptFolderAdditions`). A rule over sessions rather
+   * than a snapshot, because the daemon reports older conversations in the background after it
+   * boots, and a snapshot of the first list would miss them.
+   *
+   * A document that cannot be read or parsed is treated as an upgrade too, the safe direction: it
+   * may hold settings from before #944, and treating it as fresh would hide every folder it listed.
+   */
+  localKeptBefore: string | undefined;
+  /**
+   * Keep promoted folders in memory only, never writing them: this launch's settings came from a
+   * document that could not be parsed, and boot leaves such a document on disk so it can be
+   * recovered by hand. A promotion is not something the user did, so it must not be the write that
+   * replaces it. A setting the user changes still writes, exactly as before #944.
+   */
+  localKeptVolatile: boolean;
   /** Unsent chats, one per machine. See `drafts.ts`. */
   drafts: DraftMap;
   connection: ConnectionState;
@@ -338,6 +466,14 @@ export interface SessionState {
   machineAccessStatus: MachineAccessStatus;
   /** See {@link ActiveProjection.relayScoped} - whether the machines here are reached over a relay. */
   relayScoped: boolean;
+  /** See {@link RelayReachability} - whether the relay behind this context can be reached. */
+  relayReachability: RelayReachability;
+  /** See {@link RelayContext.relayOfflineSince} - when the current outage began. */
+  relayOfflineSince?: number;
+  /** See {@link RelayContext.seededMachines} - which rows are a cached report rather than live. */
+  seededMachines: Set<string>;
+  /** See {@link RelayContext.snapshotTakenAt} - when the cached rows were recorded. */
+  snapshotTakenAt?: number;
   transcripts: Map<string, SessionEventMsg[]>;
   /** See {@link SessionHistorySlice} - paged-in history, kept apart from the live stream. */
   history: Map<string, SessionHistorySlice>;
@@ -498,6 +634,19 @@ export interface SessionState {
    */
   awaitingSessionList: Set<string>;
   /**
+   * The `(relayUrl, machineId)` bindings the local daemon reports, mirrored out of its probe.
+   *
+   * Store state rather than a hook read because the fan-out reconciler needs it and is not a
+   * component. `undefined` means "the daemon has not answered" and `[]` means "answered, enrolled
+   * with nothing" - the same distinction `daemon/enrolment.ts` draws, and the reason
+   * {@link selectBoundLocalMachineId} can decline to guess.
+   *
+   * Not persisted: it describes a running process, and a remembered copy would name a machine this
+   * box is no longer enrolled as. It is also absent in a browser tab, which has no daemon probe -
+   * so the offline bypass it feeds is desktop-only by construction.
+   */
+  daemonBindings?: readonly { relayUrl: string; machineId: string }[];
+  /**
    * Machines the relay has refused this user a decryption key for, keyed by `machineId`, holding
    * the relay's own words.
    *
@@ -555,6 +704,39 @@ export interface SessionState {
    */
   autoInstallUpdates: boolean;
   /**
+   * Whether the **turn-lock** row above the composer is drawn, and the hand-over it confirms.
+   *
+   * A labelled experiment, chosen in Settings › Experiments, and `false` out of the box: the alpha
+   * ships **shared-queue**, and DESIGN.md §13 lists "shared-queue vs turn-lock" as the open UX
+   * question that "needs user testing with real pairs". This switch *is* that test - a pair can put
+   * both clients on it and say which one they wanted.
+   *
+   * It replaced `?features=turn-lock` (`features.ts`), which was a query parameter on a URL nobody
+   * is given: a user could not reach the experiment, let alone report on it, and the one e2e spec
+   * that drives the row had to hand-build the URL. The lock itself is unaffected by this either way
+   * - the daemon stamps every turn with whoever holds it, `turn.acquire` still works, and the
+   * transcript still says who wrote what. What is on is asking a reader to *manage* a lease with a
+   * countdown before they type.
+   *
+   * Persisted like `logLevel`, not per-session: it describes the person's workflow, and a setting
+   * that reset on reconnect would be re-chosen every time.
+   */
+  turnLockExperiment: boolean;
+  /**
+   * List the sessions scripts and agents started — `claude -p`, Agent SDK jobs, `codex exec` — which
+   * the daemon marks `automated` (#977). **Off by default**: a machine running agent reviews all day
+   * mirrors tens of them, and they bury the conversations people had. Settings › General, and the
+   * "N hidden" line under the list, switch it. Persisted like `turnLockExperiment`.
+   */
+  showAutomatedSessions: boolean;
+  /**
+   * Automated sessions somebody opened anyway — with the setting briefly on, or from a link or a
+   * restored layout — which stay listed after they switch away, so a session does not vanish from under the reader
+   * who chose it. In memory only: a restart forgets the choice, which returns the list to its
+   * default rather than accumulating exceptions nobody can see.
+   */
+  revealedSessions: ReadonlySet<string>;
+  /**
    * The quietest machinery row a transcript will draw — `error` shows least, `trace` shows all.
    *
    * A conversation's transcript carries two kinds of thing: what was said, and the machinery around
@@ -607,8 +789,70 @@ export interface SessionState {
   org: OrgTree | undefined;
 
   setConnection(state: ConnectionState, error?: string, contextId?: ContextId): void;
+  /**
+   * Whether the relay behind a context can be reached. See {@link RelayReachability}.
+   *
+   * A no-op on the local context, and idempotent: the registry publishes on every socket event, and
+   * the fan-out reconciler runs on every store update.
+   */
+  setRelayReachability(reachability: RelayReachability, contextId?: ContextId): void;
+  /** Mirror the local daemon's relay bindings in. See {@link SessionState.daemonBindings}. */
+  setDaemonBindings(bindings: readonly { relayUrl: string; machineId: string }[] | undefined): void;
+  /**
+   * Apply a persisted snapshot into a relay context that has **no live roster yet**.
+   *
+   * Declines otherwise, which is what lets the disk read and the dial race safely in either order:
+   * a live answer always wins, and testing the roster rather than a flag means there is no second
+   * piece of state that could disagree with it.
+   */
+  seedRelaySnapshot(contextId: ContextId, snapshot: RelaySnapshot): void;
+  /** Put a cached transcript in the pane when there is no live connection to attach to. */
+  seedTranscript(contextId: ContextId, sessionId: string, events: readonly SessionEventMsg[]): void;
+  /**
+   * **This client has a working connection to this machine**, so its row is not a report about the
+   * past — however the roster came to be on screen.
+   *
+   * Written when the fan-out reaches a machine without the relay's help, which today means the one
+   * it dials over loopback during an outage. It writes the row if the roster lacks it and takes it
+   * out of the seeded set either way, so the row keeps its `+` and its liveness.
+   *
+   * An action rather than a helper inside the controller because a scenario has to be able to pose
+   * this state, and the alternative was a fixture re-implementing the rule beside the production
+   * copy — which is exactly how the first version of the offline scenario came to be asserting
+   * against itself instead of against the app.
+   */
+  markMachineReached(contextId: ContextId, machineId: string, name?: string): void;
   setTransportMode(info?: TransportInfo, contextId?: ContextId): void;
   setActiveSession(sessionId: string | undefined): void;
+  /**
+   * The reader closed this chat's view (#975): deselect it if it is the one on screen, and forget it
+   * in every remembered slot so neither `useRememberedSession` nor a reload puts it back. The session
+   * itself is untouched - it keeps running and stays listed.
+   */
+  deselectSession(sessionId: string): void;
+  /** Report whether a session editor holds focus. See {@link SessionState.sessionEditorActive}. */
+  setSessionEditorActive(active: boolean): void;
+  /**
+   * Point `activeProjectKey` at the project the focused tab belongs to.
+   *
+   * **Not `setActiveProjectKey`**, and the difference is not cosmetic. That one is a *choice*: it
+   * writes selection memory and restores the session that project was last left on. Both are
+   * wrong for a derived value -- the session restore would fight the derivation in a loop (focus
+   * a session, derive its project, clear the session because that project has none remembered,
+   * derive nothing), and the memory write would save settings on every tab switch.
+   *
+   * So this sets the key without touching the session, and **remembers a real project without
+   * forgetting one**: `undefined` is the state a plugin tab puts the window in, and erasing the
+   * memory there would make opening Settings cost you the project you were in.
+   *
+   * It does write selection memory, which the first version did not -- and that was a regression
+   * with a long fuse. The session slot is keyed `(scope, projectKey)`, so a restart recalls the
+   * project first and the session in it second; with nothing ever written to the project half,
+   * `recallProject` returned nothing for every user who had never used the *old* switcher, and the
+   * conversation they left open was not restored. Remembering the derived key restores exactly the
+   * behaviour the chosen key used to provide.
+   */
+  setDerivedProjectKey(key: string | undefined): void;
   /** Record (or, with no `failure`, clear) this session's undelivered command. */
   setSendFailure(sessionId: string, failure?: SendFailure): void;
   /** Drop every recorded failure - what a deliberate disconnect and a fresh connection do. */
@@ -676,6 +920,20 @@ export interface SessionState {
   /** Nothing is outstanding at all - what tearing the pool down does, beside its dial failures. */
   clearAwaitedSessionLists(): void;
   setDaemonUrl(url: string): void;
+  /**
+   * Keep a registry base. **Refuses anything {@link parseRegistryUrl} refuses**, silently, because
+   * the field beside it is what says why — a store that accepted `ftp://…` would persist a value
+   * every later read has to re-refuse. The value stored is the trimmed one.
+   */
+  setRegistryUrl(url: string): void;
+  /**
+   * Record what the registry answered. A successful read also stamps
+   * {@link SessionState.pluginCatalogCheckedAt} — one call, so the two can never disagree about
+   * whether a check happened.
+   */
+  setPluginCatalog(snapshot: PluginCatalogSnapshot, at?: Date): void;
+  /** See {@link SessionState.pluginUpdateCount}. */
+  setPluginUpdateCount(count: number): void;
   setUserId(userId: string): void;
   /** Add or refresh names in {@link SessionState.knownUsers}. Later names win. */
   rememberUsers(users: readonly { userId: string; name: string }[]): void;
@@ -775,6 +1033,10 @@ export interface SessionState {
   setLongContext(on: boolean): void;
   /** See {@link SessionState.autoInstallUpdates}. Set from the update banner's third option. */
   setAutoInstallUpdates(on: boolean): void;
+  /** See {@link SessionState.turnLockExperiment}. Set from Settings › Experiments. */
+  setTurnLockExperiment(on: boolean): void;
+  /** See {@link SessionState.showAutomatedSessions}. Set from Settings › General and the list. */
+  setShowAutomatedSessions(on: boolean): void;
   /** See {@link SessionState.logLevel}. Set from Appearance settings. */
   setLogLevel(level: LogLevel): void;
   setLayoutMode(mode: LayoutMode): void;
@@ -828,9 +1090,14 @@ export interface SessionState {
   /** Forget every past query. The list is a record of what the user typed, so it must be erasable. */
   clearRecentSearches(): void;
   setMachineCollapsed(machineId: string, collapsed: boolean): void;
+  /** Enable or disable an installed app-level plugin without uninstalling it. Persists. */
+  setAppPluginEnabled(pluginId: string, enabled: boolean): void;
   /** Add or remove one plugin from the app-wide installed set (spec §3). Persists. */
   setPluginInstalled(pluginId: string, installed: boolean): void;
-  /** Record the installed set for an install that never had one; a no-op once any answer exists. */
+  /**
+   * Record the installed set for an install that never had one; a no-op once any answer exists.
+   * The seed is what the machine had enabled **plus** {@link DEFAULT_INSTALLED_PLUGINS}.
+   */
   seedInstalledPlugins(pluginIds: readonly string[]): void;
   /** Replace the widget preferences wholesale; `workbench/pluginWidgets.ts` is the only writer. */
   setPluginWidgets(prefs: Record<string, PluginWidgetPrefs>): void;
@@ -842,6 +1109,15 @@ export interface SessionState {
    */
   setRoundExpanded(slot: string, choice: boolean | undefined): void;
   /** Set one machine's session-list order and horizon. See {@link SessionState.machineSessionViews}. */
+  setSessionPinned(machineId: string, sessionId: string, pinned: boolean): void;
+  /** Pin a project to the top of the chat list. See {@link SessionState.pinnedProjects}. */
+  setProjectPinned(entryKey: string, pinned: boolean): void;
+  /** Keep these unclaimed local folders listed. See {@link SessionState.localKeptFolders}. */
+  keepLocalFolders(entryKeys: readonly string[]): void;
+  /** Pin one plugin contribution above the chats. See {@link SessionState.pinnedPlugins}. */
+  setPluginPinned(machineId: string, contributionRef: string, pinned: boolean): void;
+  /** Scope the sidebar to one machine. See {@link SessionState.activeMachineId}. */
+  setActiveMachineId(machineId: string | undefined): void;
   setMachineSessionView(machineId: string, view: MachineSessionView): void;
   /**
    * Forget every machine's session-list choice.
@@ -901,6 +1177,10 @@ const STORAGE_KEY = "cadre.settings";
 
 interface PersistedSettings {
   daemonUrl: string;
+  /** See {@link SessionState.registryUrl}. */
+  registryUrl: string;
+  /** See {@link SessionState.pluginCatalogCheckedAt}. The catalog itself is not persisted. */
+  pluginCatalogCheckedAt?: string;
   userId: string;
   name: string;
   lastContextId?: string;
@@ -912,6 +1192,8 @@ interface PersistedSettings {
   locale: LocaleSetting;
   longContext: boolean;
   autoInstallUpdates: boolean;
+  turnLockExperiment: boolean;
+  showAutomatedSessions: boolean;
   logLevel: LogLevel;
   layoutMode: LayoutMode;
   fonts: FontSelection;
@@ -920,11 +1202,29 @@ interface PersistedSettings {
   selectionMemory: SelectionMemory;
   collapsedMachines: Record<string, true>;
   installedPlugins?: string[];
+  zeroPluginsSplitVersion?: number;
+  /** Installed app-level plugins temporarily turned off on this client. */
+  disabledAppPlugins?: string[];
   pluginWidgets: Record<string, PluginWidgetPrefs>;
   roundMemory: RoundMemory;
   machineNames: Record<string, string>;
   machineSessionViews: Record<string, MachineSessionView>;
+  pinnedSessions: Record<string, true>;
+  pinnedProjects: Record<string, true>;
+  pinnedPlugins: Record<string, true>;
   lastFolders: Record<string, string>;
+  /** See {@link SessionState.localKeptFolders}. */
+  localKeptFolders: string[];
+  /**
+   * See {@link SessionState.localKeptBefore}. A document with neither this nor `localKeptFolders`
+   * predates #944, and reading one sets it.
+   */
+  localKeptBefore: string | undefined;
+  /**
+   * Set only on the fallback for a document that could not be parsed, and never written: see
+   * {@link SessionState.localKeptVolatile}.
+   */
+  settingsUnreadable?: true;
   drafts: DraftMap;
   /** Past search queries, newest first. See {@link SessionState.recentSearches}. */
   recentSearches: string[];
@@ -983,6 +1283,10 @@ function defaultSettings(): PersistedSettings {
   const userId = `gui-${Math.random().toString(36).slice(2, 8)}`;
   return {
     daemonUrl: "ws://127.0.0.1:7878",
+    // The official catalog, so a fresh install has something to browse. A self-hosted fork points
+    // the *setting* at its own registry; the dev stack's `http://localhost:8792` is that setting's
+    // value on a developer's machine and never this default.
+    registryUrl: DEFAULT_REGISTRY_URL,
     userId,
     name: userId,
     themeId: "quiet-editorial",
@@ -993,6 +1297,10 @@ function defaultSettings(): PersistedSettings {
     // Off out of the box, unlike `longContext`: this one installs software without being asked, so
     // it waits for an explicit yes. See {@link SessionState.autoInstallUpdates}.
     autoInstallUpdates: false,
+    // Off out of the box: the alpha ships shared-queue. See {@link SessionState.turnLockExperiment}.
+    turnLockExperiment: false,
+    // Hidden out of the box. See {@link SessionState.showAutomatedSessions}.
+    showAutomatedSessions: false,
     // See {@link SessionState.logLevel}: withholds the four noisiest vendor phases and keeps
     // everything that reports something happening to the conversation.
     logLevel: DEFAULT_LOG_LEVEL,
@@ -1007,10 +1315,36 @@ function defaultSettings(): PersistedSettings {
     roundMemory: {},
     machineNames: {},
     machineSessionViews: {},
+    pinnedSessions: {},
+    pinnedProjects: {},
+    pinnedPlugins: {},
     lastFolders: {},
+    // A launch with nothing stored is a fresh install: it infers no project (#944).
+    localKeptFolders: [],
+    localKeptBefore: undefined,
     drafts: emptyDrafts(),
     recentSearches: [],
   };
+}
+
+/** The stored kept-folder list, validated entry by entry. Anything that is not a list is none. */
+function loadKeptFolders(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((entry): entry is string => typeof entry === "string" && entry.length > 0);
+}
+
+/**
+ * The #944 upgrade moment for a document that exists, or `undefined` for one written after it.
+ *
+ * A stored moment is kept. A document with no kept list at all was written before #944, so this
+ * launch is the upgrade and the moment is now. A document with a kept list and no moment was written
+ * by a fresh install of this version, which keeps nothing it did not import.
+ */
+function loadKeptBefore(parsed: { localKeptFolders?: unknown; localKeptBefore?: unknown }): string | undefined {
+  if (typeof parsed.localKeptBefore === "string" && !Number.isNaN(Date.parse(parsed.localKeptBefore))) {
+    return parsed.localKeptBefore;
+  }
+  return Array.isArray(parsed.localKeptFolders) ? undefined : new Date().toISOString();
 }
 
 /**
@@ -1027,7 +1361,19 @@ function loadKeybindings(value: unknown, fallback: KeyBindings): KeyBindings {
   const stored = value as Record<string, unknown>;
   const pick = (key: keyof KeyBindings): string =>
     typeof stored[key] === "string" && stored[key].length > 0 ? (stored[key] as string) : fallback[key];
-  return { navBack: pick("navBack"), navForward: pick("navForward"), openSearch: pick("openSearch") };
+  return { navBack: pick("navBack"), navForward: pick("navForward"), openSearch: pick("openSearch"), closeSession: pick("closeSession") };
+}
+
+/** A stored RFC 3339 timestamp, or nothing when it is not one. */
+function timestampOrUndefined(value: unknown): string | undefined {
+  return typeof value === "string" && !Number.isNaN(Date.parse(value)) ? value : undefined;
+}
+
+/** A stored registry base if the field would have accepted it, else the default. */
+function registryUrlOr(value: unknown, fallback: string): string {
+  if (typeof value !== "string") return fallback;
+  const parsed = parseRegistryUrl(value);
+  return parsed.ok ? parsed.url : fallback;
 }
 
 /**
@@ -1058,10 +1404,23 @@ function loadRecentSearches(value: unknown): string[] {
  * a machine id the roster no longer has costs one dead entry, and dropping it here would forget the
  * fold on a machine that is merely offline.
  */
-/** `undefined` for anything but an array: absence is the "never recorded" state and must not be invented. */
+/**
+ * `undefined` for anything but an array: absence is the "never recorded" state and must not be
+ * invented.
+ *
+ * A built-in's flat id is read as the namespaced one it was renamed to (`builtinPluginIds.ts`).
+ * Read-time rather than a one-shot rewrite, because that is what makes it *once*: the value is
+ * persisted in its migrated form by the next write, and mapping an already-migrated id is a no-op,
+ * so nothing has to remember whether the rename has happened. A document holding both forms --
+ * possible only across a downgrade and back -- collapses to one entry, or the plugin would be
+ * offered twice.
+ */
 function loadInstalledPlugins(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
-  return value.filter((id): id is string => typeof id === "string" && id.length > 0);
+  const migrated = value
+    .filter((id): id is string => typeof id === "string" && id.length > 0)
+    .map(migratedPluginId);
+  return [...new Set(migrated)];
 }
 
 function loadCollapsedMachines(value: unknown): Record<string, true> {
@@ -1130,9 +1489,27 @@ function loadLastFolders(value: unknown): Record<string, string> {
  * `upgraded` is the caller's cue to write the result back; this function never writes, because the
  * two callers write to different places.
  */
-function parseSettings(raw: string | null | undefined): { settings: PersistedSettings; upgraded: boolean } {
+function parseSettings(raw: string | null | undefined): {
+  settings: PersistedSettings;
+  upgraded: boolean;
+  /**
+   * This read upgraded the document past #944: it set `localKeptBefore`. Reported apart from
+   * `upgraded` because it is the one upgrade both targets write back, once. An unwritten moment
+   * would be re-taken as a later "now" at every launch, and a folder first used in between would be
+   * kept as though it predated the upgrade.
+   */
+  keptBeforeSet: boolean;
+} {
   const fallback = defaultSettings();
-  if (!raw) return { settings: fallback, upgraded: false };
+  if (raw === null || raw === undefined) return { settings: fallback, upgraded: false, keptBeforeSet: false };
+  /*
+    A document that exists and is empty -- a truncated file -- is not a fresh install: it may be what
+    is left of settings from before #944, and treating it as fresh would hide every folder it listed.
+    It has nothing in it to recover, so the moment is written like any upgrade's.
+  */
+  if (raw.trim() === "") {
+    return { settings: { ...fallback, localKeptBefore: new Date().toISOString() }, upgraded: false, keptBeforeSet: true };
+  }
   try {
     const parsed = JSON.parse(raw) as Partial<Omit<PersistedSettings, "servers" | "pinnedWorkspaces">> & {
       pinnedWorkspaces?: unknown;
@@ -1269,6 +1646,15 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
      * in storage unmigrated, so the same boot would lose the selection every time. Raised by an
      * independent review.
      */
+    let installedPlugins = loadInstalledPlugins(parsed.installedPlugins);
+    let disabledAppPlugins = loadInstalledPlugins(parsed.disabledAppPlugins);
+    if ((parsed.zeroPluginsSplitVersion ?? 0) < 1) {
+      if (installedPlugins?.includes("cadre.gear-zero-sync") && !installedPlugins.includes("cadre.gear-zero-help")) {
+        installedPlugins = [...installedPlugins, "cadre.gear-zero-help"];
+        if (disabledAppPlugins?.includes("cadre.gear-zero-sync")) disabledAppPlugins = [...disabledAppPlugins, "cadre.gear-zero-help"];
+      }
+      if (installedPlugins?.includes("cadre.gear-zero-sync")) upgraded = true;
+    }
     let selectionMemory = loadSelectionMemory(parsed.selectionMemory);
     const storedNothing = Object.keys(selectionMemory.projects).length === 0
       && Object.keys(selectionMemory.sessions).length === 0;
@@ -1285,6 +1671,25 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       upgraded = true;
     }
 
+    /*
+     * The fifth upgrade: one account reached at two addresses becomes one row (§1.2 of the
+     * multi-machine identity design).
+     *
+     * Here rather than in `addServer` because `addServer` can only stop a *new* duplicate: a machine
+     * that already has the pair would keep it forever, since signing in on either address updates
+     * one row and leaves the other beside it. Both are needed, and this one runs once -- `collapsed`
+     * feeds `upgraded`, so the write-back below retires it.
+     *
+     * After `lastContextId`, because a restored context id can name a row this is about to drop and
+     * has to move with it; the two earlier upgrades that touch it are about *translating* a legacy
+     * value, which is a different question and settled first.
+     */
+    const collapsedIdentities = collapseDuplicateIdentities(servers, pinnedWorkspaces, lastContextId);
+    if (collapsedIdentities.collapsed) {
+      lastContextId = collapsedIdentities.lastContextId;
+      upgraded = true;
+    }
+
     const {
       pinnedWorkspaces: _parsedPinnedWorkspaces,
       servers: _parsedServers,
@@ -1298,11 +1703,20 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
     const settings = {
       ...fallback,
       ...persistedFields,
-      servers,
-      pinnedWorkspaces,
+      // The collapsed pair, which is the input unchanged when there was nothing to collapse -- see
+      // the fifth upgrade above. Taken from one object so the two cannot be updated independently:
+      // servers without their remapped pins is exactly the orphaning the remap exists to prevent.
+      servers: collapsedIdentities.servers,
+      pinnedWorkspaces: collapsedIdentities.pinnedWorkspaces,
       // After the spread: `persistedFields` still carries the *stored* one, which may be a relay
       // url this version cannot resolve.
       lastContextId,
+      // After the spread too, and for `installedPlugins`' reason: a plugin theme's id is derived
+      // from its contribution id, so the built-ins' rename moved `zero-theme-zero` to
+      // `cadre-zero-theme-zero` and a stored choice would otherwise resolve to nothing and fall
+      // back to another theme (`selectThemeId`). A `themeId` that is not a renamed one -- every
+      // built-in theme, every user file -- is returned as it came.
+      themeId: migratedPluginThemeId(typeof persistedFields.themeId === "string" ? persistedFields.themeId : fallback.themeId),
       // Fixed rather than spread, and no longer merely validated: the stored value is not
       // read at all. An unknown one never was - it would leave a window that enforces
       // nothing and explains nothing, because every reader tests for `"buddy"` - and
@@ -1336,18 +1750,42 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       // Same strictness, and it matters more here: anything that is not literally `true` must read
       // as *off*, because the failure direction is installing software nobody agreed to.
       autoInstallUpdates: persistedFields.autoInstallUpdates === true,
+      /*
+        Validated rather than spread, for `logLevel`'s reason and one of its own: `parsed` is a cast,
+        so a hand-edited `"ftp://x"` would arrive typed as a string and be handed to
+        `createRegistryClient`, which would answer `baseUrl: undefined` and make every catalog read
+        fail with a message nothing on the page draws. A value the field would refuse falls back to
+        the default alone, and the trimmed form is what is kept.
+      */
+      registryUrl: registryUrlOr(persistedFields.registryUrl, fallback.registryUrl),
+      // Assigned after the spread rather than left to it, so an unparseable stored value is
+      // *replaced* rather than carried through. A timestamp that cannot be read must read as "never
+      // checked", which is what `shouldCheckCatalog` does with `undefined`; a far-future one is
+      // handled there too, because dropping it here would be a second opinion about the same fact.
+      pluginCatalogCheckedAt: timestampOrUndefined(persistedFields.pluginCatalogCheckedAt),
+      // Same strictness: an experiment is on only when somebody literally switched it on.
+      turnLockExperiment: persistedFields.turnLockExperiment === true,
+      // Same strictness: anything but a literal `true` keeps them hidden, the default.
+      showAutomatedSessions: persistedFields.showAutomatedSessions === true,
       // After the spread, for the same reason `lastContextId` is: `persistedFields` carries the raw
       // stored value, and this one has been validated entry by entry and possibly migrated.
       selectionMemory,
       // Same rule: `parsed` is a cast rather than a parse, so a hand-edited file could put anything
       // here. Both are validated entry by entry and a bad entry costs that entry.
       collapsedMachines: loadCollapsedMachines(parsed.collapsedMachines),
-      installedPlugins: loadInstalledPlugins(parsed.installedPlugins),
+      installedPlugins, disabledAppPlugins, zeroPluginsSplitVersion: 1,
       pluginWidgets: readPluginWidgetPrefs(parsed.pluginWidgets),
       roundMemory: loadRoundMemory(parsed.roundMemory),
       machineNames: loadMachineNames(parsed.machineNames),
       machineSessionViews: loadMachineSessionViews(parsed.machineSessionViews),
+      pinnedSessions: loadSessionPins(parsed.pinnedSessions),
+      pinnedProjects: loadProjectPins(parsed.pinnedProjects),
+      pinnedPlugins: loadPluginPins(parsed.pinnedPlugins),
       lastFolders: loadLastFolders(parsed.lastFolders),
+      // After the spread and never defaulted: the fallback is the *fresh-install* answer, and a
+      // document that exists but lacks the keys is an upgrade, which must keep what it shows.
+      localKeptFolders: loadKeptFolders(parsed.localKeptFolders),
+      localKeptBefore: loadKeptBefore(parsed),
       // Same rule again, and for these two the *reason* is a member this build added: see
       // `loadKeybindings` on why a spread leaves an older document one chord short.
       keybindings: loadKeybindings(persistedFields.keybindings, fallback.keybindings),
@@ -1368,6 +1806,7 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
     return {
       settings,
       upgraded: upgraded || Object.prototype.hasOwnProperty.call(parsed, "relayUser"),
+      keptBeforeSet: settings.localKeptBefore !== undefined && parsed.localKeptBefore !== settings.localKeptBefore,
     };
   } catch (error) {
     // Said rather than swallowed. Falling back to the defaults is right - a client that cannot boot
@@ -1376,7 +1815,13 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
     // is left on disk: boot only writes when it is migrating (see `ResolvedSettings.migrated`), so
     // it stays recoverable by hand. Raised by an independent review.
     console.warn("[cadre] stored settings could not be read and were ignored", error);
-    return { settings: fallback, upgraded: false };
+    // An upgrade as far as #944 is concerned: the document exists and may predate it, so its
+    // folders are kept rather than hidden. Not written, for the reason above.
+    return {
+      settings: { ...fallback, localKeptBefore: new Date().toISOString(), settingsUnreadable: true },
+      upgraded: false,
+      keptBeforeSet: false,
+    };
   }
 }
 
@@ -1388,10 +1833,10 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
  */
 function loadSettings(): PersistedSettings {
   if (typeof localStorage === "undefined") return defaultSettings();
-  const { settings, upgraded } = parseSettings(localStorage.getItem(STORAGE_KEY));
+  const { settings, upgraded, keptBeforeSet } = parseSettings(localStorage.getItem(STORAGE_KEY));
   // Written back only when something was actually upgraded, so a boot that changed nothing does not
   // touch storage. See the note above `parseSettings` for why the write is the caller's job.
-  if (upgraded) saveSettings(settings);
+  if (upgraded || keptBeforeSet) saveSettings(settings);
   return settings;
 }
 
@@ -1463,6 +1908,48 @@ let drainingConfig = false;
  */
 let configGeneration = 0;
 
+/** The workbench problem a failed settings write raises, and clears once a later write lands. */
+export const SETTINGS_WRITE_FAILED = "Your settings could not be saved, so they will not survive a restart";
+
+/** Raised at launch when the machine's config store could not be read (#750). */
+export const CONFIG_STORE_UNAVAILABLE =
+  "This machine's settings store could not be opened, so settings changed here stay in this window";
+
+/** Raised at launch when the machine's credential store could not be read (#750). */
+export const CREDENTIAL_STORE_UNAVAILABLE =
+  "This machine's credential store could not be opened, so sign-ins and sign-outs here are not saved to it";
+
+/**
+ * The workbench problem a failed credential-store write raises, per operation and per account
+ * (`writeThrough`).
+ *
+ * Worded for the consequence rather than the mechanism: a failed sign-out leaves the *machine*
+ * signed in, which is the one outcome a user would otherwise never discover. Keyed per account, so
+ * one account's success cannot take down another's failure, and so a user holding several can tell
+ * which one it is.
+ */
+export function credentialWriteFailed(operation: string, account: string): string {
+  switch (operation) {
+    case "a sign-out":
+      return `Signing out of ${account} could not be saved on this machine, so it may still be signed in`;
+    case "an account":
+      return `Signing in to ${account} could not be saved on this machine, so it will not be remembered after a restart`;
+    default:
+      return `Saving ${operation} for ${account} on this machine failed`;
+  }
+}
+
+/** How an account is named on a card: who, and on which relay host. */
+function accountLabel(relayUrl: string, userId: string, displayName?: string): string {
+  let host = relayUrl;
+  try {
+    host = new URL(relayUrl).host || relayUrl;
+  } catch {
+    /* keep the URL as given */
+  }
+  return `${displayName && displayName.length > 0 ? displayName : userId} on ${host}`;
+}
+
 /**
  * Queue `body`, and start draining if nothing else is.
  *
@@ -1485,14 +1972,21 @@ function queueConfigWrite(store: ConfigStore, body: string): void {
         queuedConfigBody = undefined;
         try {
           await store.write(SETTINGS_DOC, next);
-          if (generation === configGeneration) lastConfigWriteFailed = false;
+          if (generation === configGeneration) {
+            lastConfigWriteFailed = false;
+            clearWorkbenchProblem(SETTINGS_WRITE_FAILED);
+          }
         } catch (error: unknown) {
           // Not thrown: the in-memory state is already correct and the caller - a click, or a
-          // keystroke - cannot act on the failure. It surfaces as a preference that did not survive a
-          // restart, which is worth a log line rather than a broken interaction. The flag is what
-          // lets the *migration* act on it.
-          if (generation === configGeneration) lastConfigWriteFailed = true;
-          console.error("[cadre] settings could not be written to the machine config store", error);
+          // keystroke - cannot act on the failure. But it is *said* (#750): otherwise the only sign
+          // is a preference that quietly did not survive a restart. The card clears itself on the
+          // next write that lands. The flag is what lets the *migration* act on it.
+          if (generation === configGeneration) {
+            lastConfigWriteFailed = true;
+            reportWorkbenchProblem(SETTINGS_WRITE_FAILED, error);
+          } else {
+            console.error("[cadre] a settings write for a store since replaced failed", error);
+          }
         }
       }
     } finally {
@@ -1544,6 +2038,11 @@ export interface ResolvedSettings {
    * by an independent review.
    */
   migrated: boolean;
+  /**
+   * The machine's document was read and this launch upgraded it past #944 (`localKeptBefore`), so
+   * boot writes it back once. Not `migrated`, which also forgets the `localStorage` copy.
+   */
+  persist?: boolean;
   /** Why the machine store was not used, when it was meant to be. Logged, not thrown. */
   problem?: string;
 }
@@ -1572,11 +2071,16 @@ export async function resolveSettings(config: ConfigStore): Promise<ResolvedSett
   if (!config.external) return { settings: loadSettings(), external: false, migrated: false };
   try {
     const raw = await config.read(SETTINGS_DOC);
-    if (raw !== undefined) return { settings: settingsFromDocument(raw), external: true, migrated: false };
+    if (raw !== undefined) {
+      const { settings, keptBeforeSet } = parseSettings(raw);
+      return { settings, external: true, migrated: false, ...(keptBeforeSet ? { persist: true } : {}) };
+    }
     return { settings: loadSettings(), external: true, migrated: true };
   } catch (error) {
+    const settings = loadSettings();
     return {
-      settings: loadSettings(),
+      // A document that could not be read may predate #944: keep its folders (see `localKeptBefore`).
+      settings: { ...settings, localKeptBefore: settings.localKeptBefore ?? new Date().toISOString() },
       external: false,
       migrated: false,
       problem: error instanceof Error ? error.message : String(error),
@@ -1598,6 +2102,8 @@ export function adoptConfig(resolved: ResolvedSettings, config: ConfigStore): Pe
     // beats one that refuses to start. Worth seeing, though - it means config will not persist to
     // the machine and this window is running on the webview copy.
     console.warn(`[cadre] the machine config store could not be used (${resolved.problem}) -- falling back to localStorage`);
+    // Said, too (#750): a window running on its own copy will not share settings with the machine.
+    reportWorkbenchProblem(CONFIG_STORE_UNAVAILABLE, resolved.problem);
   }
   return resolved.settings;
 }
@@ -1667,6 +2173,9 @@ export function adoptCredentials(resolved: ResolvedCredentials): JoinedServer[] 
     // better than one that refuses to start. Worth seeing, though - it means the machine store is
     // unreachable and this window is running on the older, plaintext copy.
     console.warn(`[cadre] the machine credential store could not be used (${resolved.problem}) -- falling back to localStorage`);
+    // Said, too (#750): every sign-in and sign-out in this window now skips the machine's store, so
+    // an account signed out here stays signed in there, with nothing else to say so.
+    reportWorkbenchProblem(CREDENTIAL_STORE_UNAVAILABLE, resolved.problem);
   }
   return resolved.servers;
 }
@@ -1679,6 +2188,22 @@ export function adoptCredentials(resolved: ResolvedCredentials): JoinedServer[] 
  * launch that migrated and then closed left the whole secret-bearing blob behind - the one thing the
  * migration exists to remove. Raised by an independent review.
  */
+/**
+ * Whether boot writes the settings document once, before anything else could.
+ *
+ * Only when there is something to finish: credentials that moved out, a `localStorage` copy being
+ * migrated to the machine, or the #944 upgrade moment this launch took (`ResolvedSettings.persist`),
+ * which would otherwise be re-taken as a later "now" on every launch until some setting happened to
+ * be written. Writing on **every** launch turned two open windows from ordinary last-writer-wins
+ * into "whichever started later silently reverts the other".
+ */
+export function bootWritesSettings(
+  credentials: { external: boolean },
+  settings: Pick<ResolvedSettings, "migrated" | "persist">,
+): boolean {
+  return credentials.external || settings.migrated || settings.persist === true;
+}
+
 export function persistSettingsNow(store: StoreApi<SessionState>): void {
   saveSettings(currentSettings(() => store.getState()));
 }
@@ -1692,6 +2217,8 @@ function currentSettings(get: () => SessionState): PersistedSettings {
   const s = get();
   return {
     daemonUrl: s.daemonUrl,
+    registryUrl: s.registryUrl,
+    pluginCatalogCheckedAt: s.pluginCatalogCheckedAt,
     userId: s.userId,
     name: s.name,
     lastContextId: s.lastContextId,
@@ -1711,6 +2238,8 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     longContext: s.longContext,
     logLevel: s.logLevel,
     autoInstallUpdates: s.autoInstallUpdates,
+    turnLockExperiment: s.turnLockExperiment,
+    showAutomatedSessions: s.showAutomatedSessions,
     layoutMode: s.layoutMode,
     fonts: s.fonts,
     dockLayout: s.dockLayout,
@@ -1719,11 +2248,18 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     selectionMemory: s.selectionMemory,
     collapsedMachines: s.collapsedMachines,
     installedPlugins: s.installedPlugins,
+    zeroPluginsSplitVersion: 1,
+    disabledAppPlugins: s.disabledAppPlugins,
     pluginWidgets: s.pluginWidgets,
     roundMemory: s.roundMemory,
     machineNames: s.machineNames,
     machineSessionViews: s.machineSessionViews,
+    pinnedSessions: s.pinnedSessions,
+    pinnedProjects: s.pinnedProjects,
+    pinnedPlugins: s.pinnedPlugins,
     lastFolders: s.lastFolders,
+    localKeptFolders: [...s.localKeptFolders],
+    localKeptBefore: s.localKeptBefore,
     /*
       `persistableDrafts` rather than `durableDrafts`, which is the only asymmetry between this and
       the boot path above, and it is deliberate (#438). The text cap belongs to the *write*: applied
@@ -1952,6 +2488,23 @@ function reproject(
  * signed-out shell on every launch, and `bootConnect` reads `servers` to decide which context to
  * restore, so it would race the hydration and land on the wrong one.
  */
+/**
+ * The bundled plugins a **fresh install** starts with (#752): the theme and the pet, which are
+ * app-level, self-contained and run no service. `frame-runtime` is not in the list because it is not
+ * a plugin - it is the bridge library `desktop-pet` imports, and it ships inside that bundle.
+ *
+ * Everything else that is bundled - the studio plugins (`gear-zero-*`, `godot-play`, `ui-studio`,
+ * `asset-studio`, `3d-previewer`) - stays bundled and starts **off**: the daemon's `plugins.json`
+ * holds an enabled set that is empty on a machine that never wrote it, and the store page is where
+ * somebody who wants one turns it on.
+ *
+ * **Only a fresh install.** This is read in exactly one place, {@link SessionState.seedInstalledPlugins},
+ * which does nothing once `installedPlugins` has *any* recorded answer - including an empty one. So
+ * an existing install keeps precisely the set it has: nothing it enabled is disabled, and nothing it
+ * uninstalled comes back.
+ */
+export const DEFAULT_INSTALLED_PLUGINS: readonly string[] = ["cadre.zero-theme", "cadre.desktop-pet"];
+
 export function createSessionStore(options: {
   servers?: JoinedServer[];
   credentials?: CredentialStore;
@@ -1968,6 +2521,36 @@ export function createSessionStore(options: {
 } = {}): StoreApi<SessionState> {
   const initial = options.settings ?? loadSettings();
   if (options.servers) initial.servers = options.servers;
+  /*
+   * The identity collapse, **again**, and this is the call that matters on a packaged desktop.
+   *
+   * `loadSettings` already ran it, and on the browser path that is enough. On the desktop it is not:
+   * `resolveCredentials` reads `~/.cadre` and `options.servers` overrides the settings copy
+   * wholesale, so the list the app actually runs on never went through that upgrade -- and the
+   * machine store keys accounts on `(relayUrl, userId)` too, so it holds the duplicate pair and
+   * would re-materialise it on every launch. Collapsing only in `loadSettings` would have fixed the
+   * one path where the bug is least likely to be seen.
+   *
+   * Running it twice costs nothing: it is idempotent, and the second pass returns the same arrays
+   * untouched whenever the first left nothing to do. Both are kept rather than one moved here,
+   * because `loadSettings`' copy is also the *migration source* -- `main.tsx` hands
+   * `resolvedSettings.settings.servers` to `resolveCredentials`, which upserts anything the machine
+   * has no record of, so an uncollapsed blob would seed the duplicate into `~/.cadre` on first run.
+   *
+   * Nothing is deleted from the machine store. The dropped row's record stays in `~/.cadre`, unread:
+   * the alternative is `signOut`, which is the only primitive that would stop it being loaded again,
+   * and spending a destructive write to tidy a row that is already inert is the wrong trade.
+   */
+  const collapsed = collapseDuplicateIdentities(
+    initial.servers,
+    initial.pinnedWorkspaces,
+    initial.lastContextId,
+  );
+  if (collapsed.collapsed) {
+    initial.servers = collapsed.servers;
+    initial.pinnedWorkspaces = collapsed.pinnedWorkspaces;
+    initial.lastContextId = collapsed.lastContextId;
+  }
   const credentials = options.credentials;
   /**
    * Fire-and-forget, and deliberately so. The store's actions are synchronous - they are called from
@@ -1977,7 +2560,11 @@ export function createSessionStore(options: {
    * not persist rather than as a broken click.
    */
   let pending: Promise<unknown> = Promise.resolve();
-  const writeThrough = (operation: string, run: () => Promise<unknown>): void => {
+  const writeThrough = (
+    operation: string,
+    account: { relayUrl: string; userId: string; displayName?: string },
+    run: () => Promise<unknown>,
+  ): void => {
     if (!credentials?.external) return;
     /*
      * Chained, not merely fired.
@@ -1987,11 +2574,22 @@ export function createSessionStore(options: {
      * the machine ends up signed *in* to an account this client has already dropped. Serialising makes
      * the last write the last intent. Raised by an independent review.
      */
+    const label = accountLabel(account.relayUrl, account.userId, account.displayName);
+    const what = credentialWriteFailed(operation, label);
     pending = pending
       .then(run)
-      .catch((error: unknown) => {
-        console.error(`[cadre] ${operation} could not be written to the machine credential store`, error);
-      });
+      .then(
+        () => {
+          clearWorkbenchProblem(what);
+          // Signing back in makes "may still be signed in" the intended state, not a warning.
+          if (operation === "an account") clearWorkbenchProblem(credentialWriteFailed("a sign-out", label));
+        },
+        // Said, not only logged (#750). A failed sign-out is the one that matters most: the machine
+        // can stay signed in to an account this app has already dropped, and nothing else says so.
+        (error: unknown) => { reportWorkbenchProblem(what, error); },
+      )
+      // The chain must stay settled whatever a handler above does, or every later write is skipped.
+      .catch((error: unknown) => { console.error("[cadre] credential write bookkeeping failed", error); });
   };
   const localContext = emptyContext("local", "local");
   const contexts = new Map<ContextId, RelayContext>([["local", localContext]]);
@@ -2000,6 +2598,9 @@ export function createSessionStore(options: {
 
   return createStore<SessionState>((set, get) => ({
     daemonUrl: initial.daemonUrl,
+    registryUrl: initial.registryUrl,
+    pluginCatalogCheckedAt: initial.pluginCatalogCheckedAt,
+    pluginUpdateCount: 0,
     userId: initial.userId,
     name: initial.name,
     lastContextId: initial.lastContextId,
@@ -2013,6 +2614,9 @@ export function createSessionStore(options: {
     longContext: initial.longContext,
     logLevel: initial.logLevel,
     autoInstallUpdates: initial.autoInstallUpdates,
+    turnLockExperiment: initial.turnLockExperiment,
+    showAutomatedSessions: initial.showAutomatedSessions,
+    revealedSessions: new Set<string>(),
     layoutMode: initial.layoutMode,
     buddyReferences: new Map<string, BuddyReferenceMemory>(),
     fonts: initial.fonts,
@@ -2023,19 +2627,28 @@ export function createSessionStore(options: {
     selectionMemory: initial.selectionMemory,
     collapsedMachines: initial.collapsedMachines,
     installedPlugins: initial.installedPlugins,
+    disabledAppPlugins: initial.disabledAppPlugins,
     pluginWidgets: initial.pluginWidgets,
     roundMemory: initial.roundMemory,
     machineNames: initial.machineNames,
     machineSessionViews: initial.machineSessionViews,
+    pinnedSessions: initial.pinnedSessions,
+    pinnedProjects: initial.pinnedProjects,
+    pinnedPlugins: initial.pinnedPlugins,
     lastFolders: initial.lastFolders,
+    localKeptFolders: initial.localKeptFolders,
+    localKeptBefore: initial.localKeptBefore,
+    localKeptVolatile: initial.settingsUnreadable === true,
     drafts: initial.drafts,
     // Projected, not stored. The store is always constructed on the local context - `boot.ts`
     // switches to the restored one afterwards, which restores that scope's own entry - so this is
     // the local scope's project and nothing else's.
     activeProjectKey: recallProject(initial.selectionMemory, active),
+    activeMachineId: recallMachine(initial.selectionMemory, active),
     ...activeProjection,
     userThemes: [],
     activeSessionId: undefined,
+    sessionEditorActive: undefined,
     sendFailures: new Map<string, SendFailure>(),
     subagentsToOpen: [],
     machineDialFailures: new Map<string, MachineDialFailure>(),
@@ -2050,6 +2663,203 @@ export function createSessionStore(options: {
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {
         ctx.connection = state;
         ctx.connectionError = error;
+      });
+    },
+    setRelayReachability: (reachability, contextId) => {
+      get().patchContext(contextId ?? get().active.contextId, (ctx) => {
+        // Relay contexts only. The local context has no relay to be unreachable, and writing this
+        // there would let `selectRelayOffline`'s guard be the only thing standing between a relay
+        // outage and a disabled local app.
+        if (ctx.kind !== "relay") return UNCHANGED;
+        if (ctx.relayReachability === reachability) return UNCHANGED;
+        ctx.relayReachability = reachability;
+        if (reachability === "offline") {
+          // Stamped once per outage. The registry socket reports a failure per backoff attempt, and
+          // re-stamping would walk "last synced" forward through an outage in which nothing synced.
+          ctx.relayOfflineSince ??= Date.now();
+          /*
+            **Going offline is what makes the held roster a report**, and this is the only place that
+            decides it.
+
+            It used to be the *engine's* disconnect that marked the rows stale, and that was a defect
+            with a much larger blast radius than the feature: the transport dropping and the relay
+            being unreachable are independent axes, so an ordinary reconnect - a relay restart, or
+            just the one pooled machine's daemon restarting - marked every row seeded while the relay
+            was perfectly reachable. The reconciler then declined to dial any of them, and only a
+            roster *snapshot* clears the set, which the socket's reconnect does not fetch. End state:
+            a green relay, a full sidebar, nothing dialled, and no bar on screen to explain it.
+            Raised by an independent review.
+
+            Reachability is the honest trigger, and it is also the one the bar reads.
+          */
+          if (ctx.machines.size > 0) {
+            ctx.seededMachines = new Set(ctx.machines.keys());
+            /*
+              **Dated only if what is being marked was live.**
+
+              `snapshotTakenAt` is set by the cache and cleared by `setMachines`, so its absence is
+              exactly "everything held came from the relay" — and only then is "as of now" true. A
+              flapping relay flips online and away again without any roster landing in between, and
+              stamping on each of those would walk the date forward through an outage in which
+              nothing synced, reporting a week-old roster as seconds old.
+            */
+            ctx.snapshotTakenAt ??= Date.now();
+          }
+        } else {
+          ctx.relayOfflineSince = undefined;
+          /*
+            And the relay answering is what makes them live again.
+
+            Cleared here as well as in `setMachines`, because the two happen in that order and the
+            gap between them is not empty: the reconciler runs on this very update, and leaving the
+            set standing until the roster arrived is exactly the window in which nothing would be
+            dialled. `snapshotTakenAt` stays until `setMachines`, so the snapshot writer can still
+            tell that what is held came from the cache - see `scheduleSnapshotWrite`.
+          */
+          if (ctx.seededMachines.size > 0) ctx.seededMachines = new Set<string>();
+        }
+      });
+    },
+    setDaemonBindings: (bindings) => {
+      /*
+        Value-compared, and that is not an optimisation.
+
+        The probe repolls every 10 s and hands back a fresh array each time, while the fan-out
+        reconciler runs on *every* store update - so publishing an identical roster of bindings would
+        put a reconcile pass on a 10 s timer for the life of the window.
+      */
+      const held = get().daemonBindings;
+      if (held === bindings) return;
+      if (
+        held !== undefined && bindings !== undefined
+        && held.length === bindings.length
+        && held.every((b, i) => b.relayUrl === bindings[i]?.relayUrl && b.machineId === bindings[i]?.machineId)
+      ) return;
+      set({ daemonBindings: bindings });
+    },
+    seedRelaySnapshot: (contextId, snapshot) => {
+      get().patchContext(contextId, (ctx) => {
+        if (ctx.kind !== "relay") return UNCHANGED;
+        /*
+          **Only into an empty context.**
+
+          The seed and the dial race by design - the snapshot is read off disk while the relay is
+          being called - and a live answer has to win whichever order they land in.
+
+          **The test is "has the relay answered", not "is the roster empty".** Two reasons, both
+          found the hard way:
+
+          - An empty roster is a real answer. `GET /machines` returns only the machines of workspaces
+            you are a member of, so somebody who has left theirs legitimately sees none — and seeding
+            over that would put back a full roster of machines the relay says they cannot see, with
+            no bar on screen to explain the cached marks.
+          - The roster is *not* empty during an outage either. `reviveLoopbackRow` writes a live row
+            for the machine this client reached over loopback, and that dial routinely beats the disk
+            read — so an emptiness test threw the whole cached roster away in exactly the case it
+            exists for.
+
+          Reachability is sound as the discriminator because the registry publishes `online` in the
+          same synchronous breath as the roster it just fetched, so no async read can land between
+          them. Both raised by an independent review.
+        */
+        if (ctx.relayReachability === "online") return UNCHANGED;
+        /*
+          Merged, not replaced, for the second reason above: a row already here describes a machine
+          this client is *talking to*, and the snapshot's copy of it is a week-old report of the same
+          box. The live one wins, and it stays out of the seeded set so it keeps its `+`.
+        */
+        const machines = new Map<string, MachineRow>(ctx.machines);
+        const seeded = new Set(ctx.seededMachines);
+        let added = 0;
+        for (const machine of snapshot.machines) {
+          if (machines.has(machine.machineId)) continue;
+          machines.set(machine.machineId, machine);
+          seeded.add(machine.machineId);
+          added += 1;
+        }
+        if (added > 0) {
+          ctx.machines = machines;
+          ctx.seededMachines = seeded;
+        }
+        /*
+          **The conversations come across whether or not a machine row did**, and that distinction
+          cost a whole feature for a whole class of user.
+
+          An earlier version returned early when no *machine* was added, which is precisely the
+          single-machine case: `markMachineReached` has already written the one row, so the snapshot
+          contributes no new machine — and the early return then threw away its sessions, its
+          projects, its org tree and the bar's date. The reader saw a live row, no conversations, and
+          no explanation. Raised by a second review, of the fix that introduced it.
+
+          `set` only where absent, for the rule that governs the whole module: a live answer wins.
+          While offline the live entries are the loopback machine's, and overwriting one of those
+          with a week-old summary would misreport a session that is running right now.
+        */
+        let seededRecords = added;
+        for (const list of Object.values(snapshot.sessions)) {
+          for (const session of list) {
+            if (ctx.sessions.has(session.sessionId)) continue;
+            ctx.sessions.set(session.sessionId, session);
+            seededRecords += 1;
+          }
+        }
+        for (const list of Object.values(snapshot.projects)) {
+          for (const project of list) {
+            if (ctx.projects.has(project.projectId)) continue;
+            ctx.projects.set(project.projectId, project);
+            seededRecords += 1;
+          }
+        }
+        /*
+          The org tree, and it counts as a record only if it is actually going to be applied.
+
+          Only when there is nothing better: `GET /org` is fired beside the dial and is not gated on
+          it, so a slow-but-working relay may already have answered. Testing `snapshot.org !==
+          undefined` alone re-dated the context for a tree it then refused to apply — publishing,
+          and moving the bar's "as of", for a seed that contributed nothing. Raised by a second
+          review.
+        */
+        if (snapshot.org !== undefined && ctx.org === undefined) {
+          ctx.org = snapshot.org;
+          seededRecords += 1;
+        }
+        // Nothing at all came from the cache, so there is nothing to date and nothing to publish.
+        if (seededRecords === 0) return UNCHANGED;
+        ctx.snapshotTakenAt = snapshot.takenAt;
+      });
+    },
+    markMachineReached: (contextId, machineId, name) => {
+      get().patchContext(contextId, (ctx) => {
+        if (ctx.kind !== "relay") return UNCHANGED;
+        const held = ctx.machines.get(machineId);
+        const seeded = ctx.seededMachines.has(machineId);
+        // Idempotent and quiet: the caller is the fan-out reconciler, which runs on every store
+        // update, so a publish for a fact already recorded would be a re-render per transcript line.
+        if (held !== undefined && held.online && !seeded) return UNCHANGED;
+        ctx.machines = new Map(ctx.machines).set(machineId, held === undefined
+          // The name comes from the caller's own cache (`machineNames`), falling back to the id,
+          // which is where every unnamed row already lands. `online: true` is a claim this client
+          // can back: there is a socket to the daemon behind it.
+          // `online: true` is a claim the *caller* must be able to back — see the caller's note on
+          // `machineReady`, which is what makes it true rather than hopeful.
+          ? { machineId, name: name ?? machineId, online: true, lastSeenAt: "", capabilities: [] }
+          // A row the relay described keeps everything it said - capabilities, owner, plugins - and
+          // gains only the liveness this connection proves.
+          : { ...held, online: true });
+        if (seeded) {
+          const next = new Set(ctx.seededMachines);
+          next.delete(machineId);
+          ctx.seededMachines = next;
+        }
+      });
+    },
+    seedTranscript: (contextId, sessionId, events) => {
+      get().patchContext(contextId, (ctx) => {
+        // Never over a live transcript. The caller checks too, but it checks *before* an await, and
+        // this is the write that would lose the end of a conversation if an attach landed in between.
+        if ((ctx.transcripts.get(sessionId)?.length ?? 0) > 0) return UNCHANGED;
+        if (events.length === 0) return UNCHANGED;
+        ctx.transcripts.set(sessionId, [...events]);
       });
     },
     setTransportMode: (transportMode, contextId) => {
@@ -2070,6 +2880,26 @@ export function createSessionStore(options: {
      * otherwise `useRememberedSession` would put back the session the user just closed, which is the
      * one way that hook could fight its user (see the spec, §5).
      */
+    setSessionEditorActive: (active) => {
+      // Not persisted, so no `saveSettings`: this is a fact about the live window.
+      if (get().sessionEditorActive === active) return;
+      set({ sessionEditorActive: active });
+    },
+    setDerivedProjectKey: (key) => {
+      const s = get();
+      if (s.activeProjectKey === key) return;
+      /*
+        A cleared scope is not a forgotten one. Focusing a plugin tab means "no project right now",
+        which is a fact about the window; which project this workspace was last in is a fact about
+        the reader, and it has to survive them opening Settings.
+      */
+      if (key === undefined) {
+        set({ activeProjectKey: key });
+        return;
+      }
+      set({ activeProjectKey: key, selectionMemory: rememberProject(s.selectionMemory, s.active, key) });
+      saveSettings(currentSettings(get));
+    },
     setActiveSession: (sessionId) => {
       const s = get();
       /*
@@ -2084,7 +2914,35 @@ export function createSessionStore(options: {
         && recallSession(s.selectionMemory, s.active, s.activeProjectKey) === sessionId
       ) return;
       const selectionMemory = rememberSession(s.selectionMemory, s.active, s.activeProjectKey, sessionId);
-      set({ activeSessionId: sessionId, selectionMemory });
+      // Opening a session is choosing it, so an automated one stays listed after the reader moves on
+      // (#977). Recorded whether or not the roster has classified it yet: a restored layout opens a
+      // session before its summary arrives, and a reveal keyed on the summary would miss exactly
+      // that one. (Raised by an independent review.) Only ids the filter reads, never sent.
+      const reveal = sessionId !== undefined && !s.revealedSessions.has(sessionId);
+      set({
+        activeSessionId: sessionId,
+        selectionMemory,
+        ...(reveal ? { revealedSessions: new Set([...s.revealedSessions, sessionId]) } : {}),
+      });
+      saveSettings(currentSettings(get));
+    },
+    deselectSession: (sessionId) => {
+      const s = get();
+      const deselect = s.activeSessionId === sessionId;
+      let selectionMemory = forgetSession(s.selectionMemory, sessionId);
+      if (deselect) {
+        /*
+          And the slots the start page is recalled through. Closing the chat clears the derived
+          project, so `useRememberedSession` next reads this scope's *no project* slot - which may
+          still hold an older chat chosen before any project was derived, and would reopen it over
+          the page the reader just asked for. The current project's slot goes for the same reason.
+          Other projects keep theirs: choosing one later should still land on its last chat.
+        */
+        selectionMemory = rememberSession(selectionMemory, s.active, undefined, undefined);
+        selectionMemory = rememberSession(selectionMemory, s.active, s.activeProjectKey, undefined);
+      }
+      if (!deselect && selectionMemory === s.selectionMemory) return;
+      set({ ...(deselect ? { activeSessionId: undefined } : {}), selectionMemory });
       saveSettings(currentSettings(get));
     },
     setSendFailure: (sessionId, failure) => set((s) => {
@@ -2223,6 +3081,44 @@ export function createSessionStore(options: {
       return { machineKeyRefusals };
     }),
     setDaemonUrl: (url) => { set({ daemonUrl: url }); saveSettings(currentSettings(get)); },
+    setRegistryUrl: (url) => {
+      const parsed = parseRegistryUrl(url);
+      if (!parsed.ok) return;
+      if (get().registryUrl === parsed.url) return;
+      /*
+        The catalog and the badge go with it, rather than being left to be noticed as stale. They
+        describe *another* registry's packages: a *Get* pressed against a row that outlived the
+        setting would install from a base the user has moved away from, and an update badge would
+        count versions the configured registry does not publish. `shouldCheckCatalog` would have
+        refetched anyway on the URL change, but only when the Store is next opened -- and the nav
+        badge is drawn without opening it.
+      */
+      set({ registryUrl: parsed.url, pluginCatalog: undefined, pluginUpdateCount: 0 });
+      saveSettings(currentSettings(get));
+    },
+    setPluginCatalog: (snapshot, at = new Date()) => {
+      /*
+        A snapshot describes the registry it was read from, and by the time it lands that may not be
+        the configured one any more: a read takes up to ten seconds and the Registry URL is a
+        setting. Dropping the late answer is what keeps `setRegistryUrl`'s clearing meaningful —
+        without this, registry A's reply arriving after the switch to B replaces B's catalog *and*
+        stamps `pluginCatalogCheckedAt`, so B is then not re-read for a day and the badge counts A's
+        versions. Raised by an independent review pass.
+      */
+      if (snapshot.registryUrl !== get().registryUrl) return;
+      if (!snapshot.ok) {
+        // No timestamp: the in-memory snapshot is what stops a refusal being re-asked this run, and
+        // a relaunch should retry rather than wait out a day it never got an answer in.
+        set({ pluginCatalog: snapshot });
+        return;
+      }
+      set({ pluginCatalog: snapshot, pluginCatalogCheckedAt: at.toISOString() });
+      saveSettings(currentSettings(get));
+    },
+    setPluginUpdateCount: (count) => {
+      if (get().pluginUpdateCount === count) return;
+      set({ pluginUpdateCount: count });
+    },
     setUserId: (userId) => { set({ userId }); saveSettings(currentSettings(get)); },
     clearMentions: () => {
       get().patchContext(get().active.contextId, (ctx) => {
@@ -2257,8 +3153,57 @@ export function createSessionStore(options: {
          */
         const same = s.servers.find((existing) => (
           existing.relayUrl === server.relayUrl && existing.userId === server.userId
-        )) ?? s.servers.find((existing) => existing.serverId === server.serverId);
-        const merged = same ? { ...server, serverId: same.serverId } : server;
+        ))
+          /*
+           * Then the **same account at a different address**, which is the second defect of the
+           * multi-machine identity design (§1.2). `deriveServerId` keys on `relayUrl + userId`, so
+           * one relay account reached at two URLs -- a vite dev port and the gateway in front of the
+           * same services, in the case this was found on -- became two local rows, two contexts and
+           * two transcript pools, the second of them holding no root.
+           *
+           * Third rather than first, so an *exact* pair always wins: two genuinely different
+           * accounts cannot reach this clause (`sameAccount` needs a matching recovery key), but an
+           * exact match is the stronger statement and should not be overridden by a weaker one.
+           */
+          ?? s.servers.find((existing) => sameAccount(existing, server))
+          ?? s.servers.find((existing) => existing.serverId === server.serverId);
+        /*
+         * The incoming row wins, **except** that it may not blank a root the stored row has.
+         *
+         * The cross-URL clause above opened this: a sign-in at a second address can legitimately
+         * reach the recovery-code prompt and be dismissed, arriving here with no `usk` at all, and
+         * `{...server}` would then replace a working root with nothing. Not a token to re-fetch or a
+         * name to re-read -- the account root, whose only copy on this machine was that field.
+         *
+         * Guarded on the recovery keys **agreeing**, which is what makes it safe rather than merely
+         * conservative. When they differ, the incoming answer is about a different generation of the
+         * account root and the stored one is stale: `dropAStaleInheritedRoot` discarded it upstream
+         * for exactly that reason, and preserving it here would put it straight back.
+         */
+        const keepsRoot = same !== undefined
+          && !(server.usk || server.recoverySecretKey)
+          && Boolean(same.usk || same.recoverySecretKey)
+          && same.recoveryPublicKey !== undefined
+          && same.recoveryPublicKey === server.recoveryPublicKey;
+        /*
+         * The refresh token too, on the weaker rule that an *absent* incoming one never overwrites a
+         * stored one. Raised in review beside the root. Unlike the root it is replaceable — a
+         * sign-in mints one — but the route that just ran may not have supplied one at all, and
+         * blanking it then costs a re-authentication prompt at some later moment for nothing gained.
+         * Unguarded by the recovery keys, because a token is scoped to the relay rather than to a
+         * generation of the account root.
+         */
+        const keepsRefresh = same !== undefined
+          && server.refreshToken === undefined
+          && same.refreshToken !== undefined;
+        const merged = same
+          ? {
+              ...server,
+              serverId: same.serverId,
+              ...(keepsRoot ? { usk: same.usk, recoverySecretKey: same.recoverySecretKey } : {}),
+              ...(keepsRefresh ? { refreshToken: same.refreshToken } : {}),
+            }
+          : server;
         return {
           servers: [
             ...s.servers.filter((existing) => existing !== same),
@@ -2267,11 +3212,18 @@ export function createSessionStore(options: {
         };
       });
       saveSettings(currentSettings(get));
-      // The merged row, not the incoming one: it carries the stored `serverId` that pins point at.
+      /*
+       * The merged row, not the incoming one: it carries the stored `serverId` that pins point at.
+       *
+       * The lookup mirrors the match above, cross-URL clause included. Without that, a sign-in that
+       * merged across addresses would find nothing here -- the stored row still carries the *other*
+       * URL -- and the credential write-through would be skipped in silence, leaving the keychain
+       * holding the pre-merge material.
+       */
       const stored = get().servers.find((existing) => (
         existing.relayUrl === server.relayUrl && existing.userId === server.userId
-      ));
-      if (stored) writeThrough("an account", () => credentials!.upsert(stored));
+      )) ?? get().servers.find((existing) => sameAccount(existing, server));
+      if (stored) writeThrough("an account", stored, () => credentials!.upsert(stored));
     },
     setRelayOnly: (serverId, relayOnly) => {
       const current = get();
@@ -2283,7 +3235,7 @@ export function createSessionStore(options: {
       });
       saveSettings(currentSettings(get));
       const updated = get().servers.find((server) => server.serverId === serverId);
-      if (updated) writeThrough("a relay-only preference", () => credentials!.upsert(updated));
+      if (updated) writeThrough("a relay-only preference", updated, () => credentials!.upsert(updated));
       get().patchContext(serverId, (ctx) => {
         if (ctx.identity) ctx.identity = { ...ctx.identity, relayOnly };
       });
@@ -2311,7 +3263,7 @@ export function createSessionStore(options: {
       }));
       saveSettings(currentSettings(get));
       if (leaving) {
-        writeThrough("a sign-out", () => credentials!.signOut(leaving.relayUrl, leaving.userId));
+        writeThrough("a sign-out", leaving, () => credentials!.signOut(leaving.relayUrl, leaving.userId));
       }
     },
     ensureContextForServer: (server) => {
@@ -2476,13 +3428,24 @@ export function createSessionStore(options: {
         return;
       }
       const activeProjectKey = recallProject(current.selectionMemory, active);
+      const activeMachineId = recallMachine(current.selectionMemory, active);
       set({
         active,
         lastContextId: active.contextId,
         lastServerId,
         activeProjectKey,
+        activeMachineId,
         activeSessionId: undefined,
         activeDraftMachineId: undefined,
+        /*
+          The plugin-update badge is about *a machine's roster*, and a scope change is a change of
+          which machines exist. Left standing it would count another workspace's outdated packages
+          on a rail beside this one's chats -- and the Store, which is the only thing that recomputes
+          it, may not be open. Zero is the honest value until it is. The catalog itself is not
+          cleared: it is the registry's answer, which does not depend on scope. Raised by an
+          independent review.
+        */
+        pluginUpdateCount: 0,
         /*
           Rewritten on the way *in*, which is what makes the cap's eviction least-recently-**used**
           rather than least-recently-changed. Without this, a scope you visit every day but whose
@@ -2493,7 +3456,11 @@ export function createSessionStore(options: {
           A no-op when the recall came back empty: `rememberProject(..., undefined)` deletes, and
           there was nothing there to delete.
         */
-        selectionMemory: rememberProject(current.selectionMemory, active, activeProjectKey),
+        selectionMemory: rememberMachine(
+          rememberProject(current.selectionMemory, active, activeProjectKey),
+          active,
+          activeMachineId,
+        ),
         ...projection,
       });
       saveSettings(currentSettings(get));
@@ -2502,6 +3469,25 @@ export function createSessionStore(options: {
       const target = contextId ?? get().active.contextId;
       get().patchContext(target, (ctx) => {
         ctx.machines = new Map<string, MachineRow>(machines.map((machine): [string, MachineRow] => [machine.machineId, machine]));
+        /*
+          A live roster supersedes every seeded fact, in one answer.
+
+          Emptied wholesale rather than pruned row by row, because that is the only shape that can
+          say "this machine is gone": a machine removed from the relay is exactly a machine absent
+          from the new answer and present in the old one, so a merge would keep it forever. The
+          snapshot's whole contract is that a live answer wins - see `seedRelaySnapshot`.
+        */
+        if (ctx.seededMachines.size > 0) ctx.seededMachines = new Set<string>();
+        /*
+          And the date goes with them: everything held is now the relay's own answer.
+
+          This is what lets `scheduleSnapshotWrite` tell live data from cached without a second flag.
+          Without it, the window between the relay answering and this roster landing would let the
+          writer save the *cache's* rows back with a fresh `takenAt` - re-dating a week-old roster as
+          seconds old, which is the confident wrong answer `markContextStale` already guards against
+          on the marking path. Raised by an independent review.
+        */
+        if (ctx.snapshotTakenAt !== undefined) ctx.snapshotTakenAt = undefined;
       });
       /*
         **Never from the local context**, whose row is not a roster row.
@@ -2563,11 +3549,11 @@ export function createSessionStore(options: {
       });
     },
     setMachinePlugins: (machineId, plugins, capability, contextId) => {
-      const { supportsProjectContext, supportedLevels, broken } = typeof capability === "object" ? capability : { supportsProjectContext: capability, supportedLevels: undefined, broken: undefined };
+      const { supportsProjectContext, supportedLevels, broken, installing } = typeof capability === "object" ? capability : { supportsProjectContext: capability, supportedLevels: undefined, broken: undefined, installing: undefined };
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {
         const row = ctx.machines.get(machineId);
         if (row === undefined) return UNCHANGED;
-        ctx.machines = new Map(ctx.machines).set(machineId, { ...row, plugins, supportsProjectContext, supportedLevels, pluginsBroken: broken, pluginsError: undefined });
+        ctx.machines = new Map(ctx.machines).set(machineId, { ...row, plugins, supportsProjectContext, supportedLevels, pluginsBroken: broken, pluginsInstalling: installing, pluginsError: undefined });
       });
     },
     clearMachinePlugins: (machineId) => {
@@ -2575,8 +3561,8 @@ export function createSessionStore(options: {
         if (!context.machines.has(machineId)) continue;
         get().patchContext(contextId, (ctx) => {
           const row = ctx.machines.get(machineId);
-          if (!row || (row.plugins === undefined && row.pluginsError === undefined && row.supportsProjectContext === undefined && row.pluginsBroken === undefined)) return UNCHANGED;
-          const { plugins: _plugins, supportsProjectContext: _support, pluginsBroken: _broken, pluginsError: _error, ...withoutPlugins } = row;
+          if (!row || (row.plugins === undefined && row.pluginsError === undefined && row.supportsProjectContext === undefined && row.pluginsBroken === undefined && row.pluginsInstalling === undefined)) return UNCHANGED;
+          const { plugins: _plugins, supportsProjectContext: _support, pluginsBroken: _broken, pluginsInstalling: _installing, pluginsError: _error, ...withoutPlugins } = row;
           ctx.machines = new Map(ctx.machines).set(machineId, withoutPlugins);
         });
       }
@@ -2584,12 +3570,12 @@ export function createSessionStore(options: {
     clearAllMachinePlugins: () => {
       // The Node resolution goes with the roster: both were learned from the connection that is gone.
       for (const [contextId, context] of get().contexts) {
-        if (![...context.machines.values()].some((machine) => machine.plugins !== undefined || machine.nodeRuntime !== undefined || machine.pluginsError !== undefined || machine.supportsProjectContext !== undefined || machine.pluginsBroken !== undefined)) continue;
+        if (![...context.machines.values()].some((machine) => machine.plugins !== undefined || machine.nodeRuntime !== undefined || machine.pluginsError !== undefined || machine.supportsProjectContext !== undefined || machine.pluginsBroken !== undefined || machine.pluginsInstalling !== undefined)) continue;
         get().patchContext(contextId, (ctx) => {
           const machines = new Map(ctx.machines);
           for (const [machineId, row] of machines) {
-            if (row.plugins === undefined && row.nodeRuntime === undefined && row.pluginsError === undefined && row.supportsProjectContext === undefined && row.pluginsBroken === undefined) continue;
-            const { plugins: _plugins, nodeRuntime: _nodeRuntime, supportsProjectContext: _support, pluginsBroken: _broken, pluginsError: _error, ...withoutPlugins } = row;
+            if (row.plugins === undefined && row.nodeRuntime === undefined && row.pluginsError === undefined && row.supportsProjectContext === undefined && row.pluginsBroken === undefined && row.pluginsInstalling === undefined) continue;
+            const { plugins: _plugins, nodeRuntime: _nodeRuntime, supportsProjectContext: _support, pluginsBroken: _broken, pluginsInstalling: _installing, pluginsError: _error, ...withoutPlugins } = row;
             machines.set(machineId, withoutPlugins);
           }
           ctx.machines = machines;
@@ -2712,6 +3698,8 @@ export function createSessionStore(options: {
     setLongContext: (on) => { set({ longContext: on }); saveSettings(currentSettings(get)); },
     setLogLevel: (level) => { set({ logLevel: level }); saveSettings(currentSettings(get)); },
     setAutoInstallUpdates: (on) => { set({ autoInstallUpdates: on }); saveSettings(currentSettings(get)); },
+    setTurnLockExperiment: (on) => { set({ turnLockExperiment: on }); saveSettings(currentSettings(get)); },
+    setShowAutomatedSessions: (on) => { set({ showAutomatedSessions: on }); saveSettings(currentSettings(get)); },
     setLayoutMode: (mode) => { set({ layoutMode: mode }); saveSettings(currentSettings(get)); },
     rememberBuddyReferences: (sessionId, memory) => set((s) => {
       const buddyReferences = new Map(s.buddyReferences);
@@ -2749,15 +3737,21 @@ export function createSessionStore(options: {
      * again" are one state. The alternative accumulates an entry per machine the user has ever
      * clicked, in a document that is rewritten whole on every write.
      */
+    setAppPluginEnabled: (pluginId, enabled) => {
+      const current = get().disabledAppPlugins ?? [];
+      if (current.includes(pluginId) === !enabled) return;
+      set({ disabledAppPlugins: enabled ? current.filter((id) => id !== pluginId) : [...current, pluginId] });
+      saveSettings(currentSettings(get));
+    },
     setPluginInstalled: (pluginId, installed) => {
       const current = get().installedPlugins ?? [];
       if (current.includes(pluginId) === installed) return;
-      set({ installedPlugins: installed ? [...current, pluginId] : current.filter((id) => id !== pluginId) });
+      set({ installedPlugins: installed ? [...current, pluginId] : current.filter((id) => id !== pluginId), disabledAppPlugins: get().disabledAppPlugins?.filter((id) => id !== pluginId) });
       saveSettings(currentSettings(get));
     },
     seedInstalledPlugins: (pluginIds) => {
       if (get().installedPlugins !== undefined) return;
-      set({ installedPlugins: [...new Set(pluginIds)] });
+      set({ installedPlugins: [...new Set([...DEFAULT_INSTALLED_PLUGINS, ...pluginIds])] });
       saveSettings(currentSettings(get));
     },
     setPluginWidgets: (prefs) => {
@@ -2801,10 +3795,73 @@ export function createSessionStore(options: {
      * document rewritten whole on every write should not accumulate an entry per machine somebody
      * once opened a menu on.
      */
+    setSessionPinned: (machineId, sessionId, pinned) => {
+      const key = sessionPinKey(machineId, sessionId);
+      const next = { ...get().pinnedSessions };
+      if (pinned) next[key] = true;
+      else delete next[key];
+      set({ pinnedSessions: next });
+      saveSettings(currentSettings(get));
+    },
+    /*
+      The two below are the same shape as the one above, deliberately: an unpin *deletes* rather
+      than storing `false`, so "never pinned" and "pinned then unpinned" are one state and the
+      document does not grow an entry per thing anybody ever right-clicked.
+    */
+    setProjectPinned: (entryKey, pinned) => {
+      const key = projectPinKey(entryKey);
+      const next = { ...get().pinnedProjects };
+      if (pinned) next[key] = true;
+      else delete next[key];
+      set({ pinnedProjects: next });
+      saveSettings(currentSettings(get));
+    },
+    keepLocalFolders: (entryKeys) => {
+      const next = [...new Set([...get().localKeptFolders, ...entryKeys])];
+      if (next.length === get().localKeptFolders.length) return;
+      set({ localKeptFolders: next });
+      if (!get().localKeptVolatile) saveSettings(currentSettings(get));
+    },
+    setPluginPinned: (machineId, contributionRef, pinned) => {
+      const key = pluginPinKey(machineId, contributionRef);
+      const next = { ...get().pinnedPlugins };
+      if (pinned) next[key] = true;
+      else delete next[key];
+      set({ pinnedPlugins: next });
+      saveSettings(currentSettings(get));
+    },
+    /**
+     * Scope the sidebar to a machine, and remember it for this workspace.
+     *
+     * No session restore rides along, unlike `setActiveProjectKey`: the active project is derived
+     * from the focused tab now, so re-pointing the sidebar at another machine is not a statement
+     * about which conversation the editor should show. The open tab stays open, and a reader who
+     * switches machines to look at something and switches back finds their work where they left it.
+     */
+    setActiveMachineId: (machineId) => {
+      const s = get();
+      if (s.activeMachineId === machineId) return;
+      set({
+        activeMachineId: machineId,
+        selectionMemory: rememberMachine(s.selectionMemory, s.active, machineId),
+      });
+      saveSettings(currentSettings(get));
+    },
     setMachineSessionView: (machineId, view) => {
       const current = get().machineSessionViews;
       const held = current[machineId] ?? DEFAULT_MACHINE_SESSION_VIEW;
-      if (held.sort === view.sort && held.window === view.window) return;
+      /*
+        Compared by `machineSessionViewsEqual`, which walks the view's own keys rather than naming
+        them here.
+
+        This guard keeps an idempotent write off the settings document, and it has swallowed a real
+        change twice: it was written when a view was `sort` and `window`, and both fields added since
+        -- `groupBy`, then `pageSize` -- were forgotten in it. The symptom is silent and identical
+        each time: a change to only the new field compares equal, the write is skipped, and the
+        control does nothing on a machine still at its defaults, which is every machine the first
+        time anybody reaches for it. Naming fields here is what kept being wrong, so it stopped.
+      */
+      if (machineSessionViewsEqual(held, view)) return;
       const next = { ...current };
       if (isDefaultMachineSessionView(view)) delete next[machineId];
       else next[machineId] = view;
@@ -3082,6 +4139,17 @@ export function createSessionStore(options: {
       });
     },
     applyEvent: (event, contextId) => {
+      /**
+       * An upgraded install keeps the folders of the conversations it already had (#944), as the
+       * daemon reports them: the first list and the background hydration after it alike. See
+       * `SessionState.localKeptBefore`. Local only, because only a local workspace ever listed them.
+       */
+      const keepUpgradedFolders = (target: string, sessions: readonly SessionSummary[]): void => {
+        const { localKeptBefore, localKeptFolders, contexts } = get();
+        if (localKeptBefore === undefined || contexts.get(target)?.kind !== "local") return;
+        const added = keptFolderAdditions(sessions, localKeptBefore, localKeptFolders);
+        if (added !== undefined) get().keepLocalFolders(added);
+      };
       switch (event.type) {
         case "session.list.result": {
           const target = contextId ?? get().active.contextId;
@@ -3092,6 +4160,7 @@ export function createSessionStore(options: {
           });
           const dropped = forgetPtyStateForNonPty(get(), event.sessions);
           if (dropped) set(dropped);
+          keepUpgradedFolders(target, event.sessions);
           break;
         }
         case "session.lifecycle": {
@@ -3117,6 +4186,7 @@ export function createSessionStore(options: {
           });
           const dropped = forgetPtyStateForNonPty(get(), [event.summary]);
           if (dropped) set(dropped);
+          keepUpgradedFolders(target, [event.summary]);
           break;
         }
         case "project.list.result": {

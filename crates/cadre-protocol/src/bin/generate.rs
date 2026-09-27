@@ -37,7 +37,11 @@ fn run() -> Result<String, String> {
     let types = source.matches("\npub struct ").count()
         + source.matches("\npub enum ").count()
         + source.matches("\npub type ").count();
-    Ok(format!("wrote {} ({types} types, {} bytes)", out.display(), source.len()))
+    Ok(format!(
+        "wrote {} ({types} types, {} bytes)",
+        out.display(),
+        source.len()
+    ))
 }
 
 fn read(file: &str) -> Result<serde_json::Value, String> {
