@@ -61,6 +61,16 @@ export function machinePlugin(machineId: string, pluginId: string): MachinePlugi
 }
 
 /**
+ * The first machine whose roster reports this plugin at all, enabled or not: somewhere its
+ * package's files can be read from. For an `app`-level frame, which no machine gates but whose
+ * document is still a file in some machine's package; never an answer to whether it may load.
+ */
+export function machineReportingPlugin(pluginId: string): string | undefined {
+  for (const [machineId, roster] of byMachine) if (roster.has(pluginId)) return machineId;
+  return undefined;
+}
+
+/**
  * The tri-state answer restoration and the pane both branch on. See
  * {@link PluginContributionStatus} for what each value means and why `unknown` is not `disabled`.
  */

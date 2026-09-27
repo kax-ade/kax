@@ -91,6 +91,49 @@ export function addPortal(element: HTMLElement, node: ReactNode): PortalHandle {
   };
 }
 
+/** At most one portal into `element`, shown and hidden as its owner's state changes. */
+export interface PortalSlot {
+  /** Show `node`; `false` when a call made while this one committed overtook it. */
+  show(node: ReactNode): boolean;
+  hide(): void;
+}
+
+/**
+ * {@link addPortal} for a host that holds one thing or nothing, safe to call **re-entrantly**.
+ *
+ * A portal commits synchronously (`emit`), so an effect in that render can call back into the
+ * owner before `addPortal` has returned. A naive `slot = slot ?? addPortal(...)` then adds a second
+ * portal inside the first and stores the outer one over it; the inner portal is left mounted with no
+ * handle anything can dispose. Here whatever ran inside the commit is the later answer and wins,
+ * and `hide` forgets its handle before disposing it so a `show` inside that dispose starts afresh.
+ */
+export function createPortalSlot(element: HTMLElement): PortalSlot {
+  let portal: PortalHandle | undefined;
+  let generation = 0;
+  return {
+    show(node) {
+      const mine = ++generation;
+      if (portal) {
+        portal.update(node);
+        return true;
+      }
+      const added = addPortal(element, node);
+      if (generation !== mine) {
+        added.dispose();
+        return false;
+      }
+      portal = added;
+      return true;
+    },
+    hide() {
+      generation++;
+      const shown = portal;
+      portal = undefined;
+      shown?.dispose();
+    },
+  };
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);

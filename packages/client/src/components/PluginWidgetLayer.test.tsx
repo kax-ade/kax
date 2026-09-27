@@ -5,7 +5,7 @@ import type { Controller } from "../store/controller.js";
 import { AppProvider } from "../react/context.js";
 import { claudeSession, seedSession } from "../scenarios/seed.js";
 import { PluginWidgetLayer } from "./PluginWidgetLayer.js";
-import { resetPluginRegistry } from "../workbench/pluginRegistry.js";
+import { resetPluginRegistry, setMachinePlugins } from "../workbench/pluginRegistry.js";
 
 const targets = vi.hoisted(() => [] as { pluginId: string; machineId?: string; sessionId?: string }[]);
 vi.mock("../workbench/pluginPane.js", () => ({
@@ -41,6 +41,29 @@ it("mounts an app-level widget once and keeps its host through a chat switch", (
   expect(targets.length).toBe(before);
 });
 
+/*
+  A draft or the home page has no active session, and a widget whose document had no machine to
+  be read from stayed an empty full-height box over the composer's "start chat" button. Any machine
+  whose roster has the package is somewhere to read it from; the active session's machine still
+  wins when it has the package too.
+*/
+it("reads a widget's document from a machine that has its package when no chat names one", () => {
+  const pet = { manifest: { id: "cadre.desktop-pet" }, enabled: true } as never;
+  const store = createSessionStore();
+  store.getState().setPluginInstalled("cadre.desktop-pet", true);
+  render(<AppProvider value={{ store, controller: {} as Controller }}><PluginWidgetLayer /></AppProvider>);
+  expect((targets.at(-1) as { rosterMachineId?: string }).rosterMachineId).toBeUndefined();
+
+  act(() => setMachinePlugins("m1", [pet]));
+  expect((targets.at(-1) as { rosterMachineId?: string }).rosterMachineId).toBe("m1");
+
+  // A chat on a machine without the package does not take the document away from one that has it.
+  act(() => { seedSession(store, claudeSession("s2", "/game", { machineId: "m2" }), { active: true }); });
+  expect((targets.at(-1) as { rosterMachineId?: string }).rosterMachineId).toBe("m1");
+
+  act(() => setMachinePlugins("m2", [pet]));
+  expect((targets.at(-1) as { rosterMachineId?: string }).rosterMachineId).toBe("m2");
+});
 
 it("hides a disabled app widget without uninstalling it and restores it on Enable", () => {
   const store = createSessionStore();

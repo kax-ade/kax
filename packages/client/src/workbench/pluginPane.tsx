@@ -17,7 +17,7 @@ import { pluginHostRuntime } from "../plugins/hostRuntime.js";
 import { pluginSaveDirty, onPluginSaveChanged, confirmPluginClose, guardPluginNavigation } from "./pluginSaves.js";
 import { pluginTabState, samePluginTabState, type PluginTabState } from "./pluginRestore.js";
 import { registerGodotPlayFrame, type GodotPlayFrame } from "../plugins/godotPlayNative.js";
-import { addPortal, type PortalHandle } from "./portals.js";
+import { createPortalSlot } from "./portals.js";
 import { PluginTabPlaceholder } from "../components/PluginTabPlaceholder.js";
 
 export const PLUGIN_PANE_SCHEME = "cadre-plugin";
@@ -762,17 +762,17 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
       host.setAttribute("data-cadre-plugin-placeholder-host", "");
       if (getComputedStyle(column).position === "static") column.style.position = "relative";
       column.appendChild(host);
-      let portal: PortalHandle | undefined;
+      // A slot, not a bare `addPortal`: showing one commits synchronously and can reconcile the
+      // controller again mid-call, which must not leave a second "Loading…" over a live frame.
+      const slot = createPortalSlot(host);
       return {
         show(state, target) {
           const node = <PluginTabPlaceholder state={state} target={target} title={titleOf()} onClose={() => { void closePluginTab(target); }} />;
-          if (portal) portal.update(node); else portal = addPortal(host, node);
-          host.style.display = "flex";
+          if (slot.show(node)) host.style.display = "flex";
         },
         hide() {
-          portal?.dispose();
-          portal = undefined;
           host.style.display = "none";
+          slot.hide();
         },
         dispose() { this.hide(); host.remove(); },
       };
