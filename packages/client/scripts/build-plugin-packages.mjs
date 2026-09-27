@@ -186,6 +186,16 @@ export function buildPackage({ id, dir, manifest }, triple) {
 }
 
 /**
+ * The `pnpm-workspace.yaml` a service's standalone install runs under: the target's architecture,
+ * so optional per-platform binaries resolve for it, and dependency build scripts skipped without
+ * failing (pnpm 11 otherwise refuses an install that ignored one; the prebuilt binary arrives as an
+ * optional dependency, so nothing here needs to compile).
+ */
+export function serviceInstallSettings(arch) {
+  return `supportedArchitectures:\n  os: [${arch.os}]\n  cpu: [${arch.cpu}]\nstrictDepBuilds: false\n`;
+}
+
+/**
  * `dist/service/`: the entry and its sibling files, the versioned upstream tarball and a hoisted
  * `node_modules` (no symlinks -- Tauri's resource bundler does not preserve them). A standalone
  * install rather than `pnpm deploy`: deploy records its `--prod` and linker settings in the
@@ -223,19 +233,23 @@ function buildService(dir, dist, manifest, triple) {
   );
   const installable = { name: pkg.name, version: pkg.version, private: true, type: "module", dependencies };
   writeFileSync(join(out, "package.json"), `${JSON.stringify(installable, null, 2)}\n`);
+  // The target architecture goes in a workspace file of the service's own, not on the command
+  // line: pnpm ignores `--config.supportedArchitectures.os=…`, so a cross-target build resolved the
+  // *host's* `sharp` and `verifyServiceFiles` refused it. Being the nearest workspace file also
+  // keeps this install out of the checkout's workspace, which `--ignore-workspace` did before.
+  writeFileSync(join(out, "pnpm-workspace.yaml"), serviceInstallSettings(arch));
   const argv = [
-    "install", "--prod", "--ignore-workspace", "--prefer-offline",
+    "install", "--prod", "--prefer-offline",
     "--config.node-linker=hoisted",
     "--config.auto-install-peers=false",
     "--config.strict-peer-dependencies=false",
-    `--config.supportedArchitectures.os=${arch.os}`,
-    `--config.supportedArchitectures.cpu=${arch.cpu}`,
   ];
-  console.log(`pnpm ${argv.join(" ")} (in ${out})`);
+  console.log(`pnpm ${argv.join(" ")} (in ${out}, for ${arch.os}-${arch.cpu})`);
   run(argv, { cwd: out, env: { ...process.env, CI: "true" } });
   // `.bin` holds the only symlinks a hoisted install leaves, and nothing runs them.
   rmSync(join(out, "node_modules", ".bin"), { recursive: true, force: true });
   rmSync(join(out, "pnpm-lock.yaml"), { force: true });
+  rmSync(join(out, "pnpm-workspace.yaml"), { force: true });
   verifyServiceFiles(manifest, triple, out);
 }
 

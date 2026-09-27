@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildPackage, listPackages, frameOutputs, inferredHostTriple, packageIconFile, pnpmArchitecture, requiredServiceFiles } from "./build-plugin-packages.mjs";
+import { buildPackage, listPackages, frameOutputs, inferredHostTriple, packageIconFile, pnpmArchitecture, requiredServiceFiles, serviceInstallSettings } from "./build-plugin-packages.mjs";
 
 test("packageIconFile probes the package root and prefers svg; a manifest never names the file", () => {
   const root = mkdtempSync(join(tmpdir(), "cadre-pkg-icon-"));
@@ -69,4 +69,12 @@ test("a package whose service step fails is left without a manifest, so nothing 
   assert.equal(existsSync(join(dir, "dist", "icon.svg")), true, "the build had started");
   assert.equal(existsSync(join(dir, "dist", "manifest.json")), false, "but the manifest is written last");
   assert.deepEqual(listPackages(dir).map((p) => p.id), [], "and dist/ is not a package");
+});
+
+test("a service's install settings name the target, not the host, and tolerate skipped build scripts", () => {
+  // The flags this replaced (`--config.supportedArchitectures.os=...`) were ignored by pnpm, so a
+  // cross-target build resolved the host's `sharp`. The workspace-file form is the one pnpm reads.
+  const settings = serviceInstallSettings(pnpmArchitecture("x86_64-pc-windows-msvc"));
+  assert.match(settings, /^supportedArchitectures:\n {2}os: \[win32\]\n {2}cpu: \[x64\]\n/);
+  assert.match(settings, /^strictDepBuilds: false$/m);
 });
