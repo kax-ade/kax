@@ -847,8 +847,10 @@ encrypted data. So a second way to authenticate was added, the scheme PyPI and n
 - Verification (`services/api/internal/registry/trusted_publishing.go`): RS256 only, `alg` pinned
   rather than selected, `kid` required, RSA ≥ 2048 bits, `crit` and duplicate JSON members refused,
   `iss`/`aud`/`exp`/`nbf` with a minute of skew, the ref compared exactly, the repository
-  case-insensitively as GitHub does, and a workflow pin against `job_workflow_ref` exactly. GitHub's
-  key set is fetched lazily under `RemoteKeySet`'s bounds, so the registry boots without GitHub.
+  case-insensitively as GitHub does, a workflow pin against `workflow_ref` (the initiating workflow)
+  and `job_workflow_ref` when present, and `pull_request`/`pull_request_target` runs refused outright
+  (the latter runs on the base branch, so its ref alone would match). GitHub's key set is fetched
+  lazily under `RemoteKeySet`'s bounds, so the registry boots without GitHub.
 
 `--registry` still defaults to the development stack: a publish is the one command where an
 unintended target is worse than a refusal.

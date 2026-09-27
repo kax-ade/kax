@@ -86,6 +86,7 @@ func (i *fakeIssuer) claims() map[string]any {
 		"iat":              i.now.Add(-time.Minute).Unix(),
 		"repository":       testRepo,
 		"ref":              "refs/heads/main",
+		"workflow_ref":     testRepo + "/" + testWorkflow + "@refs/heads/main",
 		"job_workflow_ref": testRepo + "/" + testWorkflow + "@refs/heads/main",
 		"event_name":       "push",
 	}
@@ -208,20 +209,24 @@ func TestTrustedPublishingRefusesEveryBadToken(t *testing.T) {
 		return c
 	}
 	cases := map[string]string{
-		"signed by another key":     mint(t, other, nil, issuer.claims()),
-		"alg none":                  mint(t, key, map[string]any{"alg": "none"}, issuer.claims()),
-		"alg HS256":                 mint(t, key, map[string]any{"alg": "HS256"}, issuer.claims()),
-		"no kid":                    mint(t, key, map[string]any{"kid": nil}, issuer.claims()),
-		"an unknown kid":            mint(t, key, map[string]any{"kid": "rotated-away"}, issuer.claims()),
-		"a crit header":             mint(t, key, map[string]any{"crit": []string{"b64"}}, issuer.claims()),
-		"another issuer":            mint(t, key, nil, with("iss", "https://evil.example")),
-		"another audience":          mint(t, key, nil, with("aud", "https://github.com/AlayaGear")),
-		"no audience":               mint(t, key, nil, with("aud", nil)),
-		"expired":                   mint(t, key, nil, with("exp", issuer.now.Add(-2*time.Minute).Unix())),
-		"no exp":                    mint(t, key, nil, with("exp", nil)),
-		"not yet valid":             mint(t, key, nil, with("nbf", issuer.now.Add(10*time.Minute).Unix())),
-		"exp as a string":           mint(t, key, nil, with("exp", "9999999999")),
-		"no repository":             mint(t, key, nil, with("repository", nil)),
+		"signed by another key": mint(t, other, nil, issuer.claims()),
+		"alg none":              mint(t, key, map[string]any{"alg": "none"}, issuer.claims()),
+		"alg HS256":             mint(t, key, map[string]any{"alg": "HS256"}, issuer.claims()),
+		"no kid":                mint(t, key, map[string]any{"kid": nil}, issuer.claims()),
+		"an unknown kid":        mint(t, key, map[string]any{"kid": "rotated-away"}, issuer.claims()),
+		"a crit header":         mint(t, key, map[string]any{"crit": []string{"b64"}}, issuer.claims()),
+		"another issuer":        mint(t, key, nil, with("iss", "https://evil.example")),
+		"another audience":      mint(t, key, nil, with("aud", "https://github.com/AlayaGear")),
+		"no audience":           mint(t, key, nil, with("aud", nil)),
+		"expired":               mint(t, key, nil, with("exp", issuer.now.Add(-2*time.Minute).Unix())),
+		"no exp":                mint(t, key, nil, with("exp", nil)),
+		"not yet valid":         mint(t, key, nil, with("nbf", issuer.now.Add(10*time.Minute).Unix())),
+		"exp as a string":       mint(t, key, nil, with("exp", "9999999999")),
+		"no repository":         mint(t, key, nil, with("repository", nil)),
+		// pull_request_target runs on the base branch, so its ref is main: the event decides.
+		"a pull_request_target run": mint(t, key, nil, with("event_name", "pull_request_target")),
+		"a pull_request run":        mint(t, key, nil, with("event_name", "pull_request")),
+		"a token over the size cap": mint(t, key, nil, with("padding", strings.Repeat("x", maxOIDCTokenBytes))),
 		"two compact segments only": "a.b",
 		// Header smuggling: encoding/json would keep the second `alg`.
 		"a duplicate alg": signRaw(t, key, []byte(`{"alg":"none","alg":"RS256","kid":"test-kid"}`),
@@ -253,23 +258,36 @@ func TestTrustedPublishingMatchesRefsExactlyAndPinsTheWorkflow(t *testing.T) {
 	issuer := newFakeIssuer(t)
 	anyWorkflow := issuer.trusted(t, "cadre="+testRepo+"@refs/heads/main")
 	pinned := issuer.trusted(t, "cadre="+testRepo+"/"+testWorkflow+"@refs/heads/main")
-	run := TrustedIdentity{Repository: testRepo, Ref: "refs/heads/main",
-		WorkflowRef: testRepo + "/" + testWorkflow + "@refs/heads/main"}
+	// A run started directly from `workflow`: GitHub sets both claims to the same value.
+	direct := func(repo, ref, workflow string) TrustedIdentity {
+		claim := repo + "/" + workflow
+		return TrustedIdentity{Repository: repo, Ref: ref, WorkflowRef: claim, JobWorkflowRef: claim}
+	}
+	main := "refs/heads/main"
+	pinnedClaim := testRepo + "/" + testWorkflow + "@" + main
 
 	for name, c := range map[string]struct {
 		id              TrustedIdentity
 		anyOK, pinnedOK bool
 	}{
-		"the plugins workflow on main":   {run, true, true},
-		"the repository in other case":   {TrustedIdentity{"alayagear/Gear-Cadre-Plugins", run.Ref, "alayagear/Gear-Cadre-Plugins/" + testWorkflow + "@refs/heads/main"}, true, true},
-		"a branch that starts with main": {TrustedIdentity{testRepo, "refs/heads/main-evil", testRepo + "/" + testWorkflow + "@refs/heads/main-evil"}, false, false},
-		"a pull request's merge ref":     {TrustedIdentity{testRepo, "refs/pull/7/merge", testRepo + "/" + testWorkflow + "@refs/pull/7/merge"}, false, false},
-		"another repository":             {TrustedIdentity{"Mallory/gear-cadre-plugins", run.Ref, "Mallory/gear-cadre-plugins/" + testWorkflow + "@refs/heads/main"}, false, false},
-		"a repository sharing a prefix":  {TrustedIdentity{testRepo + "-fork", run.Ref, testRepo + "-fork/" + testWorkflow + "@refs/heads/main"}, false, false},
-		"another workflow on main":       {TrustedIdentity{testRepo, run.Ref, testRepo + "/.github/workflows/other.yml@refs/heads/main"}, true, false},
-		"the workflow from another ref":  {TrustedIdentity{testRepo, run.Ref, testRepo + "/" + testWorkflow + "@refs/heads/feature"}, true, false},
-		"a workflow path in other case":  {TrustedIdentity{testRepo, run.Ref, testRepo + "/.github/workflows/PLUGINS.yml@refs/heads/main"}, true, false},
-		"no workflow claim":              {TrustedIdentity{testRepo, run.Ref, ""}, true, false},
+		"the plugins workflow on main":   {direct(testRepo, main, testWorkflow+"@"+main), true, true},
+		"the repository in other case":   {direct("alayagear/Gear-Cadre-Plugins", main, testWorkflow+"@"+main), true, true},
+		"a branch that starts with main": {direct(testRepo, "refs/heads/main-evil", testWorkflow+"@refs/heads/main-evil"), false, false},
+		"a pull request's merge ref":     {direct(testRepo, "refs/pull/7/merge", testWorkflow+"@refs/pull/7/merge"), false, false},
+		"another repository":             {direct("Mallory/gear-cadre-plugins", main, testWorkflow+"@"+main), false, false},
+		"a repository sharing a prefix":  {direct(testRepo+"-fork", main, testWorkflow+"@"+main), false, false},
+		"another workflow on main":       {direct(testRepo, main, ".github/workflows/other.yml@"+main), true, false},
+		"the workflow from another ref":  {direct(testRepo, main, testWorkflow+"@refs/heads/feature"), true, false},
+		"a workflow path in other case":  {direct(testRepo, main, ".github/workflows/PLUGINS.yml@"+main), true, false},
+		"no workflow claim at all":       {TrustedIdentity{Repository: testRepo, Ref: main}, true, false},
+		// Another workflow on main calling the pinned file as a reusable workflow: the job's claim
+		// names the pinned file, the run's does not. Only the initiating workflow decides.
+		"another workflow calling the pinned one": {TrustedIdentity{Repository: testRepo, Ref: main,
+			WorkflowRef: testRepo + "/.github/workflows/other.yml@" + main, JobWorkflowRef: pinnedClaim}, true, false},
+		// The pinned file calling a reusable workflow elsewhere: the run is right, the job is not.
+		"the pinned workflow calling another": {TrustedIdentity{Repository: testRepo, Ref: main,
+			WorkflowRef: pinnedClaim, JobWorkflowRef: "Mallory/actions/.github/workflows/x.yml@" + main}, true, false},
+		"a run with no job workflow claim": {TrustedIdentity{Repository: testRepo, Ref: main, WorkflowRef: pinnedClaim}, true, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := anyWorkflow.Authorizes(c.id, "cadre"); got != c.anyOK {
@@ -302,6 +320,59 @@ func TestTrustedPublishingFetchesTheKeySetLazilyAndAtMostOncePerCooldown(t *test
 	}
 	if hits := issuer.hits.Load(); hits != 1 {
 		t.Fatalf("a cached kid refetched: %d fetches", hits)
+	}
+}
+
+// A failed fetch -- GitHub down, a redirect, an oversized document -- leaves the registry
+// refusing tokens, and the next fetch after the cooldown recovers.
+func TestTrustedPublishingRecoversFromAFailedFetchAfterTheCooldown(t *testing.T) {
+	key, _ := oidcKeys(t)
+	good := mustJSON(t, map[string]any{"keys": []map[string]string{{
+		"kty": "RSA", "kid": testKid,
+		"n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()),
+		"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes()),
+	}}})
+	for name, broken := range map[string]http.HandlerFunc{
+		"a 503":      func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) },
+		"a redirect": func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/elsewhere", http.StatusFound) },
+		"an oversize": func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(bytes.Repeat([]byte(" "), maxOIDCJWKSBytes+1))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var healthy atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/elsewhere" || healthy.Load() {
+					_, _ = w.Write(good)
+					return
+				}
+				broken(w, r)
+			}))
+			defer server.Close()
+			issuer := &fakeIssuer{now: time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)}
+			publishers, _ := ParseTrustedPublishers("cadre=" + testRepo + "@refs/heads/main")
+			var reported atomic.Int32
+			trusted := NewTrustedPublishing(TrustedPublishingConfig{
+				Publishers: publishers, Audience: testAudience, JWKSURL: server.URL,
+				Now:            func() time.Time { return issuer.now },
+				OnRefreshError: func(error) { reported.Add(1) },
+			})
+			token := mint(t, key, nil, issuer.claims())
+			if _, err := trusted.Verify(token); err == nil {
+				t.Fatal("verified with no usable key set")
+			}
+			if reported.Load() != 1 {
+				t.Errorf("the failed fetch was reported %d times, want 1", reported.Load())
+			}
+			healthy.Store(true)
+			if _, err := trusted.Verify(token); err == nil {
+				t.Fatal("refetched inside the cooldown")
+			}
+			issuer.now = issuer.now.Add(defaultOIDCJWKSCooldown)
+			if _, err := trusted.Verify(mint(t, key, nil, issuer.claims())); err != nil {
+				t.Fatalf("did not recover after the cooldown: %v", err)
+			}
+		})
 	}
 }
 

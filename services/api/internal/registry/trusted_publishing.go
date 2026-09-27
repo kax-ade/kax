@@ -34,9 +34,17 @@ package registry
 //     ref is `refs/pull/N/merge` -- never matches a branch mapping. The repository is compared
 //     without regard to case, because GitHub does: two repositories whose names differ only in case
 //     cannot exist, and the claim carries whatever casing the repository has today.
-//   - `job_workflow_ref`, when the mapping names a workflow file: the claim must be exactly
-//     `<owner>/<repo>/<path>@<ref>`. That narrows the grant from "any workflow on this branch" to
-//     "this file", which is what stops a second workflow added to the repository from publishing.
+//   - The workflow file, when the mapping names one: `workflow_ref` -- the workflow the run was
+//     started from -- must be exactly `<owner>/<repo>/<path>@<ref>`, and so must `job_workflow_ref`
+//     when the token carries it. `job_workflow_ref` alone is not enough: for a job that calls a
+//     reusable workflow it names the *called* file, so any other workflow on the same ref could call
+//     a pinned file that declares `workflow_call` and pass. Requiring the initiating workflow too
+//     narrows the grant to "this file, run directly", which is what stops a second workflow added to
+//     the repository from publishing.
+//   - `event_name`: a run triggered by `pull_request` or `pull_request_target` is refused whatever
+//     its ref. `pull_request_target` runs on the base branch -- its `ref` *is* `refs/heads/main` --
+//     so an exact ref match alone would admit it, and that event exists to run on behalf of a pull
+//     request from somebody else.
 //
 // The key set is fetched lazily, on the first token that needs it, rather than at boot: a registry
 // that could not start because GitHub was unreachable would take down every anonymous read for a
@@ -158,9 +166,12 @@ func ParseTrustedPublishers(raw string) ([]TrustedPublisher, error) {
 
 // TrustedIdentity is what a verified token says about the run that holds it.
 type TrustedIdentity struct {
-	Repository  string
-	Ref         string
-	WorkflowRef string
+	Repository string
+	Ref        string
+	// WorkflowRef is `workflow_ref`, the workflow the run started from; JobWorkflowRef is
+	// `job_workflow_ref`, which differs from it only for a job calling a reusable workflow.
+	WorkflowRef    string
+	JobWorkflowRef string
 }
 
 // Actor is what a trusted publish records as `published_by`. Never a cadre-api user id, and the
@@ -248,6 +259,11 @@ func (t *TrustedPublishing) Publishers() []TrustedPublisher {
 // verify in full -- this chooses the verifier, it never admits anything. cadre-api signs EdDSA, so
 // no token of its own is diverted here.
 func (t *TrustedPublishing) Claims(token string) bool {
+	// Bounded before anything is decoded: this runs on every publish request, before any
+	// signature has been checked.
+	if len(token) > maxOIDCTokenBytes {
+		return false
+	}
 	head, _, found := strings.Cut(token, ".")
 	if !found {
 		return false
@@ -339,8 +355,14 @@ func (t *TrustedPublishing) Verify(token string) (TrustedIdentity, error) {
 	if repository == "" || ref == "" {
 		return TrustedIdentity{}, errors.New("no repository or ref claim")
 	}
-	workflowRef, _ := stringField(claims, "job_workflow_ref")
-	return TrustedIdentity{Repository: repository, Ref: ref, WorkflowRef: workflowRef}, nil
+	switch event, _ := stringField(claims, "event_name"); event {
+	case "pull_request", "pull_request_target":
+		return TrustedIdentity{}, fmt.Errorf("a %s run may not publish", event)
+	}
+	workflowRef, _ := stringField(claims, "workflow_ref")
+	jobWorkflowRef, _ := stringField(claims, "job_workflow_ref")
+	return TrustedIdentity{Repository: repository, Ref: ref, WorkflowRef: workflowRef,
+		JobWorkflowRef: jobWorkflowRef}, nil
 }
 
 // Authorizes reports whether a verified run may publish under publisher: some mapping for that
@@ -353,15 +375,22 @@ func (t *TrustedPublishing) Authorizes(id TrustedIdentity, publisher string) boo
 		if trusted.Workflow == "" {
 			return true
 		}
-		// `<owner>/<repo>/<path>@<ref>`: the repository half case-insensitively, as above, and the
-		// rest -- path and ref -- exactly.
-		prefix := len(trusted.Repository)
-		if len(id.WorkflowRef) > prefix && strings.EqualFold(id.WorkflowRef[:prefix], trusted.Repository) &&
-			id.WorkflowRef[prefix:] == "/"+trusted.Workflow+"@"+trusted.Ref {
+		// The workflow the run started from must be the pinned file, and so must the job's own
+		// workflow when the token names one (see the file header on reusable workflows).
+		if trusted.namesWorkflow(id.WorkflowRef) && (id.JobWorkflowRef == "" || trusted.namesWorkflow(id.JobWorkflowRef)) {
 			return true
 		}
 	}
 	return false
+}
+
+// namesWorkflow reports whether a `workflow_ref`-shaped claim, `<owner>/<repo>/<path>@<ref>`, is
+// this mapping's pinned file: the repository half case-insensitively, as GitHub compares it, and
+// the rest -- path and ref -- exactly.
+func (t TrustedPublisher) namesWorkflow(claim string) bool {
+	prefix := len(t.Repository)
+	return len(claim) > prefix && strings.EqualFold(claim[:prefix], t.Repository) &&
+		claim[prefix:] == "/"+t.Workflow+"@"+t.Ref
 }
 
 // ---------------------------------------------------------------------------------------------
