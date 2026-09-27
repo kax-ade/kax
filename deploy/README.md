@@ -25,6 +25,12 @@ without one, where `cadre-relay` treats archive storage as optional. A deploymen
 does not want a plugin registry should leave the container out rather than half-configure
 it.
 
+A registry can also let a GitHub Actions workflow publish with the run's OIDC token instead
+of anyone's account: `CADRE_REGISTRY_TRUSTED_PUBLISHERS` maps a publisher to a repository,
+ref and optionally workflow file, and `cadre plugin publish --github-oidc` is the client
+half. It is how the official plugins' CI (AlayaGear/gear-cadre-plugins) publishes under
+`cadre`. `.env.example`'s "Plugin registry" section has the grammar and the value to set.
+
 `cadre-relay` consumes `CADRE_RELAY_REDIS_URL` for cross-node presence and room fan-out,
 and degrades to single-node in-memory presence when unset. `cadre-api` reads the same
 variable for the org projection bus -- the channel that tells a live socket its user was
