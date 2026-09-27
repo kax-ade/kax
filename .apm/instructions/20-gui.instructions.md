@@ -15,6 +15,15 @@ layout, a persisted setting, a restored session — must declare `test.describe.
 pass alone and fail beside its neighbours. Keep new spec files small for the same reason: CI
 shards by file, so one 87-case file is one worker no matter how many runners are free.
 
+**`plugins/` is a git submodule** of the private
+[AlayaGear/gear-cadre-plugins](https://github.com/AlayaGear/gear-cadre-plugins), and neither a
+plain clone nor a new worktree fetches it — `EnterWorktree` and `git worktree add` included. Run
+`git submodule update --init plugins` first; until you do, `pnpm install`, the client build and
+any `cadred` build stop and print that command. Plugin changes are made in gear-cadre-plugins
+(its own PRs and CI, which also publishes them to the registry) and arrive here as a bump of the
+pinned commit, which Dependabot proposes weekly. Editing files under `plugins/` in this repository
+edits the submodule's working tree, not this repository.
+
 **The dev daemon reads plugins from `plugins/*/dist`, not from source.** Run
 `node packages/client/scripts/build-plugin-packages.mjs` after editing anything under `plugins/`
 and in every fresh worktree; without it the Store lists the plugin under *Not loaded* and every

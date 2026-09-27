@@ -23,6 +23,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statS
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnPnpmSync } from "./pnpm-command.mjs";
+import { pluginsSubmoduleProblem } from "../../../scripts/check-plugins-submodule.mjs";
 
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const PLUGINS_ROOT = resolve(PACKAGE_DIR, "../../plugins");
@@ -289,6 +290,9 @@ export function hostTriple() {
  * packaging run gets packages for the target rather than the host.
  */
 export function buildPluginPackages(triple = process.env.TAURI_ENV_TARGET_TRIPLE || hostTriple()) {
+  // An unfetched submodule lists no packages, and this would build an app that ships none.
+  const problem = pluginsSubmoduleProblem(resolve(PACKAGE_DIR, "../.."));
+  if (problem) throw new Error(problem);
   buildLoaderFrame();
   for (const pkg of listPackages()) buildPackage(pkg, triple);
 }

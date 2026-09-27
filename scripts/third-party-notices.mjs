@@ -65,6 +65,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { pluginsSubmoduleProblem } from "./check-plugins-submodule.mjs";
 
 const OUT = "THIRD_PARTY_NOTICES";
 
@@ -301,9 +302,14 @@ function rustExceptionSection() {
   ].join("\n");
 }
 
-/** `LICENSE` files tracked under `plugins/` (vendored tarballs excluded; they are handled above). */
+/**
+ * `LICENSE` files tracked under `plugins/` (vendored tarballs excluded; they are handled above).
+ *
+ * `--recurse-submodules` because `plugins/` is a submodule: without it `ls-files` stops at the
+ * gitlink, and every in-tree licence silently drops out of the notices.
+ */
 function inTreeLicences() {
-  return execFileSync("git", ["ls-files", "plugins"], { encoding: "utf8" })
+  return execFileSync("git", ["ls-files", "--recurse-submodules", "plugins"], { encoding: "utf8" })
     .split("\n")
     .filter((f) => /\/(LICEN[CS]E|COPYING)(\.md|\.txt)?$/i.test(f) && !f.includes("/vendor/"))
     .sort()
@@ -312,6 +318,14 @@ function inTreeLicences() {
 
 /** The installer resource that carries this file to people who install the binary. */
 const BUNDLED_AS = "../../../THIRD_PARTY_NOTICES";
+
+// An unfetched submodule has no vendored tarballs and no licences to read, and rendering anyway
+// would "regenerate" a notices file with every plugin's entry missing.
+const submoduleProblem = pluginsSubmoduleProblem(".");
+if (submoduleProblem) {
+  console.error(submoduleProblem);
+  process.exit(1);
+}
 
 const text = render();
 if (!RESOURCES.includes(BUNDLED_AS)) {
