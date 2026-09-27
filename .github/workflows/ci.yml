@@ -618,6 +618,11 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # plugins/ is a private submodule the checkout above does not fetch; see the action.
+      - uses: ./.github/actions/checkout-plugins
+        with:
+          token: ${{ secrets.PLUGINS_READ_TOKEN }}
+
       # The host ports the runner published for the two services above, which are now whatever
       # Docker had free rather than 5432 and 6379 (#341). `job.services.<id>.ports` is keyed by
       # *container* port and yields the host one; it is a step-level context, which is why this
