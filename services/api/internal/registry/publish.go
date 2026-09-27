@@ -180,7 +180,8 @@ func NewS3ObjectStore(storage *relay.S3ArchiveStorage) *S3ObjectStore {
 }
 
 func (s *S3ObjectStore) Put(ctx context.Context, key string, body []byte, contentType string) error {
-	target, err := s.storage.PresignPut(key)
+	// Internal: this is the registry's own write, and must not route through the public edge.
+	target, err := s.storage.PresignPutInternal(key)
 	if err != nil {
 		return fmt.Errorf("registry: signing the write of %q: %w", key, err)
 	}
