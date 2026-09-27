@@ -82,6 +82,11 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # plugins/ is a private submodule the checkout above does not fetch; see the action.
+      - uses: ./.github/actions/checkout-plugins
+        with:
+          token: ${{ secrets.PLUGINS_READ_TOKEN }}
+
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
         with:
           toolchain: '1.96.0'
@@ -202,6 +207,11 @@ jobs:
         run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # plugins/ is a private submodule the checkout above does not fetch; see the action.
+      - uses: ./.github/actions/checkout-plugins
+        with:
+          token: ${{ secrets.PLUGINS_READ_TOKEN }}
 
       # pnpm must be installed *before* setup-node: setup-node's `cache: pnpm`
       # resolves the store by shelling out to `pnpm store path`, which fails if
@@ -837,6 +847,11 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # plugins/ is a private submodule the checkout above does not fetch; see the action.
+      - uses: ./.github/actions/checkout-plugins
+        with:
+          token: ${{ secrets.PLUGINS_READ_TOKEN }}
+
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
         with:
           # Self-hosted runners sharing a home must not replace each other's pnpm executable.
@@ -955,6 +970,11 @@ jobs:
         run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # plugins/ is a private submodule the checkout above does not fetch; see the action.
+      - uses: ./.github/actions/checkout-plugins
+        with:
+          token: ${{ secrets.PLUGINS_READ_TOKEN }}
 
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
         with:
@@ -1142,6 +1162,11 @@ jobs:
         run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # plugins/ is a private submodule the checkout above does not fetch; see the action.
+      - uses: ./.github/actions/checkout-plugins
+        with:
+          token: ${{ secrets.PLUGINS_READ_TOKEN }}
 
       # The host port Docker picked for the service above. Empty is a failure here, not a fallback to
       # 5432, for the reason `go-db`'s identical step gives: an unset context would otherwise reach
