@@ -90,6 +90,8 @@ concurrency:
 
 permissions:
   contents: read
+  # The MinIO image is pulled from the org's GHCR mirror, a private package linked to this repo.
+  packages: read
 
 # Actions are pinned to commit SHAs, not tags, exactly as `ci.yml` and `installer.yml` are: a tag
 # is a movable pointer, so `@v3` silently re-points at whatever the action author pushes next. The
@@ -172,13 +174,15 @@ jobs:
       # object store a deployment gets. A `latest` would make this job pass against an image no
       # deployment runs, which is the divergence `docker-compose.dev.yml` records deleting a second
       # MinIO image to end.
-      MINIO_IMAGE: minio/minio:RELEASE.2025-09-07T16-13-09Z
-      # **Off: that image cannot be pulled any more** (Docker Hub deleted `minio/minio`; Quay
-      # refuses anonymous pulls -- #782, now #997). cadre-registry refuses to start without a
-      # bucket, so its boot, health and catalog steps below wait on the same switch. Its image
-      # is still built above, so a registry that no longer compiles or packages is still caught.
-      # Turn this back on with the S3 image #997 chooses, and bump MINIO_IMAGE with it.
-      REGISTRY_BOOT: 'false'
+      # The same tag, from the org's mirror: `minio/minio` no longer exists on Docker Hub and Quay
+      # refuses anonymous pulls (#782/#997), so the last community image was mirrored unmodified to
+      # ghcr.io/alayagear/minio (AGPL-3.0, labelled with its upstream source). Private and linked to
+      # this repository, so the job pulls it with its own token; see "Pull the mirrored MinIO image".
+      MINIO_IMAGE: ghcr.io/alayagear/minio:RELEASE.2025-09-07T16-13-09Z
+      # On again now that MINIO_IMAGE is the org mirror (#997). It gates the MinIO start and the
+      # registry's boot, health and catalog steps, which is the switch to flip if the mirror is
+      # ever unavailable; the registry image is built either way.
+      REGISTRY_BOOT: 'true'
       # Throwaway credentials for containers that live for about a minute and are never reachable
       # from outside the runner. This used to say "on a disposable runner", which stopped being
       # true when #298 moved the job to the persistent self-hosted fleet — the containers are
@@ -514,6 +518,24 @@ jobs:
       # that a name is never concatenated into a command, which is the property the compose
       # entrypoint spends twenty lines defending with a `case` guard. A review flagged the text
       # form, and this is cheaper than importing the guard into a job that needs one bucket.
+      # A throwaway DOCKER_CONFIG under $RUNNER_TEMP, with the credential written *into* its
+      # config.json rather than through `docker login`: this runner is persistent and shared, and
+      # a config with no `auths` makes the CLI auto-detect a native credential helper (`pass`,
+      # `secretservice`) and store the token there for every later job. An `auths` entry already
+      # present turns that detection off. The pulled image stays in the daemon for `docker run`.
+      - name: Pull the mirrored MinIO image
+        if: env.REGISTRY_BOOT == 'true'
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          export DOCKER_CONFIG="$RUNNER_TEMP/ghcr-docker-config-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -p "$DOCKER_CONFIG"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          ( umask 077
+            auth=$(printf '%s:%s' "$GITHUB_ACTOR" "$GHCR_TOKEN" | base64 | tr -d '\n')
+            printf '{"auths":{"ghcr.io":{"auth":"%s"}}}\n' "$auth" > "$DOCKER_CONFIG/config.json" )
+          docker pull -q "$MINIO_IMAGE"
+
       - name: Start MinIO and provision the registry bucket
         if: env.REGISTRY_BOOT == 'true'
         run: |
