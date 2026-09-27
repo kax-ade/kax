@@ -36,7 +36,13 @@ runs:
         # three read stdin. GNU wraps at 76 columns, so the newlines go.
         auth=$(printf '%s' "x-access-token:${PLUGINS_TOKEN}" | base64 | tr -d '\r\n')
         echo "::add-mask::${auth}"
+        # On the persistent fleet the submodule outlives the job, and actions/checkout's clean-up
+        # does not descend into it. So: take the URL from `.gitmodules` again (an earlier run may
+        # have registered another), check out the pinned commit even over local edits (`--force`),
+        # and clean what a previous run left untracked, so the sources built are the commit named.
+        git submodule sync -- plugins
         git -c "http.https://github.com/.extraheader=" \
             -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
-            submodule update --init --depth 1 plugins
+            submodule update --init --force --depth 1 plugins
+        git -C plugins clean -ffdxq
         echo "plugins/ at $(git -C plugins rev-parse --short HEAD)"

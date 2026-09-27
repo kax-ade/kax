@@ -14,7 +14,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "preinstall": "node scripts/check-plugins-submodule.mjs",
+    "preinstall": "node -e \"if (require('fs').existsSync('.gitmodules')) process.exitCode = require('child_process').spawnSync(process.execPath, ['scripts/check-plugins-submodule.mjs'], { stdio: 'inherit' }).status\"",
     "build": "pnpm -r build",
     "test": "pnpm -r --workspace-concurrency=1 test",
     "typecheck": "pnpm -r typecheck",
