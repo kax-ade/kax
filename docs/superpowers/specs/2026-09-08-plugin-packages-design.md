@@ -830,6 +830,31 @@ sustained or it fails with a timeout well before the registry could answer. Noth
 publishes an archive that large, and the fix is a per-call limit like `DownloadLimits` (which the
 download path already has) rather than a bigger constant.
 
+**Amended 2026-09-27: trusted publishing.** "Not run against any public registry in this release"
+no longer holds. The official plugins moved to their own repository (AlayaGear/gear-cadre-plugins),
+whose CI publishes them, and a person's account is the wrong credential for CI: `publish` signs in
+with the account's whole key pair, the same secret key that decrypts that person's end-to-end
+encrypted data. So a second way to authenticate was added, the scheme PyPI and npm use:
+
+- `publish --github-oidc [--oidc-audience <aud>]` fetches the run's GitHub Actions OIDC token
+  (`ACTIONS_ID_TOKEN_REQUEST_URL`, audience `cadre-registry` by default) and publishes with it. No
+  account is resolved and no secret is stored.
+- The registry's `PUT /plugins/{id}/versions/{version}` admits such a token when
+  `CADRE_REGISTRY_TRUSTED_PUBLISHERS` grants its repository, ref and optionally workflow file the
+  id's publisher. That route only: yank, unpublish and the publisher routes stay behind the user gate,
+  so a workflow can add versions and never withdraw them. The publisher must already be claimed by a
+  person, who remains its owner. `published_by` records `github:<owner>/<repo>@<ref>`.
+- Verification (`services/api/internal/registry/trusted_publishing.go`): RS256 only, `alg` pinned
+  rather than selected, `kid` required, RSA ≥ 2048 bits, `crit` and duplicate JSON members refused,
+  `iss`/`aud`/`exp`/`nbf` with a minute of skew, the ref compared exactly, the repository
+  case-insensitively as GitHub does, a workflow pin against `workflow_ref` (the initiating workflow)
+  and `job_workflow_ref` when present, and `pull_request`/`pull_request_target` runs refused outright
+  (the latter runs on the base branch, so its ref alone would match). GitHub's key set is fetched
+  lazily under `RemoteKeySet`'s bounds, so the registry boots without GitHub.
+
+`--registry` still defaults to the development stack: a publish is the one command where an
+unintended target is worse than a refusal.
+
 ## 5. Build
 
 `plugins/<dir>/` keeps its sources. A plugin's `pnpm build` produces `plugins/<dir>/dist/` in the

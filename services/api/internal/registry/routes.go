@@ -37,6 +37,7 @@ package registry
 //     about its body for the same reason.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -119,6 +120,9 @@ type RoutesConfig struct {
 	// inject a principal without minting Ed25519 tokens -- the seam internal/relay's route tests
 	// already use.
 	Verifier auth.TokenVerifier
+	// Trusted admits GitHub Actions OIDC tokens on the publish route, and only there (see
+	// trusted_publishing.go). Nil keeps the publish route people-only.
+	Trusted *TrustedPublishing
 
 	// WriteLimit is the publish/claim bucket. Zero takes DefaultWriteMax/DefaultWriteWindow.
 	WriteLimit ratelimit.Policy
@@ -140,6 +144,7 @@ type routes struct {
 	publications *Publications
 	catalog      catalog
 	authority    authority
+	trusted      *TrustedPublishing
 	writeLimit   *ratelimit.Limiter
 	trust        ratelimit.Trust
 	logger       *log.Logger
@@ -171,6 +176,7 @@ func Routes(config RoutesConfig) http.Handler {
 		publications: config.Publications,
 		catalog:      catalog{store: config.Store},
 		authority:    authority{store: config.Store},
+		trusted:      config.Trusted,
 		writeLimit:   ratelimit.NewLimiter(policy, config.MaxKeys, config.Now),
 		trust:        config.Trust,
 		logger:       logger,
@@ -193,7 +199,10 @@ func Routes(config RoutesConfig) http.Handler {
 	}
 	mux.Handle("POST "+RoutePrefix+"/publishers", user(r.limited(r.claimPublisher)))
 	mux.Handle("GET "+RoutePrefix+"/publishers/mine", user(r.myPublishers))
-	mux.Handle("PUT "+RoutePrefix+"/plugins/{id}/versions/{version}", user(r.limited(r.publish)))
+	// The one route a trusted-publishing token may reach. It is the user gate plus a second door
+	// for an RS256 token, not a looser version of the user gate: yank and unpublish below keep
+	// `user` alone, so a workflow can add versions and never withdraw them.
+	mux.Handle("PUT "+RoutePrefix+"/plugins/{id}/versions/{version}", r.publisherGate(user(r.limited(r.publish)), r.limited(r.publish)))
 	mux.Handle("DELETE "+RoutePrefix+"/plugins/{id}/versions/{version}", user(r.yank))
 	mux.Handle("DELETE "+RoutePrefix+"/plugins/{id}", user(r.unpublish))
 	return mux
@@ -450,8 +459,11 @@ var publishContentTypes = map[string]bool{
 }
 
 func (r *routes) publish(w http.ResponseWriter, request *http.Request) {
-	principal, ok := auth.PrincipalFrom(request.Context())
-	if !ok {
+	// Exactly one of the two gates admitted this request: a person (auth.RequireUserFrom) or a
+	// verified GitHub workflow (publisherGate).
+	principal, isPerson := auth.PrincipalFrom(request.Context())
+	workflow, isWorkflow := trustedIdentityFrom(request.Context())
+	if !isPerson && !isWorkflow {
 		r.writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
@@ -478,7 +490,15 @@ func (r *routes) publish(w http.ResponseWriter, request *http.Request) {
 
 	// Authorization **before the body is read**, so a caller with no claim on the namespace never
 	// gets to hand this process 256 MiB.
-	allowed, err := r.authority.mayPublish(request.Context(), principal.ID, id)
+	var allowed bool
+	var err error
+	publishedBy := principal.ID
+	if isWorkflow {
+		allowed, err = r.authority.mayPublishFromWorkflow(request.Context(), r.trusted, workflow, id)
+		publishedBy = workflow.Actor()
+	} else {
+		allowed, err = r.authority.mayPublish(request.Context(), principal.ID, id)
+	}
 	if err != nil {
 		r.fail(w, "authorizing a publish", err)
 		return
@@ -498,7 +518,7 @@ func (r *routes) publish(w http.ResponseWriter, request *http.Request) {
 		PluginID:    id,
 		Version:     version,
 		Platform:    platform,
-		PublishedBy: principal.ID,
+		PublishedBy: publishedBy,
 		Archive:     body,
 	})
 	switch {
@@ -646,6 +666,47 @@ func (r *routes) pluginVersion(w http.ResponseWriter, request *http.Request) (st
 // ---------------------------------------------------------------------------------------------
 // The write bucket
 // ---------------------------------------------------------------------------------------------
+
+// publisherGate routes a publish to the verifier its token belongs to.
+//
+// An RS256 bearer goes to trusted publishing, when it is configured; everything else -- including
+// an RS256 token on a registry with no mapping -- goes to the user gate, which refuses it as it
+// refuses any token cadre-api did not sign. Choosing by the unverified header is safe because both
+// sides then verify in full: this picks a verifier, it never admits a request.
+//
+// A token that fails verification gets the user gate's 401 body, byte for byte (`{"error":
+// "unauthorized"}`), with no reason attached, so the two doors cannot be told apart by probing.
+func (r *routes) publisherGate(people http.Handler, workflows http.HandlerFunc) http.Handler {
+	if r.trusted == nil {
+		return people
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		header := request.Header.Get("Authorization")
+		token := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
+		if !strings.HasPrefix(header, "Bearer ") || token == "" || !r.trusted.Claims(token) {
+			people.ServeHTTP(w, request)
+			return
+		}
+		identity, err := r.trusted.Verify(token)
+		if err != nil {
+			r.logger.Printf("registry: refused a trusted-publishing token: %v", err)
+			r.writeError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		workflows(w, request.WithContext(withTrustedIdentity(request.Context(), identity)))
+	})
+}
+
+type trustedIdentityKey struct{}
+
+func withTrustedIdentity(ctx context.Context, id TrustedIdentity) context.Context {
+	return context.WithValue(ctx, trustedIdentityKey{}, id)
+}
+
+func trustedIdentityFrom(ctx context.Context) (TrustedIdentity, bool) {
+	id, ok := ctx.Value(trustedIdentityKey{}).(TrustedIdentity)
+	return id, ok
+}
 
 // limited puts the write bucket in front of a handler.
 //

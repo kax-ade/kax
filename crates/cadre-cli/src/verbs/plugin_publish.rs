@@ -3,15 +3,18 @@
 //! Spec: `docs/superpowers/specs/2026-09-08-plugin-packages-design.md` §4.4, against the ten routes
 //! of §4.3 (`services/api/internal/registry/routes.go`).
 //!
-//! # Internal use only in this release
+//! # Two ways to authenticate
 //!
-//! **Nothing is published to any public registry in this release.** The verb exists so the registry
-//! can be driven end to end from a command line, and the only target is the development stack — so
-//! `--registry` defaults to [`DEV_REGISTRY_URL`] rather than to the official URL the client's
-//! `DEFAULT_REGISTRY_URL` holds. That default is the honest one: a verb that defaulted to a public
-//! registry nobody may publish to would refuse on the server for a reason the person could not read
-//! off the command they typed. The long help says so too, because a `--help` reader is exactly the
-//! person about to try it.
+//! As the signed-in account (the default): the relay's api-token, whose user must own the id's
+//! publisher. Or, with `--github-oidc` in a GitHub Actions job, as the **workflow**: the OIDC token
+//! GitHub mints for the run, which the registry admits when `CADRE_REGISTRY_TRUSTED_PUBLISHERS`
+//! grants that repository, ref and workflow the publisher (`services/api/internal/registry/
+//! trusted_publishing.go`). The second is how the official plugins' CI publishes without holding
+//! anyone's account key, and it needs no account on the machine at all.
+//!
+//! `--registry` still defaults to [`DEV_REGISTRY_URL`], not to the client's `DEFAULT_REGISTRY_URL`:
+//! a publish is the one command where an unintended target is worse than a refusal, so the
+//! production registry is something a caller names.
 //!
 //! # The id and the version are read out of the archive, never asked for
 //!
@@ -36,8 +39,8 @@
 //! is the vocabulary check §4.4 asks for locally — the registry's own answer to a bad platform is a
 //! `400` after the whole body has been offered, and a typo in a flag should not cost an upload.
 //!
-//! Remotely: whether this account owns the publisher prefix, and whether that version already
-//! exists. Neither is knowable from here, and neither is guessed.
+//! Remotely: whether this account (or workflow) may publish under the prefix, and whether that
+//! version already exists. Neither is knowable from here, and neither is guessed.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -376,7 +379,26 @@ pub async fn publish_archive(
                 request.archive.plugin_id
             )
         })?;
+    let response = with_body_redacted(response, request.token);
     answered(request, &response).map_err(|message| without_token(message, request.token))
+}
+
+/// The response with every occurrence of `token` in its body replaced, **before** anything reads
+/// the body. [`detail`] cuts a body at 200 characters, and a token echoed across that cut would
+/// leave a prefix [`without_token`] can no longer recognise -- so the sweep has to happen while the
+/// token is still whole. `without_token` still runs on the finished message as well.
+fn with_body_redacted(response: HttpResponse, token: &str) -> HttpResponse {
+    if token.len() < MIN_REDACTABLE_TOKEN {
+        return response;
+    }
+    let text = String::from_utf8_lossy(&response.body);
+    if !text.contains(token) {
+        return response;
+    }
+    HttpResponse {
+        status: response.status,
+        body: text.replace(token, "<redacted>").into_bytes(),
+    }
 }
 
 /// The status, as a sentence. Split from [`publish_archive`] so that **one** exit sweeps the token
@@ -554,42 +576,21 @@ pub async fn run_publish(args: &PluginPublishArgs) -> u8 {
         Err(message) => return report_error(&message),
     };
 
-    let config_dir = cadred::paths::default_config_dir();
-    // No `migrate_user_config` call of its own: `resolve_account` runs the legacy migration itself,
-    // and calling it here would run it twice per invocation -- the duplication `ps_verb`'s own
-    // comment records. Raised by an independent review pass as "a refusal that changed
-    // configuration"; the migration is idempotent and is what makes a legacy `user.json` visible to
-    // `resolve_account` at all, so the answer is to have one caller rather than to reorder it.
-    let user = match cadred::paths::resolve_account(&config_dir, args.relay_url.as_deref()) {
-        Ok(account) => account,
-        Err(cadred::paths::AccountRefusal::NotSignedIn) => {
-            eprintln!("{}", super::NOT_LOGGED_IN);
-            return 1;
-        }
-        Err(refusal) => {
-            eprintln!("{refusal}");
-            return 1;
-        }
-    };
-    let relay_url = args
-        .relay_url
-        .clone()
-        .unwrap_or_else(|| user.relay_url.clone());
     let http: Arc<dyn HttpTransport> = Arc::new(cadred::http::DaemonHttpTransport::default());
-    // The **relay** audience: the registry verifies the same api-token the relay issues (§4.1), so
-    // there is no second credential to obtain and no second key to keep.
-    let token = match cadre_forwarder::rest::RelayRest::new(
-        relay_url.strip_suffix('/').unwrap_or(&relay_url),
-        user.user_id.clone(),
-        user.public_key.clone(),
-        user.secret_key.clone(),
-        http.clone(),
-    )
-    .authenticate()
-    .await
-    {
-        Ok(token) => token,
-        Err(err) => return report_error(&format!("could not authenticate to {relay_url}: {err}")),
+    let token = if args.github_oidc {
+        let audience = args
+            .oidc_audience
+            .as_deref()
+            .unwrap_or(DEFAULT_OIDC_AUDIENCE);
+        match github_oidc_token(http.as_ref(), &|name| std::env::var(name).ok(), audience).await {
+            Ok(token) => token,
+            Err(message) => return report_error(&message),
+        }
+    } else {
+        match account_token(http.clone(), args.relay_url.as_deref()).await {
+            Ok(token) => token,
+            Err(code) => return code,
+        }
     };
 
     let published = publish_archive(
@@ -614,6 +615,134 @@ pub async fn run_publish(args: &PluginPublishArgs) -> u8 {
         }
         Err(message) => report_error(&message),
     }
+}
+
+/// The signed-in account's api-token, or the exit code of a refusal already printed.
+async fn account_token(
+    http: Arc<dyn HttpTransport>,
+    relay_url: Option<&str>,
+) -> Result<String, u8> {
+    let config_dir = cadred::paths::default_config_dir();
+    // No `migrate_user_config` call of its own: `resolve_account` runs the legacy migration itself,
+    // and calling it here would run it twice per invocation -- the duplication `ps_verb`'s own
+    // comment records. Raised by an independent review pass as "a refusal that changed
+    // configuration"; the migration is idempotent and is what makes a legacy `user.json` visible to
+    // `resolve_account` at all, so the answer is to have one caller rather than to reorder it.
+    let user = match cadred::paths::resolve_account(&config_dir, relay_url) {
+        Ok(account) => account,
+        Err(cadred::paths::AccountRefusal::NotSignedIn) => {
+            eprintln!("{}", super::NOT_LOGGED_IN);
+            return Err(1);
+        }
+        Err(refusal) => {
+            eprintln!("{refusal}");
+            return Err(1);
+        }
+    };
+    let relay_url = relay_url.map_or_else(|| user.relay_url.clone(), str::to_string);
+    // The **relay** audience: the registry verifies the same api-token the relay issues (§4.1), so
+    // there is no second credential to obtain and no second key to keep.
+    cadre_forwarder::rest::RelayRest::new(
+        relay_url.strip_suffix('/').unwrap_or(&relay_url),
+        user.user_id.clone(),
+        user.public_key.clone(),
+        user.secret_key.clone(),
+        http,
+    )
+    .authenticate()
+    .await
+    .map_err(|err| report_error(&format!("could not authenticate to {relay_url}: {err}")))
+}
+
+// ---------------------------------------------------------------------------------------------
+// --github-oidc
+// ---------------------------------------------------------------------------------------------
+
+/// What `--github-oidc` requests by default: the registry's `DefaultOIDCAudience`.
+pub const DEFAULT_OIDC_AUDIENCE: &str = "cadre-registry";
+
+/// The two variables a GitHub Actions job granted `id-token: write` carries.
+const OIDC_REQUEST_URL: &str = "ACTIONS_ID_TOKEN_REQUEST_URL";
+const OIDC_REQUEST_TOKEN: &str = "ACTIONS_ID_TOKEN_REQUEST_TOKEN";
+
+/// Ask GitHub for this run's OIDC token, minted for `audience`.
+///
+/// `env` is a seam so a test never touches the process environment. The request token is a
+/// credential of its own -- it mints tokens for any audience until the job ends -- so it is sent as
+/// a header only and swept out of every message, the rule [`publish_archive`] applies to the
+/// registry token.
+pub async fn github_oidc_token(
+    http: &dyn HttpTransport,
+    env: &dyn Fn(&str) -> Option<String>,
+    audience: &str,
+) -> Result<String, String> {
+    let (Some(url), Some(request_token)) = (
+        env(OIDC_REQUEST_URL).filter(|v| !v.is_empty()),
+        env(OIDC_REQUEST_TOKEN).filter(|v| !v.is_empty()),
+    ) else {
+        return Err(format!(
+            "--github-oidc works only inside a GitHub Actions job granted \
+             `permissions: id-token: write` ({OIDC_REQUEST_URL} and {OIDC_REQUEST_TOKEN} are not set)"
+        ));
+    };
+    if audience.is_empty() || audience.chars().any(char::is_control) {
+        return Err("--oidc-audience must be a non-empty string".to_string());
+    }
+    let separator = if url.contains('?') { '&' } else { '?' };
+    let url = format!("{url}{separator}audience={}", percent_encode(audience));
+    let response = http
+        .send(HttpRequest {
+            method: "GET",
+            url,
+            headers: vec![
+                (
+                    "authorization".to_string(),
+                    format!("bearer {request_token}"),
+                ),
+                ("accept".to_string(), "application/json".to_string()),
+            ],
+            body: None,
+        })
+        .await
+        .map_err(|err| {
+            without_token(
+                format!("could not reach GitHub's OIDC token endpoint: {err}"),
+                &request_token,
+            )
+        })?;
+    let response = with_body_redacted(response, &request_token);
+    if response.status != 200 {
+        return Err(without_token(
+            format!(
+                "GitHub's OIDC token endpoint answered {}: {}",
+                response.status,
+                detail(&response)
+            ),
+            &request_token,
+        ));
+    }
+    serde_json::from_slice::<serde_json::Value>(&response.body)
+        .ok()
+        .and_then(|body| {
+            body.get("value")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        })
+        .filter(|token| !token.is_empty())
+        .ok_or_else(|| "GitHub's OIDC token endpoint answered without a token".to_string())
+}
+
+/// RFC 3986 unreserved characters pass; everything else is `%XX`.
+fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1209,5 +1338,116 @@ mod tests {
     fn the_publisher_prefix_is_the_part_before_the_first_dot() {
         assert_eq!(publisher_of("cadretest.hello-frame"), "cadretest");
         assert_eq!(publisher_of("hello-frame"), "hello-frame");
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // --github-oidc
+    // -----------------------------------------------------------------------------------------
+
+    const REQUEST_TOKEN: &str = "ghs-request-token-0123456789";
+
+    fn actions_env(url: &str) -> impl Fn(&str) -> Option<String> + '_ {
+        move |name| match name {
+            "ACTIONS_ID_TOKEN_REQUEST_URL" => Some(url.to_string()),
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN" => Some(REQUEST_TOKEN.to_string()),
+            _ => None,
+        }
+    }
+
+    /// Inside a job: the audience is appended to GitHub's URL, the request token is a header, and
+    /// the answer's `value` is the token.
+    #[tokio::test]
+    async fn github_oidc_asks_for_the_registrys_audience_with_the_request_token_as_a_header() {
+        let http = Canned::new(200, r#"{"count":1,"value":"eyJ.oidc.token"}"#);
+        let env = actions_env("https://pipelines.example/token?api-version=2.0");
+        let token = github_oidc_token(http.as_ref(), &env, DEFAULT_OIDC_AUDIENCE)
+            .await
+            .expect("a token");
+        assert_eq!(token, "eyJ.oidc.token");
+        let seen = http.only();
+        assert_eq!(seen.method, "GET");
+        assert_eq!(
+            seen.url,
+            "https://pipelines.example/token?api-version=2.0&audience=cadre-registry"
+        );
+        assert_eq!(
+            header(&seen, "authorization").as_deref(),
+            Some(format!("bearer {REQUEST_TOKEN}").as_str())
+        );
+        assert!(
+            !seen.url.contains(REQUEST_TOKEN),
+            "the request token is in the URL"
+        );
+
+        // A URL with no query gets `?`, and an audience that is a URL is percent-encoded.
+        let http = Canned::new(200, r#"{"value":"t2"}"#);
+        let env = actions_env("https://pipelines.example/token");
+        github_oidc_token(http.as_ref(), &env, "https://relay.example.com")
+            .await
+            .expect("a token");
+        assert_eq!(
+            http.only().url,
+            "https://pipelines.example/token?audience=https%3A%2F%2Frelay.example.com"
+        );
+    }
+
+    /// Outside Actions nothing is sent, and the refusal says what the job needs.
+    #[tokio::test]
+    async fn github_oidc_outside_actions_refuses_without_a_request() {
+        let http = Canned::new(200, r#"{"value":"t"}"#);
+        let refused = github_oidc_token(http.as_ref(), &|_| None, DEFAULT_OIDC_AUDIENCE)
+            .await
+            .expect_err("refused");
+        assert!(refused.contains("id-token: write"), "{refused}");
+        assert!(
+            http.seen.lock().expect("seen").is_empty(),
+            "a request was sent"
+        );
+    }
+
+    /// A refusal from GitHub never prints the request token, even when the body echoes it; and a
+    /// 200 without a token is an error, not an empty bearer.
+    #[tokio::test]
+    async fn github_oidc_never_prints_the_request_token_and_refuses_an_empty_answer() {
+        let echo = format!(r#"{{"error":"bad bearer {REQUEST_TOKEN}"}}"#);
+        let http = Canned::new(403, &echo);
+        let env = actions_env("https://pipelines.example/token");
+        let refused = github_oidc_token(http.as_ref(), &env, DEFAULT_OIDC_AUDIENCE)
+            .await
+            .expect_err("refused");
+        assert!(refused.contains("403"), "{refused}");
+        assert!(!refused.contains(REQUEST_TOKEN), "leaked: {refused}");
+
+        // Echoed across the 200-character cut `detail` makes: the sweep must see the token whole.
+        let padded = format!(r#"{{"error":"{}{REQUEST_TOKEN}"}}"#, "x".repeat(190));
+        let http = Canned::new(403, &padded);
+        let cut = github_oidc_token(http.as_ref(), &env, DEFAULT_OIDC_AUDIENCE)
+            .await
+            .expect_err("refused");
+        assert!(!cut.contains(&REQUEST_TOKEN[..8]), "a prefix leaked: {cut}");
+
+        let http = Canned::new(200, r#"{"value":""}"#);
+        let empty = github_oidc_token(http.as_ref(), &env, DEFAULT_OIDC_AUDIENCE)
+            .await
+            .expect_err("refused");
+        assert!(empty.contains("without a token"), "{empty}");
+    }
+
+    /// `--oidc-audience` means nothing without `--github-oidc`, and `--relay-url` names an account
+    /// the workflow mode does not use.
+    #[test]
+    fn github_oidc_flags_parse_only_in_sensible_combinations() {
+        use clap::Parser as _;
+        let parse = |args: &[&str]| {
+            crate::cli::Cli::try_parse_from(
+                ["cadre", "plugin", "publish", "x.tgz"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        assert!(parse(&["--github-oidc"]).is_ok());
+        assert!(parse(&["--github-oidc", "--oidc-audience", "a"]).is_ok());
+        assert!(parse(&["--oidc-audience", "a"]).is_err());
+        assert!(parse(&["--github-oidc", "--relay-url", "https://r.example"]).is_err());
     }
 }

@@ -445,6 +445,12 @@ services:
       # anchor, and over plaintext substituting it substitutes the signing key for every token
       # this service accepts.
       CADRE_API_JWKS_ALLOW_PLAINTEXT: "true"
+      # Trusted publishing (.env.example, "Plugin registry"): which GitHub Actions workflows may
+      # publish under which publisher with their OIDC token. Empty leaves the publish route
+      # people-only. The key set is fetched from token.actions.githubusercontent.com, an external
+      # host, so it is deliberately *not* in NO_PROXY below.
+      CADRE_REGISTRY_TRUSTED_PUBLISHERS: ${CADRE_REGISTRY_TRUSTED_PUBLISHERS:-}
+      CADRE_REGISTRY_OIDC_AUDIENCE: ${CADRE_REGISTRY_OIDC_AUDIENCE:-cadre-registry}
       # The fourth service to meet the injected-proxy trap; see the identical two lines on
       # cadre-relay above. This one fetches the key set from `cadre-api` at boot and refuses to
       # start without it, so without these it restart-loops on a 502 from the host's proxy.
