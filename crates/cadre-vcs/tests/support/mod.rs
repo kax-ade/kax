@@ -52,7 +52,9 @@ impl TempDir {
     pub fn new(prefix: &str) -> std::io::Result<Self> {
         let path = std::env::temp_dir().join(format!("{prefix}{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&path)?;
-        Ok(Self { path: resolved(&path) })
+        Ok(Self {
+            path: resolved(&path),
+        })
     }
 
     #[must_use]

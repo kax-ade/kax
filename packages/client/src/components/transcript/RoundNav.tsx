@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
-import type { Round, RoundStub } from "./rounds.js";
+import type { RoundStub } from "./rounds.js";
+import { FOCUS_RING_ROW } from "../ui/focus.js";
+import { truncateForTooltip } from "../../lib/tooltip.js";
 
 /**
  * A column of dots down the left of the transcript, one per prompt.
@@ -39,7 +41,6 @@ const REVEAL_TIMEOUT_MS = 2_000;
 
 export function RoundNav({
   rounds,
-  mounted,
   runningKey,
   frameRef,
   onReveal,
@@ -53,14 +54,6 @@ export function RoundNav({
    * quietly indexing a slice of it.
    */
   rounds: readonly RoundStub[];
-  /**
-   * The rounds that are on screen right now, richer than the stubs above.
-   *
-   * Joined on the key so a mounted round's dot can still show a failed tool call in it, which a stub
-   * cannot know without the linear scan `indexRounds` exists to avoid. A round outside the window
-   * falls back to its own reported outcome, which is available for all of them.
-   */
-  mounted: readonly Round[];
   /** The round that is live, so its dot can pulse. `undefined` when nothing is running. */
   runningKey: string | undefined;
   /**
@@ -103,6 +96,7 @@ export function RoundNav({
     again: a synchronous burst that would have spent every attempt before the commit it was waiting
     for ever arrived. The give-up is a *clock* instead, below, so waiting costs nothing.
   */
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- runs after every commit by design, see above; it only ever clears `pending`
   useEffect(() => {
     if (pending === undefined) return;
     if (scrollToRound(viewportOf(frameRef.current), pending)) setPending(undefined);
@@ -120,8 +114,6 @@ export function RoundNav({
     const timer = setTimeout(() => setPending(undefined), REVEAL_TIMEOUT_MS);
     return () => clearTimeout(timer);
   }, [pending]);
-  /** By key, so a mounted round's dot keeps the tool-level `failed` a stub cannot see. */
-  const live = useMemo(() => new Map(mounted.map((round) => [round.key, round])), [mounted]);
 
   // Nothing to index. A rail holding one dot is chrome pretending to be a control.
   if (rounds.length < 2) return null;
@@ -140,7 +132,9 @@ export function RoundNav({
         deliberately out of scope here: it needs a measure-and-reflow loop against a scroll box whose
         content changes size constantly, and the rail is useful without it.
       */
-      className="scrollbar-none flex w-7 shrink-0 flex-col items-center justify-center gap-1.5 overflow-y-auto py-3"
+      // Centred only while it fits: auto margins on the ends, not `justify-center`, so a long rail
+      // starts at its scroll origin instead of above it.
+      className="scrollbar-none flex w-7 shrink-0 flex-col items-center gap-1.5 overflow-y-auto py-3 [&>*:first-child]:mt-auto [&>*:last-child]:mb-auto"
     >
       {rounds.map((round) => {
         const running = round.key === runningKey;
@@ -165,8 +159,9 @@ export function RoundNav({
             {...(active ? { "data-round-dot-active": "" } : {})}
             // `title` as well as the accessible name: the name is what a screen reader announces,
             // the title is what a sighted reader gets on hover, and the two carry the same words on
-            // purpose.
-            title={name}
+            // purpose. The title is cut, though: a round's name is its whole prompt, and a native
+            // tooltip draws every line of it (#976).
+            title={truncateForTooltip(name)}
             aria-label={name}
             aria-current={active ? "true" : undefined}
             onClick={() => {
@@ -192,7 +187,7 @@ export function RoundNav({
               trackpad and unreachable with a finger, so the button is the full 28px of the rail and
               the visible mark is the span.
             */
-            className="flex h-4 w-full items-center justify-center"
+            className={`flex h-4 w-full shrink-0 items-center justify-center rounded-sm ${FOCUS_RING_ROW}`}
           >
             <span
               aria-hidden

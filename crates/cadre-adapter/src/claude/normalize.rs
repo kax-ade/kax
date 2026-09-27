@@ -14,26 +14,41 @@ use crate::types::NormalizedEvent;
 /// carries the ones that matter.
 #[must_use]
 pub fn normalize_claude(raw: &Value) -> Vec<NormalizedEvent> {
-    let Some(msg) = raw.as_object() else { return Vec::new() };
+    let Some(msg) = raw.as_object() else {
+        return Vec::new();
+    };
     match msg.get("type").and_then(Value::as_str) {
         Some("assistant") => blocks_of(raw).iter().flat_map(assistant_block).collect(),
         Some("user") => blocks_of(raw).iter().flat_map(user_block).collect(),
         Some("system") => {
-            let phase = msg.get("subtype").and_then(Value::as_str).unwrap_or("system");
-            let mut out = vec![NormalizedEvent::new(EventKind::Status, json!({ "phase": phase }))];
+            let phase = msg
+                .get("subtype")
+                .and_then(Value::as_str)
+                .unwrap_or("system");
+            let mut out = vec![NormalizedEvent::new(
+                EventKind::Status,
+                json!({ "phase": phase }),
+            )];
             if phase == "init" {
                 out.extend(init_mcp_status(msg));
             }
             out
         }
         Some("result") => {
-            if msg.get("is_error").and_then(Value::as_bool).unwrap_or(false) {
+            if msg
+                .get("is_error")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
                 let message = msg
                     .get("result")
                     .and_then(Value::as_str)
                     .or_else(|| msg.get("subtype").and_then(Value::as_str))
                     .unwrap_or("error");
-                vec![NormalizedEvent::new(EventKind::Error, json!({ "message": message }))]
+                vec![NormalizedEvent::new(
+                    EventKind::Error,
+                    json!({ "message": message }),
+                )]
             } else {
                 let mut data = serde_json::Map::new();
                 data.insert("phase".into(), json!("result"));
@@ -128,7 +143,10 @@ pub fn todo_write_plan(name: &str, input: &Value) -> Option<NormalizedEvent> {
     // abandoned it. Extracted after an independent review found the same defect in both copies and
     // only one of them fixed.
     let entries = plan_entries(todos, "content", snake_case_status)?;
-    Some(NormalizedEvent::new(EventKind::Plan, json!({ "entries": entries })))
+    Some(NormalizedEvent::new(
+        EventKind::Plan,
+        json!({ "entries": entries }),
+    ))
 }
 
 /// The `mcp_status` roster a `system/init` frame carries, read out of the frame's fields.
@@ -161,12 +179,22 @@ pub fn todo_write_plan(name: &str, input: &Value) -> Option<NormalizedEvent> {
 /// path has no spawn request to consult and leaves it absent.
 fn init_mcp_status(fields: &serde_json::Map<String, Value>) -> Option<NormalizedEvent> {
     let listed = fields.get("mcp_servers")?.as_array()?;
-    let names: Vec<&str> = listed.iter().filter_map(|s| s.get("name")?.as_str()).collect();
+    let names: Vec<&str> = listed
+        .iter()
+        .filter_map(|s| s.get("name")?.as_str())
+        .collect();
     // Every tool billed to the one server whose folded name is the longest prefix it carries.
     let mut counts = std::collections::HashMap::<&str, usize>::new();
-    let prefixes: Vec<(&str, String)> =
-        names.iter().map(|name| (*name, format!("mcp__{}__", tool_name_stem(name)))).collect();
-    for tool in fields.get("tools").and_then(Value::as_array).into_iter().flatten() {
+    let prefixes: Vec<(&str, String)> = names
+        .iter()
+        .map(|name| (*name, format!("mcp__{}__", tool_name_stem(name))))
+        .collect();
+    for tool in fields
+        .get("tools")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         let Some(tool) = tool.as_str() else { continue };
         let owner = prefixes
             .iter()
@@ -181,7 +209,10 @@ fn init_mcp_status(fields: &serde_json::Map<String, Value>) -> Option<Normalized
         .iter()
         .filter_map(|server| {
             let name = server.get("name")?.as_str()?;
-            let status = server.get("status").and_then(Value::as_str).unwrap_or("pending");
+            let status = server
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("pending");
             let mut row = json!({ "name": name, "status": status });
             if let Some(count) = counts.get(name).filter(|c| **c > 0) {
                 row["tools"] = json!(count);
@@ -191,7 +222,9 @@ fn init_mcp_status(fields: &serde_json::Map<String, Value>) -> Option<Normalized
         .collect();
     if let Some(errors) = fields.get("mcp_server_errors").and_then(Value::as_array) {
         for error in errors {
-            let Some(name) = error.get("name").and_then(Value::as_str) else { continue };
+            let Some(name) = error.get("name").and_then(Value::as_str) else {
+                continue;
+            };
             let mut row = json!({ "name": name, "status": "failed" });
             if let Some(message) = error.get("message").and_then(Value::as_str) {
                 row["error"] = json!(message);
@@ -200,13 +233,22 @@ fn init_mcp_status(fields: &serde_json::Map<String, Value>) -> Option<Normalized
         }
     }
     servers.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-    Some(NormalizedEvent::new(EventKind::McpStatus, json!({ "servers": servers })))
+    Some(NormalizedEvent::new(
+        EventKind::McpStatus,
+        json!({ "servers": servers }),
+    ))
 }
 
 /// A server name as it appears inside an `mcp__<server>__<tool>` tool name. See [`init_mcp_status`].
 fn tool_name_stem(name: &str) -> String {
     name.chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect()
 }
 
@@ -239,9 +281,12 @@ fn assistant_block(block: &Value) -> Vec<NormalizedEvent> {
             out.extend(todo_write_plan(name.as_str().unwrap_or_default(), &input));
             out
         }
-        Some("thinking") => {
-            thinking_status(block.get("thinking").and_then(Value::as_str).unwrap_or_default())
-        }
+        Some("thinking") => thinking_status(
+            block
+                .get("thinking")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        ),
         // `redacted_thinking`, and anything the model API adds next.
         _ => Vec::new(),
     }
@@ -316,7 +361,11 @@ pub fn normalize_sdk_message(msg: &cadre_claude_sdk::Message) -> Vec<NormalizedE
             .blocks()
             .iter()
             .flat_map(|block| match block {
-                ContentBlock::ToolResult { tool_use_id, content, is_error } => {
+                ContentBlock::ToolResult {
+                    tool_use_id,
+                    content,
+                    is_error,
+                } => {
                     let output = match content {
                         Value::String(s) => s.clone(),
                         Value::Null => String::new(),
@@ -331,7 +380,10 @@ pub fn normalize_sdk_message(msg: &cadre_claude_sdk::Message) -> Vec<NormalizedE
             })
             .collect(),
         Message::System(m) => {
-            let mut out = vec![NormalizedEvent::new(EventKind::Status, json!({ "phase": m.subtype }))];
+            let mut out = vec![NormalizedEvent::new(
+                EventKind::Status,
+                json!({ "phase": m.subtype }),
+            )];
             if m.subtype == "init" {
                 out.extend(init_mcp_status(&m.extra));
             }
@@ -340,7 +392,10 @@ pub fn normalize_sdk_message(msg: &cadre_claude_sdk::Message) -> Vec<NormalizedE
         Message::Result(m) => {
             if m.is_error {
                 let message = m.result.clone().unwrap_or_else(|| m.subtype.clone());
-                vec![NormalizedEvent::new(EventKind::Error, json!({ "message": message }))]
+                vec![NormalizedEvent::new(
+                    EventKind::Error,
+                    json!({ "message": message }),
+                )]
             } else {
                 let mut data = serde_json::Map::new();
                 data.insert("phase".into(), json!("result"));
@@ -433,7 +488,11 @@ mod tests {
     #[test]
     fn an_init_frame_yields_the_mcp_roster_beside_its_status() {
         let events = normalize_claude(&init_frame());
-        assert_eq!(events.len(), 2, "status first, roster beside it: {events:?}");
+        assert_eq!(
+            events.len(),
+            2,
+            "status first, roster beside it: {events:?}"
+        );
         assert_eq!(events[0].kind, EventKind::Status);
         assert_eq!(events[0].data, json!({ "phase": "init" }));
         assert_eq!(events[1].kind, EventKind::McpStatus);
@@ -483,17 +542,21 @@ mod tests {
     /// key says nothing about MCP, and `servers: []` would say *there are none*.
     #[test]
     fn an_init_frame_without_a_roster_yields_only_its_status() {
-        let events = normalize_claude(&json!({ "type": "system", "subtype": "init", "session_id": "s" }));
+        let events =
+            normalize_claude(&json!({ "type": "system", "subtype": "init", "session_id": "s" }));
         assert_eq!(events.len(), 1, "{events:?}");
         assert_eq!(events[0].kind, EventKind::Status);
 
         // And an *empty* roster is a statement the CLI made, and is carried.
-        let none = normalize_claude(&json!({ "type": "system", "subtype": "init", "mcp_servers": [] }));
+        let none =
+            normalize_claude(&json!({ "type": "system", "subtype": "init", "mcp_servers": [] }));
         assert_eq!(none.len(), 2, "{none:?}");
         assert_eq!(none[1].data, json!({ "servers": [] }));
 
         // Other system subtypes carry no roster whatever fields they have.
-        let other = normalize_claude(&json!({ "type": "system", "subtype": "compact_boundary", "mcp_servers": [] }));
+        let other = normalize_claude(
+            &json!({ "type": "system", "subtype": "compact_boundary", "mcp_servers": [] }),
+        );
         assert_eq!(other.len(), 1, "{other:?}");
     }
 
@@ -512,7 +575,11 @@ mod tests {
                 ] },
             }] },
         }));
-        assert_eq!(events.len(), 2, "the call is emitted beside the plan, not replaced: {events:?}");
+        assert_eq!(
+            events.len(),
+            2,
+            "the call is emitted beside the plan, not replaced: {events:?}"
+        );
         assert_eq!(events[0].kind, EventKind::ToolCall);
         assert_eq!(events[0].data["toolCallId"], json!("t1"));
         assert_eq!(events[1].kind, EventKind::Plan);
@@ -536,7 +603,10 @@ mod tests {
         assert_eq!(cleared.data["entries"], json!([]));
 
         assert!(plan(json!({})).is_none(), "nothing was said about a plan");
-        assert!(plan(json!({ "todos": "all of them" })).is_none(), "not a list");
+        assert!(
+            plan(json!({ "todos": "all of them" })).is_none(),
+            "not a list"
+        );
         assert!(
             plan(json!({ "todos": [{ "activeForm": "x" }] })).is_none(),
             "every row was unreadable, so a clear would delete a plan the agent still holds",
@@ -594,7 +664,10 @@ mod tests {
     #[test]
     fn no_other_tool_is_read_as_a_plan() {
         assert!(todo_write_plan("Bash", &json!({ "todos": [{ "content": "x" }] })).is_none());
-        assert!(todo_write_plan("todowrite", &json!({ "todos": [] })).is_none(), "exact name");
+        assert!(
+            todo_write_plan("todowrite", &json!({ "todos": [] })).is_none(),
+            "exact name"
+        );
     }
 
     #[test]
@@ -609,7 +682,11 @@ mod tests {
         }));
         // Three, and it used to be two: this test carried the assertion that "the thinking block is
         // not SDK conversation", which is what made the thinking line unreachable on a live session.
-        assert_eq!(events.len(), 3, "every block is one event, in block order: {events:?}");
+        assert_eq!(
+            events.len(),
+            3,
+            "every block is one event, in block order: {events:?}"
+        );
         assert_eq!(events[0].kind, EventKind::AssistantText);
         assert_eq!(events[1].kind, EventKind::Status);
         assert_eq!(events[1].data["phase"], json!("thinking"));
@@ -636,10 +713,17 @@ mod tests {
             panic!("the SDK wire router did not read this as a message");
         };
         let events = normalize_sdk_message(&typed);
-        assert_eq!(events.len(), 1, "one status, not a dropped block: {events:?}");
+        assert_eq!(
+            events.len(),
+            1,
+            "one status, not a dropped block: {events:?}"
+        );
         assert_eq!(events[0].kind, EventKind::Status);
         assert_eq!(events[0].data["phase"], json!("thinking"));
-        assert_eq!(events[0].data["detail"], json!("The ack lands before the flush."));
+        assert_eq!(
+            events[0].data["detail"],
+            json!("The ack lands before the flush.")
+        );
         // `structured` absent is load-bearing: `thinkingPiece` refuses a status that carries one.
         assert!(events[0].data.get("structured").is_none(), "{events:?}");
     }
@@ -684,7 +768,10 @@ mod tests {
             panic!("the SDK wire router did not read this as a message");
         };
         let events = normalize_sdk_message(&typed);
-        assert!(events.is_empty(), "an encrypted marker has no words to show: {events:?}");
+        assert!(
+            events.is_empty(),
+            "an encrypted marker has no words to show: {events:?}"
+        );
     }
 
     #[test]
@@ -704,7 +791,9 @@ mod tests {
         // `cargo test -p cadre-adapter` and `cargo test --workspace`. The rendering is display
         // text and either order is correct; asserting the bytes made a sibling crate's dependency
         // able to fail this test.
-        let rendered = events[0].data["output"].as_str().expect("rendered as a JSON string");
+        let rendered = events[0].data["output"]
+            .as_str()
+            .expect("rendered as a JSON string");
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(rendered).expect("valid JSON"),
             json!([{ "type": "text", "text": "x" }])
@@ -713,7 +802,8 @@ mod tests {
 
     #[test]
     fn a_failed_result_becomes_an_error_and_a_successful_one_a_status() {
-        let err = normalize_claude(&json!({ "type": "result", "is_error": true, "result": "boom" }));
+        let err =
+            normalize_claude(&json!({ "type": "result", "is_error": true, "result": "boom" }));
         assert_eq!(err[0].kind, EventKind::Error);
         assert_eq!(err[0].data["message"], json!("boom"));
 

@@ -62,11 +62,19 @@ pub mod acp;
 pub mod binding;
 pub mod builtin_models;
 pub mod codegen;
+// Skipped by rustfmt because `tests/generated_fresh.rs` byte-compares this file against a fresh
+// run of the generator: formatting it would make the committed file disagree with its own source.
+// Style changes belong in `codegen.rs`, as that file's header says.
+#[rustfmt::skip]
+// `large_enum_variant` is about the protocol's shape, which the generator transcribes rather than
+// chooses -- the same reason `generated.rs` allows its own four style lints.
+#[allow(clippy::large_enum_variant)]
 pub mod generated;
 pub mod legacy;
 pub mod lifecycle;
 pub mod plugin_anchors;
 pub mod serde_support;
+pub mod spawn_source;
 
 use std::path::{Path, PathBuf};
 

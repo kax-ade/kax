@@ -31,7 +31,7 @@ use cadre_forwarder::forwarder::Caller;
 use cadre_forwarder::host::{BoxFuture, ForwarderHost};
 use cadre_protocol::generated::{
     ClientCommand, DeviceKey, KeyGrant, MachineShareInfo, Presence, RegistrySession, RelayFrame,
-    SessionSummary, SessionState, SessionStatus, ShareRole, SignalMessage, Vendor,
+    SessionState, SessionStatus, SessionSummary, ShareRole, SignalMessage, Vendor,
 };
 use cadre_relay_client::{decode_envelope, encode_envelope, event, Envelope};
 use cadre_transport::BinaryFrameMessage;
@@ -87,9 +87,18 @@ impl Recorded {
 /// `leave:` form, because a join and a leave of the same session are the same room and a test
 /// asserting the order of the two has to tell them apart.
 fn room_label(payload: &serde_json::Value) -> String {
-    let kind = payload.get("type").and_then(serde_json::Value::as_str).unwrap_or_default();
-    let machine = payload.get("machineId").and_then(serde_json::Value::as_str).unwrap_or_default();
-    let session = payload.get("sessionId").and_then(serde_json::Value::as_str).unwrap_or_default();
+    let kind = payload
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let machine = payload
+        .get("machineId")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let session = payload
+        .get("sessionId")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
     match kind {
         "machine.join" => format!("machine:{machine}"),
         "session.join" => format!("session:{session}"),
@@ -101,7 +110,9 @@ fn room_label(payload: &serde_json::Value) -> String {
 /// Whether this `room` request names a room the test has denied. A leave is never denied — §4.1
 /// makes it unconditional.
 fn room_is_denied(envelope: &Envelope, denied: &Arc<Mutex<Vec<String>>>) -> bool {
-    let Some(payload) = envelope.data.as_ref() else { return false };
+    let Some(payload) = envelope.data.as_ref() else {
+        return false;
+    };
     let label = room_label(payload);
     if label.starts_with("leave:") {
         return false;
@@ -138,7 +149,9 @@ pub struct StubRelay {
 
 impl std::fmt::Debug for StubRelay {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StubRelay").field("addr", &self.addr).finish_non_exhaustive()
+        f.debug_struct("StubRelay")
+            .field("addr", &self.addr)
+            .finish_non_exhaustive()
     }
 }
 
@@ -150,7 +163,9 @@ impl StubRelay {
     /// would make that path unreachable — the reconnect would hang on a listener nobody was calling
     /// `accept` on, and the test would time out for a reason unrelated to what it was checking.
     pub async fn start(principal_id: &str) -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let addr = listener.local_addr().expect("local addr");
         let recorded = Arc::new(Mutex::new(Recorded::default()));
         let progress = Arc::new(tokio::sync::Notify::new());
@@ -175,16 +190,26 @@ impl StubRelay {
         let principal_id = principal_id.to_owned();
         tokio::spawn(async move {
             loop {
-                let Ok((stream, _)) = listener.accept().await else { return };
-                let Ok(socket) = tokio_tungstenite::accept_async(stream).await else { return };
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let Ok(socket) = tokio_tungstenite::accept_async(stream).await else {
+                    return;
+                };
                 let (mut write, mut read) = socket.split();
                 closed.store(false, std::sync::atomic::Ordering::SeqCst);
 
                 // The handshake: the first message must be a `hello`, and the answer echoes its
                 // correlation id. Both are §3, and both are what `RelayClient::connect` waits for.
-                let Some(Ok(Message::Text(first))) = read.next().await else { continue };
+                let Some(Ok(Message::Text(first))) = read.next().await else {
+                    continue;
+                };
                 let hello = decode_envelope(&first).expect("the first message is a hello envelope");
-                assert_eq!(hello.name, event::HELLO, "the first message must be a hello");
+                assert_eq!(
+                    hello.name,
+                    event::HELLO,
+                    "the first message must be a hello"
+                );
                 let ready = Envelope {
                     name: event::READY.to_owned(),
                     id: hello.id.clone(),
@@ -192,7 +217,11 @@ impl StubRelay {
                         "principal": { "kind": "machine", "id": principal_id }
                     })),
                 };
-                if write.send(Message::Text(encode_envelope(&ready).into())).await.is_err() {
+                if write
+                    .send(Message::Text(encode_envelope(&ready).into()))
+                    .await
+                    .is_err()
+                {
                     continue;
                 }
 
@@ -283,7 +312,10 @@ impl StubRelay {
     /// Answer `{"ok":false}` for this room from now on. §4.1's denials are uniform, so this is
     /// every reason the relay has for refusing one.
     pub fn deny_room(&self, room: &str) {
-        self.denied_rooms.lock().expect("denied rooms mutex").push(room.to_owned());
+        self.denied_rooms
+            .lock()
+            .expect("denied rooms mutex")
+            .push(room.to_owned());
     }
 
     /// Withhold every **session**-join ack for `delay`. See [`StubRelay::room_ack_delay`].
@@ -317,7 +349,9 @@ impl StubRelay {
     /// Push one relay → machine envelope.
     pub fn push(&self, name: &str, data: serde_json::Value) {
         let envelope = Envelope::new(name, data);
-        let _ = self.outbound.send(Message::Text(encode_envelope(&envelope).into()));
+        let _ = self
+            .outbound
+            .send(Message::Text(encode_envelope(&envelope).into()));
     }
 
     /// Whether the machine's socket has gone away.
@@ -421,11 +455,14 @@ pub struct StubRest {
     /// predates issue #180 still gets the pre-#180 answer — a bare `publicKey` — which is what
     /// keeps the fallback in `grants::devices_of` under test rather than dead.
     pub owner_second_device: Arc<Mutex<Option<(String, String)>>>,
+    /// When set, `GET /machines/:id/owner` answers exactly this, in place of the default shapes --
+    /// for a test about what the owner answer carries (a root, certificates).
+    pub owner_answer: Arc<Mutex<Option<serde_json::Value>>>,
     pub shares: Arc<Mutex<Vec<MachineShareInfo>>>,
     /// Every request, so a test can assert the bearer really was attached.
     pub requests: Arc<Mutex<Vec<HttpRequest>>>,
     /// `false` makes `/machines/:id/shares` answer 404 — an older relay with no sharing.
-    pub serves_shares: bool,
+    pub serves_shares: Arc<std::sync::atomic::AtomicBool>,
     /// Stalls the **first** `/ice-servers` call until the test releases it.
     ///
     /// A gate rather than a sleep, and only the first call rather than all of them, because what it
@@ -444,11 +481,32 @@ pub struct StubRest {
     /// How many times `/machines/:id/keys` has been asked. The one-shot re-fetch is counted, not
     /// timed.
     pub key_fetches: Arc<std::sync::atomic::AtomicUsize>,
+    /// When set, the next `/keys` call snapshots the grant list **as it is then**, and answers with
+    /// that snapshot only once the test notifies `keys_gate`: a fetch overtaken by a pushed grant.
+    pub gate_next_keys: Arc<std::sync::atomic::AtomicBool>,
+    pub keys_gate: Arc<tokio::sync::Notify>,
+    /// When set, every token is unique and **expires this long after it was issued**: a bearer
+    /// route shown an expired one answers `401`, as the Go relay does. `None` (the default) issues
+    /// the single never-expiring `jwt-token` every other test expects.
+    pub token_ttl: Arc<Mutex<Option<std::time::Duration>>>,
+    /// Tokens issued under `token_ttl`, and when.
+    pub issued: Arc<Mutex<Vec<(String, std::time::Instant)>>>,
+    /// How many times `/auth/verify` has issued a token.
+    pub verifies: Arc<std::sync::atomic::AtomicUsize>,
+    /// When set, every bearer route answers `401` whatever it is shown -- a refusal no new token
+    /// fixes, like the relay's for an owner with no live devices.
+    pub refuse_bearer: Arc<std::sync::atomic::AtomicBool>,
+    /// How many `401`s the bearer routes have answered.
+    pub unauthorized: Arc<std::sync::atomic::AtomicUsize>,
+    /// Tokens [`StubRest::expire_tokens`] has expired, whatever their age.
+    pub expired: Arc<Mutex<std::collections::HashSet<String>>>,
 }
 
 impl std::fmt::Debug for StubRest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StubRest").field("owner_user_id", &self.owner_user_id).finish_non_exhaustive()
+        f.debug_struct("StubRest")
+            .field("owner_user_id", &self.owner_user_id)
+            .finish_non_exhaustive()
     }
 }
 
@@ -458,15 +516,81 @@ impl StubRest {
             owner: generate_signing_key_pair(),
             owner_user_id: "u-owner".to_owned(),
             owner_second_device: Arc::new(Mutex::new(None)),
+            owner_answer: Arc::new(Mutex::new(None)),
             shares: Arc::new(Mutex::new(Vec::new())),
             requests: Arc::new(Mutex::new(Vec::new())),
-            serves_shares: true,
+            serves_shares: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             ice_gate: Arc::new(tokio::sync::Notify::new()),
             ice_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             gate_first_ice: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             grants: Arc::new(Mutex::new(Vec::new())),
             key_fetches: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            gate_next_keys: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            keys_gate: Arc::new(tokio::sync::Notify::new()),
+            token_ttl: Arc::new(Mutex::new(None)),
+            issued: Arc::new(Mutex::new(Vec::new())),
+            verifies: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            refuse_bearer: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            unauthorized: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            expired: Arc::new(Mutex::new(std::collections::HashSet::new())),
         })
+    }
+
+    /// Expire every token issued so far, now -- the moment a `token_ttl` would have, but chosen by
+    /// the test instead of by the scheduler. Only meaningful with `token_ttl` set.
+    pub fn expire_tokens(&self) {
+        let issued = self.issued.lock().expect("issued mutex");
+        self.expired
+            .lock()
+            .expect("expired mutex")
+            .extend(issued.iter().map(|(token, _)| token.clone()));
+    }
+
+    pub fn verifies(&self) -> usize {
+        self.verifies.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn unauthorized(&self) -> usize {
+        self.unauthorized.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Requests to `suffix` so far.
+    pub fn calls_to(&self, suffix: &str) -> usize {
+        self.requests
+            .lock()
+            .expect("requests mutex")
+            .iter()
+            .filter(|request| request.url.ends_with(suffix))
+            .count()
+    }
+
+    /// Whether a bearer route should answer `request` at all. Panics with `what` when there is no
+    /// bearer, and, without `token_ttl`, when it is not the one token this stub issues.
+    fn admits(&self, request: &HttpRequest, what: &str) -> bool {
+        let bearer = request
+            .headers
+            .iter()
+            .find(|(name, _)| name == "authorization")
+            .map(|(_, v)| v.as_str());
+        let Some(ttl) = *self.token_ttl.lock().expect("token ttl mutex") else {
+            assert_eq!(
+                bearer,
+                Some("Bearer jwt-token"),
+                "{what} must carry the bearer"
+            );
+            return !self.refuse_bearer.load(std::sync::atomic::Ordering::SeqCst);
+        };
+        let bearer = bearer
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .unwrap_or_else(|| panic!("{what} must carry the bearer"));
+        let live = self
+            .issued
+            .lock()
+            .expect("issued mutex")
+            .iter()
+            .any(|(token, at)| token == bearer && at.elapsed() < ttl)
+            && !self.expired.lock().expect("expired mutex").contains(bearer);
+        live && !self.refuse_bearer.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Publish one grant on `GET /machines/:id/keys`.
@@ -488,14 +612,18 @@ impl StubRest {
     }
 
     pub fn share(&self, user_id: &str, public_key: &str, machine_id: &str, role: ShareRole) {
-        self.shares.lock().expect("shares mutex").push(MachineShareInfo {
-            devices: None,
-            display_name: user_id.to_owned(),
-            machine_id: machine_id.to_owned(),
-            public_key: public_key.to_owned(),
-            role,
-            user_id: user_id.to_owned(),
-        });
+        self.shares
+            .lock()
+            .expect("shares mutex")
+            .push(MachineShareInfo {
+                devices: None,
+                display_name: user_id.to_owned(),
+                machine_id: machine_id.to_owned(),
+                public_key: public_key.to_owned(),
+                role,
+                user_id: user_id.to_owned(),
+                upk: None,
+            });
     }
 
     /// A share described the way a relay that has issue #180's fix describes it: `publicKey` is the
@@ -507,31 +635,47 @@ impl StubRest {
         machine_id: &str,
         role: ShareRole,
     ) {
-        self.shares.lock().expect("shares mutex").push(MachineShareInfo {
-            devices: Some(
-                devices
-                    .iter()
-                    .map(|(id, key)| DeviceKey {
-                        device_id: Some((*id).to_owned()),
-                        public_key: (*key).to_owned(),
-                    })
-                    .collect(),
-            ),
-            display_name: user_id.to_owned(),
-            machine_id: machine_id.to_owned(),
-            public_key: devices.first().map_or_else(String::new, |(_, key)| (*key).to_owned()),
-            role,
-            user_id: user_id.to_owned(),
-        });
+        self.shares
+            .lock()
+            .expect("shares mutex")
+            .push(MachineShareInfo {
+                devices: Some(
+                    devices
+                        .iter()
+                        .map(|(id, key)| DeviceKey {
+                            device_id: Some((*id).to_owned()),
+                            public_key: (*key).to_owned(),
+                            // Uncertified, which is what every device looks like today and what these
+                            // fixtures are about -- the grantee set, not certificate verification.
+                            cert: None,
+                            sig: None,
+                        })
+                        .collect(),
+                ),
+                display_name: user_id.to_owned(),
+                machine_id: machine_id.to_owned(),
+                public_key: devices
+                    .first()
+                    .map_or_else(String::new, |(_, key)| (*key).to_owned()),
+                role,
+                user_id: user_id.to_owned(),
+                upk: None,
+            });
     }
 }
 
 #[async_trait::async_trait]
 impl HttpTransport for StubRest {
     async fn send(&self, request: HttpRequest) -> cadre_archive::Result<HttpResponse> {
-        self.requests.lock().expect("requests mutex").push(request.clone());
+        self.requests
+            .lock()
+            .expect("requests mutex")
+            .push(request.clone());
         let json = |value: serde_json::Value| {
-            Ok(HttpResponse { status: 200, body: value.to_string().into_bytes() })
+            Ok(HttpResponse {
+                status: 200,
+                body: value.to_string().into_bytes(),
+            })
         };
         if request.url.ends_with("/auth/challenge") {
             // A base64 nonce, because `sign_detached` signs a base64 *message*.
@@ -541,15 +685,47 @@ impl HttpTransport for StubRest {
             }));
         }
         if request.url.ends_with("/auth/verify") {
-            return json(serde_json::json!({ "token": "jwt-token" }));
+            let n = self
+                .verifies
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.token_ttl.lock().expect("token ttl mutex").is_none() {
+                return json(serde_json::json!({ "token": "jwt-token" }));
+            }
+            // Opaque, so the forwarder cannot read a lifetime and schedule a refresh: the only
+            // thing that can replace an expired one is the `401` path, which is what this mode
+            // exists to exercise end to end.
+            let token = format!("jwt-token-{n}");
+            self.issued
+                .lock()
+                .expect("issued mutex")
+                .push((token.clone(), std::time::Instant::now()));
+            return json(serde_json::json!({ "token": token }));
         }
+        let unauthorized = || {
+            self.unauthorized
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(HttpResponse {
+                status: 401,
+                body: br#"{"error":"unauthorized"}"#.to_vec(),
+            })
+        };
         if request.url.ends_with("/owner") {
-            assert_eq!(
-                request.headers.iter().find(|(name, _)| name == "authorization").map(|(_, v)| v.as_str()),
-                Some("Bearer jwt-token"),
-                "the owner lookup must carry the bearer"
-            );
-            let second = self.owner_second_device.lock().expect("owner device mutex").clone();
+            if !self.admits(&request, "the owner lookup") {
+                return unauthorized();
+            }
+            if let Some(answer) = self
+                .owner_answer
+                .lock()
+                .expect("owner answer mutex")
+                .clone()
+            {
+                return json(answer);
+            }
+            let second = self
+                .owner_second_device
+                .lock()
+                .expect("owner device mutex")
+                .clone();
             let Some((device_id, public_key)) = second else {
                 return json(serde_json::json!({
                     "userId": self.owner_user_id,
@@ -570,25 +746,42 @@ impl HttpTransport for StubRest {
             }));
         }
         if request.url.ends_with("/keys") {
-            self.key_fetches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            assert_eq!(
-                request.headers.iter().find(|(name, _)| name == "authorization").map(|(_, v)| v.as_str()),
-                Some("Bearer jwt-token"),
-                "the grant fetch must carry the bearer"
-            );
+            self.key_fetches
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if !self.admits(&request, "the grant fetch") {
+                return unauthorized();
+            }
             let grants = self.grants.lock().expect("grants mutex").clone();
+            if self
+                .gate_next_keys
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                self.keys_gate.notified().await;
+            }
             return json(serde_json::Value::Array(grants));
         }
         if request.url.ends_with("/shares") {
-            if !self.serves_shares {
-                return Ok(HttpResponse { status: 404, body: Vec::new() });
+            if !self.admits(&request, "the share list") {
+                return unauthorized();
+            }
+            if !self.serves_shares.load(std::sync::atomic::Ordering::SeqCst) {
+                return Ok(HttpResponse {
+                    status: 404,
+                    body: Vec::new(),
+                });
             }
             let shares = self.shares.lock().expect("shares mutex").clone();
             return json(serde_json::to_value(shares).expect("shares serialize"));
         }
         if request.url.ends_with("/ice-servers") {
-            let nth = self.ice_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            if nth == 0 && self.gate_first_ice.load(std::sync::atomic::Ordering::SeqCst) {
+            let nth = self
+                .ice_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if nth == 0
+                && self
+                    .gate_first_ice
+                    .load(std::sync::atomic::Ordering::SeqCst)
+            {
                 self.ice_gate.notified().await;
             }
             return json(serde_json::json!({ "iceServers": [], "ttlSeconds": 3600 }));
@@ -604,7 +797,11 @@ impl HttpTransport for StubRest {
 /// What a [`TestHost`] saw.
 #[derive(Default)]
 pub struct HostLog {
-    pub commands: Vec<(ClientCommand, String, Option<cadre_protocol::generated::Viewer>)>,
+    pub commands: Vec<(
+        ClientCommand,
+        String,
+        Option<cadre_protocol::generated::Viewer>,
+    )>,
     pub binaries: Vec<(BinaryFrameMessage, String)>,
     pub roles: Vec<(String, ShareRole)>,
     /// Users whose machine-level role the uplink retracted (issue #103's `revokeDefaultRole`).
@@ -699,15 +896,33 @@ impl TestHost {
     }
 
     pub fn commands(&self) -> Vec<ClientCommand> {
-        self.log.lock().expect("log mutex").commands.iter().map(|(c, _, _)| c.clone()).collect()
+        self.log
+            .lock()
+            .expect("log mutex")
+            .commands
+            .iter()
+            .map(|(c, _, _)| c.clone())
+            .collect()
     }
 
     pub fn connection_ids(&self) -> Vec<String> {
-        self.log.lock().expect("log mutex").commands.iter().map(|(_, id, _)| id.clone()).collect()
+        self.log
+            .lock()
+            .expect("log mutex")
+            .commands
+            .iter()
+            .map(|(_, id, _)| id.clone())
+            .collect()
     }
 
     pub fn identities(&self) -> Vec<Option<cadre_protocol::generated::Viewer>> {
-        self.log.lock().expect("log mutex").commands.iter().map(|(_, _, v)| v.clone()).collect()
+        self.log
+            .lock()
+            .expect("log mutex")
+            .commands
+            .iter()
+            .map(|(_, _, v)| v.clone())
+            .collect()
     }
 }
 
@@ -725,18 +940,27 @@ impl ForwarderHost for TestHost {
             *next += 1;
             *next
         };
-        self.subscribers.lock().expect("subscribers mutex").push((id, handler));
+        self.subscribers
+            .lock()
+            .expect("subscribers mutex")
+            .push((id, handler));
         // Unsubscribing has to really unsubscribe: `stop()` drops this, and a test that then
         // broadcasts must find nobody listening.
         let subscribers = Arc::clone(&self.subscribers);
         cadre_transport::host::Subscription::new(move || {
-            subscribers.lock().expect("subscribers mutex").retain(|(held, _)| *held != id);
+            subscribers
+                .lock()
+                .expect("subscribers mutex")
+                .retain(|(held, _)| *held != id);
         })
     }
 
     fn handle<'a>(&'a self, command: ClientCommand, caller: &'a Caller) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            self.retained.lock().expect("retained mutex").push(caller.clone());
+            self.retained
+                .lock()
+                .expect("retained mutex")
+                .push(caller.clone());
             self.log.lock().expect("log mutex").commands.push((
                 command,
                 caller.connection_id().to_owned(),
@@ -776,19 +1000,34 @@ impl ForwarderHost for TestHost {
     }
 
     fn advertisement(&self) -> AdapterAdvertisement {
-        self.advertisement.lock().expect("advertisement mutex").clone()
+        self.advertisement
+            .lock()
+            .expect("advertisement mutex")
+            .clone()
     }
 
     fn emit_external_presence(&self, presence: Presence) {
-        self.log.lock().expect("log mutex").external_presence.push(presence);
+        self.log
+            .lock()
+            .expect("log mutex")
+            .external_presence
+            .push(presence);
     }
 
     fn set_default_role(&self, user_id: &str, role: ShareRole) {
-        self.log.lock().expect("log mutex").roles.push((user_id.to_owned(), role));
+        self.log
+            .lock()
+            .expect("log mutex")
+            .roles
+            .push((user_id.to_owned(), role));
     }
 
     fn revoke_default_role(&self, user_id: &str) {
-        self.log.lock().expect("log mutex").revoked_roles.push(user_id.to_owned());
+        self.log
+            .lock()
+            .expect("log mutex")
+            .revoked_roles
+            .push(user_id.to_owned());
     }
 
     fn release_relay_viewer(&self, connection_id: &str, session_id: &str) {
@@ -819,6 +1058,7 @@ impl ForwarderHost for TestHost {
 /// One running session on `m-relay`.
 pub fn summary(session_id: &str) -> SessionSummary {
     SessionSummary {
+        repo_root: None,
         permission_mode: None,
         conversation_id: None,
         cwd: "C:/work".to_owned(),
@@ -845,6 +1085,9 @@ pub fn summary(session_id: &str) -> SessionSummary {
         tracked: None,
         vendor: Vendor::Claude,
         worktree_id: None,
+        automated: None,
+        spawn_source: None,
+        spawn_source_detail: None,
     }
 }
 
@@ -865,7 +1108,10 @@ impl TempDir {
         let path = std::env::temp_dir().join(format!(
             "cadre-forwarder-{tag}-{}-{:?}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
         ));
         std::fs::create_dir_all(&path).expect("temp dir");
         Self(path)
@@ -898,7 +1144,9 @@ pub struct Harness {
 
 impl std::fmt::Debug for Harness {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Harness").field("relay", &self.relay).finish_non_exhaustive()
+        f.debug_struct("Harness")
+            .field("relay", &self.relay)
+            .finish_non_exhaustive()
     }
 }
 
@@ -961,11 +1209,26 @@ pub async fn harness_with_rest(
 
     let forwarder = RelayForwarder::new(options);
     forwarder.start().await.expect("the uplink starts");
-    Harness { relay, rest, host, keys, forwarder, machine, logs, fence_dir }
+    Harness {
+        relay,
+        rest,
+        host,
+        keys,
+        forwarder,
+        machine,
+        logs,
+        fence_dir,
+    }
 }
 
 /// Deliver one client → machine frame the way the relay does: sealed, and **sender-stamped**.
-pub fn deliver(harness: &Harness, machine_id: &str, key: &str, command: serde_json::Value, sender: Option<&str>) {
+pub fn deliver(
+    harness: &Harness,
+    machine_id: &str,
+    key: &str,
+    command: serde_json::Value,
+    sender: Option<&str>,
+) {
     let sealed = cadre_crypto::secretbox_seal(&command.to_string(), key).expect("seal");
     let mut frame = serde_json::json!({
         "type": "relay.frame",
@@ -1012,11 +1275,7 @@ pub fn deliver_sealed(
 }
 
 /// Block until a log line matching `matches` is recorded, or fail loudly with everything that was.
-pub async fn wait_for_log(
-    harness: &Harness,
-    what: &str,
-    matches: impl Fn(&str) -> bool,
-) -> String {
+pub async fn wait_for_log(harness: &Harness, what: &str, matches: impl Fn(&str) -> bool) -> String {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         if let Some(line) = harness
@@ -1040,7 +1299,10 @@ pub async fn wait_for_log(
 /// Open a sealed frame the machine sent.
 pub fn open_frame(frame: &RelayFrame, key: &str) -> serde_json::Value {
     let plain = cadre_crypto::secretbox_open(
-        &cadre_crypto::Sealed { nonce: frame.nonce.clone(), ciphertext: frame.ciphertext.clone() },
+        &cadre_crypto::Sealed {
+            nonce: frame.nonce.clone(),
+            ciphertext: frame.ciphertext.clone(),
+        },
         key,
     )
     .expect("the scope key opens the frame");

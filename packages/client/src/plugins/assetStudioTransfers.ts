@@ -1,4 +1,3 @@
-import type { BinaryFrameHeaderMsg } from "@cadre/protocol";
 import {
   ASSET_MAX_DOWNLOAD_BYTES,
   ASSET_MAX_IMAGE_BYTES,

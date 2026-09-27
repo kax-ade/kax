@@ -9,8 +9,8 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 // Proof of possession for a machine uplink (issue #153): the second half of the handshake, in
@@ -200,10 +200,15 @@ func (s *Server) proveMachineKey(ctx context.Context, conn *Conn, principal auth
 	conn.send(correlatedEvent("challenge", id, popChallenge{Nonce: nonceB64}))
 
 	if err := s.readProof(ctx, conn, principal, nonceB64); err != nil {
+		if conn.peerClose.Load() != 0 {
+			// The daemon hung up between challenge and proof: a disconnect, not a refusal.
+			conn.closeWith(CloseProofFailed, "proof of possession failed")
+			return false
+		}
 		// The reason goes to the log and never to the peer, exactly as a refused token's does:
 		// which half of a forgery was wrong is not something a relay should narrate.
 		s.log.Info("relay: refusing a machine handshake that did not prove possession",
-			"connection", conn.id, "principal", principal.ID, "error", err)
+			"connection", conn.id, "request_id", conn.requestID, "principal", principal.ID, "error", err)
 		conn.closeWith(CloseProofFailed, "proof of possession failed")
 		return false
 	}
@@ -219,7 +224,9 @@ func (s *Server) readProof(ctx context.Context, conn *Conn, principal auth.Princ
 	messageType, raw, err := conn.ws.Read(ctx)
 	if err != nil {
 		// The peer went away, or the handshake timer closed the socket under us. Either way this
-		// connection is finished; the caller's close is a no-op on an already-closed socket.
+		// connection is finished; the caller's close is a no-op on an already-closed socket. A
+		// peer that closed is recorded as such, so the close line does not read as a failed proof.
+		conn.notePeerClose(err)
 		return fmt.Errorf("no proof arrived: %w", err)
 	}
 	if messageType != websocket.MessageText {

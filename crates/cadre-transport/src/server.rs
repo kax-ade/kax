@@ -8,13 +8,15 @@
 //!        ▼
 //!   accept task ──spawn──▶ connection task ────────────────────────────────────┐
 //!                             │                                                │
-//!    host.on_event ───────────┤ (Subscription, dropped on every exit path)     │
+//!    host.on_event ───────────┤ (Subscription: taken only once authenticated,   │
+//!                             │  dropped on every exit path)                   │
 //!                             │                                                │
 //!    ┌── select ──────────────┴────────────────────────────────────────┐       │
 //!    │  read.next()      → decode → auth gate → host.handle(cmd, ctx)  │       │
 //!    │  outbox.recv()    → write.send(frame), buffered -= len          │◀──────┤
-//!    │  auth deadline    → close (only while unauthenticated)          │  ctx.reply
-//!    │  shutdown.changed → close                                       │  (any task)
+//!    │  auth deadline    → close + drop (only while unauthenticated)   │  ctx.reply
+//!    │  outbox overflow  → drop (slow consumer)                        │  (any task)
+//!    │  shutdown.changed → close                                       │
 //!    └─────────────────────────────────────────────────────────────────┘       │
 //!                             │ on exit: host.on_disconnect(connection_id) ────┘
 //! ```
@@ -34,9 +36,19 @@
 //! frame is queued, decremented when `SinkExt::send` — which is `start_send` followed by `flush` —
 //! returns. That is the same quantity `ws` reports, measured at the same two moments, and it is a
 //! *better*-defined one: `bufferedAmount` in `ws` is documented as an approximation.
+//!
+//! # Nothing is sent before authentication (#868, #874)
+//!
+//! A connection that has not presented the token receives **no daemon traffic at all**: it is not
+//! subscribed to the host's broadcast until the hello authenticates it, and the only command it may
+//! send is one `daemon.info` (the adoption handshake). The token therefore excludes another local
+//! user from *reading* the daemon, not only from driving it. The pre-auth deadline also races any
+//! in-flight write, so a peer that never reads cannot hold the connection open past it, and every
+//! connection's outbox is byte-bounded: a consumer that falls [`DEFAULT_MAX_OUTBOX_BYTES`] behind
+//! is dropped and reported as [`ServerError::SlowConsumer`] rather than buffered without limit.
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
@@ -44,8 +56,9 @@ use cadre_protocol::generated::{
     BinaryFrameHeader, ClientCommand, DaemonEvent, DaemonProtocolMismatch,
 };
 use futures::{SinkExt, StreamExt};
+use subtle::ConstantTimeEq;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, watch, Notify};
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::Message;
@@ -54,6 +67,7 @@ use tokio_tungstenite::WebSocketStream;
 use crate::binary_frame::{decode_binary_frame, encode_binary_frame};
 use crate::frame::{decode_client_frame, encode_daemon_event};
 use crate::host::{CallerIdentity, ReplyChannel, ReplyContext, SessionHost, Subscription};
+use crate::origin::OriginPolicy;
 use crate::version::{
     describe_protocol_mismatch, is_protocol_compatible, PROTOCOL_MISMATCH_CLOSE_CODE,
     PROTOCOL_MISMATCH_HINT, PROTOCOL_VERSION,
@@ -62,8 +76,103 @@ use crate::version::{
 /// How long a connection may stay unauthenticated before the server drops it.
 pub const AUTH_DEADLINE_MS: u64 = 2_000;
 
-/// Answerable before authentication: it is the adoption handshake, and publishes only ids,
-/// versions and paths. Everything else waits for the token.
+/// How long the server spends trying to deliver a close frame to a connection it is dropping for
+/// missing the auth deadline. The peer is not obliged to read it, and must not be able to use that
+/// to outlive the deadline (#874).
+const DEADLINE_CLOSE_GRACE_MS: u64 = 250;
+
+/// How many bytes may sit in one connection's outbox, queued but not yet written, before the
+/// connection is dropped as a slow consumer (#874).
+///
+/// Sized for bursts, not for a steady state. One `fs.read` queues up to 64 MiB at once without
+/// waiting for the socket, and reads have no concurrency cap, so a slow webview running several
+/// large reads beside the live stream can legitimately hold hundreds of MiB for a moment; this
+/// admits sixteen such reads. Only an authenticated connection can ask for any of that — before the
+/// token a connection receives at most one `daemon.info` — so the bound is what stops a stalled
+/// consumer taking all of the daemon's memory, not a limit on an attacker. Per-read flow control in
+/// `cadre-fs` is what would let it come down.
+pub const DEFAULT_MAX_OUTBOX_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// How many connections may be open and **not yet authenticated** at once (#893).
+///
+/// Each one can be sent a frame of up to tungstenite's `max_message_size` (64 MiB) inside the auth
+/// deadline, before the server knows whether the token is coming. The size limit cannot be lowered
+/// for that window alone — `tokio-tungstenite` offers no way to change a split stream's config after
+/// the upgrade — so what is bounded instead is how many such windows can be open together, which is
+/// what bounds the memory a flood of them can pin.
+///
+/// **Over the limit, the oldest unauthenticated connection is dropped to admit the new one** —
+/// not the new one refused. Refusing would trade the memory bound for a lockout: 32 idle sockets,
+/// replaced every two seconds, would keep the owner's own clients from ever connecting. Evicting
+/// the oldest instead means a slot is only held by being newer than everyone else's, and a real
+/// client holds one for the milliseconds between connecting and sending its token, so crowding it
+/// out takes a continuous flood rather than a few idle sockets. Far above what a desktop, its CLI
+/// invocations and the Godot bridge ever hold unauthenticated at once.
+pub const DEFAULT_MAX_UNAUTHENTICATED_CONNECTIONS: usize = 32;
+
+/// The unauthenticated connections, oldest first, each with the signal that evicts it.
+struct PreAuthSlots {
+    limit: usize,
+    next_id: AtomicU64,
+    queue: Mutex<std::collections::VecDeque<(u64, Arc<Notify>)>>,
+}
+
+/// One connection's place in [`PreAuthSlots`]. Dropping it — on authenticating, or when the
+/// connection ends — gives the place back.
+struct PreAuthSlot {
+    slots: Arc<PreAuthSlots>,
+    id: u64,
+    evicted: Arc<Notify>,
+}
+
+impl PreAuthSlots {
+    fn new(limit: usize) -> Arc<Self> {
+        Arc::new(Self {
+            limit: limit.max(1),
+            next_id: AtomicU64::new(0),
+            queue: Mutex::new(std::collections::VecDeque::new()),
+        })
+    }
+
+    /// Admit a connection, evicting the oldest unauthenticated one if the limit is reached.
+    /// Answers whether anything was evicted, so the caller can report it.
+    fn admit(self: &Arc<Self>) -> (PreAuthSlot, bool) {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let evicted = Arc::new(Notify::new());
+        let mut queue = self.queue.lock().expect("pre-auth slots poisoned");
+        let mut evicted_any = false;
+        while queue.len() >= self.limit {
+            let Some((_, oldest)) = queue.pop_front() else {
+                break;
+            };
+            // `notify_one` stores the permit when nobody is waiting yet, so an eviction that lands
+            // before the connection's task first polls is still seen.
+            oldest.notify_one();
+            evicted_any = true;
+        }
+        queue.push_back((id, Arc::clone(&evicted)));
+        drop(queue);
+        (
+            PreAuthSlot {
+                slots: Arc::clone(self),
+                id,
+                evicted,
+            },
+            evicted_any,
+        )
+    }
+}
+
+impl Drop for PreAuthSlot {
+    fn drop(&mut self) {
+        if let Ok(mut queue) = self.slots.queue.lock() {
+            queue.retain(|(id, _)| *id != self.id);
+        }
+    }
+}
+
+/// Answerable before authentication, **once** per connection: it is the adoption handshake, and
+/// publishes only ids, versions and paths. Everything else waits for the token.
 fn is_pre_auth_command(command: &ClientCommand) -> bool {
     matches!(command, ClientCommand::DaemonInfoCmd(_))
 }
@@ -88,12 +197,33 @@ pub enum ServerError {
     /// A TCP connection was accepted but never became a WebSocket.
     #[error("the websocket handshake failed: {0}")]
     Handshake(#[source] tokio_tungstenite::tungstenite::Error),
+    /// A connection's outbox exceeded its byte budget: the peer stopped reading while the daemon
+    /// kept producing. The connection is dropped after this, and nothing further is queued for it.
+    #[error("dropped a slow consumer: {buffered} bytes queued, limit {limit}")]
+    SlowConsumer {
+        /// Bytes queued but unwritten when the connection was dropped.
+        buffered: u64,
+        /// The budget, [`TransportServerOptions::max_outbox_bytes`].
+        limit: u64,
+    },
+    /// The oldest unauthenticated connection was dropped to admit a new one, because
+    /// [`TransportServerOptions::max_unauthenticated_connections`] were already open.
+    #[error("dropped the oldest connection that had not authenticated: too many were waiting")]
+    EvictedUnauthenticated,
     /// A queued frame could not be written; the connection is torn down after this.
     #[error("writing to a connection failed: {0}")]
     Write(#[source] tokio_tungstenite::tungstenite::Error),
     /// The read half failed; the connection is torn down after this.
     #[error("reading from a connection failed: {0}")]
     Read(#[source] tokio_tungstenite::tungstenite::Error),
+    /// An upgrade carried an `Origin` outside [`TransportServerOptions::origin_policy`] and was
+    /// answered `403` (#746). Reported so a daemon log shows *which* page tried; the origin is
+    /// peer-supplied, so it is truncated before it gets here.
+    #[error("refused a websocket upgrade from origin {origin:?}")]
+    OriginRefused {
+        /// The refused `Origin`, at most 200 bytes of it.
+        origin: String,
+    },
 }
 
 /// Reported for anything that goes wrong after `start()` has returned.
@@ -117,8 +247,9 @@ pub struct TransportServerOptions {
     /// running as this user, who can simply read that file. What it does remove is the class of
     /// caller that can reach a loopback port but cannot read local files, notably a web page in a
     /// browser, and another user on a shared machine. Relay-mode clients never see the lock file
-    /// and have their identity stamped by the relay, which is why the requirement is opt-in and
-    /// lives here rather than in the protocol.
+    /// and have their identity stamped by the relay, which is why the requirement lives here rather
+    /// than in the protocol. `cadred` sets it by default (#746); only `CADRE_REQUIRE_TOKEN=0` and
+    /// the tests leave it `None`.
     pub require_token: Option<String>,
     /// The protocol version this daemon speaks. Defaults to [`PROTOCOL_VERSION`]; injectable so
     /// the gate is testable without shipping two builds.
@@ -131,6 +262,16 @@ pub struct TransportServerOptions {
     /// for a future release that has given clients time to adopt the field — flipping it is itself
     /// a breaking change.
     pub require_protocol_version: bool,
+    /// Which `Origin` an upgrade may carry. The default is the desktop policy — no header, the
+    /// Tauri origins, and loopback `http` in a debug build — so a server nobody configured still
+    /// refuses a web page. See [`crate::origin`].
+    pub origin_policy: OriginPolicy,
+    /// The per-connection outbox budget in bytes. `None` is [`DEFAULT_MAX_OUTBOX_BYTES`];
+    /// injectable so the bound is testable without queuing a gigabyte.
+    pub max_outbox_bytes: Option<u64>,
+    /// How many connections may be unauthenticated at once. `None` is
+    /// [`DEFAULT_MAX_UNAUTHENTICATED_CONNECTIONS`]; injectable so the bound is testable.
+    pub max_unauthenticated_connections: Option<usize>,
 }
 
 impl std::fmt::Debug for TransportServerOptions {
@@ -142,6 +283,12 @@ impl std::fmt::Debug for TransportServerOptions {
             .field("require_token", &self.require_token.is_some())
             .field("protocol_version", &self.protocol_version)
             .field("require_protocol_version", &self.require_protocol_version)
+            .field("origin_policy", &self.origin_policy)
+            .field("max_outbox_bytes", &self.max_outbox_bytes)
+            .field(
+                "max_unauthenticated_connections",
+                &self.max_unauthenticated_connections,
+            )
             .finish()
     }
 }
@@ -182,13 +329,21 @@ impl TransportServer {
     /// Build a server. Nothing is bound until [`Self::start`].
     #[must_use]
     pub fn new(host: Arc<dyn SessionHost>, options: TransportServerOptions) -> Self {
-        Self { host, options: Arc::new(options), running: Mutex::new(None) }
+        Self {
+            host,
+            options: Arc::new(options),
+            running: Mutex::new(None),
+        }
     }
 
     /// The bound port, or `0` before [`Self::start`] has returned.
     #[must_use]
     pub fn port(&self) -> u16 {
-        self.running.lock().expect("server state mutex poisoned").as_ref().map_or(0, |r| r.port)
+        self.running
+            .lock()
+            .expect("server state mutex poisoned")
+            .as_ref()
+            .map_or(0, |r| r.port)
     }
 
     /// Bind and begin accepting. Returns once the port is bound, so [`Self::port`] is meaningful
@@ -203,8 +358,17 @@ impl TransportServer {
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, self.options.port));
         let listener = TcpListener::bind(addr)
             .await
-            .map_err(|source| ServerError::Bind { port: self.options.port, source })?;
-        let port = listener.local_addr().map_err(|source| ServerError::Bind { port: self.options.port, source })?.port();
+            .map_err(|source| ServerError::Bind {
+                port: self.options.port,
+                source,
+            })?;
+        let port = listener
+            .local_addr()
+            .map_err(|source| ServerError::Bind {
+                port: self.options.port,
+                source,
+            })?
+            .port();
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (alive, done) = mpsc::channel::<()>(1);
@@ -214,6 +378,11 @@ impl TransportServer {
         let accept_alive = alive.clone();
         let spawn_alive = alive.clone();
         let mut accept_shutdown = shutdown_rx.clone();
+        let pre_auth = PreAuthSlots::new(
+            options
+                .max_unauthenticated_connections
+                .unwrap_or(DEFAULT_MAX_UNAUTHENTICATED_CONNECTIONS),
+        );
         tokio::spawn(async move {
             // `accept_alive` is moved in and never sent on; it exists so that `stop()` cannot
             // observe "all done" while the accept loop is still capable of spawning one more.
@@ -225,6 +394,16 @@ impl TransportServer {
                 };
                 match accepted {
                     Ok((stream, peer)) => {
+                        // Over the unauthenticated limit, the oldest such connection is dropped to
+                        // make room. See `DEFAULT_MAX_UNAUTHENTICATED_CONNECTIONS` for why it is
+                        // the oldest and not this one.
+                        let (permit, evicted) = pre_auth.admit();
+                        if evicted {
+                            report(
+                                options.on_error.as_ref(),
+                                &ServerError::EvictedUnauthenticated,
+                            );
+                        }
                         spawn_connection(
                             Arc::clone(&host),
                             Arc::clone(&options),
@@ -232,6 +411,7 @@ impl TransportServer {
                             Some(peer),
                             shutdown_rx.clone(),
                             spawn_alive.clone(),
+                            permit,
                         );
                     }
                     Err(err) => {
@@ -244,8 +424,12 @@ impl TransportServer {
             }
         });
 
-        *self.running.lock().expect("server state mutex poisoned") =
-            Some(Running { port, shutdown: shutdown_tx, alive, done });
+        *self.running.lock().expect("server state mutex poisoned") = Some(Running {
+            port,
+            shutdown: shutdown_tx,
+            alive,
+            done,
+        });
         Ok(())
     }
 
@@ -255,8 +439,18 @@ impl TransportServer {
     /// still held a `ReplyContext` would leak the task into the next test's runtime, and a daemon
     /// restarting its listener would race the old one for the port.
     pub async fn stop(&self) {
-        let running = self.running.lock().expect("server state mutex poisoned").take();
-        let Some(Running { shutdown, alive, mut done, .. }) = running else {
+        let running = self
+            .running
+            .lock()
+            .expect("server state mutex poisoned")
+            .take();
+        let Some(Running {
+            shutdown,
+            alive,
+            mut done,
+            ..
+        }) = running
+        else {
             return;
         };
         // Ignore the error: it only means every receiver is already gone, which is the state we
@@ -276,6 +470,7 @@ fn spawn_connection(
     peer: Option<SocketAddr>,
     shutdown: watch::Receiver<bool>,
     alive: mpsc::Sender<()>,
+    pre_auth_permit: PreAuthSlot,
 ) {
     tokio::spawn(async move {
         let _alive = alive;
@@ -285,20 +480,85 @@ fn spawn_connection(
         // nothing would make `stop()` hang for as long as it cared to hold the socket. `ws` has no
         // equivalent hazard: `wss.close()` destroys sockets still in the upgrade.
         let mut handshake_shutdown = shutdown.clone();
-        let upgraded = tokio::select! {
-            result = tokio_tungstenite::accept_async(stream) => result,
-            _ = handshake_shutdown.changed() => return,
+        // The `Origin` check runs inside the upgrade, so a refused page gets a `403` and never a
+        // socket: nothing it could send reaches the auth gate, not even `daemon.info` (#746).
+        let mut refused_origin: Option<String> = None;
+        let check = OriginCheck {
+            policy: &options.origin_policy,
+            refused: &mut refused_origin,
         };
+        //
+        // It also races the auth deadline (#874): a peer that opens a connection and never finishes
+        // the upgrade would otherwise hold a task and a descriptor for as long as it liked, before
+        // the deadline in `serve_upgraded` had even started.
+        let evicted = Arc::clone(&pre_auth_permit.evicted);
+        let upgraded = tokio::select! {
+            result = tokio_tungstenite::accept_hdr_async(stream, check) => result,
+            _ = handshake_shutdown.changed() => return,
+            () = evicted.notified() => return,
+            () = tokio::time::sleep(std::time::Duration::from_millis(AUTH_DEADLINE_MS)) => return,
+        };
+        if let Some(origin) = refused_origin {
+            report(
+                options.on_error.as_ref(),
+                &ServerError::OriginRefused { origin },
+            );
+            return;
+        }
         match upgraded {
             Ok(ws) => {
                 // The peer address is read **from the accepted socket, once, before any frame** —
                 // so it describes the connection rather than anything the peer went on to claim.
                 let peer = peer.map(|addr| addr.ip().to_string());
-                serve_upgraded(host, options, ws, peer, shutdown).await;
+                serve_upgraded_holding(host, options, ws, peer, shutdown, Some(pre_auth_permit))
+                    .await;
             }
             Err(err) => report(options.on_error.as_ref(), &ServerError::Handshake(err)),
         }
     });
+}
+
+/// The `accept_hdr_async` callback that applies [`OriginPolicy`] to the upgrade request.
+///
+/// A struct rather than a closure so it can hand the refused origin back out: the callback's error
+/// becomes a generic handshake failure, and the log line should say which page was turned away.
+struct OriginCheck<'a> {
+    policy: &'a OriginPolicy,
+    refused: &'a mut Option<String>,
+}
+
+impl tokio_tungstenite::tungstenite::handshake::server::Callback for OriginCheck<'_> {
+    fn on_request(
+        self,
+        request: &tokio_tungstenite::tungstenite::handshake::server::Request,
+        response: tokio_tungstenite::tungstenite::handshake::server::Response,
+    ) -> Result<
+        tokio_tungstenite::tungstenite::handshake::server::Response,
+        tokio_tungstenite::tungstenite::handshake::server::ErrorResponse,
+    > {
+        use tokio_tungstenite::tungstenite::http;
+        let mut origins = request.headers().get_all(http::header::ORIGIN).iter();
+        let first = origins.next();
+        // Two `Origin` headers is not something a browser sends; refuse rather than pick one.
+        let verdict = match (first, origins.next()) {
+            (None, _) => Ok(()),
+            (Some(value), None) => match value.to_str() {
+                Ok(origin) if self.policy.allows(Some(origin)) => Ok(()),
+                Ok(origin) => Err(origin.to_owned()),
+                Err(_) => Err("(not visible ASCII)".to_owned()),
+            },
+            (Some(_), Some(_)) => Err("(more than one Origin header)".to_owned()),
+        };
+        match verdict {
+            Ok(()) => Ok(response),
+            Err(origin) => {
+                *self.refused = Some(truncate_utf8(&origin, 200));
+                let mut refusal = http::Response::new(Some("origin not allowed".to_owned()));
+                *refusal.status_mut() = http::StatusCode::FORBIDDEN;
+                Err(refusal)
+            }
+        }
+    }
 }
 
 /// Drive one already-upgraded connection to completion.
@@ -314,29 +574,45 @@ pub async fn serve_upgraded<S>(
     options: Arc<TransportServerOptions>,
     ws: WebSocketStream<S>,
     peer: Option<String>,
+    shutdown: watch::Receiver<bool>,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+{
+    serve_upgraded_holding(host, options, ws, peer, shutdown, None).await;
+}
+
+/// [`serve_upgraded`], holding one of the server's unauthenticated-connection slots until the
+/// connection authenticates (or ends). See [`DEFAULT_MAX_UNAUTHENTICATED_CONNECTIONS`].
+async fn serve_upgraded_holding<S>(
+    host: Arc<dyn SessionHost>,
+    options: Arc<TransportServerOptions>,
+    ws: WebSocketStream<S>,
+    peer: Option<String>,
     mut shutdown: watch::Receiver<bool>,
+    mut pre_auth_permit: Option<PreAuthSlot>,
 ) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
 {
     let connection_id = uuid::Uuid::new_v4().to_string();
-    let daemon_version =
-        options.protocol_version.clone().unwrap_or_else(|| PROTOCOL_VERSION.to_owned());
+    let daemon_version = options
+        .protocol_version
+        .clone()
+        .unwrap_or_else(|| PROTOCOL_VERSION.to_owned());
 
     let (mut write, mut read) = ws.split();
     let (outbox_tx, mut outbox) = mpsc::unbounded_channel::<Outgoing>();
-    let channel = Arc::new(SocketReplyChannel { outbox: outbox_tx, buffered: AtomicU64::new(0) });
+    let channel = Arc::new(SocketReplyChannel {
+        outbox: outbox_tx,
+        buffered: AtomicU64::new(0),
+        limit: options.max_outbox_bytes.unwrap_or(DEFAULT_MAX_OUTBOX_BYTES),
+        overflowed: AtomicBool::new(false),
+        overflow: Notify::new(),
+    });
     let ctx = Arc::new(ReplyContext::new(
         connection_id.clone(),
         is_loopback_address(peer.as_deref()),
         Arc::clone(&channel) as Arc<dyn ReplyChannel>,
     ));
-
-    // Every host event goes to this socket. Dropped — and therefore unsubscribed — on every exit
-    // path below, including a panic unwinding out of the loop.
-    let broadcast_ctx = Arc::clone(&ctx);
-    let _subscription: Subscription = host.on_event(Arc::new(move |event: &DaemonEvent| {
-        broadcast_ctx.reply(event);
-    }));
 
     let required = options.require_token.clone();
     // `require_protocol_version` also makes the hello mandatory. Without this, turning the flag on
@@ -344,6 +620,15 @@ pub async fn serve_upgraded<S>(
     // declares none by never saying hello at all — a gate you can walk around is not a gate. It has
     // no effect while the flag is off, which is the default and the compatibility promise.
     let mut authenticated = required.is_none() && !options.require_protocol_version;
+    // Fires if a newer unauthenticated connection takes this one's slot. Only ever awaited while
+    // unauthenticated; once the slot is given back nothing can signal it.
+    let evicted = pre_auth_permit
+        .as_ref()
+        .map(|slot| Arc::clone(&slot.evicted));
+    if authenticated {
+        // Nothing to wait for, so the slot is not this connection's to hold.
+        drop(pre_auth_permit.take());
+    }
     // Set once the version gate has refused: everything after is ignored while the close lands.
     let mut refused = false;
     // Distinct from `authenticated`, which starts true when nothing is required — this one answers
@@ -357,19 +642,22 @@ pub async fn serve_upgraded<S>(
     // roster.
     let mut dispatched_any = false;
 
-    let auth_deadline =
-        tokio::time::sleep(std::time::Duration::from_millis(AUTH_DEADLINE_MS));
+    let auth_deadline = tokio::time::sleep(std::time::Duration::from_millis(AUTH_DEADLINE_MS));
     tokio::pin!(auth_deadline);
-    // Disarms the deadline arm after it fires. Without it the arm is a **hot loop**: an elapsed
-    // `Sleep` polls `Ready` forever, so an unauthenticated connection would re-select that branch
-    // on every iteration and queue an unbounded run of close frames — spinning a core and growing
-    // the outbox for as long as the peer left the socket open. `clearTimeout` gives the TypeScript
-    // this for free; a `select!` arm has to be told.
-    //
-    // Not fenced by a test: a hot loop is not observable through this crate's API, and the
-    // one-close-per-connection it produces is indistinguishable from the many the bug produced,
-    // because the peer's stream ends on the first one either way.
-    let mut deadline_armed = !authenticated;
+    // No disarm flag is needed: the arm below only fires while unauthenticated, and firing ends
+    // the connection, so an elapsed `Sleep` is never polled twice.
+
+    // The host's broadcast — live transcripts, permission prompts, presence — reaches this socket
+    // only once it has authenticated (#868). Subscribing at the upgrade, as this used to, let a
+    // caller without the token *read* everything it could not *drive*. With nothing required
+    // (`CADRE_REQUIRE_TOKEN=0`) `authenticated` starts true and the subscription is taken at once,
+    // which is that escape hatch's documented behaviour. Dropped — and therefore unsubscribed — on
+    // every exit path below, including a panic unwinding out of the loop.
+    let mut subscription: Option<Subscription> =
+        authenticated.then(|| subscribe(host.as_ref(), &ctx));
+    // The one pre-auth command is answerable once. A peer that pipelines `daemon.info` and never
+    // reads would otherwise make the daemon queue answers for as long as it cared to (#874).
+    let mut pre_auth_info_answered = false;
 
     loop {
         tokio::select! {
@@ -383,11 +671,17 @@ pub async fn serve_upgraded<S>(
                 let closing = matches!(message, Message::Close(_));
                 let sent = tokio::select! {
                     result = write.send(message) => result,
-                    // A peer that has stopped reading must not be able to postpone shutdown
-                    // indefinitely by never draining. Cancelling mid-send leaves the sink in a
-                    // partial state, which is acceptable only because the next thing that happens
-                    // is the socket being dropped.
+                    // A peer that has stopped reading must not be able to postpone shutdown, the
+                    // auth deadline, or its own eviction indefinitely by never draining.
+                    // Cancelling mid-send leaves the sink in a partial state, which is acceptable
+                    // only because the next thing that happens is the socket being dropped.
                     _ = shutdown.changed() => break,
+                    () = &mut auth_deadline, if !authenticated => break,
+                    () = until_evicted(evicted.as_deref()), if !authenticated => break,
+                    () = channel.overflow.notified() => {
+                        report_slow_consumer(&options, &channel);
+                        break;
+                    }
                 };
                 channel.buffered.fetch_sub(queued, Ordering::Relaxed);
                 if let Err(err) = sent {
@@ -422,19 +716,25 @@ pub async fn serve_upgraded<S>(
                         let Some(command) = decode_client_frame(text.as_str()) else { continue };
                         if let ClientCommand::ClientHello(hello) = &command {
                             if let Some(required) = required.as_deref() {
-                                if hello.token.as_deref() != Some(required) {
+                                if !token_matches(hello.token.as_deref(), required) {
                                     // Say nothing about why: a caller guessing tokens learns only
                                     // that it was dropped.
                                     //
-                                    // Note this does **not** set `refused`, and neither does the
-                                    // TypeScript: `socket.close()` there begins a handshake and
-                                    // `ws` keeps delivering frames already in the buffer, so a
-                                    // pipelined `bad hello, good hello, command` authenticates in
-                                    // both implementations. That is not a bypass — the second hello
-                                    // carries the real token, so the caller was authorized all
-                                    // along — and making it terminal here would be a divergence
-                                    // dressed as a fix.
+                                    // Terminal: one wrong token per connection, and everything the
+                                    // peer sends after it is ignored while the close lands (#883).
+                                    // A caller guessing tokens pays a whole connection per guess;
+                                    // no shipped client sends a second hello to recover from a
+                                    // first. If the peer never echoes the close, the auth deadline
+                                    // (still armed, since this did not authenticate) drops it.
+                                    //
+                                    // A wrong token on a connection that had authenticated (a
+                                    // re-hello) loses its subscription and falls back under the
+                                    // deadline, which has long since elapsed, so it is dropped on
+                                    // the next turn of the loop whether or not the peer echoes.
                                     channel.close(None);
+                                    refused = true;
+                                    authenticated = false;
+                                    subscription = None;
                                     continue;
                                 }
                             }
@@ -460,6 +760,11 @@ pub async fn serve_upgraded<S>(
                             let is_handshake = !hello_seen;
                             hello_seen = true;
                             authenticated = true;
+                            // Authenticated: the slot goes back for the next connection.
+                            drop(pre_auth_permit.take());
+                            if subscription.is_none() {
+                                subscription = Some(subscribe(host.as_ref(), &ctx));
+                            }
                             // Transport owns socket->identity; the daemon reads it off the context.
                             ctx.set_identity(CallerIdentity {
                                 user_id: hello.user_id.clone(),
@@ -477,7 +782,10 @@ pub async fn serve_upgraded<S>(
                             }
                             continue;
                         }
-                        if !authenticated && !is_pre_auth_command(&command) { continue; }
+                        if !authenticated {
+                            if pre_auth_info_answered || !is_pre_auth_command(&command) { continue; }
+                            pre_auth_info_answered = true;
+                        }
                         dispatched_any = true;
                         host.handle(command, &ctx);
                     }
@@ -489,35 +797,87 @@ pub async fn serve_upgraded<S>(
             // Only armed while the connection has not introduced itself. `authenticated` is
             // checked in the guard rather than after firing so that a connection which
             // authenticates and then idles for hours is not re-examined every two seconds.
-            () = &mut auth_deadline, if deadline_armed && !authenticated => {
-                deadline_armed = false;
-                channel.close(None);
+            //
+            // Firing drops the connection outright rather than queuing a close and waiting for the
+            // echo: a peer that does not read would never see the close, and would stay connected
+            // for as long as it liked (#874). The close frame is a courtesy, bounded in time.
+            () = &mut auth_deadline, if !authenticated => {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_millis(DEADLINE_CLOSE_GRACE_MS),
+                    write.send(Message::Close(None)),
+                )
+                .await;
+                break;
+            }
+            () = until_evicted(evicted.as_deref()), if !authenticated => break,
+            () = channel.overflow.notified() => {
+                report_slow_consumer(&options, &channel);
+                break;
             }
             _ = shutdown.changed() => break,
         }
     }
 
-    // Every exit path lands here: `None` from either channel, a write error, a read error, or
-    // shutdown. The subscription drops with the function, and the host is told the connection is
-    // gone so it can release attachments and presence.
+    // Every exit path lands here: `None` from either channel, a write error, a read error, the
+    // auth deadline, a slow consumer, or shutdown. The subscription is dropped first so nothing more
+    // is queued, and the host is told the connection is gone so it can release attachments and
+    // presence.
+    drop(subscription);
     host.on_disconnect(&connection_id);
+}
+
+/// Resolves when `evicted` is signalled; never, for a connection that holds no slot.
+async fn until_evicted(evicted: Option<&Notify>) {
+    match evicted {
+        Some(evicted) => evicted.notified().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Forward every host event to this connection.
+fn subscribe(host: &dyn SessionHost, ctx: &Arc<ReplyContext>) -> Subscription {
+    let ctx = Arc::clone(ctx);
+    host.on_event(Arc::new(move |event: &DaemonEvent| {
+        ctx.reply(event);
+    }))
+}
+
+/// Compare a presented token with the required one in time independent of where they differ
+/// (#883). The length is not hidden, and need not be: every daemon mints the same length.
+fn token_matches(presented: Option<&str>, required: &str) -> bool {
+    presented.is_some_and(|presented| bool::from(presented.as_bytes().ct_eq(required.as_bytes())))
+}
+
+fn report_slow_consumer(options: &TransportServerOptions, channel: &SocketReplyChannel) {
+    report(
+        options.on_error.as_ref(),
+        &ServerError::SlowConsumer {
+            buffered: channel.buffered.load(Ordering::Relaxed),
+            limit: channel.limit,
+        },
+    );
 }
 
 /// Say both versions and the remedy, then close with a code no network failure produces.
 fn refuse(channel: &SocketReplyChannel, daemon_version: &str, client_version: &str) {
     let reason = describe_protocol_mismatch(daemon_version, client_version);
-    channel.reply(&DaemonEvent::DaemonProtocolMismatch(DaemonProtocolMismatch {
-        r#type: DaemonProtocolMismatch::TYPE.to_owned(),
-        daemon_version: daemon_version.to_owned(),
-        client_version: client_version.to_owned(),
-        reason: reason.clone(),
-        hint: PROTOCOL_MISMATCH_HINT.to_owned(),
-    }));
+    channel.reply(&DaemonEvent::DaemonProtocolMismatch(
+        DaemonProtocolMismatch {
+            r#type: DaemonProtocolMismatch::TYPE.to_owned(),
+            daemon_version: daemon_version.to_owned(),
+            client_version: client_version.to_owned(),
+            reason: reason.clone(),
+            hint: PROTOCOL_MISMATCH_HINT.to_owned(),
+        },
+    ));
     // RFC 6455 caps the close reason at 123 *bytes*, and `client_version` is peer-supplied — a
     // multibyte version string would sail past the limit under a character-count truncation and
     // make the close frame illegal. The event above carries the full text regardless, so
     // truncating hard here costs nothing.
-    channel.close(Some((PROTOCOL_MISMATCH_CLOSE_CODE, truncate_utf8(&reason, 123))));
+    channel.close(Some((
+        PROTOCOL_MISMATCH_CLOSE_CODE,
+        truncate_utf8(&reason, 123),
+    )));
 }
 
 fn on_binary_message(host: &dyn SessionHost, data: Bytes, ctx: &Arc<ReplyContext>) {
@@ -526,7 +886,9 @@ fn on_binary_message(host: &dyn SessionHost, data: Bytes, ctx: &Arc<ReplyContext
     if !host.handles_binary() {
         return;
     }
-    let Some(frame) = decode_binary_frame(data) else { return };
+    let Some(frame) = decode_binary_frame(data) else {
+        return;
+    };
     host.handle_binary(frame, ctx);
 }
 
@@ -560,14 +922,38 @@ impl Outgoing {
 }
 
 /// The direct WebSocket's reply channel.
+///
+/// The channel itself is unbounded in *count*, but what it holds is bounded in *bytes* by
+/// `limit`: the frame that would take `buffered` past it is dropped instead, the connection task is
+/// woken through `overflow` to drop the socket, and nothing is queued after that (#874).
 struct SocketReplyChannel {
     outbox: mpsc::UnboundedSender<Outgoing>,
     buffered: AtomicU64,
+    limit: u64,
+    overflowed: AtomicBool,
+    overflow: Notify,
 }
 
 impl SocketReplyChannel {
     fn queue(&self, outgoing: Outgoing) {
-        self.buffered.fetch_add(outgoing.byte_len(), Ordering::Relaxed);
+        if self.overflowed.load(Ordering::Relaxed) {
+            return;
+        }
+        let len = outgoing.byte_len();
+        let before = self.buffered.fetch_add(len, Ordering::Relaxed);
+        // Re-checked after the add: another producer may have tripped the bound between the check
+        // above and here, and a frame queued behind a dropped one would arrive out of sequence.
+        if (len > 0 && before.saturating_add(len) > self.limit)
+            || self.overflowed.load(Ordering::Relaxed)
+        {
+            self.buffered.fetch_sub(len, Ordering::Relaxed);
+            // `notify_one` stores a permit when the task is not waiting yet, so the wake-up cannot
+            // be lost; the swap makes it happen once.
+            if !self.overflowed.swap(true, Ordering::Relaxed) {
+                self.overflow.notify_one();
+            }
+            return;
+        }
         if self.outbox.send(outgoing).is_err() {
             // The connection task is gone. Undo the accounting so a host polling
             // `buffered_bytes()` on a dead context does not see a number that only grows.
@@ -674,7 +1060,19 @@ fn truncate_utf8(value: &str, max_bytes: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::truncate_utf8;
+    use super::{token_matches, truncate_utf8};
+
+    /// The constant-time comparison is still a comparison: equal only for the same bytes, and
+    /// never for an absent token.
+    #[test]
+    fn token_matches_only_the_exact_token() {
+        assert!(token_matches(Some("sekrit"), "sekrit"));
+        assert!(!token_matches(Some("sekriT"), "sekrit"));
+        assert!(!token_matches(Some("sekri"), "sekrit"));
+        assert!(!token_matches(Some("sekrit2"), "sekrit"));
+        assert!(!token_matches(Some(""), "sekrit"));
+        assert!(!token_matches(None, "sekrit"));
+    }
 
     /// RFC 6455 caps a close reason at 123 **bytes**, and a cut that split a code point would make
     /// the frame illegal rather than merely long.
@@ -697,5 +1095,21 @@ mod tests {
         let reason = crate::version::describe_protocol_mismatch("0.1.0", &"→".repeat(80));
         let cut = truncate_utf8(&reason, 123);
         assert!(cut.len() <= 123 && reason.starts_with(&cut));
+    }
+
+    /// #893: a slot given back — by authenticating or by leaving — is free for the next
+    /// connection, so only a genuinely full table evicts anyone.
+    #[test]
+    fn a_released_slot_is_reused_without_evicting_anyone() {
+        let slots = super::PreAuthSlots::new(2);
+        let (first, evicted) = slots.admit();
+        assert!(!evicted);
+        let (_second, evicted) = slots.admit();
+        assert!(!evicted);
+        drop(first);
+        let (_third, evicted) = slots.admit();
+        assert!(!evicted, "a returned slot was not reused");
+        let (_fourth, evicted) = slots.admit();
+        assert!(evicted, "a full table admits by evicting the oldest");
     }
 }

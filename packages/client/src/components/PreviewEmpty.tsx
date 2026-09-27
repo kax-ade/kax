@@ -11,6 +11,7 @@ import { openSubagent as openSubagent_ } from "./openSubagent.js";
 import { sessionTitle } from "./session-list.js";
 import { agentBoard, joinSubagents } from "./transcript/board.js";
 import { openWorkspacePage } from "./workspacePages/route.js";
+import { FOCUS_RING_ROW } from "./ui/focus.js";
 
 const NO_EVENTS: SessionEventMsg[] = [];
 
@@ -169,7 +170,10 @@ export function PreviewEmpty({
   return (
     <div
       data-cadre-preview-empty
-      className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center"
+      // Scrolls, and centres only what fits: auto margins on the first and last child centre a short
+      // group, and a tall one (many subagents, a short split) starts at the top and scrolls, where
+      // `justify-center` pushed its head, and its actions, out of the clipped pane.
+      className="flex h-full w-full flex-col items-center gap-3 overflow-y-auto p-6 text-center scrollbar-monaco [&>*:first-child]:mt-auto [&>*:last-child]:mb-auto"
     >
       {session !== undefined && subagents.length > 0 ? (
         <section
@@ -189,7 +193,7 @@ export function PreviewEmpty({
                   data-testid="preview-subagent-row"
                   data-session-id={child.sessionId}
                   onClick={() => void openSubagent(child.sessionId)}
-                  className="flex w-full items-center gap-2 py-0.5 text-left hover:text-foreground"
+                  className={`flex min-h-6 w-full items-center gap-2 rounded-sm px-1 py-0.5 text-left hover:bg-accent ${FOCUS_RING_ROW}`}
                 >
                   <span className="shrink-0 text-muted-foreground">{VENDOR_LABELS[child.vendor] ?? child.vendor}</span>
                   <span className="truncate">{sessionTitle(child, transcripts)}</span>
@@ -217,7 +221,7 @@ export function PreviewEmpty({
         {t("misc.previewEmpty.chooseFile")}
       </Button>
       {machineId === undefined ? (
-        <p className="text-[10px] text-muted-foreground">{t("misc.previewEmpty.needChat")}</p>
+        <p className="text-xs text-muted-foreground">{t("misc.previewEmpty.needChat")}</p>
       ) : null}
       {/*
         The other thing this column can hold, advertised where the column is empty. Search needs no
@@ -237,7 +241,7 @@ export function PreviewEmpty({
         {t("search.panel.title")}
       </Button>
       {error ? (
-        <p role="alert" className="max-w-[36ch] text-[10px] text-destructive">
+        <p role="alert" className="w-full max-w-[36ch] text-xs text-destructive [overflow-wrap:anywhere]">
           {error}
         </p>
       ) : null}

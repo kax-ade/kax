@@ -56,8 +56,7 @@ fn dev_pki() -> DevPki {
 
 fn pki_for(leaf_name: &str) -> DevPki {
     let ca_key = rcgen::KeyPair::generate().expect("ca keypair");
-    let mut ca_params =
-        rcgen::CertificateParams::new(Vec::<String>::new()).expect("ca params");
+    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("ca params");
     ca_params
         .distinguished_name
         .push(rcgen::DnType::CommonName, "cadre transport test CA");
@@ -85,7 +84,9 @@ fn pki_for(leaf_name: &str) -> DevPki {
             .push(rcgen::SanType::IpAddress(IpAddr::V4(Ipv4Addr::LOCALHOST)));
     }
     leaf_params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
-    let leaf = leaf_params.signed_by(&leaf_key, &ca, &ca_key).expect("ca-signed leaf");
+    let leaf = leaf_params
+        .signed_by(&leaf_key, &ca, &ca_key)
+        .expect("ca-signed leaf");
 
     DevPki {
         ca_pem: ca.pem(),
@@ -120,24 +121,32 @@ async fn start_tls_server(pki: &DevPki) -> (u16, Arc<Observed>) {
     .expect("server certificate");
 
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind");
     let port = listener.local_addr().expect("addr").port();
     let observed = Arc::new(Observed::default());
 
     let seen = Arc::clone(&observed);
     tokio::spawn(async move {
         loop {
-            let Ok((socket, _peer)) = listener.accept().await else { return };
+            let Ok((socket, _peer)) = listener.accept().await else {
+                return;
+            };
             let acceptor = acceptor.clone();
             let seen = Arc::clone(&seen);
             tokio::spawn(async move {
                 // A plaintext client dies here: the first bytes it sends are `GET / HTTP/1.1`,
                 // which is not a TLS ClientHello, and rustls refuses the connection outright.
-                let Ok(tls) = acceptor.accept(socket).await else { return };
+                let Ok(tls) = acceptor.accept(socket).await else {
+                    return;
+                };
                 if let Some(version) = tls.get_ref().1.protocol_version() {
                     *seen.tls_version.lock().unwrap() = Some(format!("{version:?}"));
                 }
-                let Ok(mut websocket) = tokio_tungstenite::accept_async(tls).await else { return };
+                let Ok(mut websocket) = tokio_tungstenite::accept_async(tls).await else {
+                    return;
+                };
                 while let Some(Ok(message)) = websocket.next().await {
                     if let Message::Text(text) = message {
                         seen.text.lock().unwrap().push(text.to_string());
@@ -163,7 +172,9 @@ fn a_command() -> ClientCommand {
 }
 
 fn options() -> TransportClientOptions {
-    TransportClientOptions { connect_timeout_ms: 5_000 }
+    TransportClientOptions {
+        connect_timeout_ms: 5_000,
+    }
 }
 
 /// The control. Without this, "the `wss://` case connected" could mean the server accepted
@@ -176,7 +187,10 @@ async fn a_plaintext_client_cannot_reach_the_tls_server() {
     let client = TransportClient::new(format!("ws://localhost:{port}"), options());
     let outcome = client.connect().await;
 
-    assert!(outcome.is_err(), "a ws:// dial reached a TLS-only server: {outcome:?}");
+    assert!(
+        outcome.is_err(),
+        "a ws:// dial reached a TLS-only server: {outcome:?}"
+    );
     assert_eq!(
         *observed.tls_version.lock().unwrap(),
         None,
@@ -219,9 +233,11 @@ async fn an_explicitly_trusted_root_completes_a_real_handshake() {
     let policy = TlsPolicy::platform()
         .trusting_additional_root_pem(&pki.ca_pem)
         .expect("the generated CA is a valid PEM");
-    let client =
-        TransportClient::with_tls(format!("wss://localhost:{port}"), options(), policy);
-    client.connect().await.expect("connects over TLS to a server whose CA is trusted");
+    let client = TransportClient::with_tls(format!("wss://localhost:{port}"), options(), policy);
+    client
+        .connect()
+        .await
+        .expect("connects over TLS to a server whose CA is trusted");
 
     client.send(&a_command());
 
@@ -229,17 +245,27 @@ async fn an_explicitly_trusted_root_completes_a_real_handshake() {
     // the server records into a `Mutex<Vec<_>>`, the same shape `tests/support` uses.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while observed.text.lock().unwrap().is_empty() {
-        assert!(std::time::Instant::now() < deadline, "no application data crossed the TLS channel");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no application data crossed the TLS channel"
+        );
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
 
     // The load-bearing assertion: a version rustls negotiated. A plaintext exchange cannot set
     // this, so its presence is the evidence that TLS was really performed.
     let version = observed.tls_version.lock().unwrap().clone();
-    assert_eq!(version.as_deref(), Some("TLSv1_3"), "expected a real TLS 1.3 session");
+    assert_eq!(
+        version.as_deref(),
+        Some("TLSv1_3"),
+        "expected a real TLS 1.3 session"
+    );
 
     let text = observed.text.lock().unwrap().clone();
-    assert_eq!(text, vec![cadre_transport::encode_client_command(&a_command())]);
+    assert_eq!(
+        text,
+        vec![cadre_transport::encode_client_command(&a_command())]
+    );
 
     client.close().await;
 }
@@ -255,8 +281,7 @@ async fn an_unrelated_trusted_root_does_not_make_verification_pass() {
     let policy = TlsPolicy::platform()
         .trusting_additional_root_pem(&unrelated.ca_pem)
         .expect("valid PEM");
-    let client =
-        TransportClient::with_tls(format!("wss://localhost:{port}"), options(), policy);
+    let client = TransportClient::with_tls(format!("wss://localhost:{port}"), options(), policy);
 
     assert!(
         matches!(client.connect().await, Err(ClientError::Tls { .. })),
@@ -277,8 +302,7 @@ async fn a_trusted_ca_does_not_excuse_the_wrong_host_name() {
     let policy = TlsPolicy::platform()
         .trusting_additional_root_pem(&pki.ca_pem)
         .expect("valid PEM");
-    let client =
-        TransportClient::with_tls(format!("wss://localhost:{port}"), options(), policy);
+    let client = TransportClient::with_tls(format!("wss://localhost:{port}"), options(), policy);
 
     match client.connect().await {
         Err(ClientError::Tls { detail, .. }) => {

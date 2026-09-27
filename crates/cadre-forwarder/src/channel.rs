@@ -280,17 +280,24 @@ impl OutboundChannel {
     /// The queue, the pump and everything already waiting in it are untouched — see the field's
     /// comment for why that is the point rather than an optimisation.
     pub fn swap(&self, channel: Arc<dyn PeerChannel>) -> Arc<dyn PeerChannel> {
-        std::mem::replace(&mut self.channel.lock().expect("channel mutex poisoned"), channel)
+        std::mem::replace(
+            &mut self.channel.lock().expect("channel mutex poisoned"),
+            channel,
+        )
     }
 
     /// **Non-blocking**, and that is the whole contract: this is called from
     /// `on_daemon_event`'s synchronous path. `tokio::sync::mpsc::Sender::try_send` neither awaits
     /// nor needs a reactor.
     pub fn try_enqueue(&self, frame: RelayFrame, allow_channel: bool) -> Enqueued {
-        match self.queue.try_send(Queued { frame, allow_channel }) {
+        match self.queue.try_send(Queued {
+            frame,
+            allow_channel,
+        }) {
             Ok(()) => Enqueued::Queued,
-            Err(mpsc::error::TrySendError::Full(item)
-            | mpsc::error::TrySendError::Closed(item)) => Enqueued::Overflowed(item.frame),
+            Err(
+                mpsc::error::TrySendError::Full(item) | mpsc::error::TrySendError::Closed(item),
+            ) => Enqueued::Overflowed(item.frame),
         }
     }
 }
@@ -304,10 +311,16 @@ pub(crate) fn attach(
     floor: Arc<dyn Floor>,
     log: crate::forwarder::LogSink,
     user_id: String,
-) -> (OutboundChannel, impl std::future::Future<Output = ()> + Send + 'static) {
+) -> (
+    OutboundChannel,
+    impl std::future::Future<Output = ()> + Send + 'static,
+) {
     let (tx, rx) = mpsc::channel(CHANNEL_QUEUE_DEPTH);
     let current = Arc::new(std::sync::Mutex::new(channel));
-    let handle = OutboundChannel { channel: Arc::clone(&current), queue: tx };
+    let handle = OutboundChannel {
+        channel: Arc::clone(&current),
+        queue: tx,
+    };
     (handle, pump(rx, current, floor, log, user_id))
 }
 
@@ -449,7 +462,10 @@ impl PeerChannel for WebRtcChannel {
 
     async fn send(&self, wire: &str) -> Result<(), ChannelError> {
         if wire.len() > self.limit {
-            return Err(ChannelError::TooLarge { bytes: wire.len(), limit: self.limit });
+            return Err(ChannelError::TooLarge {
+                bytes: wire.len(),
+                limit: self.limit,
+            });
         }
         if !self.open.load(Ordering::SeqCst) {
             return Err(ChannelError::Closed);

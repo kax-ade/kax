@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { generateSigningKeyPair, b64 } from "@cadre/crypto";
 import {
+  deleteRootWrap,
   getRecoveryCodeWrap,
   getRecoveryStatus,
   getRecoveryWrap,
+  getRootWrap,
   postRecoveryWrap,
   provisionRecovery,
+  putRootWrap,
 } from "./recovery.js";
 
 const identity = (() => {
@@ -226,5 +229,77 @@ describe("relay recovery REST", () => {
     await expect(getRecoveryStatus("http://relay.test", identity, fetchImpl)).rejects.toThrowError(
       new Error("getting recovery status failed (418)"),
     );
+  });
+
+  // A 404 is the ordinary answer for an account that has no wrap of that kind -- which is every
+  // account that predates root wraps -- so it must be `null` rather than a throw. A caller forced
+  // to catch the common case would end up catching the uncommon ones with it.
+  it("maps a missing root wrap to null rather than throwing", async () => {
+    const fetchImpl = fakeFetch({ "/auth/recovery/root-wrap/password": () => ({ status: 404 }) });
+
+    await expect(getRootWrap("http://relay.test", identity, "password", fetchImpl)).resolves.toBeNull();
+  });
+
+  it("gets a root wrap by kind", async () => {
+    let request: { auth?: string; url?: string } = {};
+    const fetchImpl = fakeFetch({
+      "/auth/recovery/root-wrap/password": (url, init) => {
+        request = { auth: (init?.headers as Record<string, string>)?.authorization, url };
+        return { body: { recoveryPublicKey: "UPK", kind: "password", wrap: "WRAP" } };
+      },
+    });
+
+    const wrap = await getRootWrap("http://relay.test", identity, "password", fetchImpl);
+
+    expect(wrap).toEqual({ recoveryPublicKey: "UPK", kind: "password", wrap: "WRAP" });
+    expect(request).toEqual({ auth: "Bearer tok-1", url: "http://relay.test/auth/recovery/root-wrap/password" });
+  });
+
+  // The body carries the wrap and nothing else. A `recoveryPublicKey` here would orphan every
+  // ArchiveKeyWrap the account owns, so the absence is the safety property -- asserted rather
+  // than trusted, since this is the request a future field would be added to.
+  it("puts a root wrap with only the wrap in the body", async () => {
+    let request: { body?: string; method?: string; url?: string } = {};
+    const fetchImpl = fakeFetch({
+      "/auth/recovery/root-wrap/code": (url, init) => {
+        request = { body: init?.body as string, method: init?.method, url };
+        return { status: 204 };
+      },
+    });
+
+    await putRootWrap("http://relay.test", identity, "code", "WRAP", fetchImpl);
+
+    expect(request).toEqual({
+      body: JSON.stringify({ wrap: "WRAP" }),
+      method: "PUT",
+      url: "http://relay.test/auth/recovery/root-wrap/code",
+    });
+  });
+
+  // The relay's 409 for "that is the last wrap" must surface. Removing it would destroy every
+  // archive the account owns, so a caller that hits this has the tier-switch ordering backwards
+  // and needs to know now rather than months later.
+  it("throws when the relay refuses to remove the last root wrap", async () => {
+    const fetchImpl = fakeFetch({
+      "/auth/recovery/root-wrap/code": () => ({ status: 409, body: { error: "that is the only remaining wrap" } }),
+    });
+
+    await expect(deleteRootWrap("http://relay.test", identity, "code", fetchImpl)).rejects.toThrowError(
+      /removing a root wrap failed \(409\)/,
+    );
+  });
+
+  it("deletes a root wrap by kind", async () => {
+    let request: { method?: string; url?: string } = {};
+    const fetchImpl = fakeFetch({
+      "/auth/recovery/root-wrap/password": (url, init) => {
+        request = { method: init?.method, url };
+        return { status: 204 };
+      },
+    });
+
+    await deleteRootWrap("http://relay.test", identity, "password", fetchImpl);
+
+    expect(request).toEqual({ method: "DELETE", url: "http://relay.test/auth/recovery/root-wrap/password" });
   });
 });

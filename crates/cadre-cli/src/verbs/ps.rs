@@ -63,7 +63,10 @@ impl PsSessions {
                 &mut self.machines.last_mut().expect("just pushed").1
             }
         };
-        match sessions.iter_mut().find(|(id, _)| *id == summary.session_id) {
+        match sessions
+            .iter_mut()
+            .find(|(id, _)| *id == summary.session_id)
+        {
             Some(slot) => slot.1 = summary,
             None => sessions.push((summary.session_id.clone(), summary)),
         }
@@ -156,8 +159,7 @@ pub fn format_ps_json(machines: &[MachineInfo], sessions: &PsSessions) -> String
     };
     // Pretty, as the line-array output was: `cadre ps` is run by hand at least as often as it is
     // piped, and a parser cannot tell the difference.
-    serde_json::to_string_pretty(&roster)
-        .unwrap_or_else(|err| format!("{{\"error\":\"{err}\"}}"))
+    serde_json::to_string_pretty(&roster).unwrap_or_else(|err| format!("{{\"error\":\"{err}\"}}"))
 }
 
 /// The `--json` payload. Borrowed throughout: it is built and serialised inside one call.
@@ -230,12 +232,20 @@ pub fn format_ps_roster(machines: &[MachineInfo], sessions: &PsSessions) -> Vec<
         let caps = if machine.online {
             format!(
                 "  caps={}",
-                machine.capabilities.iter().map(wire_name).collect::<Vec<_>>().join(",")
+                machine
+                    .capabilities
+                    .iter()
+                    .map(wire_name)
+                    .collect::<Vec<_>>()
+                    .join(",")
             )
         } else {
             String::new()
         };
-        lines.push(format!("{}  {}  {state}{caps}", machine.name, machine.machine_id));
+        lines.push(format!(
+            "{}  {}  {state}{caps}",
+            machine.name, machine.machine_id
+        ));
         if !machine.online {
             continue;
         }
@@ -300,9 +310,7 @@ fn wire_name<T: serde::Serialize>(value: &T) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadre_protocol::generated::{
-        SessionOccupant, SessionOccupantKind, SessionStatus, Vendor,
-    };
+    use cadre_protocol::generated::{SessionOccupant, SessionOccupantKind, SessionStatus, Vendor};
 
     const TIMESTAMP: &str = "2026-06-14T00:00:00.000Z";
 
@@ -330,12 +338,13 @@ mod tests {
 
     fn summary(machine_id: &str, session_id: &str, state: SessionState) -> SessionSummary {
         SessionSummary {
+            repo_root: None,
             permission_mode: None,
             conversation_id: None,
             cwd: "/repo".into(),
             // `ps` prints `name`, which the daemon has already resolved the title into.
             title: None,
-        title_pending: None,
+            title_pending: None,
             // Absent means not done; `ps` neither reads nor prints the flag.
             done: None,
             parent_session_id: None,
@@ -356,6 +365,9 @@ mod tests {
             tracked: None,
             vendor: Vendor::Claude,
             worktree_id: None,
+            automated: None,
+            spawn_source: None,
+            spawn_source_detail: None,
         }
     }
 
@@ -390,7 +402,10 @@ mod tests {
     fn a_session_is_printed_with_its_id_vendor_status_and_cwd() {
         let mut sessions = PsSessions::new();
         sessions.add("m-1", summary("m-1", "s-1", SessionState::Alive));
-        let lines = format_ps_roster(&[machine("m-1", "alpha", true, vec![Vendor::Claude])], &sessions);
+        let lines = format_ps_roster(
+            &[machine("m-1", "alpha", true, vec![Vendor::Claude])],
+            &sessions,
+        );
         assert_eq!(lines[1], "  s-1  claude  running  /repo");
     }
 
@@ -413,7 +428,10 @@ mod tests {
 
         let lines = format_ps_roster(&[machine("m-1", "alpha", true, vec![])], &sessions);
         assert_eq!(lines[1], "  s-alive  claude  running  /repo");
-        assert_eq!(lines[2], "  s-occupied  claude  running  /repo  [occupied by pid 4242]");
+        assert_eq!(
+            lines[2],
+            "  s-occupied  claude  running  /repo  [occupied by pid 4242]"
+        );
         assert_eq!(lines[3], "  s-dead  claude  running  /repo  [dead]");
     }
 
@@ -453,8 +471,10 @@ mod tests {
     fn a_session_is_filed_under_the_machine_that_answered_not_the_one_its_summary_names() {
         let mut sessions = PsSessions::new();
         sessions.add("m-real", summary("cli", "s-1", SessionState::Alive));
-        let lines =
-            format_ps_roster(&[machine("m-real", "alpha", true, vec![Vendor::Claude])], &sessions);
+        let lines = format_ps_roster(
+            &[machine("m-real", "alpha", true, vec![Vendor::Claude])],
+            &sessions,
+        );
         assert_eq!(
             lines,
             vec![
@@ -473,7 +493,13 @@ mod tests {
         let mut sessions = PsSessions::new();
         sessions.add("m-ghost", summary("m-ghost", "s-1", SessionState::Alive));
         let lines = format_ps_roster(&[machine("m-1", "alpha", true, vec![])], &sessions);
-        assert_eq!(lines, vec!["alpha  m-1  online  caps=".to_string(), "  (no sessions)".to_string()]);
+        assert_eq!(
+            lines,
+            vec![
+                "alpha  m-1  online  caps=".to_string(),
+                "  (no sessions)".to_string()
+            ]
+        );
     }
 
     /// An offline machine's sessions are never printed even when frames arrived for it — the
@@ -495,7 +521,10 @@ mod tests {
         sessions.add("m-1", summary("m-1", "s-1", SessionState::Dead));
 
         let lines = format_ps_roster(&[machine("m-1", "alpha", true, vec![])], &sessions);
-        assert_eq!(lines[1], "  s-1  claude  running  /repo  [dead]", "updated, and still first");
+        assert_eq!(
+            lines[1], "  s-1  claude  running  /repo  [dead]",
+            "updated, and still first"
+        );
         assert_eq!(lines[2], "  s-2  claude  running  /repo");
     }
 
@@ -505,8 +534,10 @@ mod tests {
         let mut sessions = PsSessions::new();
         sessions.add("m-b", summary("m-b", "s-b", SessionState::Alive));
         sessions.add("m-a", summary("m-a", "s-a", SessionState::Alive));
-        let machines =
-            vec![machine("m-a", "alpha", true, vec![]), machine("m-b", "beta", true, vec![])];
+        let machines = vec![
+            machine("m-a", "alpha", true, vec![]),
+            machine("m-b", "beta", true, vec![]),
+        ];
         let lines = format_ps_roster(&machines, &sessions);
         assert_eq!(lines[0], "alpha  m-a  online  caps=");
         assert_eq!(lines[1], "  s-a  claude  running  /repo");
@@ -595,7 +626,9 @@ mod tests {
     #[test]
     fn the_json_roster_is_an_object_so_a_sibling_key_can_be_added_later() {
         let roster = parsed_json(&[machine("m-1", "alpha", true, vec![])], &PsSessions::new());
-        let object = roster.as_object().expect("the top level is an object, not an array");
+        let object = roster
+            .as_object()
+            .expect("the top level is an object, not an array");
         assert_eq!(object.keys().collect::<Vec<_>>(), vec!["machines"]);
         assert_eq!(roster["machines"][0]["sessions"], serde_json::json!([]));
     }
@@ -630,13 +663,20 @@ mod tests {
         let roster = parsed_json(&[machine("m-1", "alpha", true, vec![])], &sessions);
         let listed = &roster["machines"][0]["sessions"];
         assert_eq!(listed[0]["state"], "occupied");
-        assert_eq!(listed[0]["occupant"], serde_json::json!({ "kind": "process", "pid": 4242 }));
+        assert_eq!(
+            listed[0]["occupant"],
+            serde_json::json!({ "kind": "process", "pid": 4242 })
+        );
         assert!(
             !format_ps_json(&[machine("m-1", "alpha", true, vec![])], &sessions)
                 .contains("[occupied by pid"),
             "the badge is a rendering; the data path must not carry it"
         );
-        assert_eq!(listed[1]["occupant"], serde_json::Value::Null, "present, and null");
+        assert_eq!(
+            listed[1]["occupant"],
+            serde_json::Value::Null,
+            "present, and null"
+        );
     }
 
     /// A roster of `ended` sessions is unorderable without a date, and the daemon reports one.
@@ -691,7 +731,10 @@ mod tests {
         );
         let roster = parsed_json(&machines, &sessions);
         assert_eq!(roster["machines"][0]["online"], false);
-        assert_eq!(roster["machines"][0]["capabilities"], serde_json::json!(["claude"]));
+        assert_eq!(
+            roster["machines"][0]["capabilities"],
+            serde_json::json!(["claude"])
+        );
         assert_eq!(roster["machines"][0]["sessions"][0]["sessionId"], "s-1");
     }
 
@@ -707,13 +750,22 @@ mod tests {
     fn a_machine_that_answered_with_no_sessions_is_not_a_machine_that_never_answered() {
         let mut sessions = PsSessions::new();
         sessions.mark_answered("m-empty");
-        let machines =
-            [machine("m-empty", "alpha", true, vec![]), machine("m-silent", "beta", true, vec![])];
+        let machines = [
+            machine("m-empty", "alpha", true, vec![]),
+            machine("m-silent", "beta", true, vec![]),
+        ];
 
         let roster = parsed_json(&machines, &sessions);
         assert_eq!(roster["machines"][0]["answered"], true);
-        assert_eq!(roster["machines"][0]["sessions"], serde_json::json!([]), "and it has none");
-        assert_eq!(roster["machines"][1]["answered"], false, "dialled, and silent");
+        assert_eq!(
+            roster["machines"][0]["sessions"],
+            serde_json::json!([]),
+            "and it has none"
+        );
+        assert_eq!(
+            roster["machines"][1]["answered"], false,
+            "dialled, and silent"
+        );
         assert_eq!(roster["machines"][1]["sessions"], serde_json::json!([]));
 
         // A machine that sent a summary answered by construction — the flag is not a second thing
@@ -741,10 +793,19 @@ mod tests {
     #[test]
     fn the_json_roster_lists_only_the_machines_the_relay_named() {
         let mut sessions = PsSessions::new();
-        sessions.add("m-ghost", summary("m-ghost", "s-ghost", SessionState::Alive));
+        sessions.add(
+            "m-ghost",
+            summary("m-ghost", "s-ghost", SessionState::Alive),
+        );
         sessions.add("m-1", summary("cli", "s-1", SessionState::Alive));
         let roster = parsed_json(&[machine("m-1", "alpha", true, vec![])], &sessions);
-        assert_eq!(roster["machines"].as_array().expect("machines is an array").len(), 1);
+        assert_eq!(
+            roster["machines"]
+                .as_array()
+                .expect("machines is an array")
+                .len(),
+            1
+        );
         assert_eq!(roster["machines"][0]["machineId"], "m-1");
         assert_eq!(roster["machines"][0]["sessions"][0]["sessionId"], "s-1");
     }

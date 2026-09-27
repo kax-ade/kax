@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/dbtest"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
 )
 
 // The write side, against a real Postgres.
@@ -445,5 +445,42 @@ func TestTheStoreReadsTheMachineIdentityAnEventCarries(t *testing.T) {
 	}
 	if machine.LastSeenAt.IsZero() {
 		t.Errorf("lastSeenAt was not read")
+	}
+}
+
+// The quota's read over SQL: running sessions only, updated within the window, the excepted id left
+// out, one machine only; and the existence check the quota uses to let updates through.
+func TestTheRegistryStoreCountsAMachinesRunningSessions(t *testing.T) {
+	registry, _, _, ctx := newRegistryStore(t, "registry_count_running")
+	fresh := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+	stale := time.Now().UTC().Add(-72 * time.Hour).Format("2006-01-02T15:04:05.000Z")
+	for id, row := range map[string][2]string{
+		"s-a": {SessionStatusRunning, fresh}, "s-b": {SessionStatusRunning, fresh},
+		"s-c": {SessionStatusEnded, fresh}, "s-d": {SessionStatusError, fresh},
+		"s-old": {SessionStatusRunning, stale},
+	} {
+		written := session(id, row[1])
+		written.Status = row[0]
+		if ok, err := registry.UpsertSession(ctx, written); err != nil || !ok {
+			t.Fatalf("UpsertSession %s: %v, %v", id, ok, err)
+		}
+	}
+	since := time.Now().Add(-24 * time.Hour)
+	for except, want := range map[string]int{"": 2, "s-a": 1, "s-c": 2} {
+		got, err := registry.CountRunningSessions(ctx, "m-1", except, since)
+		if err != nil || got != want {
+			t.Errorf("CountRunningSessions(except %q) = %d, %v; want %d", except, got, err, want)
+		}
+	}
+	if got, err := registry.CountRunningSessions(ctx, "m-1", "", time.Now().Add(-96*time.Hour)); err != nil || got != 3 {
+		t.Errorf("with a wider window the stale row counts: %d, %v; want 3", got, err)
+	}
+	if got, err := registry.CountRunningSessions(ctx, "m-other", "", since); err != nil || got != 0 {
+		t.Errorf("another machine's count = %d, %v; want 0", got, err)
+	}
+	for id, want := range map[string]bool{"s-a": true, "s-nope": false} {
+		if got, err := registry.SessionExists(ctx, id); err != nil || got != want {
+			t.Errorf("SessionExists(%q) = %v, %v; want %v", id, got, err, want)
+		}
 	}
 }

@@ -4,7 +4,8 @@ import { useT } from "../i18n/index.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Label } from "./ui/label.js";
-import { FOCUS_RING } from "./ui/focus.js";
+import { Input } from "./ui/input.js";
+import { Loader2 } from "lucide-react";
 
 /**
  * The org-tree creation dialog, lifted out of the retired Projects pane.
@@ -43,22 +44,22 @@ export function NewWorkspaceDialog({ onClose }: { onClose: () => void }) {
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent showCloseButton={false} className="max-w-sm">
-        <DialogHeader><DialogTitle className="text-sm">{t("project.orgDialogs.newWorkspaceTitle")}</DialogTitle></DialogHeader>
-        <div className="flex flex-col gap-2">
-          <Label className="text-xs">{t("project.orgDialogs.nameLabel")}</Label>
-          <input
+        <DialogHeader><DialogTitle>{t("project.orgDialogs.newWorkspaceTitle")}</DialogTitle></DialogHeader>
+        {/* A form, so Enter in the name field creates - as it does in `WorkspaceDialog`. */}
+        <form className="flex flex-col gap-2" onSubmit={(event) => { event.preventDefault(); if (!busy) void submit(); }}>
+          <Label className="text-xs" htmlFor="new-workspace-name">{t("project.orgDialogs.nameLabel")}</Label>
+          <Input
+            id="new-workspace-name"
             aria-label={t("project.orgDialogs.nameAria")}
-            spellCheck={false}
-            className={`rounded bg-accent px-2 py-1 text-sm ${FOCUS_RING}`}
             value={name}
             onChange={(event) => setName(event.target.value)}
           />
-          {error ? <p aria-label={t("project.orgDialogs.errorAria")} className="text-[10px] text-destructive">{error}</p> : null}
+          {error ? <p role="alert" aria-label={t("project.orgDialogs.errorAria")} className="text-xs text-destructive">{error}</p> : null}
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={onClose}>{t("project.orgDialogs.cancel")}</Button>
-            <Button disabled={busy || !name.trim()} onClick={() => void submit()}>{t("project.orgDialogs.createCta")}</Button>
+            <Button type="button" variant="ghost" onClick={onClose}>{t("project.orgDialogs.cancel")}</Button>
+            <Button type="submit" disabled={busy || !name.trim()} aria-busy={busy}>{busy ? <Loader2 className="animate-spin" aria-hidden /> : null}{t("project.orgDialogs.createCta")}</Button>
           </div>
-        </div>
+        </form>
       </DialogContent>
     </Dialog>
   );

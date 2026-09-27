@@ -16,7 +16,7 @@
  * settings modal used for its section nav, and the one `MachineSettingsModal` still uses for its.
  */
 
-import { Puzzle, Search, Settings, Users } from "lucide-react";
+import { Archive, Puzzle, Search, Settings, Users } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useT, type MessageKey } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
@@ -39,6 +39,7 @@ const ROWS: { id: PlainWorkspacePageId; icon: LucideIcon; label: MessageKey }[] 
   { id: "plugins", icon: Puzzle, label: "workspace.nav.plugins" },
   { id: "settings", icon: Settings, label: "workspace.nav.settings" },
   { id: "members", icon: Users, label: "workspace.nav.members" },
+  { id: "archived", icon: Archive, label: "workspace.nav.archived" },
 ];
 
 /**
@@ -79,6 +80,15 @@ export function WorkspaceNav() {
   const contextKind = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind);
   const connection = useSessionState((s) => s.connection);
   const blocked = navBlocked(contextKind, connection);
+  /*
+    How many installed packages the registry has something newer for.
+
+    Written by the Plugin Store, which is the only surface that knows *which machine's* roster the
+    catalog was compared against -- so the badge appears once the Store has been opened and the
+    daily check has run, and never on its own. That is deliberate: a nav row is not a place to
+    start network requests from, and nothing in this product installs by itself.
+  */
+  const updates = useSessionState((s) => s.pluginUpdateCount);
 
   return (
     <nav aria-label={t("workspace.nav.regionAria")} className="grid gap-0.5 px-2 pb-2">
@@ -114,6 +124,20 @@ export function WorkspaceNav() {
           >
             <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
             <span className="min-w-0 truncate">{t(label)}</span>
+            {/*
+              A count, not a dot: "3" says how much is waiting, and the label a screen reader hears
+              says what the number is about -- a bare numeral beside "Plugin Store" reads as nothing
+              at all without it.
+            */}
+            {id === "plugins" && updates > 0 ? (
+              <span
+                data-testid="plugin-update-badge"
+                aria-label={t("workspace.pluginStore.catalogUpdatesAria", { count: updates })}
+                className="ml-auto shrink-0 rounded-full bg-accent px-1.5 text-2xs font-medium text-foreground"
+              >
+                {updates}
+              </span>
+            ) : null}
           </button>
         );
       })}

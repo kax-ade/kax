@@ -52,11 +52,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cadre_protocol::generated::{BinaryFrameHeader, ClientCommand, DaemonEvent};
+use cadre_transport::host::{BinaryFrameMessage, EventHandler, Subscription};
 use cadre_transport::session_transport::{
     can_receive_binary_frames, BinaryHandler, BoxFuture, CloseHandler, SessionTransport,
     TransportCloseInfo, TransportInfo, TransportMode,
 };
-use cadre_transport::host::{BinaryFrameMessage, EventHandler, Subscription};
 use cadre_transport::ClientError;
 
 /// Doubling from a second, capped at half a minute — the same shape (and reasoning) as the
@@ -159,7 +159,9 @@ struct Member {
 
 impl std::fmt::Debug for Member {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Member").field("generation", &self.generation).finish_non_exhaustive()
+        f.debug_struct("Member")
+            .field("generation", &self.generation)
+            .finish_non_exhaustive()
     }
 }
 
@@ -260,7 +262,11 @@ impl MultiMachineTransport {
             let mut state = self.state.lock().expect("pool mutex poisoned");
             state.members.insert(
                 machine_id.to_owned(),
-                Member { client: Arc::clone(&client), subscriptions, generation },
+                Member {
+                    client: Arc::clone(&client),
+                    subscriptions,
+                    generation,
+                },
             );
             // **Divergence from the TypeScript, and a defect fixed rather than transcribed.**
             // `multi-machine.ts` sets `everHadMember = true` unconditionally here — before the
@@ -344,8 +350,14 @@ impl MultiMachineTransport {
     /// Which machines the pool currently holds.
     #[must_use]
     pub fn connected_machines(&self) -> Vec<String> {
-        let mut machines: Vec<String> =
-            self.state.lock().expect("pool mutex poisoned").members.keys().cloned().collect();
+        let mut machines: Vec<String> = self
+            .state
+            .lock()
+            .expect("pool mutex poisoned")
+            .members
+            .keys()
+            .cloned()
+            .collect();
         machines.sort();
         machines
     }
@@ -378,13 +390,24 @@ impl MultiMachineTransport {
     /// Why this machine is not in the pool, or `None` when nothing is wrong with it.
     #[must_use]
     pub fn machine_dial_failure(&self, machine_id: &str) -> Option<MachineDialFailure> {
-        self.state.lock().expect("pool mutex poisoned").failures.get(machine_id).cloned()
+        self.state
+            .lock()
+            .expect("pool mutex poisoned")
+            .failures
+            .get(machine_id)
+            .cloned()
     }
 
     /// Every machine the pool currently cannot reach.
     #[must_use]
     pub fn machine_dial_failures(&self) -> Vec<MachineDialFailure> {
-        self.state.lock().expect("pool mutex poisoned").failures.values().cloned().collect()
+        self.state
+            .lock()
+            .expect("pool mutex poisoned")
+            .failures
+            .values()
+            .cloned()
+            .collect()
     }
 
     /// A machine became unreachable, or reachable again.
@@ -397,7 +420,11 @@ impl MultiMachineTransport {
         handler: impl Fn(&MachineDialChange) + Send + Sync + 'static,
     ) -> Subscription {
         let id = self.next_handler_id.fetch_add(1, Ordering::Relaxed);
-        self.handlers.lock().expect("handler mutex poisoned").dial.push((id, Arc::new(handler)));
+        self.handlers
+            .lock()
+            .expect("handler mutex poisoned")
+            .dial
+            .push((id, Arc::new(handler)));
         self.unsubscriber(id, |handlers| &mut handlers.dial)
     }
 
@@ -430,14 +457,12 @@ impl MultiMachineTransport {
 
         let pool = Arc::downgrade(self);
         let id = machine_id.to_owned();
-        if let Some(subscription) =
-            client.on_binary(Arc::new(move |frame: &BinaryFrameMessage| {
-                let Some(pool) = pool.upgrade() else { return };
-                if pool.is_current(&id, generation) {
-                    pool.forward_binary(&id, frame);
-                }
-            }))
-        {
+        if let Some(subscription) = client.on_binary(Arc::new(move |frame: &BinaryFrameMessage| {
+            let Some(pool) = pool.upgrade() else { return };
+            if pool.is_current(&id, generation) {
+                pool.forward_binary(&id, frame);
+            }
+        })) {
             subscriptions.push(subscription);
         }
 
@@ -518,11 +543,17 @@ impl MultiMachineTransport {
     /// reading of "it worked, then it stopped working", and still bounded to one dial per
     /// [`DIAL_BASE_MS`] rather than one per store update.
     fn record_dial_failure(&self, machine_id: &str, reason: &str) {
-        let (base, max) = self.options.dial_backoff.unwrap_or((DIAL_BASE_MS, DIAL_MAX_MS));
+        let (base, max) = self
+            .options
+            .dial_backoff
+            .unwrap_or((DIAL_BASE_MS, DIAL_MAX_MS));
         let failure = {
             let mut state = self.state.lock().expect("pool mutex poisoned");
-            let attempts =
-                state.failures.get(machine_id).map_or(0, |failure| failure.attempts) + 1;
+            let attempts = state
+                .failures
+                .get(machine_id)
+                .map_or(0, |failure| failure.attempts)
+                + 1;
             let widened = base.saturating_mul(1u64 << attempts.saturating_sub(1).min(32));
             let failure = MachineDialFailure {
                 machine_id: machine_id.to_owned(),
@@ -530,7 +561,9 @@ impl MultiMachineTransport {
                 reason: reason.to_owned(),
                 retry_after: self.clock() + widened.min(max),
             };
-            state.failures.insert(machine_id.to_owned(), failure.clone());
+            state
+                .failures
+                .insert(machine_id.to_owned(), failure.clone());
             failure
         };
         self.announce_dial_change(&MachineDialChange {
@@ -584,7 +617,10 @@ impl MultiMachineTransport {
             // again says so twice — two separate outages, two separate answers.
             state.ever_had_member = false;
         }
-        let info = TransportCloseInfo { code: None, reason: Some(reason.to_owned()) };
+        let info = TransportCloseInfo {
+            code: None,
+            reason: Some(reason.to_owned()),
+        };
         let handlers: Vec<_> = self
             .handlers
             .lock()
@@ -609,15 +645,23 @@ impl MultiMachineTransport {
                 }
             } else if let Ok(value) = serde_json::to_value(event) {
                 if let Some(session_id) = value.get("sessionId").and_then(|v| v.as_str()) {
-                    state.session_machine.insert(session_id.to_owned(), machine_id.to_owned());
+                    state
+                        .session_machine
+                        .insert(session_id.to_owned(), machine_id.to_owned());
                 }
             }
         }
         let (handlers, attributed) = {
             let held = self.handlers.lock().expect("handler mutex poisoned");
             (
-                held.events.iter().map(|(_, handler)| Arc::clone(handler)).collect::<Vec<_>>(),
-                held.attributed.iter().map(|(_, handler)| Arc::clone(handler)).collect::<Vec<_>>(),
+                held.events
+                    .iter()
+                    .map(|(_, handler)| Arc::clone(handler))
+                    .collect::<Vec<_>>(),
+                held.attributed
+                    .iter()
+                    .map(|(_, handler)| Arc::clone(handler))
+                    .collect::<Vec<_>>(),
             )
         };
         for handler in handlers {
@@ -642,7 +686,10 @@ impl MultiMachineTransport {
         } else {
             let mut header = frame.header.clone();
             header.machine_id = Some(machine_id.to_owned());
-            tagged = BinaryFrameMessage { header, payload: frame.payload.clone() };
+            tagged = BinaryFrameMessage {
+                header,
+                payload: frame.payload.clone(),
+            };
             &tagged
         };
         let handlers: Vec<_> = self
@@ -669,7 +716,10 @@ impl MultiMachineTransport {
                 .as_ref()
                 .and_then(|session_id| state.session_machine.get(session_id).cloned())
         })?;
-        state.members.get(&machine_id).map(|member| Arc::clone(&member.client))
+        state
+            .members
+            .get(&machine_id)
+            .map(|member| Arc::clone(&member.client))
     }
 
     fn member(&self, machine_id: &str) -> Option<Arc<dyn SessionTransport>> {
@@ -813,7 +863,9 @@ impl SessionTransport for MultiMachineTransport {
                 // that session. No owner means no route, and it is dropped rather than broadcast:
                 // `session.input` fanned out to every machine would be typed into every session
                 // that happened to share the id.
-                let Ok(value) = serde_json::to_value(other) else { return };
+                let Ok(value) = serde_json::to_value(other) else {
+                    return;
+                };
                 let Some(session_id) = value.get("sessionId").and_then(|v| v.as_str()) else {
                     return;
                 };
@@ -833,7 +885,11 @@ impl SessionTransport for MultiMachineTransport {
 
     fn on_event(&self, handler: EventHandler) -> Subscription {
         let id = self.next_handler_id.fetch_add(1, Ordering::Relaxed);
-        self.handlers.lock().expect("handler mutex poisoned").events.push((id, handler));
+        self.handlers
+            .lock()
+            .expect("handler mutex poisoned")
+            .events
+            .push((id, handler));
         self.unsubscriber(id, |handlers| &mut handlers.events)
     }
 
@@ -842,8 +898,11 @@ impl SessionTransport for MultiMachineTransport {
             self.closed.store(true, Ordering::SeqCst);
             let (clients, failed) = {
                 let mut state = self.state.lock().expect("pool mutex poisoned");
-                let clients: Vec<Arc<dyn SessionTransport>> =
-                    state.members.drain().map(|(_, member)| member.client).collect();
+                let clients: Vec<Arc<dyn SessionTransport>> = state
+                    .members
+                    .drain()
+                    .map(|(_, member)| member.client)
+                    .collect();
                 state.session_machine.clear();
                 let failed: Vec<String> = state.failures.keys().cloned().collect();
                 (clients, failed)
@@ -854,7 +913,11 @@ impl SessionTransport for MultiMachineTransport {
             for machine_id in failed {
                 self.clear_dial_failure(&machine_id);
             }
-            self.handlers.lock().expect("handler mutex poisoned").dial.clear();
+            self.handlers
+                .lock()
+                .expect("handler mutex poisoned")
+                .dial
+                .clear();
             for client in clients {
                 client.close().await;
             }
@@ -863,13 +926,20 @@ impl SessionTransport for MultiMachineTransport {
 
     fn on_close(&self, handler: CloseHandler) -> Subscription {
         let id = self.next_handler_id.fetch_add(1, Ordering::Relaxed);
-        self.handlers.lock().expect("handler mutex poisoned").close.push((id, handler));
+        self.handlers
+            .lock()
+            .expect("handler mutex poisoned")
+            .close
+            .push((id, handler));
         self.unsubscriber(id, |handlers| &mut handlers.close)
     }
 
     fn transport_info(&self) -> TransportInfo {
-        let infos: Vec<TransportInfo> =
-            self.all_members().iter().map(|client| client.transport_info()).collect();
+        let infos: Vec<TransportInfo> = self
+            .all_members()
+            .iter()
+            .map(|client| client.transport_info())
+            .collect();
         TransportInfo {
             mode: if !infos.is_empty() && infos.iter().all(|info| info.mode == TransportMode::P2p) {
                 TransportMode::P2p
@@ -896,7 +966,10 @@ impl SessionTransport for MultiMachineTransport {
     /// have to answer this per session. (Raised by an independent review.)
     fn session_events_require_attach(&self) -> bool {
         let members = self.all_members();
-        members.is_empty() || members.iter().any(|client| client.session_events_require_attach())
+        members.is_empty()
+            || members
+                .iter()
+                .any(|client| client.session_events_require_attach())
     }
 
     /// Asked of the **member the command would be routed to**, not of the pool.
@@ -907,20 +980,30 @@ impl SessionTransport for MultiMachineTransport {
     /// this question to avoid. A session with no owner yet answers `false` — there is no member to
     /// carry it, so it is not ready by any reading. (Raised by an independent review.)
     fn session_scope_ready(&self, session_id: &str) -> bool {
-        let machine_id =
-            self.state.lock().expect("pool mutex poisoned").session_machine.get(session_id).cloned();
+        let machine_id = self
+            .state
+            .lock()
+            .expect("pool mutex poisoned")
+            .session_machine
+            .get(session_id)
+            .cloned();
         machine_id
             .and_then(|machine_id| self.member(&machine_id))
             .is_some_and(|client| client.session_scope_ready(session_id))
     }
 
     fn send_binary(&self, header: &BinaryFrameHeader, payload: &[u8]) -> bool {
-        self.binary_target(header).is_some_and(|client| client.send_binary(header, payload))
+        self.binary_target(header)
+            .is_some_and(|client| client.send_binary(header, payload))
     }
 
     fn on_binary(&self, handler: BinaryHandler) -> Option<Subscription> {
         let id = self.next_handler_id.fetch_add(1, Ordering::Relaxed);
-        self.handlers.lock().expect("handler mutex poisoned").binary.push((id, handler));
+        self.handlers
+            .lock()
+            .expect("handler mutex poisoned")
+            .binary
+            .push((id, handler));
         Some(self.unsubscriber(id, |handlers| &mut handlers.binary))
     }
 
@@ -934,7 +1017,9 @@ impl SessionTransport for MultiMachineTransport {
         let members = self.all_members();
         Some(
             !members.is_empty()
-                && members.iter().all(|client| can_receive_binary_frames(client.as_ref())),
+                && members
+                    .iter()
+                    .all(|client| can_receive_binary_frames(client.as_ref())),
         )
     }
 }

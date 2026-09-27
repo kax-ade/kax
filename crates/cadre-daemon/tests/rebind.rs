@@ -21,8 +21,8 @@ use cadre_protocol::generated::{
     BindingChangedData, BindingSpec, ClientCommand, EventKind, McpServerConfig,
     McpServerConfigStdio, PermissionDecision, PermissionDecisionDecision, PermissionDecisionScope,
     RebindActor, RebindTarget, RebindTier, RoleGrant, SessionAttach, SessionMode, SessionOccupant,
-    SessionOccupantKind, SessionRebind, SessionSetModel, SessionSpawn, SessionState, SessionSummary,
-    SpawnArgs, TurnAcquire, Vendor,
+    SessionOccupantKind, SessionRebind, SessionSetModel, SessionSpawn, SessionState,
+    SessionSummary, SpawnArgs, TurnAcquire, Vendor,
 };
 use common::{ctx, Sink};
 use serde_json::{json, Value};
@@ -140,7 +140,11 @@ struct Harness {
 
 impl Harness {
     fn summary(&self) -> SessionSummary {
-        self.manager.list_session_summaries().into_iter().next().expect("one session")
+        self.manager
+            .list_session_summaries()
+            .into_iter()
+            .next()
+            .expect("one session")
     }
 
     fn binding_events(&self) -> Vec<BindingChangedData> {
@@ -174,7 +178,9 @@ impl Harness {
             .events()
             .into_iter()
             .filter_map(|e| match e {
-                cadre_protocol::generated::DaemonEvent::SessionEvent(s) if s.seq >= 0 => Some(s.seq),
+                cadre_protocol::generated::DaemonEvent::SessionEvent(s) if s.seq >= 0 => {
+                    Some(s.seq)
+                }
                 _ => None,
             })
             .collect()
@@ -251,7 +257,13 @@ async fn spawn_with(options: FakeAdapterOptions, args: SpawnArgs) -> Harness {
             &owner,
         )
         .await;
-    Harness { manager, out, adapter, store, ctx: owner }
+    Harness {
+        manager,
+        out,
+        adapter,
+        store,
+        ctx: owner,
+    }
 }
 
 async fn spawn_default() -> Harness {
@@ -278,12 +290,16 @@ fn target() -> RebindTarget {
         mcp_servers: None,
         cols: None,
         rows: None,
+        restart: None,
     }
 }
 
 fn to_proxy() -> ClientCommand {
     rebind(
-        RebindTarget { endpoint: Some("https://proxy.test".to_string()), ..target() },
+        RebindTarget {
+            endpoint: Some("https://proxy.test".to_string()),
+            ..target()
+        },
         RebindTier::T1,
         false,
     )
@@ -334,8 +350,14 @@ async fn hands_the_adapter_model_env_and_mcp_servers_as_typed_options_rather_tha
     .await;
     let start = &h.adapter.starts()[0];
     assert_eq!(start.model.as_deref(), Some("opus"));
-    assert_eq!(start.env, BTreeMap::from([("MY_VAR".to_string(), "1".to_string())]));
-    assert_eq!(start.mcp_servers, BTreeMap::from([("fs".to_string(), stdio("mcp-fs", "/a"))]));
+    assert_eq!(
+        start.env,
+        BTreeMap::from([("MY_VAR".to_string(), "1".to_string())])
+    );
+    assert_eq!(
+        start.mcp_servers,
+        BTreeMap::from([("fs".to_string(), stdio("mcp-fs", "/a"))])
+    );
     // The typed keys are consumed, not forwarded twice.
     assert!(!start.args.contains_key("model"));
     assert_eq!(h.out.errors(), Vec::<String>::new());
@@ -351,11 +373,17 @@ async fn materialises_endpoint_into_the_variable_the_vendor_reads_and_records_it
     .await;
     assert_eq!(
         h.adapter.starts()[0].env,
-        BTreeMap::from([("ANTHROPIC_BASE_URL".to_string(), "https://proxy.test".to_string())])
+        BTreeMap::from([(
+            "ANTHROPIC_BASE_URL".to_string(),
+            "https://proxy.test".to_string()
+        )])
     );
     assert_eq!(
         h.manager.binding_of("s-1"),
-        Some(BindingSpec { endpoint: Some("https://proxy.test".to_string()), ..sdk_binding() })
+        Some(BindingSpec {
+            endpoint: Some("https://proxy.test".to_string()),
+            ..sdk_binding()
+        })
     );
     assert_eq!(h.summary().endpoint.as_deref(), Some("https://proxy.test"));
     h.manager.stop_all().await;
@@ -376,7 +404,10 @@ async fn lets_the_typed_endpoint_beat_a_hand_written_env_of_the_same_name() {
     )
     .await;
     assert_eq!(
-        h.adapter.starts()[0].env.get("ANTHROPIC_BASE_URL").map(String::as_str),
+        h.adapter.starts()[0]
+            .env
+            .get("ANTHROPIC_BASE_URL")
+            .map(String::as_str),
         Some("https://typed.test")
     );
     h.manager.stop_all().await;
@@ -384,8 +415,11 @@ async fn lets_the_typed_endpoint_beat_a_hand_written_env_of_the_same_name() {
 
 #[tokio::test]
 async fn puts_the_conversation_and_its_live_binding_on_the_summary() {
-    let h =
-        spawn_with(adapter_options(), args_with(|args| args.model = Some("opus".to_string()))).await;
+    let h = spawn_with(
+        adapter_options(),
+        args_with(|args| args.model = Some("opus".to_string())),
+    )
+    .await;
     let summary = h.summary();
     assert_eq!(summary.conversation_id.as_deref(), Some("c-1"));
     assert_eq!(summary.mode, Some(SessionMode::Sdk));
@@ -410,12 +444,18 @@ async fn changes_the_model_without_restarting_and_records_it_in_the_normalized_l
             conversation_id: "c-1".to_string(),
             tier: RebindTier::T0,
             from: sdk_binding(),
-            to: BindingSpec { model: Some("opus".to_string()), ..sdk_binding() },
+            to: BindingSpec {
+                model: Some("opus".to_string()),
+                ..sdk_binding()
+            },
             restarted: false,
             lost: Vec::new(),
             // The harness context is `Some(("u", "U"))`, which is what a connection that sent
             // `client.hello` looks like — and over the relay, what the relay stamped.
-            by: Some(RebindActor { user_id: "u".to_string(), name: "U".to_string() }),
+            by: Some(RebindActor {
+                user_id: "u".to_string(),
+                name: "U".to_string()
+            }),
         }]
     );
     // Continuous seq: the event lands on the same stream, one after the last.
@@ -443,7 +483,10 @@ async fn a_rebind_by_an_unidentified_connection_names_nobody() {
 
     let events = h.binding_events();
     assert_eq!(events.len(), 1, "{events:?}");
-    assert_eq!(events[0].by, None, "an unidentified caller is unattributed, not `anonymous`");
+    assert_eq!(
+        events[0].by, None,
+        "an unidentified caller is unattributed, not `anonymous`"
+    );
     h.manager.stop_all().await;
 }
 
@@ -473,10 +516,19 @@ async fn the_actor_follows_the_connection_the_command_arrived_on() {
     h.manager.handle(set_model("haiku"), &bo).await;
 
     assert_eq!(
-        h.binding_events().into_iter().map(|e| e.by).collect::<Vec<_>>(),
+        h.binding_events()
+            .into_iter()
+            .map(|e| e.by)
+            .collect::<Vec<_>>(),
         vec![
-            Some(RebindActor { user_id: "u-ada".to_string(), name: "Ada".to_string() }),
-            Some(RebindActor { user_id: "u-bo".to_string(), name: "Bo".to_string() }),
+            Some(RebindActor {
+                user_id: "u-ada".to_string(),
+                name: "Ada".to_string()
+            }),
+            Some(RebindActor {
+                user_id: "u-bo".to_string(),
+                name: "Bo".to_string()
+            }),
         ]
     );
     h.manager.stop_all().await;
@@ -487,7 +539,10 @@ async fn refuses_rather_than_restarting_when_the_agent_cannot_change_model_in_pl
     // The portability ledger's degradation, made visible: a T0 that cannot happen is a *reported*
     // T1, never a silent process restart.
     let h = spawn_with(
-        FakeAdapterOptions { can_set_model: false, ..adapter_options() },
+        FakeAdapterOptions {
+            can_set_model: false,
+            ..adapter_options()
+        },
         args_with(|_| {}),
     )
     .await;
@@ -496,7 +551,9 @@ async fn refuses_rather_than_restarting_when_the_agent_cannot_change_model_in_pl
 
     assert_eq!(h.adapter.starts().len(), 1);
     assert!(
-        h.out.error_text().contains("costs T1 (restarts the agent process)"),
+        h.out
+            .error_text()
+            .contains("costs T1 (restarts the agent process)"),
         "{}",
         h.out.error_text()
     );
@@ -506,8 +563,11 @@ async fn refuses_rather_than_restarting_when_the_agent_cannot_change_model_in_pl
 
 #[tokio::test]
 async fn treats_a_rebind_that_changes_nothing_as_a_no_op_not_an_error() {
-    let h =
-        spawn_with(adapter_options(), args_with(|args| args.model = Some("opus".to_string()))).await;
+    let h = spawn_with(
+        adapter_options(),
+        args_with(|args| args.model = Some("opus".to_string())),
+    )
+    .await;
     h.manager.handle(set_model("opus"), &h.ctx).await;
     assert_eq!(h.out.errors(), Vec::<String>::new());
     assert_eq!(h.binding_events(), Vec::new());
@@ -523,7 +583,10 @@ async fn refuses_a_restart_the_caller_has_not_accepted() {
     h.manager
         .handle(
             rebind(
-                RebindTarget { endpoint: Some("https://proxy.test".to_string()), ..target() },
+                RebindTarget {
+                    endpoint: Some("https://proxy.test".to_string()),
+                    ..target()
+                },
                 RebindTier::T0,
                 false,
             ),
@@ -565,10 +628,16 @@ async fn restarts_the_agent_resumes_in_place_and_keeps_the_conversation_continuo
             conversation_id: "c-1".to_string(),
             tier: RebindTier::T1,
             from: sdk_binding(),
-            to: BindingSpec { endpoint: Some("https://proxy.test".to_string()), ..sdk_binding() },
+            to: BindingSpec {
+                endpoint: Some("https://proxy.test".to_string()),
+                ..sdk_binding()
+            },
             restarted: true,
             lost: Vec::new(),
-            by: Some(RebindActor { user_id: "u".to_string(), name: "U".to_string() }),
+            by: Some(RebindActor {
+                user_id: "u".to_string(),
+                name: "U".to_string()
+            }),
         }]
     );
     // No two events may share a seq. The announcement is the *new* session's first event, so
@@ -607,7 +676,10 @@ async fn withdraws_every_open_permission_request_when_the_conversation_is_reboun
 
     let withdrawn = h.out.session_events(EventKind::PermissionWithdrawn);
     assert_eq!(
-        withdrawn.iter().map(|e| e.event.data.clone().unwrap()).collect::<Vec<_>>(),
+        withdrawn
+            .iter()
+            .map(|e| e.event.data.clone().unwrap())
+            .collect::<Vec<_>>(),
         vec![json!({
             "requestId": "r-1",
             "cause": "rebound",
@@ -617,7 +689,12 @@ async fn withdraws_every_open_permission_request_when_the_conversation_is_reboun
     // On the outgoing session's stream, **before** the announcement of the binding that replaced
     // it — a withdrawal stamped after `binding_changed` would read as the new binding's business.
     let changed = h.out.session_events(EventKind::BindingChanged);
-    assert!(withdrawn[0].seq < changed[0].seq, "{} !< {}", withdrawn[0].seq, changed[0].seq);
+    assert!(
+        withdrawn[0].seq < changed[0].seq,
+        "{} !< {}",
+        withdrawn[0].seq,
+        changed[0].seq
+    );
 
     // ...and the ledger went with it: a click that arrives now is refused rather than recorded.
     let replies = Sink::new();
@@ -635,7 +712,9 @@ async fn withdraws_every_open_permission_request_when_the_conversation_is_reboun
         )
         .await;
     assert!(
-        replies.error_text().contains("no permission request r-1 is awaiting a decision"),
+        replies
+            .error_text()
+            .contains("no permission request r-1 is awaiting a decision"),
         "{}",
         replies.error_text()
     );
@@ -689,13 +768,16 @@ async fn carries_the_replay_buffer_across_the_restart_announcement_included() {
         })
         .collect();
     assert!(
-        events
-            .iter()
-            .any(|(kind, data)| *kind == EventKind::Status
-                && data.get("phase") == Some(&json!("before-the-rebind"))),
+        events.iter().any(|(kind, data)| *kind == EventKind::Status
+            && data.get("phase") == Some(&json!("before-the-rebind"))),
         "{events:?}"
     );
-    assert!(events.iter().any(|(kind, _)| *kind == EventKind::BindingChanged), "{events:?}");
+    assert!(
+        events
+            .iter()
+            .any(|(kind, _)| *kind == EventKind::BindingChanged),
+        "{events:?}"
+    );
     h.manager.stop_all().await;
 }
 
@@ -713,10 +795,16 @@ async fn carries_the_new_endpoint_into_the_restarted_process() {
     h.manager.handle(to_proxy(), &h.ctx).await;
     assert_eq!(
         h.adapter.starts()[1].env,
-        BTreeMap::from([("ANTHROPIC_BASE_URL".to_string(), "https://proxy.test".to_string())])
+        BTreeMap::from([(
+            "ANTHROPIC_BASE_URL".to_string(),
+            "https://proxy.test".to_string()
+        )])
     );
     assert_eq!(
-        h.manager.binding_of("s-1").and_then(|b| b.endpoint).as_deref(),
+        h.manager
+            .binding_of("s-1")
+            .and_then(|b| b.endpoint)
+            .as_deref(),
         Some("https://proxy.test")
     );
     h.manager.stop_all().await;
@@ -743,10 +831,16 @@ async fn gives_the_agent_the_endpoints_credentials_but_never_the_roster() {
         .await;
 
     assert_eq!(
-        h.adapter.starts()[1].env.get("ANTHROPIC_BASE_URL").map(String::as_str),
+        h.adapter.starts()[1]
+            .env
+            .get("ANTHROPIC_BASE_URL")
+            .map(String::as_str),
         Some("https://key:secret@proxy.test/v1?token=abc")
     );
-    assert_eq!(h.summary().endpoint.as_deref(), Some("https://proxy.test/v1"));
+    assert_eq!(
+        h.summary().endpoint.as_deref(),
+        Some("https://proxy.test/v1")
+    );
     let announced = serde_json::to_string(&h.binding_events()).unwrap();
     assert!(!announced.contains("secret"), "{announced}");
     assert!(!announced.contains("token=abc"), "{announced}");
@@ -759,7 +853,10 @@ async fn closes_the_old_binding_row_and_opens_the_new_one() {
     h.manager.handle(to_proxy(), &h.ctx).await;
     assert_eq!(
         h.store.rows_for("c-1"),
-        vec![(None, true), (Some("https://proxy.test".to_string()), false)]
+        vec![
+            (None, true),
+            (Some("https://proxy.test".to_string()), false)
+        ]
     );
     h.manager.stop_all().await;
 }
@@ -768,7 +865,10 @@ async fn closes_the_old_binding_row_and_opens_the_new_one() {
 async fn serializes_concurrent_rebinds_so_only_one_binding_is_ever_live() {
     let h = spawn_default().await;
     let other = rebind(
-        RebindTarget { endpoint: Some("https://other.test".to_string()), ..target() },
+        RebindTarget {
+            endpoint: Some("https://other.test".to_string()),
+            ..target()
+        },
         RebindTier::T1,
         false,
     );
@@ -793,13 +893,29 @@ async fn serializes_concurrent_rebinds_so_only_one_binding_is_ever_live() {
             .collect::<Vec<_>>(),
         vec![
             (None, Some("https://proxy.test".to_string())),
-            (Some("https://proxy.test".to_string()), Some("https://other.test".to_string())),
-            (Some("https://other.test".to_string()), Some("https://proxy.test".to_string())),
+            (
+                Some("https://proxy.test".to_string()),
+                Some("https://other.test".to_string())
+            ),
+            (
+                Some("https://other.test".to_string()),
+                Some("https://proxy.test".to_string())
+            ),
         ]
     );
-    assert_eq!(h.store.rows_for("c-1").iter().filter(|(_, ended)| !ended).count(), 1);
     assert_eq!(
-        h.manager.binding_of("s-1").and_then(|b| b.endpoint).as_deref(),
+        h.store
+            .rows_for("c-1")
+            .iter()
+            .filter(|(_, ended)| !ended)
+            .count(),
+        1
+    );
+    assert_eq!(
+        h.manager
+            .binding_of("s-1")
+            .and_then(|b| b.endpoint)
+            .as_deref(),
         Some("https://proxy.test")
     );
     assert_eq!(h.adapter.starts().len(), 4);
@@ -814,8 +930,16 @@ async fn reports_the_conversation_as_errored_when_the_new_binding_will_not_start
 
     h.manager.handle(to_proxy(), &h.ctx).await;
 
-    assert_eq!(h.adapter.sessions().len(), 1, "the failed start produced no agent");
-    assert!(h.out.error_text().contains("rebind failed: no such model"), "{}", h.out.error_text());
+    assert_eq!(
+        h.adapter.sessions().len(),
+        1,
+        "the failed start produced no agent"
+    );
+    assert!(
+        h.out.error_text().contains("rebind failed: no such model"),
+        "{}",
+        h.out.error_text()
+    );
     // Retired through the normal path rather than left as a ghost: a conversation with no binding
     // and no session used to be unreachable by `stop` forever.
     assert_eq!(h.manager.list_session_summaries(), Vec::new());
@@ -842,7 +966,9 @@ async fn blocks_a_rebind_while_someone_holds_the_turn_and_proceeds_when_told_to_
     h.manager.handle(to_proxy(), &h.ctx).await;
     assert_eq!(h.adapter.starts().len(), 1);
     assert!(
-        h.out.error_text().contains("requires an idle conversation; U holds the turn"),
+        h.out
+            .error_text()
+            .contains("requires an idle conversation; U holds the turn"),
         "{}",
         h.out.error_text()
     );
@@ -850,7 +976,10 @@ async fn blocks_a_rebind_while_someone_holds_the_turn_and_proceeds_when_told_to_
     h.manager
         .handle(
             rebind(
-                RebindTarget { endpoint: Some("https://proxy.test".to_string()), ..target() },
+                RebindTarget {
+                    endpoint: Some("https://proxy.test".to_string()),
+                    ..target()
+                },
                 RebindTier::T1,
                 true,
             ),
@@ -900,7 +1029,10 @@ async fn withdraws_every_open_permission_request_when_a_turn_is_interrupted() {
     h.manager
         .handle(
             rebind(
-                RebindTarget { model: Some("opus".to_string()), ..target() },
+                RebindTarget {
+                    model: Some("opus".to_string()),
+                    ..target()
+                },
                 RebindTier::T0,
                 true,
             ),
@@ -911,7 +1043,10 @@ async fn withdraws_every_open_permission_request_when_a_turn_is_interrupted() {
     assert_eq!(h.adapter.sessions()[0].interrupts(), 1);
     let withdrawn = h.out.session_events(EventKind::PermissionWithdrawn);
     assert_eq!(
-        withdrawn.iter().map(|e| e.event.data.clone().unwrap()).collect::<Vec<_>>(),
+        withdrawn
+            .iter()
+            .map(|e| e.event.data.clone().unwrap())
+            .collect::<Vec<_>>(),
         vec![json!({
             "requestId": "r-1",
             "cause": "cancelled",
@@ -936,7 +1071,9 @@ async fn withdraws_every_open_permission_request_when_a_turn_is_interrupted() {
         )
         .await;
     assert!(
-        replies.error_text().contains("no permission request r-1 is awaiting a decision"),
+        replies
+            .error_text()
+            .contains("no permission request r-1 is awaiting a decision"),
         "{}",
         replies.error_text()
     );
@@ -948,15 +1085,28 @@ async fn withdraws_every_open_permission_request_when_a_turn_is_interrupted() {
         .out
         .session_events(EventKind::StateUpdate)
         .into_iter()
-        .filter(|e| e.event.data.as_ref().is_some_and(|d| d["state"] == json!("idle")))
+        .filter(|e| {
+            e.event
+                .data
+                .as_ref()
+                .is_some_and(|d| d["state"] == json!("idle"))
+        })
         .collect();
     assert_eq!(
-        settled.iter().map(|e| e.event.data.clone().unwrap()).collect::<Vec<Value>>(),
+        settled
+            .iter()
+            .map(|e| e.event.data.clone().unwrap())
+            .collect::<Vec<Value>>(),
         vec![json!({ "state": "idle", "stopReason": "cancelled" })]
     );
     // And it lands **before** the withdrawals it causes, as `stop`'s does: a client learns the
     // work stopped, and then that the questions it was holding went with it.
-    assert!(settled[0].seq < withdrawn[0].seq, "{} !< {}", settled[0].seq, withdrawn[0].seq);
+    assert!(
+        settled[0].seq < withdrawn[0].seq,
+        "{} !< {}",
+        settled[0].seq,
+        withdrawn[0].seq
+    );
     h.manager.stop_all().await;
 }
 
@@ -978,7 +1128,10 @@ async fn interrupts_the_turn_in_flight_on_a_t0_which_leaves_the_process_running(
     h.manager
         .handle(
             rebind(
-                RebindTarget { model: Some("opus".to_string()), ..target() },
+                RebindTarget {
+                    model: Some("opus".to_string()),
+                    ..target()
+                },
                 RebindTier::T0,
                 true,
             ),
@@ -986,7 +1139,48 @@ async fn interrupts_the_turn_in_flight_on_a_t0_which_leaves_the_process_running(
         )
         .await;
     assert_eq!(h.adapter.sessions()[0].interrupts(), 1);
-    assert_eq!(h.manager.binding_of("s-1").and_then(|b| b.model).as_deref(), Some("opus"));
+    assert_eq!(
+        h.manager.binding_of("s-1").and_then(|b| b.model).as_deref(),
+        Some("opus")
+    );
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn issue_646_a_failed_interrupt_does_not_change_the_model() {
+    let h = spawn_default().await;
+    h.manager
+        .handle(
+            ClientCommand::TurnAcquire(TurnAcquire {
+                r#type: TurnAcquire::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+            }),
+            &h.ctx,
+        )
+        .await;
+    let agent = &h.adapter.sessions()[0];
+    agent.fail_interrupt("interrupt refused");
+    let previous = h.manager.binding_of("s-1").and_then(|b| b.model);
+    h.manager
+        .handle(
+            rebind(
+                RebindTarget {
+                    model: Some("opus".to_string()),
+                    ..target()
+                },
+                RebindTier::T0,
+                true,
+            ),
+            &h.ctx,
+        )
+        .await;
+    assert!(h
+        .out
+        .errors()
+        .iter()
+        .any(|s| s.contains("interrupt refused")));
+    assert_eq!(h.manager.binding_of("s-1").and_then(|b| b.model), previous);
+    assert!(agent.models().is_empty());
     h.manager.stop_all().await;
 }
 
@@ -1020,14 +1214,16 @@ async fn gives_a_discovered_conversation_no_binding_mode() {
 #[tokio::test]
 async fn refuses_to_rebind_a_conversation_another_process_is_running() {
     let mut deps = Deps::new(Arc::new(AdapterRegistry::new()));
-    deps.liveness = Some(cadre_daemon::testing::FixedProbe::reporting(Some(SessionOccupant {
-        kind: SessionOccupantKind::Process,
-        process_name: None,
-        pid: Some(4821),
-        cwd: Some("/x".to_string()),
-        detail: None,
-        proc_start: None,
-    })));
+    deps.liveness = Some(cadre_daemon::testing::FixedProbe::reporting(Some(
+        SessionOccupant {
+            kind: SessionOccupantKind::Process,
+            process_name: None,
+            pid: Some(4821),
+            cwd: Some("/x".to_string()),
+            detail: None,
+            proc_start: None,
+        },
+    )));
     let manager = SessionManager::new(deps);
     let queue = cadre_daemon::testing::EventQueue::new();
     manager.adopt(
@@ -1043,7 +1239,12 @@ async fn refuses_to_rebind_a_conversation_another_process_is_running() {
         None,
     );
     assert_eq!(
-        manager.list_session_summaries().into_iter().next().unwrap().state,
+        manager
+            .list_session_summaries()
+            .into_iter()
+            .next()
+            .unwrap()
+            .state,
         SessionState::Occupied
     );
 
@@ -1053,14 +1254,21 @@ async fn refuses_to_rebind_a_conversation_another_process_is_running() {
             ClientCommand::SessionRebind(SessionRebind {
                 r#type: SessionRebind::TYPE.to_string(),
                 session_id: "held-1".to_string(),
-                to: RebindTarget { mode: Some(SessionMode::Sdk), ..target() },
+                to: RebindTarget {
+                    mode: Some(SessionMode::Sdk),
+                    ..target()
+                },
                 accept_tier: RebindTier::T1,
                 interrupt: false,
             }),
             &ctx("conn", Some(("u", "U")), &replies),
         )
         .await;
-    assert!(replies.error_text().contains("pid 4821"), "{}", replies.error_text());
+    assert!(
+        replies.error_text().contains("pid 4821"),
+        "{}",
+        replies.error_text()
+    );
     manager.stop_all().await;
 }
 
@@ -1083,7 +1291,10 @@ async fn refuses_an_observer_whose_role_is_read_only() {
     h.manager
         .handle(
             rebind(
-                RebindTarget { mode: Some(SessionMode::Pty), ..target() },
+                RebindTarget {
+                    mode: Some(SessionMode::Pty),
+                    ..target()
+                },
                 RebindTier::T1,
                 false,
             ),
@@ -1091,7 +1302,11 @@ async fn refuses_an_observer_whose_role_is_read_only() {
         )
         .await;
     assert_eq!(h.adapter.starts().len(), 1);
-    assert!(replies.error_text().contains("observer role is read-only"), "{}", replies.error_text());
+    assert!(
+        replies.error_text().contains("observer role is read-only"),
+        "{}",
+        replies.error_text()
+    );
     h.manager.stop_all().await;
 }
 
@@ -1107,7 +1322,10 @@ async fn refuses_a_mode_no_adapter_on_this_daemon_can_execute() {
     h.manager
         .handle(
             rebind(
-                RebindTarget { mode: Some(SessionMode::Acp), ..target() },
+                RebindTarget {
+                    mode: Some(SessionMode::Acp),
+                    ..target()
+                },
                 RebindTier::T1,
                 false,
             ),
@@ -1120,8 +1338,14 @@ async fn refuses_a_mode_no_adapter_on_this_daemon_can_execute() {
         "{}",
         h.out.error_text()
     );
-    assert_eq!(h.denied_reasons(), vec![Some("vendor-has-no-adapter".to_string())]);
-    assert_eq!(h.manager.binding_of("s-1").map(|b| b.mode), Some(SessionMode::Sdk));
+    assert_eq!(
+        h.denied_reasons(),
+        vec![Some("vendor-has-no-adapter".to_string())]
+    );
+    assert_eq!(
+        h.manager.binding_of("s-1").map(|b| b.mode),
+        Some(SessionMode::Sdk)
+    );
     h.manager.stop_all().await;
 }
 
@@ -1145,7 +1369,10 @@ async fn refuses_a_codex_terminal_as_a_boundary_of_cadre_not_as_a_missing_adapte
     h.manager
         .handle(
             rebind(
-                RebindTarget { mode: Some(SessionMode::Pty), ..target() },
+                RebindTarget {
+                    mode: Some(SessionMode::Pty),
+                    ..target()
+                },
                 RebindTier::T1,
                 false,
             ),
@@ -1155,13 +1382,22 @@ async fn refuses_a_codex_terminal_as_a_boundary_of_cadre_not_as_a_missing_adapte
 
     assert_eq!(h.adapter.starts().len(), 1);
     let message = h.out.error_text();
-    assert!(message.contains("gated off for the CADRE Preview"), "{message}");
+    assert!(
+        message.contains("gated off for the CADRE Preview"),
+        "{message}"
+    );
     // Says what it *can* be instead, so the answer is not only a wall.
     assert!(message.contains("chat (sdk) binding"), "{message}");
     // And does not blame the daemon for something no daemon has.
     assert!(!message.contains("on this daemon"), "{message}");
-    assert_eq!(h.denied_reasons(), vec![Some("vendor-has-no-adapter".to_string())]);
-    assert_eq!(h.manager.binding_of("s-1").map(|b| b.mode), Some(SessionMode::Sdk));
+    assert_eq!(
+        h.denied_reasons(),
+        vec![Some("vendor-has-no-adapter".to_string())]
+    );
+    assert_eq!(
+        h.manager.binding_of("s-1").map(|b| b.mode),
+        Some(SessionMode::Sdk)
+    );
     h.manager.stop_all().await;
 }
 
@@ -1171,16 +1407,25 @@ async fn takes_its_mode_from_the_adapter_that_is_actually_running() {
     // one thing and recording another. So the rebind here is a *no-op*: the conversation is already
     // in the mode it is being asked to move to.
     let h = spawn_with(
-        FakeAdapterOptions { mode: Some(SessionMode::Pty), ..adapter_options() },
+        FakeAdapterOptions {
+            mode: Some(SessionMode::Pty),
+            ..adapter_options()
+        },
         args_with(|_| {}),
     )
     .await;
-    assert_eq!(h.manager.binding_of("s-1").map(|b| b.mode), Some(SessionMode::Pty));
+    assert_eq!(
+        h.manager.binding_of("s-1").map(|b| b.mode),
+        Some(SessionMode::Pty)
+    );
     assert_eq!(h.summary().mode, Some(SessionMode::Pty));
     h.manager
         .handle(
             rebind(
-                RebindTarget { mode: Some(SessionMode::Pty), ..target() },
+                RebindTarget {
+                    mode: Some(SessionMode::Pty),
+                    ..target()
+                },
                 RebindTier::T1,
                 false,
             ),
@@ -1210,7 +1455,9 @@ async fn refuses_to_resume_a_codex_thread_whose_native_id_is_not_known_yet() {
     h.manager.handle(to_proxy(), &h.ctx).await;
     assert_eq!(h.adapter.starts().len(), 1);
     assert!(
-        h.out.error_text().contains("cannot resume: no codex session id is known yet"),
+        h.out
+            .error_text()
+            .contains("cannot resume: no codex session id is known yet"),
         "{}",
         h.out.error_text()
     );
@@ -1237,7 +1484,9 @@ async fn refuses_a_second_live_binding_for_a_conversation_it_is_already_executin
         .await;
     assert_eq!(h.adapter.starts().len(), 1);
     assert!(
-        h.out.error_text().contains("conversation c-1 already has a live binding (session s-1)"),
+        h.out
+            .error_text()
+            .contains("conversation c-1 already has a live binding (session s-1)"),
         "{}",
         h.out.error_text()
     );
@@ -1260,11 +1509,19 @@ async fn charges_t1_for_an_mcp_server_whose_config_changed_under_an_unchanged_na
         ..target()
     };
 
-    h.manager.handle(rebind(to(), RebindTier::T0, false), &h.ctx).await;
+    h.manager
+        .handle(rebind(to(), RebindTier::T0, false), &h.ctx)
+        .await;
     assert_eq!(h.adapter.starts().len(), 1);
-    assert!(h.out.error_text().contains("costs T1"), "{}", h.out.error_text());
+    assert!(
+        h.out.error_text().contains("costs T1"),
+        "{}",
+        h.out.error_text()
+    );
 
-    h.manager.handle(rebind(to(), RebindTier::T1, false), &h.ctx).await;
+    h.manager
+        .handle(rebind(to(), RebindTier::T1, false), &h.ctx)
+        .await;
     assert_eq!(h.adapter.starts().len(), 2);
     assert_eq!(
         h.adapter.starts()[1].mcp_servers,
@@ -1288,7 +1545,10 @@ async fn charges_nothing_for_resending_the_mcp_servers_already_running() {
     h.manager
         .handle(
             rebind(
-                RebindTarget { mcp_servers: Some(servers), ..target() },
+                RebindTarget {
+                    mcp_servers: Some(servers),
+                    ..target()
+                },
                 RebindTier::T0,
                 false,
             ),
@@ -1305,13 +1565,22 @@ async fn refuses_a_cross_vendor_rebind_which_is_t2_and_not_implemented_yet() {
     let h = spawn_default().await;
     h.manager
         .handle(
-            rebind(RebindTarget { vendor: Some(Vendor::Codex), ..target() }, RebindTier::T3, false),
+            rebind(
+                RebindTarget {
+                    vendor: Some(Vendor::Codex),
+                    ..target()
+                },
+                RebindTier::T3,
+                false,
+            ),
             &h.ctx,
         )
         .await;
     assert_eq!(h.adapter.starts().len(), 1);
     assert!(
-        h.out.error_text().contains("tier T2 (vendor change) is not implemented"),
+        h.out
+            .error_text()
+            .contains("tier T2 (vendor change) is not implemented"),
         "{}",
         h.out.error_text()
     );
@@ -1327,16 +1596,27 @@ async fn answers_an_unknown_session_on_the_requesting_connection_only() {
             ClientCommand::SessionRebind(SessionRebind {
                 r#type: SessionRebind::TYPE.to_string(),
                 session_id: "nope".to_string(),
-                to: RebindTarget { mode: Some(SessionMode::Pty), ..target() },
+                to: RebindTarget {
+                    mode: Some(SessionMode::Pty),
+                    ..target()
+                },
                 accept_tier: RebindTier::T1,
                 interrupt: false,
             }),
             &ctx("c2", Some(("u", "U")), &replies),
         )
         .await;
-    assert!(replies.error_text().contains("unknown session nope"), "{}", replies.error_text());
+    assert!(
+        replies.error_text().contains("unknown session nope"),
+        "{}",
+        replies.error_text()
+    );
     // Replied, never broadcast: one connection's mistake is not the roster's business.
-    assert!(!h.out.error_text().contains("unknown session nope"), "{}", h.out.error_text());
+    assert!(
+        !h.out.error_text().contains("unknown session nope"),
+        "{}",
+        h.out.error_text()
+    );
     h.manager.stop_all().await;
 }
 
@@ -1349,7 +1629,10 @@ async fn answers_an_unknown_session_on_the_requesting_connection_only() {
 #[tokio::test]
 async fn awakening_a_dead_conversation_keeps_its_durable_id() {
     let h = spawn_with(
-        FakeAdapterOptions { keep_open: false, ..adapter_options() },
+        FakeAdapterOptions {
+            keep_open: false,
+            ..adapter_options()
+        },
         args_with(|_| {}),
     )
     .await;
@@ -1381,7 +1664,14 @@ async fn awakening_a_dead_conversation_keeps_its_durable_id() {
     // One lineage, not two: the awakening closed the old row and opened the next under the same
     // conversation.
     assert_eq!(h.store.rows_for("c-1").len(), 2);
-    assert_eq!(h.store.rows_for("c-1").iter().filter(|(_, ended)| !ended).count(), 1);
+    assert_eq!(
+        h.store
+            .rows_for("c-1")
+            .iter()
+            .filter(|(_, ended)| !ended)
+            .count(),
+        1
+    );
     h.manager.stop_all().await;
 }
 
@@ -1400,14 +1690,21 @@ async fn awakening_a_dead_conversation_keeps_its_durable_id() {
 #[tokio::test]
 async fn a_model_chosen_on_a_conversation_cadre_started_survives_until_it_resumes() {
     let h = spawn_with(
-        FakeAdapterOptions { keep_open: false, ..adapter_options() },
+        FakeAdapterOptions {
+            keep_open: false,
+            ..adapter_options()
+        },
         args_with(|_| {}),
     )
     .await;
     for _ in 0..8 {
         tokio::task::yield_now().await;
     }
-    assert_eq!(h.manager.state_of("s-1"), SessionState::Dead, "the fixture is not resting");
+    assert_eq!(
+        h.manager.state_of("s-1"),
+        SessionState::Dead,
+        "the fixture is not resting"
+    );
 
     h.manager
         .handle(
@@ -1475,7 +1772,10 @@ async fn a_rebind_of_a_discovered_conversation_awakens_it_into_the_mode_asked_fo
         ClientCommand::SessionRebind(SessionRebind {
             r#type: SessionRebind::TYPE.to_string(),
             session_id: "found-1".to_string(),
-            to: RebindTarget { mode: Some(SessionMode::Sdk), ..target() },
+            to: RebindTarget {
+                mode: Some(SessionMode::Sdk),
+                ..target()
+            },
             accept_tier: RebindTier::T1,
             interrupt: false,
         }),
@@ -1488,7 +1788,10 @@ async fn a_rebind_of_a_discovered_conversation_awakens_it_into_the_mode_asked_fo
     assert_eq!(manager.state_of("found-1"), SessionState::Alive);
     // Resumed in place at the same id — never a fork, never a second roster entry.
     assert_eq!(adapter.starts().len(), 1);
-    assert_eq!(adapter.starts()[0].args.get("resume"), Some(&json!("found-1")));
+    assert_eq!(
+        adapter.starts()[0].args.get("resume"),
+        Some(&json!("found-1"))
+    );
     assert_eq!(manager.list_session_summaries().len(), 1);
     manager.stop_all().await;
 }
@@ -1553,7 +1856,11 @@ async fn a_model_chosen_on_a_resting_conversation_is_kept_for_the_agent_that_sta
         SessionState::Dead,
         "choosing a model started a vendor process; a dropdown must not do that"
     );
-    assert_eq!(adapter.starts().len(), 0, "nothing should have been launched by the pick");
+    assert_eq!(
+        adapter.starts().len(),
+        0,
+        "nothing should have been launched by the pick"
+    );
     assert_eq!(
         manager.list_session_summaries()[0].model.as_deref(),
         Some("opus"),
@@ -1640,13 +1947,11 @@ async fn awakening_a_discovered_conversation_carries_the_whole_binding_not_only_
                     mode: Some(SessionMode::Pty),
                     model: Some("opus".to_string()),
                     endpoint: Some("https://proxy.test".to_string()),
-                    mcp_servers: Some(BTreeMap::from([(
-                        "fs".to_string(),
-                        stdio("mcp-fs", "/a"),
-                    )])),
+                    mcp_servers: Some(BTreeMap::from([("fs".to_string(), stdio("mcp-fs", "/a"))])),
                     cols: Some(120),
                     rows: Some(40),
                     vendor: None,
+                    restart: None,
                 },
                 accept_tier: RebindTier::T1,
                 interrupt: false,
@@ -1671,7 +1976,11 @@ async fn awakening_a_discovered_conversation_carries_the_whole_binding_not_only_
         BTreeMap::from([("fs".to_string(), stdio("mcp-fs", "/a"))]),
         "mcpServers"
     );
-    assert_eq!((start.cols, start.rows), (Some(120), Some(40)), "the size asked for");
+    assert_eq!(
+        (start.cols, start.rows),
+        (Some(120), Some(40)),
+        "the size asked for"
+    );
     assert_eq!(
         manager.binding_of("found-4"),
         Some(BindingSpec {
@@ -1727,7 +2036,10 @@ async fn refuses_to_awaken_a_discovered_conversation_under_a_different_vendor() 
             ClientCommand::SessionRebind(SessionRebind {
                 r#type: SessionRebind::TYPE.to_string(),
                 session_id: "found-3".to_string(),
-                to: RebindTarget { vendor: Some(Vendor::Codex), ..target() },
+                to: RebindTarget {
+                    vendor: Some(Vendor::Codex),
+                    ..target()
+                },
                 accept_tier: RebindTier::T1,
                 interrupt: false,
             }),
@@ -1735,10 +2047,16 @@ async fn refuses_to_awaken_a_discovered_conversation_under_a_different_vendor() 
         )
         .await;
 
-    assert_eq!(manager.state_of("found-3"), SessionState::Dead, "nothing was started");
+    assert_eq!(
+        manager.state_of("found-3"),
+        SessionState::Dead,
+        "nothing was started"
+    );
     assert_eq!(adapter.starts().len(), 0);
     assert!(
-        out.errors().iter().any(|m| m.contains("its vendor is fixed by the transcript")),
+        out.errors()
+            .iter()
+            .any(|m| m.contains("its vendor is fixed by the transcript")),
         "the caller has to be told, not answered with a success: {:?}",
         out.errors()
     );
@@ -1760,6 +2078,7 @@ async fn lists_a_managed_session_only_for_its_owning_binding() {
         connection_id: "relay-b1".to_string(),
         identity: None,
         binding_id: Some("b1".to_string()),
+        local: false,
         reply: Arc::new(|_| {}),
     };
     manager
@@ -1837,7 +2156,11 @@ async fn keeps_untagged_sessions_in_the_full_list_but_out_of_binding_lists() {
     );
 
     assert_eq!(
-        manager.list_session_summaries().into_iter().map(|s| s.session_id).collect::<Vec<_>>(),
+        manager
+            .list_session_summaries()
+            .into_iter()
+            .map(|s| s.session_id)
+            .collect::<Vec<_>>(),
         vec!["local-1".to_string()]
     );
     assert_eq!(manager.list_session_summaries_for("b1"), Vec::new());
@@ -1851,7 +2174,10 @@ async fn keeps_untagged_sessions_in_the_full_list_but_out_of_binding_lists() {
 #[tokio::test]
 async fn stopping_a_session_whose_agent_already_exited_returns() {
     let h = spawn_with(
-        FakeAdapterOptions { keep_open: false, ..adapter_options() },
+        FakeAdapterOptions {
+            keep_open: false,
+            ..adapter_options()
+        },
         args_with(|_| {}),
     )
     .await;
@@ -1877,7 +2203,10 @@ async fn a_second_rebind_continues_the_seq_stream_of_the_first() {
     h.manager
         .handle(
             rebind(
-                RebindTarget { endpoint: Some("https://other.test".to_string()), ..target() },
+                RebindTarget {
+                    endpoint: Some("https://other.test".to_string()),
+                    ..target()
+                },
                 RebindTier::T1,
                 false,
             ),

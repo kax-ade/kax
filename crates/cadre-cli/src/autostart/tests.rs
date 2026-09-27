@@ -29,18 +29,21 @@ fn state_dir_for(platform: &Platform) -> &'static str {
 }
 
 fn exe() -> String {
-    crate::exe::current_exe().expect("a test binary can name itself").to_string_lossy().into_owned()
+    crate::exe::current_exe()
+        .expect("a test binary can name itself")
+        .to_string_lossy()
+        .into_owned()
 }
 
 #[derive(Default)]
-struct FakeOs {
-    files: RefCell<BTreeMap<String, String>>,
+pub(crate) struct FakeOs {
+    pub(crate) files: RefCell<BTreeMap<String, String>>,
     /// Windows: task name -> registered XML.
     tasks: RefCell<BTreeMap<String, String>>,
     /// launchd: labels currently bootstrapped into the GUI domain.
     loaded: RefCell<BTreeSet<String>>,
     /// systemd: units with a `default.target.wants` symlink.
-    enabled: RefCell<BTreeSet<String>>,
+    pub(crate) enabled: RefCell<BTreeSet<String>>,
     linger: RefCell<BTreeSet<String>>,
     calls: RefCell<Vec<String>>,
     /// Per-argv0 failure injection: `{ "schtasks": { code: 1, stderr: "Access is denied." } }`.
@@ -51,25 +54,36 @@ struct FakeOs {
     read_only: Cell<bool>,
 }
 
-fn fake_os() -> Rc<FakeOs> {
+pub(crate) fn fake_os() -> Rc<FakeOs> {
     Rc::new(FakeOs::default())
 }
 
 fn ok(stdout: &str) -> ExecResult {
-    ExecResult { code: 0, stdout: stdout.to_string(), stderr: String::new() }
+    ExecResult {
+        code: 0,
+        stdout: stdout.to_string(),
+        stderr: String::new(),
+    }
 }
 
 fn missing() -> ExecResult {
-    ExecResult { code: 1, stdout: String::new(), stderr: "not found".into() }
+    ExecResult {
+        code: 1,
+        stdout: String::new(),
+        stderr: "not found".into(),
+    }
 }
 
-struct FakeHost {
+pub(crate) struct FakeHost {
     platform: Platform,
     os: Rc<FakeOs>,
 }
 
-fn fake_host(platform: &str, os: &Rc<FakeOs>) -> FakeHost {
-    FakeHost { platform: Platform::named(platform), os: Rc::clone(os) }
+pub(crate) fn fake_host(platform: &str, os: &Rc<FakeOs>) -> FakeHost {
+    FakeHost {
+        platform: Platform::named(platform),
+        os: Rc::clone(os),
+    }
 }
 
 fn options_for(platform: &Platform) -> AutostartOptions {
@@ -83,7 +97,11 @@ fn options_for(platform: &Platform) -> AutostartOptions {
 
 /// `args[args.indexOf(flag) + 1]`.
 fn after<'a>(args: &[&'a str], flag: &str) -> &'a str {
-    args.iter().position(|arg| *arg == flag).and_then(|at| args.get(at + 1)).copied().unwrap_or("")
+    args.iter()
+        .position(|arg| *arg == flag)
+        .and_then(|at| args.get(at + 1))
+        .copied()
+        .unwrap_or("")
 }
 
 impl AutostartHost for FakeHost {
@@ -113,7 +131,10 @@ impl AutostartHost for FakeHost {
 
     async fn exec(&self, exe_name: &str, args: &[&str]) -> ExecResult {
         self.os.calls.borrow_mut().push(
-            std::iter::once(exe_name).chain(args.iter().copied()).collect::<Vec<_>>().join(" "),
+            std::iter::once(exe_name)
+                .chain(args.iter().copied())
+                .collect::<Vec<_>>()
+                .join(" "),
         );
         if let Some(injected) = self.os.fail.borrow().get(exe_name) {
             return injected.clone();
@@ -160,8 +181,11 @@ impl AutostartHost for FakeHost {
                 }
             }
             "launchctl" => {
-                let label =
-                    args.get(1).and_then(|arg| arg.rsplit('/').next()).unwrap_or("").to_string();
+                let label = args
+                    .get(1)
+                    .and_then(|arg| arg.rsplit('/').next())
+                    .unwrap_or("")
+                    .to_string();
                 match args.first().copied() {
                     Some("bootstrap") => {
                         let plist = args.get(2).copied().unwrap_or("");
@@ -253,7 +277,11 @@ impl AutostartHost for FakeHost {
                     }
                     Some("show-user") => ok(&format!(
                         "Linger={}\n",
-                        if self.os.linger.borrow().contains(&user) { "yes" } else { "no" }
+                        if self.os.linger.borrow().contains(&user) {
+                            "yes"
+                        } else {
+                            "no"
+                        }
                     )),
                     _ => missing(),
                 }
@@ -270,7 +298,10 @@ impl AutostartHost for FakeHost {
         if self.os.read_only.get() {
             return Err("EACCES: permission denied".into());
         }
-        self.os.files.borrow_mut().insert(path.to_string(), content.to_string());
+        self.os
+            .files
+            .borrow_mut()
+            .insert(path.to_string(), content.to_string());
         Ok(())
     }
 
@@ -296,7 +327,11 @@ impl AutostartHost for FakeHost {
 }
 
 fn windows_task(os: &Rc<FakeOs>) -> String {
-    os.tasks.borrow().get("CADRE\\cadre-daemon").cloned().unwrap_or_default()
+    os.tasks
+        .borrow()
+        .get("CADRE\\cadre-daemon")
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn expected_windows_args() -> Vec<String> {
@@ -328,7 +363,9 @@ fn expected_unix_args() -> Vec<String> {
 async fn enable_registers_one_per_user_logon_task_carrying_this_binarys_argv() {
     let os = fake_os();
     let host = fake_host("windows", &os);
-    let state = enable_autostart(&host, &options_for(&Platform::Windows)).await.expect("enable");
+    let state = enable_autostart(&host, &options_for(&Platform::Windows))
+        .await
+        .expect("enable");
 
     assert!(state.enabled);
     assert_eq!(state.mechanism, Mechanism::Schtasks);
@@ -340,8 +377,14 @@ async fn enable_registers_one_per_user_logon_task_carrying_this_binarys_argv() {
     // `schtasks /Create /XML` reads Unicode; the BOM is what stops a profile path with an accent in
     // it from being misread, so it is part of the artefact rather than incidental.
     assert_eq!(stored.chars().next(), Some('\u{feff}'));
-    let xml = &stored[stored.char_indices().nth(1).map_or(stored.len(), |(at, _)| at)..];
-    assert!(xml.contains(&format!("<Command>{}</Command>", exe())), "{xml}");
+    let xml = &stored[stored
+        .char_indices()
+        .nth(1)
+        .map_or(stored.len(), |(at, _)| at)..];
+    assert!(
+        xml.contains(&format!("<Command>{}</Command>", exe())),
+        "{xml}"
+    );
     // The *starter*, so the long-lived daemon is the windowless detached child rather than the
     // task's own console process.
     assert!(
@@ -376,7 +419,9 @@ async fn enable_registers_one_per_user_logon_task_carrying_this_binarys_argv() {
 async fn enable_needs_no_elevation() {
     let os = fake_os();
     let host = fake_host("windows", &os);
-    enable_autostart(&host, &options_for(&Platform::Windows)).await.expect("enable");
+    enable_autostart(&host, &options_for(&Platform::Windows))
+        .await
+        .expect("enable");
     for call in os.calls.borrow().iter() {
         let lowered = call.to_lowercase();
         for forbidden in ["runas", "powershell", "start-process", "/ru system"] {
@@ -390,8 +435,12 @@ async fn enable_needs_no_elevation() {
 async fn enabling_twice_leaves_exactly_one_task_and_the_same_state() {
     let os = fake_os();
     let host = fake_host("windows", &os);
-    let first = enable_autostart(&host, &options_for(&Platform::Windows)).await.expect("first");
-    let second = enable_autostart(&host, &options_for(&Platform::Windows)).await.expect("second");
+    let first = enable_autostart(&host, &options_for(&Platform::Windows))
+        .await
+        .expect("first");
+    let second = enable_autostart(&host, &options_for(&Platform::Windows))
+        .await
+        .expect("second");
     assert_eq!(os.tasks.borrow().len(), 1);
     assert_eq!(first, second);
 }
@@ -401,15 +450,28 @@ async fn an_access_denied_registration_is_a_failure_rather_than_silently_doing_n
     let os = fake_os();
     os.fail.borrow_mut().insert(
         "schtasks".into(),
-        ExecResult { code: 1, stdout: String::new(), stderr: "ERROR: Access is denied.".into() },
+        ExecResult {
+            code: 1,
+            stdout: String::new(),
+            stderr: "ERROR: Access is denied.".into(),
+        },
     );
     let host = fake_host("windows", &os);
-    let failure =
-        enable_autostart(&host, &options_for(&Platform::Windows)).await.expect_err("must fail");
+    let failure = enable_autostart(&host, &options_for(&Platform::Windows))
+        .await
+        .expect_err("must fail");
     assert_eq!(failure.kind, "autostart-failed");
-    assert!(failure.message.contains("Access is denied"), "{}", failure.message);
+    assert!(
+        failure.message.contains("Access is denied"),
+        "{}",
+        failure.message
+    );
     // The hint refuses to suggest elevation: everything here is user-scoped on purpose.
-    assert!(failure.hint.contains("needs no administrator rights"), "{}", failure.hint);
+    assert!(
+        failure.hint.contains("needs no administrator rights"),
+        "{}",
+        failure.hint
+    );
     assert_eq!(failure.exit_code, EXIT_OTHER);
 }
 
@@ -417,15 +479,26 @@ async fn an_access_denied_registration_is_a_failure_rather_than_silently_doing_n
 async fn it_stops_claiming_enabled_once_the_task_is_removed_out_of_band() {
     let os = fake_os();
     let host = fake_host("windows", &os);
-    enable_autostart(&host, &options_for(&Platform::Windows)).await.expect("enable");
-    assert!(autostart_state(&host, &options_for(&Platform::Windows)).await.enabled);
+    enable_autostart(&host, &options_for(&Platform::Windows))
+        .await
+        .expect("enable");
+    assert!(
+        autostart_state(&host, &options_for(&Platform::Windows))
+            .await
+            .enabled
+    );
 
     // Someone opened Task Scheduler and pressed Delete.
     os.tasks.borrow_mut().remove("CADRE\\cadre-daemon");
     let state = autostart_state(&host, &options_for(&Platform::Windows)).await;
     assert!(!state.enabled);
     // The generated XML still sitting in the state dir must not be mistaken for a registration.
-    let artifact = autostart_artifact_path(&Platform::Windows, WINDOWS_STATE_DIR, "C:\\Users\\dev", None);
+    let artifact = autostart_artifact_path(
+        &Platform::Windows,
+        WINDOWS_STATE_DIR,
+        "C:\\Users\\dev",
+        None,
+    );
     assert!(os.files.borrow().contains_key(&artifact), "{artifact}");
 }
 
@@ -433,13 +506,18 @@ async fn it_stops_claiming_enabled_once_the_task_is_removed_out_of_band() {
 async fn it_warns_when_the_executable_the_task_points_at_has_moved() {
     let os = fake_os();
     let host = fake_host("windows", &os);
-    enable_autostart(&host, &options_for(&Platform::Windows)).await.expect("enable");
+    enable_autostart(&host, &options_for(&Platform::Windows))
+        .await
+        .expect("enable");
     // The recorded exe is checked against the filesystem, not against a fresh resolution: on Windows
     // an upgrade *renames* the running binary (measured: delete is denied, rename is not), which
     // leaves a task whose <Command> no longer exists.
     os.exe_vanished.set(true);
     let state = autostart_state(&host, &options_for(&Platform::Windows)).await;
-    assert!(state.enabled, "the registration is still there — only its target moved");
+    assert!(
+        state.enabled,
+        "the registration is still there — only its target moved"
+    );
     let warnings = state.warnings.join(" ");
     assert!(warnings.contains(&exe()), "{warnings}");
     assert!(warnings.contains("cadre daemon enable"), "{warnings}");
@@ -449,11 +527,16 @@ async fn it_warns_when_the_executable_the_task_points_at_has_moved() {
 async fn it_reads_the_registered_command_back_from_the_os_rather_than_remembering_it() {
     let os = fake_os();
     let host = fake_host("windows", &os);
-    enable_autostart(&host, &options_for(&Platform::Windows)).await.expect("enable");
+    enable_autostart(&host, &options_for(&Platform::Windows))
+        .await
+        .expect("enable");
     let state = autostart_state(&host, &options_for(&Platform::Windows)).await;
     assert_eq!(
         state.registered,
-        Some(RegisteredCommand { exe: exe(), args: expected_windows_args() })
+        Some(RegisteredCommand {
+            exe: exe(),
+            args: expected_windows_args()
+        })
     );
 }
 
@@ -461,13 +544,24 @@ async fn it_reads_the_registered_command_back_from_the_os_rather_than_rememberin
 async fn a_task_that_exists_but_is_disabled_is_not_enabled_and_says_why() {
     let os = fake_os();
     let host = fake_host("windows", &os);
-    enable_autostart(&host, &options_for(&Platform::Windows)).await.expect("enable");
+    enable_autostart(&host, &options_for(&Platform::Windows))
+        .await
+        .expect("enable");
     // Someone unticked it in Task Scheduler: the task is still registered, and it will not run.
-    let stored = windows_task(&os).replace("<Enabled>true</Enabled>\n    <Hidden>", "<Enabled>false</Enabled>\n    <Hidden>");
-    os.tasks.borrow_mut().insert("CADRE\\cadre-daemon".into(), stored);
+    let stored = windows_task(&os).replace(
+        "<Enabled>true</Enabled>\n    <Hidden>",
+        "<Enabled>false</Enabled>\n    <Hidden>",
+    );
+    os.tasks
+        .borrow_mut()
+        .insert("CADRE\\cadre-daemon".into(), stored);
     let state = autostart_state(&host, &options_for(&Platform::Windows)).await;
     assert!(!state.enabled);
-    assert!(state.warnings.join(" ").contains("exists but is disabled"), "{:?}", state.warnings);
+    assert!(
+        state.warnings.join(" ").contains("exists but is disabled"),
+        "{:?}",
+        state.warnings
+    );
     // The `<Enabled>true</Enabled>` inside `<LogonTrigger>` must not rescue it, and must not be what
     // the check reads either: only `<Settings>` decides.
     assert!(state.registered.is_some());
@@ -479,12 +573,20 @@ async fn a_no_mirror_registration_carries_the_flag_on_argv() {
     let host = fake_host("windows", &os);
     let state = enable_autostart(
         &host,
-        &AutostartOptions { mirror: Some(false), ..options_for(&Platform::Windows) },
+        &AutostartOptions {
+            mirror: Some(false),
+            ..options_for(&Platform::Windows)
+        },
     )
     .await
     .expect("enable");
     assert_eq!(
-        state.registered.expect("registered").args.last().map(String::as_str),
+        state
+            .registered
+            .expect("registered")
+            .args
+            .last()
+            .map(String::as_str),
         Some("--no-mirror")
     );
 }
@@ -495,8 +597,12 @@ async fn a_no_mirror_registration_carries_the_flag_on_argv() {
 async fn disable_removes_the_task_and_the_generated_artefact() {
     let os = fake_os();
     let host = fake_host("windows", &os);
-    enable_autostart(&host, &options_for(&Platform::Windows)).await.expect("enable");
-    let state = disable_autostart(&host, &options_for(&Platform::Windows)).await.expect("disable");
+    enable_autostart(&host, &options_for(&Platform::Windows))
+        .await
+        .expect("enable");
+    let state = disable_autostart(&host, &options_for(&Platform::Windows))
+        .await
+        .expect("disable");
     assert!(!state.enabled);
     assert!(os.tasks.borrow().is_empty());
     assert!(os.files.borrow().is_empty());
@@ -506,12 +612,18 @@ async fn disable_removes_the_task_and_the_generated_artefact() {
 async fn disable_succeeds_quietly_when_nothing_was_ever_enabled() {
     let os = fake_os();
     let host = fake_host("windows", &os);
-    let state = disable_autostart(&host, &options_for(&Platform::Windows)).await.expect("disable");
+    let state = disable_autostart(&host, &options_for(&Platform::Windows))
+        .await
+        .expect("disable");
     assert!(!state.enabled);
     assert_eq!(state.mechanism, Mechanism::Schtasks);
     assert!(state.warnings.is_empty());
     // Nothing was deleted, because there was nothing to delete.
-    assert!(!os.calls.borrow().iter().any(|call| call.contains("/Delete")));
+    assert!(!os
+        .calls
+        .borrow()
+        .iter()
+        .any(|call| call.contains("/Delete")));
 }
 
 #[tokio::test]
@@ -524,14 +636,22 @@ async fn a_filesystem_that_refuses_the_write_or_the_removal_is_a_failure_not_a_c
         let host = fake_host(platform, &os);
         let options = options_for(host.platform());
         os.read_only.set(true);
-        let failure = enable_autostart(&host, &options).await.expect_err("enable must fail");
+        let failure = enable_autostart(&host, &options)
+            .await
+            .expect_err("enable must fail");
         assert_eq!(failure.kind, "autostart-failed", "{platform}");
-        assert!(failure.message.contains("permission denied"), "{platform}: {}", failure.message);
+        assert!(
+            failure.message.contains("permission denied"),
+            "{platform}: {}",
+            failure.message
+        );
 
         os.read_only.set(false);
         enable_autostart(&host, &options).await.expect("enable");
         os.read_only.set(true);
-        let failure = disable_autostart(&host, &options).await.expect_err("disable must fail");
+        let failure = disable_autostart(&host, &options)
+            .await
+            .expect_err("disable must fail");
         assert_eq!(failure.kind, "autostart-failed", "{platform}");
         assert!(
             failure.message.contains("operation not permitted"),
@@ -548,10 +668,18 @@ async fn disable_is_idempotent_across_platforms() {
         let host = fake_host(platform, &os);
         let options = options_for(host.platform());
         enable_autostart(&host, &options).await.expect("enable");
-        disable_autostart(&host, &options).await.expect("first disable");
-        let second = disable_autostart(&host, &options).await.expect("second disable");
+        disable_autostart(&host, &options)
+            .await
+            .expect("first disable");
+        let second = disable_autostart(&host, &options)
+            .await
+            .expect("second disable");
         assert!(!second.enabled, "{platform}");
-        assert!(second.warnings.is_empty(), "{platform}: {:?}", second.warnings);
+        assert!(
+            second.warnings.is_empty(),
+            "{platform}: {:?}",
+            second.warnings
+        );
     }
 }
 
@@ -561,7 +689,9 @@ async fn disable_is_idempotent_across_platforms() {
 async fn macos_writes_a_keepalive_launch_agent_and_bootstraps_it() {
     let os = fake_os();
     let host = fake_host("macos", &os);
-    let state = enable_autostart(&host, &options_for(&Platform::MacOs)).await.expect("enable");
+    let state = enable_autostart(&host, &options_for(&Platform::MacOs))
+        .await
+        .expect("enable");
 
     let plist_path = "/home/dev/Library/LaunchAgents/dev.cadre.daemon.plist";
     assert!(state.enabled);
@@ -590,7 +720,9 @@ async fn macos_writes_a_keepalive_launch_agent_and_bootstraps_it() {
     assert_eq!(state.active, Some(true));
     // bootout before bootstrap, so re-enabling replaces a loaded agent instead of erroring.
     let calls = os.calls.borrow();
-    assert!(calls.iter().any(|call| call == "launchctl bootout gui/501/dev.cadre.daemon"));
+    assert!(calls
+        .iter()
+        .any(|call| call == "launchctl bootout gui/501/dev.cadre.daemon"));
     assert!(calls.iter().any(|call| call
         == "launchctl bootstrap gui/501 /home/dev/Library/LaunchAgents/dev.cadre.daemon.plist"));
 }
@@ -599,9 +731,20 @@ async fn macos_writes_a_keepalive_launch_agent_and_bootstraps_it() {
 async fn macos_is_idempotent_and_keeps_exactly_one_agent() {
     let os = fake_os();
     let host = fake_host("macos", &os);
-    enable_autostart(&host, &options_for(&Platform::MacOs)).await.expect("first");
-    enable_autostart(&host, &options_for(&Platform::MacOs)).await.expect("second");
-    assert_eq!(os.files.borrow().keys().filter(|path| path.ends_with(".plist")).count(), 1);
+    enable_autostart(&host, &options_for(&Platform::MacOs))
+        .await
+        .expect("first");
+    enable_autostart(&host, &options_for(&Platform::MacOs))
+        .await
+        .expect("second");
+    assert_eq!(
+        os.files
+            .borrow()
+            .keys()
+            .filter(|path| path.ends_with(".plist"))
+            .count(),
+        1
+    );
     assert_eq!(os.loaded.borrow().len(), 1);
 }
 
@@ -609,9 +752,17 @@ async fn macos_is_idempotent_and_keeps_exactly_one_agent() {
 async fn macos_reports_disabled_once_the_plist_is_deleted_out_of_band() {
     let os = fake_os();
     let host = fake_host("macos", &os);
-    enable_autostart(&host, &options_for(&Platform::MacOs)).await.expect("enable");
-    os.files.borrow_mut().remove("/home/dev/Library/LaunchAgents/dev.cadre.daemon.plist");
-    assert!(!autostart_state(&host, &options_for(&Platform::MacOs)).await.enabled);
+    enable_autostart(&host, &options_for(&Platform::MacOs))
+        .await
+        .expect("enable");
+    os.files
+        .borrow_mut()
+        .remove("/home/dev/Library/LaunchAgents/dev.cadre.daemon.plist");
+    assert!(
+        !autostart_state(&host, &options_for(&Platform::MacOs))
+            .await
+            .enabled
+    );
 }
 
 #[tokio::test]
@@ -619,15 +770,24 @@ async fn macos_keeps_the_plist_but_warns_when_it_could_not_be_loaded_now() {
     let os = fake_os();
     os.fail.borrow_mut().insert(
         "launchctl".into(),
-        ExecResult { code: 1, stdout: String::new(), stderr: "Bootstrap failed: 5: Input/output error".into() },
+        ExecResult {
+            code: 1,
+            stdout: String::new(),
+            stderr: "Bootstrap failed: 5: Input/output error".into(),
+        },
     );
     let host = fake_host("macos", &os);
-    let state = enable_autostart(&host, &options_for(&Platform::MacOs)).await.expect("enable");
+    let state = enable_autostart(&host, &options_for(&Platform::MacOs))
+        .await
+        .expect("enable");
     // The plist is on disk, so the agent loads at the next login even though loading it now failed.
     assert!(state.enabled);
     assert_eq!(state.active, Some(false));
     let warnings = state.warnings.join(" ");
-    assert!(warnings.contains("registered for the next login"), "{warnings}");
+    assert!(
+        warnings.contains("registered for the next login"),
+        "{warnings}"
+    );
     assert!(warnings.contains("Input/output error"), "{warnings}");
 }
 
@@ -637,7 +797,9 @@ async fn macos_keeps_the_plist_but_warns_when_it_could_not_be_loaded_now() {
 async fn linux_writes_a_user_unit_enables_it_and_enables_lingering() {
     let os = fake_os();
     let host = fake_host("linux", &os);
-    let state = enable_autostart(&host, &options_for(&Platform::Linux)).await.expect("enable");
+    let state = enable_autostart(&host, &options_for(&Platform::Linux))
+        .await
+        .expect("enable");
 
     let unit_path = "/home/dev/.config/systemd/user/cadre-daemon.service";
     assert!(state.enabled);
@@ -686,7 +848,9 @@ async fn linux_keeps_the_unit_but_warns_explicitly_when_lingering_could_not_be_e
         },
     );
     let host = fake_host("linux", &os);
-    let state = enable_autostart(&host, &options_for(&Platform::Linux)).await.expect("enable");
+    let state = enable_autostart(&host, &options_for(&Platform::Linux))
+        .await
+        .expect("enable");
 
     assert!(state.enabled);
     assert_eq!(state.linger, Some(false));
@@ -700,29 +864,54 @@ async fn linux_keeps_the_unit_but_warns_explicitly_when_lingering_could_not_be_e
 async fn linux_is_idempotent() {
     let os = fake_os();
     let host = fake_host("linux", &os);
-    let first = enable_autostart(&host, &options_for(&Platform::Linux)).await.expect("first");
-    let second = enable_autostart(&host, &options_for(&Platform::Linux)).await.expect("second");
+    let first = enable_autostart(&host, &options_for(&Platform::Linux))
+        .await
+        .expect("first");
+    let second = enable_autostart(&host, &options_for(&Platform::Linux))
+        .await
+        .expect("second");
     assert_eq!(first, second);
     assert_eq!(os.enabled.borrow().len(), 1);
-    assert_eq!(os.files.borrow().keys().filter(|path| path.ends_with(".service")).count(), 1);
+    assert_eq!(
+        os.files
+            .borrow()
+            .keys()
+            .filter(|path| path.ends_with(".service"))
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]
 async fn linux_reports_disabled_when_the_unit_file_was_removed_but_the_symlink_survived() {
     let os = fake_os();
     let host = fake_host("linux", &os);
-    enable_autostart(&host, &options_for(&Platform::Linux)).await.expect("enable");
-    os.files.borrow_mut().remove("/home/dev/.config/systemd/user/cadre-daemon.service");
-    assert!(!autostart_state(&host, &options_for(&Platform::Linux)).await.enabled);
+    enable_autostart(&host, &options_for(&Platform::Linux))
+        .await
+        .expect("enable");
+    os.files
+        .borrow_mut()
+        .remove("/home/dev/.config/systemd/user/cadre-daemon.service");
+    assert!(
+        !autostart_state(&host, &options_for(&Platform::Linux))
+            .await
+            .enabled
+    );
 }
 
 #[tokio::test]
 async fn linux_reports_disabled_when_the_unit_file_survived_but_it_is_no_longer_enabled() {
     let os = fake_os();
     let host = fake_host("linux", &os);
-    enable_autostart(&host, &options_for(&Platform::Linux)).await.expect("enable");
+    enable_autostart(&host, &options_for(&Platform::Linux))
+        .await
+        .expect("enable");
     os.enabled.borrow_mut().clear();
-    assert!(!autostart_state(&host, &options_for(&Platform::Linux)).await.enabled);
+    assert!(
+        !autostart_state(&host, &options_for(&Platform::Linux))
+            .await
+            .enabled
+    );
 }
 
 // ------------------------------------------------------------------ everything else
@@ -732,9 +921,17 @@ async fn unsupported_platforms_refuse_to_pretend() {
     let os = fake_os();
     let host = fake_host("freebsd", &os);
     let options = options_for(host.platform());
-    let failure = enable_autostart(&host, &options).await.expect_err("must refuse");
+    let failure = enable_autostart(&host, &options)
+        .await
+        .expect_err("must refuse");
     assert_eq!(failure.kind, "autostart-unsupported");
-    assert!(failure.message.contains("login auto-start is not implemented for freebsd"), "{}", failure.message);
+    assert!(
+        failure
+            .message
+            .contains("login auto-start is not implemented for freebsd"),
+        "{}",
+        failure.message
+    );
 
     let state = autostart_state(&host, &options).await;
     assert!(!state.enabled);
@@ -743,7 +940,12 @@ async fn unsupported_platforms_refuse_to_pretend() {
     // Nothing was registered, so there is no artefact to name.
     assert!(state.artifact.is_none());
     // …and `disable` still succeeds, because there is nothing to remove.
-    assert!(!disable_autostart(&host, &options).await.expect("disable").enabled);
+    assert!(
+        !disable_autostart(&host, &options)
+            .await
+            .expect("disable")
+            .enabled
+    );
 }
 
 #[tokio::test]
@@ -754,8 +956,16 @@ async fn the_login_origin_label_is_carried_on_every_mechanism_that_has_an_enviro
     for platform in ["macos", "linux"] {
         let os = fake_os();
         let host = fake_host(platform, &os);
-        enable_autostart(&host, &options_for(host.platform())).await.expect("enable");
-        let artefacts = os.files.borrow().values().cloned().collect::<Vec<_>>().join("\n");
+        enable_autostart(&host, &options_for(host.platform()))
+            .await
+            .expect("enable");
+        let artefacts = os
+            .files
+            .borrow()
+            .values()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(artefacts.contains("CADRE_STARTED_BY"), "{platform}");
         assert!(artefacts.contains(LOGIN_STARTED_BY), "{platform}");
     }
@@ -763,7 +973,9 @@ async fn the_login_origin_label_is_carried_on_every_mechanism_that_has_an_enviro
     // which is why the state dir travels on argv instead.
     let os = fake_os();
     let host = fake_host("windows", &os);
-    enable_autostart(&host, &options_for(&Platform::Windows)).await.expect("enable");
+    enable_autostart(&host, &options_for(&Platform::Windows))
+        .await
+        .expect("enable");
     assert!(!windows_task(&os).contains("CADRE_STARTED_BY"));
 }
 
@@ -775,7 +987,14 @@ fn the_two_verbs_parse_and_refuse_flags_that_mean_nothing_to_them() {
     };
     assert!(parse(&["daemon", "enable"]).is_ok());
     assert!(parse(&[
-        "daemon", "enable", "--port", "7900", "--no-mirror", "--state-dir", "/srv/cadre", "--json"
+        "daemon",
+        "enable",
+        "--port",
+        "7900",
+        "--no-mirror",
+        "--state-dir",
+        "/srv/cadre",
+        "--json"
     ])
     .is_ok());
     assert!(parse(&["daemon", "disable"]).is_ok());
@@ -791,9 +1010,15 @@ fn the_two_verbs_parse_and_refuse_flags_that_mean_nothing_to_them() {
     // for every other verb — which matters here more than anywhere else, because the registration
     // this writes is the thing that has to find the same state dir months later.
     let enabled = parse(&["daemon", "enable", "--state-dir", "/srv/cadre"]).expect("parse");
-    assert_eq!(enabled.command.state_dir(), Some(&std::path::PathBuf::from("/srv/cadre")));
+    assert_eq!(
+        enabled.command.state_dir(),
+        Some(&std::path::PathBuf::from("/srv/cadre"))
+    );
     let disabled = parse(&["daemon", "disable", "--state-dir", "/srv/cadre"]).expect("parse");
-    assert_eq!(disabled.command.state_dir(), Some(&std::path::PathBuf::from("/srv/cadre")));
+    assert_eq!(
+        disabled.command.state_dir(),
+        Some(&std::path::PathBuf::from("/srv/cadre"))
+    );
 }
 
 #[test]
@@ -804,7 +1029,12 @@ fn the_artefact_path_is_per_platform_and_named_after_the_identifier() {
     );
     // A throwaway self-test registration must not overwrite the real one's XML.
     assert_eq!(
-        autostart_artifact_path(&Platform::Windows, "C:\\s", "C:\\Users\\dev", Some("CADRE\\probe")),
+        autostart_artifact_path(
+            &Platform::Windows,
+            "C:\\s",
+            "C:\\Users\\dev",
+            Some("CADRE\\probe")
+        ),
         "C:\\s\\autostart\\probe.xml"
     );
     assert_eq!(
@@ -831,13 +1061,22 @@ fn the_windows_argument_tokenizer_round_trips_what_the_task_xml_writes() {
         .map(|arg| super::artifacts::quote_windows_arg(arg))
         .collect::<Vec<_>>()
         .join(" ");
-    assert_eq!(line, "daemon start --state-dir \"C:\\Program Files\\CADRE\"");
+    assert_eq!(
+        line,
+        "daemon start --state-dir \"C:\\Program Files\\CADRE\""
+    );
     assert_eq!(parse_windows_args(&line), args);
     // Runs of whitespace collapse and an empty tail produces nothing, as `CommandLineToArgvW` does.
-    assert_eq!(parse_windows_args("  a   b  "), vec!["a".to_string(), "b".to_string()]);
+    assert_eq!(
+        parse_windows_args("  a   b  "),
+        vec!["a".to_string(), "b".to_string()]
+    );
     assert!(parse_windows_args("").is_empty());
     // An explicitly empty argument survives, because the quotes started a word.
-    assert_eq!(parse_windows_args("a \"\" b"), vec!["a".to_string(), String::new(), "b".to_string()]);
+    assert_eq!(
+        parse_windows_args("a \"\" b"),
+        vec!["a".to_string(), String::new(), "b".to_string()]
+    );
 }
 
 #[test]
@@ -875,15 +1114,24 @@ fn the_human_copy_says_what_each_mechanism_actually_promises() {
         warnings: vec![],
     };
     let enabled = format_autostart(&state, Verb::Enable);
-    assert_eq!(enabled[0], "login auto-start enabled (scheduled task CADRE\\cadre-daemon)");
-    assert_eq!(enabled[1], "  defined by C:\\s\\autostart\\cadre-daemon.xml");
+    assert_eq!(
+        enabled[0],
+        "login auto-start enabled (scheduled task CADRE\\cadre-daemon)"
+    );
+    assert_eq!(
+        enabled[1],
+        "  defined by C:\\s\\autostart\\cadre-daemon.xml"
+    );
     assert_eq!(enabled[2], "  runs       C:\\cadre.exe daemon start");
     // Task Scheduler is weaker than launchd or systemd and the copy says so rather than implying
     // parity.
     assert!(enabled[3].contains("nothing restarts it if it dies later"));
 
     let disabled = format_autostart(&state, Verb::Disable);
-    assert_eq!(disabled[0], "login auto-start disabled (scheduled task CADRE\\cadre-daemon removed)");
+    assert_eq!(
+        disabled[0],
+        "login auto-start disabled (scheduled task CADRE\\cadre-daemon removed)"
+    );
     assert!(disabled[1].contains("keeps running"));
 
     assert_eq!(
@@ -898,10 +1146,19 @@ fn the_human_copy_says_what_each_mechanism_actually_promises() {
         "  autostart  disabled — `cadre daemon enable` starts the daemon at logon"
     );
     state.mechanism = Mechanism::Unsupported;
-    assert_eq!(format_autostart_line(&state)[0], "  autostart  unavailable on this platform");
+    assert_eq!(
+        format_autostart_line(&state)[0],
+        "  autostart  unavailable on this platform"
+    );
     state.warnings = vec!["something moved".into()];
-    assert_eq!(format_autostart_line(&state)[1], "  warning    something moved");
-    assert_eq!(format_autostart(&state, Verb::Enable).last().unwrap(), "warning: something moved");
+    assert_eq!(
+        format_autostart_line(&state)[1],
+        "  warning    something moved"
+    );
+    assert_eq!(
+        format_autostart(&state, Verb::Enable).last().unwrap(),
+        "warning: something moved"
+    );
 }
 
 #[test]
@@ -953,8 +1210,14 @@ async fn a_control_character_in_the_state_dir_is_refused_before_anything_is_writ
         assert!(failure.message.contains("U+000A"), "{}", failure.message);
         // Nothing may have been written or run: the refusal is the whole point, and a half-written
         // artifact would be worse than the injection it is refusing.
-        assert!(os.files.borrow().is_empty(), "{platform} wrote an artifact anyway");
-        assert!(os.calls.borrow().is_empty(), "{platform} ran a command anyway");
+        assert!(
+            os.files.borrow().is_empty(),
+            "{platform} wrote an artifact anyway"
+        );
+        assert!(
+            os.calls.borrow().is_empty(),
+            "{platform} ran a command anyway"
+        );
     }
 }
 
@@ -965,5 +1228,8 @@ fn a_dollar_in_a_path_survives_systemd_expansion() {
     // Asserted as the exact string rather than "does not contain `${HOME}`" — the escaped form
     // `$${HOME}` still contains that substring, so the loose assertion passes either way and
     // proves nothing. It failed here first, which is how it was caught.
-    assert_eq!(super::artifacts::quote_systemd_arg("/tmp/${HOME}/state"), "/tmp/$${HOME}/state");
+    assert_eq!(
+        super::artifacts::quote_systemd_arg("/tmp/${HOME}/state"),
+        "/tmp/$${HOME}/state"
+    );
 }

@@ -5,7 +5,6 @@ import { useT } from "../i18n/index.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Label } from "./ui/label.js";
-import { FOCUS_RING } from "./ui/focus.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
 import { addFolder } from "./addFolder.js";
 import { claimProjectName, type FolderClaim } from "./folderClaims.js";
@@ -13,6 +12,8 @@ import { folderName, normalizePath } from "./machine-overview.js";
 import { MoveFolderConfirm } from "./MoveFolderConfirm.js";
 import { PathPicker } from "./PathPicker.js";
 import type { OrgWorkspaceNode, WorkspaceRole } from "@cadre/protocol";
+import { Input } from "./ui/input.js";
+import { Loader2 } from "lucide-react";
 
 /**
  * What "add a project" means here, which depends entirely on the active context.
@@ -122,23 +123,21 @@ export function NewOrgProjectDialog({ workspace, onClose }: { workspace: OrgWork
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent showCloseButton={false} className="max-w-sm">
-        <DialogHeader><DialogTitle className="text-sm">{t("project.addProjectDialog.newProjectTitle")}</DialogTitle></DialogHeader>
-        <div className="flex flex-col gap-2">
+        <DialogHeader><DialogTitle>{t("project.addProjectDialog.newProjectTitle")}</DialogTitle></DialogHeader>
+        <form className="flex flex-col gap-2" onSubmit={(event) => { event.preventDefault(); if (!busy) void submit(); }}>
           <Label className="text-xs" htmlFor="new-org-project-name">{t("project.addProjectDialog.nameLabel")}</Label>
-          <input
+          <Input
             id="new-org-project-name"
             aria-label={t("project.addProjectDialog.nameAria")}
-            spellCheck={false}
-            className={`rounded bg-accent px-2 py-1 text-sm ${FOCUS_RING}`}
             value={name}
             onChange={(event) => setName(event.target.value)}
           />
-          {error ? <p aria-label={t("project.addProjectDialog.errorAria")} className="text-[10px] text-destructive">{error}</p> : null}
+          {error ? <p role="alert" aria-label={t("project.addProjectDialog.errorAria")} className="text-xs text-destructive">{error}</p> : null}
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={onClose}>{t("project.addProjectDialog.cancel")}</Button>
-            <Button disabled={busy || !name.trim()} onClick={() => void submit()}>{t("project.addProjectDialog.createCta")}</Button>
+            <Button type="button" variant="ghost" onClick={onClose}>{t("project.addProjectDialog.cancel")}</Button>
+            <Button type="submit" disabled={busy || !name.trim()} aria-busy={busy}>{busy ? <Loader2 className="animate-spin" aria-hidden /> : null}{t("project.addProjectDialog.createCta")}</Button>
           </div>
-        </div>
+        </form>
       </DialogContent>
     </Dialog>
   );
@@ -291,8 +290,8 @@ export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
     <>
       <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
         <DialogContent showCloseButton={false} className="max-w-sm">
-          <DialogHeader><DialogTitle className="text-sm">{t("project.addProjectDialog.addProjectTitle")}</DialogTitle></DialogHeader>
-          <div className="flex flex-col gap-2">
+          <DialogHeader><DialogTitle>{t("project.addProjectDialog.addProjectTitle")}</DialogTitle></DialogHeader>
+          <form className="flex flex-col gap-2" onSubmit={(event) => { event.preventDefault(); if (!blocked) void submit(); }}>
             <Label className="text-xs" htmlFor="new-project-machine">{t("project.addProjectDialog.machineLabel")}</Label>
             <Select
               value={selected?.id ?? ""}
@@ -311,12 +310,11 @@ export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
             </Select>
             <Label className="text-xs" htmlFor="new-project-path">{t("project.addProjectDialog.pathLabel")}</Label>
             <div className="flex items-center gap-2">
-              <input
+              <Input
                 id="new-project-path"
                 aria-label={t("project.addProjectDialog.pathAria")}
-                spellCheck={false}
                 autoComplete="off"
-                className={`min-w-0 flex-1 rounded bg-accent px-2 py-1 text-sm ${FOCUS_RING}`}
+                className="min-w-0 flex-1 font-mono md:text-xs"
                 // Not a key: a path shape, not a sentence, and it reads the same in every language.
                 placeholder="/absolute/path"
                 value={path}
@@ -327,31 +325,31 @@ export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
                 from a terminal is the fastest way in for anyone who already knows where the folder is,
                 and browsing a remote machine is the only way in for anyone who does not.
               */}
-              <Button variant="outline" disabled={!selected || gone} onClick={() => setBrowseOpen(true)}>
+              <Button type="button" variant="outline" disabled={!selected || gone} onClick={() => setBrowseOpen(true)}>
                 {t("project.addProjectDialog.browseCta")}
               </Button>
             </div>
             {gone ? (
-              <p aria-label={t("project.addProjectDialog.errorAria")} className="text-[10px] text-destructive">
+              <p aria-label={t("project.addProjectDialog.errorAria")} className="text-xs text-destructive">
                 {t("project.addProjectDialog.machineGone", { machine: selected!.name })}
               </p>
             ) : null}
             {!selected ? (
-              <p aria-label={t("project.addProjectDialog.errorAria")} className="text-[10px] text-destructive">
+              <p aria-label={t("project.addProjectDialog.errorAria")} className="text-xs text-destructive">
                 {t("project.addProjectDialog.noMachine")}
               </p>
             ) : null}
-            {error ? <p aria-label={t("project.addProjectDialog.errorAria")} className="text-[10px] text-destructive">{error}</p> : null}
+            {error ? <p role="alert" aria-label={t("project.addProjectDialog.errorAria")} className="text-xs text-destructive">{error}</p> : null}
             {notice ? (
-              <p role="status" aria-label={t("project.addProjectDialog.noticeAria")} className="text-[10px] text-muted-foreground">
+              <p role="status" aria-label={t("project.addProjectDialog.noticeAria")} className="break-all text-xs text-muted-foreground">
                 {notice}
               </p>
             ) : null}
             <div className="flex justify-end gap-2">
-              <Button variant="ghost" onClick={onClose}>{t("project.addProjectDialog.cancel")}</Button>
-              <Button disabled={blocked} onClick={() => void submit()}>{t("project.addProjectDialog.addCta")}</Button>
+              <Button type="button" variant="ghost" onClick={onClose}>{t("project.addProjectDialog.cancel")}</Button>
+              <Button type="submit" disabled={blocked} aria-busy={busy}>{busy ? <Loader2 className="animate-spin" aria-hidden /> : null}{t("project.addProjectDialog.addCta")}</Button>
             </div>
-          </div>
+          </form>
         </DialogContent>
       </Dialog>
       {/*

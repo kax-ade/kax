@@ -139,6 +139,8 @@ export interface PluginBridgeCallError extends PluginBridgeCallOutcomeBase {
 
 /** The handshake the host sends after each of the iframe's `load` events, carrying `port2`. */
 export interface PluginBridgeInit {
+  /** Resolved host UI language, separate from the frame identity and its permissions. */
+  locale?: string;
   type: "cadre-plugin-bridge.init";
   pluginId: string;
   contributionId: string;
@@ -1168,6 +1170,7 @@ export function attachPluginBridge(
     };
     boundPort.start();
     const init: PluginBridgeInit = {
+      locale: iframe.ownerDocument.documentElement.lang || "en",
       type: "cadre-plugin-bridge.init",
       pluginId: identity.pluginId,
       contributionId: identity.contributionId,

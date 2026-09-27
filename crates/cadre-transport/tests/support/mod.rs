@@ -11,9 +11,7 @@ use cadre_protocol::generated::{
     ClientCommand, ClientHello, DaemonEvent, EventKind, SessionEvent, SessionEventEvent,
     SessionInput,
 };
-use cadre_transport::{
-    BinaryFrameMessage, EventHandler, ReplyContext, SessionHost, Subscription,
-};
+use cadre_transport::{BinaryFrameMessage, EventHandler, ReplyContext, SessionHost, Subscription};
 
 /// Poll until `cond` holds, or panic after `ms`.
 ///
@@ -46,6 +44,9 @@ pub struct FakeSessionHost {
     binary: bool,
     /// When set, `handle_binary` echoes the frame back with `.echo` appended to its `type`.
     echo: bool,
+    /// When set, a `daemon.info` is answered with this event — a way to make the server write
+    /// something large to a connection that has not authenticated.
+    pub info_reply: Mutex<Option<DaemonEvent>>,
 }
 
 impl FakeSessionHost {
@@ -56,12 +57,21 @@ impl FakeSessionHost {
 
     #[must_use]
     pub fn binary_echo() -> Arc<Self> {
-        Arc::new(Self { binary: true, echo: true, ..Self::default() })
+        Arc::new(Self {
+            binary: true,
+            echo: true,
+            ..Self::default()
+        })
     }
 
     pub fn emit(&self, event: &DaemonEvent) {
-        let handlers: Vec<EventHandler> =
-            self.handlers.lock().unwrap().iter().map(|(_, h)| Arc::clone(h)).collect();
+        let handlers: Vec<EventHandler> = self
+            .handlers
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, h)| Arc::clone(h))
+            .collect();
         for handler in handlers {
             handler(event);
         }
@@ -90,6 +100,11 @@ impl FakeSessionHost {
 
 impl SessionHost for FakeSessionHost {
     fn handle(&self, command: ClientCommand, ctx: &Arc<ReplyContext>) {
+        if matches!(command, ClientCommand::DaemonInfoCmd(_)) {
+            if let Some(reply) = self.info_reply.lock().unwrap().as_ref() {
+                ctx.reply(reply);
+            }
+        }
         self.received.lock().unwrap().push(command);
         self.contexts.lock().unwrap().push(Arc::clone(ctx));
     }
@@ -104,7 +119,10 @@ impl SessionHost for FakeSessionHost {
     }
 
     fn on_disconnect(&self, connection_id: &str) {
-        self.disconnects.lock().unwrap().push(connection_id.to_owned());
+        self.disconnects
+            .lock()
+            .unwrap()
+            .push(connection_id.to_owned());
     }
 
     fn handles_binary(&self) -> bool {
@@ -159,6 +177,22 @@ pub fn event() -> DaemonEvent {
         event: SessionEventEvent {
             kind: EventKind::AssistantText,
             data: Some(serde_json::json!({ "text": "ok" })),
+        },
+    })
+}
+
+/// A `session.event` whose assistant text is `bytes` long, for filling buffers.
+#[must_use]
+pub fn big_event(bytes: usize) -> DaemonEvent {
+    DaemonEvent::SessionEvent(SessionEvent {
+        r#type: SessionEvent::TYPE.to_owned(),
+        session_id: "s-1".to_owned(),
+        seq: 0,
+        ts: "2026-06-08T10:00:00Z".to_owned(),
+        request_id: None,
+        event: SessionEventEvent {
+            kind: EventKind::AssistantText,
+            data: Some(serde_json::json!({ "text": "x".repeat(bytes) })),
         },
     })
 }

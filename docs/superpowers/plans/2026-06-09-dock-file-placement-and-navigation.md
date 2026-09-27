@@ -27,7 +27,7 @@
 - `src/hooks/useKeybindings.test.ts` (new) — `eventToCombo` unit tests.
 - `src/components/AppShell.tsx` — call `useKeybindings(dock, keybindings)`.
 
-All commands run from `C:\Users\ADMIN\WebstormProjects\cadre\packages\client`.
+All commands run from `C:\Users\<you>\WebstormProjects\cadre\packages\client`.
 
 ---
 

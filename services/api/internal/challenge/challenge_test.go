@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"regexp"
 	"strings"
@@ -142,36 +143,157 @@ func TestMalformedInputsAreRefusedRatherThanPanicking(t *testing.T) {
 	}
 }
 
-// The bound the relay does not have. An unauthenticated caller must not be able to grow this
-// map without limit, and the refusal has to be an error the route can answer 503 to rather than
-// a silent eviction of somebody else's live challenge.
-func TestCreateRefusesOnceThePendingMapIsFull(t *testing.T) {
-	now := time.Date(2026, 8, 15, 12, 0, 0, 0, time.UTC)
-	store := New(Config{TTL: time.Minute, MaxPending: 4, Now: func() time.Time { return now }})
-
-	for i := range 4 {
-		if _, err := store.Create("key"); err != nil {
+// #873: issuance holds nothing, so no volume of challenges -- the old pending cap was 10,000, and
+// ~100 addresses kept it full -- stops the next caller from being issued one and verifying it.
+func TestNoVolumeOfIssuedChallengesRefusesTheNextCaller(t *testing.T) {
+	store := New(Config{})
+	for i := range 20_000 {
+		if _, err := store.Create("flood-key"); err != nil {
 			t.Fatalf("Create %d: %v", i, err)
 		}
 	}
-	if _, err := store.Create("key"); !errors.Is(err, ErrTooManyPending) {
-		t.Fatalf("the fifth Create returned %v, want ErrTooManyPending", err)
+	publicKey, sign := keyPair(t)
+	issued, err := store.Create(publicKey)
+	if err != nil {
+		t.Fatalf("a fresh caller was refused a challenge after a flood: %v", err)
 	}
-
-	// And it recovers on its own: the entries expire, the next Create sweeps, and the store is
-	// usable again without an operator.
-	now = now.Add(2 * time.Minute)
-	if _, err := store.Create("key"); err != nil {
-		t.Fatalf("Create after the pending challenges expired: %v", err)
-	}
-	if count := store.PendingCount(); count != 1 {
-		t.Errorf("the store holds %d challenges after the sweep, want 1", count)
+	if _, ok := store.Consume(issued.ChallengeID, sign(issued.Nonce)); !ok {
+		t.Error("a fresh caller's challenge did not verify after a flood")
 	}
 }
 
-// The sweep is amortised rather than per-call (the relay's is O(n) on every issuance), so this
-// pins the property that makes that safe: expiry is decided by Consume, not by whether a sweep
-// happened to run.
+// The id is the challenge, so it has to be unforgeable: an altered id, an id from another process
+// (another MAC key), and one that is not an id at all are each refused.
+func TestAChallengeIdCannotBeForgedOrAltered(t *testing.T) {
+	store := New(Config{})
+	publicKey, sign := keyPair(t)
+	otherKey, signAsOther := keyPair(t)
+
+	issued, err := store.Create(publicKey)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	payload, mac, _ := strings.Cut(issued.ChallengeID, ".")
+	raw, err := idEncoding.DecodeString(payload)
+	if err != nil {
+		t.Fatalf("the id's payload does not decode: %v", err)
+	}
+
+	// Swap the key the challenge was issued for, keeping the MAC: the caller would now be asking
+	// the store to accept a signature by a key of its choosing.
+	swapped := append(append([]byte{}, raw[:payloadHeader]...), otherKey...)
+	if _, ok := store.Consume(idEncoding.EncodeToString(swapped)+"."+mac, signAsOther(issued.Nonce)); ok {
+		t.Error("an id re-keyed to another public key verified")
+	}
+	// Push the expiry out.
+	extended := append([]byte{}, raw...)
+	extended[1] ^= 0x7f
+	if _, ok := store.Consume(idEncoding.EncodeToString(extended)+"."+mac, sign(issued.Nonce)); ok {
+		t.Error("an id with an altered expiry verified")
+	}
+	// Minted by another process.
+	elsewhere, err := New(Config{}).Create(publicKey)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, ok := store.Consume(elsewhere.ChallengeID, sign(elsewhere.Nonce)); ok {
+		t.Error("an id minted under another MAC key verified")
+	}
+	for _, junk := range []string{"", ".", "no-dot", issued.ChallengeID + "x", "." + mac, payload + "."} {
+		if _, ok := store.Consume(junk, sign(issued.Nonce)); ok {
+			t.Errorf("the junk id %q verified", junk)
+		}
+	}
+	// And none of that spent the real one: only a presentation of *this* id does.
+	if _, ok := store.Consume(issued.ChallengeID, sign(issued.Nonce)); !ok {
+		t.Error("the untouched id no longer verifies")
+	}
+}
+
+// The consumed set is bounded, and a full one neither refuses sign-in nor forgets an id in a way
+// that makes it redeemable again (#873 review): it evicts its oldest expiry groups and refuses
+// anything at or below them.
+func TestAFullConsumedSetEvictsWithoutRefusingSignInOrReopeningReplay(t *testing.T) {
+	now := time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
+	store := New(Config{MaxConsumed: 64, Now: func() time.Time { return now }})
+	publicKey, sign := keyPair(t)
+
+	// A real sign-in first, whose signed response an attacker has somehow captured.
+	early, err := store.Create(publicKey)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	earlySignature := sign(early.Nonce)
+	if _, ok := store.Consume(early.ChallengeID, earlySignature); !ok {
+		t.Fatal("the first sign-in did not verify")
+	}
+
+	// Then a flood of garbage verifications, spread over the next few seconds, overflowing the cap.
+	for range 1_000 {
+		now = now.Add(5 * time.Millisecond)
+		issued, err := store.Create("flood-key")
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		store.Consume(issued.ChallengeID, "garbage")
+	}
+	if count := store.ConsumedCount(); count > 64 {
+		t.Errorf("the consumed set holds %d entries, above its cap of 64", count)
+	}
+
+	// The captured response has been evicted from the set, and must still not verify.
+	if _, ok := store.Consume(early.ChallengeID, earlySignature); ok {
+		t.Error("a consumed challenge verified again after the flood evicted it")
+	}
+	// And a caller arriving after the flood signs in.
+	now = now.Add(time.Second)
+	fresh, err := store.Create(publicKey)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, ok := store.Consume(fresh.ChallengeID, sign(fresh.Nonce)); !ok {
+		t.Error("a fresh caller could not verify once the consumed set was full")
+	}
+}
+
+// Expiry is an offset on the monotonic clock from the store's origin, not a wall-clock instant, so
+// stepping the wall clock back cannot revive an id that expired and was forgotten (#873 review).
+// Go cannot fake a wall-clock step under a fixed monotonic reading, so this pins the property that
+// provides it: what the id carries is the offset, measured from a `time.Now()` taken at start-up.
+func TestAChallengeCarriesItsExpiryAsAMonotonicOffset(t *testing.T) {
+	store := New(Config{TTL: time.Minute})
+	if store.origin.Round(0) == store.origin {
+		t.Fatal("the store's origin has no monotonic reading, so wall-clock steps move its expiries")
+	}
+	issued, err := store.Create("key")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	payload, _, _ := strings.Cut(issued.ChallengeID, ".")
+	raw, err := idEncoding.DecodeString(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expiry := time.Duration(binary.BigEndian.Uint64(raw[1:9]))
+	if expiry < time.Minute || expiry > time.Minute+10*time.Second {
+		t.Errorf("the id carries expiry %v; want the TTL past a just-taken origin, not a timestamp", expiry)
+	}
+}
+
+// An id has one accepted spelling: CR/LF, which Strict base64 would otherwise skip, is refused.
+func TestAChallengeIdWithALineBreakIsRefused(t *testing.T) {
+	store := New(Config{})
+	publicKey, sign := keyPair(t)
+	issued, err := store.Create(publicKey)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, ok := store.Consume(issued.ChallengeID[:10]+"\n"+issued.ChallengeID[10:], sign(issued.Nonce)); ok {
+		t.Error("an id with a line break in it verified")
+	}
+}
+
+// Expiry is decided by Consume from the id, not by whether a sweep happened to run.
 func TestAnUnsweptExpiredChallengeIsStillRefused(t *testing.T) {
 	now := time.Date(2026, 8, 15, 12, 0, 0, 0, time.UTC)
 	store := New(Config{TTL: time.Minute, Now: func() time.Time { return now }})
@@ -184,18 +306,18 @@ func TestAnUnsweptExpiredChallengeIsStillRefused(t *testing.T) {
 	signature := sign(issued.Nonce)
 
 	now = now.Add(time.Hour)
-	// Nothing has called Create since, so no sweep has run and the entry is still in the map.
-	if count := store.PendingCount(); count != 1 {
-		t.Fatalf("the expired entry was swept by something; this test no longer tests what it names")
-	}
+	// Expiry is read from the id itself, not from any state a sweep maintains.
 	if _, ok := store.Consume(issued.ChallengeID, signature); ok {
-		t.Error("an expired but unswept challenge verified")
+		t.Error("an expired challenge verified")
+	}
+	if count := store.ConsumedCount(); count != 0 {
+		t.Errorf("an expired id was recorded as consumed (%d); it is refused on its own", count)
 	}
 }
 
 func TestChallengeIdsAndNoncesAreUnpredictable(t *testing.T) {
 	store := New(Config{})
-	uuidShape := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	idShape := regexp.MustCompile(`^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$`)
 
 	ids := map[string]bool{}
 	nonces := map[string]bool{}
@@ -204,8 +326,8 @@ func TestChallengeIdsAndNoncesAreUnpredictable(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Create: %v", err)
 		}
-		if !uuidShape.MatchString(issued.ChallengeID) {
-			t.Fatalf("challenge id %q is not the UUIDv4 shape randomUUID() produces", issued.ChallengeID)
+		if !idShape.MatchString(issued.ChallengeID) {
+			t.Fatalf("challenge id %q is not a URL-safe payload and a 32-byte MAC", issued.ChallengeID)
 		}
 		if ids[issued.ChallengeID] {
 			t.Fatalf("a challenge id repeated: %q", issued.ChallengeID)
@@ -248,15 +370,13 @@ func TestConcurrentIssueAndVerify(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if count := store.PendingCount(); count != 0 {
-		t.Errorf("%d challenges leaked", count)
+	if count := store.ConsumedCount(); count != 16*16 {
+		t.Errorf("the consumed set holds %d ids, want one per verification (256)", count)
 	}
 }
 
-// The bound the count-only cap does not give. `publicKey` is stored verbatim and unvalidated for
-// the whole TTL, so without a length limit `DefaultMaxPending` bounds the number of entries and
-// not their size: 10,000 megabyte keys is 10 GB of retained heap an anonymous caller can arrange.
-// Found in review.
+// The key travels inside the id, so its length bounds what an anonymous caller is handed and has
+// to present back.
 func TestCreateRefusesAPublicKeyThatCannotBeOne(t *testing.T) {
 	store := New(Config{})
 
@@ -266,11 +386,6 @@ func TestCreateRefusesAPublicKeyThatCannotBeOne(t *testing.T) {
 	}
 	if _, err := store.Create(atTheLimit + "A"); !errors.Is(err, ErrPublicKeyTooLong) {
 		t.Fatalf("a key one byte over the limit returned %v, want ErrPublicKeyTooLong", err)
-	}
-	// Distinct from the full-map refusal, because the caller's answer differs: this one is a 400
-	// and that one is a 503.
-	if errors.Is(ErrPublicKeyTooLong, ErrTooManyPending) {
-		t.Error("the two refusals are the same error, so the route cannot answer them differently")
 	}
 	// A real key is nowhere near the limit -- this is a size bound, not a shape check.
 	if MaxPublicKeyLength < 44 {

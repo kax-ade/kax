@@ -1,5 +1,6 @@
 //! The `codex-app-server` adapter: the handshake, the turn, and the two approval reply dialects.
 
+use cadre_protocol::lifecycle::InterruptOutcome;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -12,7 +13,6 @@ use super::contract;
 use super::mcp;
 use super::normalize::normalize_app_server_notification;
 use super::protocol::is_approval_method;
-use crate::version::VersionProbe;
 use crate::availability::AdapterAvailability;
 use crate::codex::executable::{
     codex_app_server_env, codex_availability, resolve_codex_app_server_command,
@@ -24,6 +24,7 @@ use crate::types::{
     AdapterCapabilities, AdapterError, AgentAdapter, AgentSession, ApprovalDecider, ApprovalScope,
     SpawnOptions,
 };
+use crate::version::VersionProbe;
 
 /// How a session's transport is created. Production spawns `codex app-server`.
 pub enum Connect {
@@ -56,7 +57,12 @@ pub struct CodexAppServerAdapter {
 
 impl Default for CodexAppServerAdapter {
     fn default() -> Self {
-        Self { connect: Connect::Spawn, versions: None, version_of: None, models: None }
+        Self {
+            connect: Connect::Spawn,
+            versions: None,
+            version_of: None,
+            models: None,
+        }
     }
 }
 
@@ -68,12 +74,19 @@ impl CodexAppServerAdapter {
 
     #[must_use]
     pub fn scripted(transport: Arc<ScriptedTransport>) -> Self {
-        Self { connect: Connect::Scripted(transport), ..Self::default() }
+        Self {
+            connect: Connect::Scripted(transport),
+            ..Self::default()
+        }
     }
 
     /// Report the version of `executable` through `probe` rather than through the process-wide one.
     #[must_use]
-    pub fn with_versions(mut self, probe: Arc<VersionProbe>, executable: impl Into<String>) -> Self {
+    pub fn with_versions(
+        mut self,
+        probe: Arc<VersionProbe>,
+        executable: impl Into<String>,
+    ) -> Self {
         self.versions = Some(probe);
         self.version_of = Some(executable.into());
         self
@@ -120,12 +133,27 @@ impl AgentAdapter for CodexAppServerAdapter {
     }
 
     fn capabilities(&self) -> AdapterCapabilities {
-        AdapterCapabilities { interactive_approvals: true, mode: None }
+        AdapterCapabilities {
+            interactive_approvals: true,
+            mode: None,
+        }
     }
 
     /// The `codex` this adapter would spawn, resolved without spawning it.
     fn probe(&self) -> Option<AdapterAvailability> {
         Some(codex_availability().check())
+    }
+
+    /// The `codex` this adapter would start.
+    ///
+    /// **A scripted adapter reports what it was told to**, and only that: `with_versions` names an
+    /// executable for a session that spawns nothing, and a test double reaching into the host's
+    /// `PATH` would make a suite's answer depend on the machine running it.
+    fn executable(&self) -> Option<Result<String, String>> {
+        Some(match &self.version_of {
+            Some(path) => Ok(path.clone()),
+            None => codex_availability().resolved(),
+        })
     }
 
     /// Whatever the last codex session on this machine learned from `model/list`. Never a probe —
@@ -187,12 +215,17 @@ impl AgentAdapter for CodexAppServerAdapter {
         let request_sink = sink.clone();
         let pending = Arc::clone(&approvals);
         let roster: Arc<Mutex<mcp::McpRoster>> = Arc::default();
+        // The session's own handle on the roster the notification handler is about to take: an
+        // asked-for refresh folds into the same one rather than into a second copy.
+        let session_roster = Arc::clone(&roster);
         // `Weak`, not `Arc`: these handlers are owned by the client, so a strong handle here would
         // be a cycle that kept the client and its transport alive after the session dropped them.
         let roster_client = Arc::downgrade(&client);
         let roster_names = Arc::clone(&session_mcp);
         let roster_thread: Arc<Mutex<Option<String>>> = Arc::default();
         let thread_for_roster = Arc::clone(&roster_thread);
+        let (turns, _) = tokio::sync::watch::channel(TurnState::default());
+        let notified_turns = turns.clone();
         client.start(ClientHandlers {
             on_notification: Box::new(move |method, params| {
                 if method == MCP_STARTUP_STATUS {
@@ -205,6 +238,55 @@ impl AgentAdapter for CodexAppServerAdapter {
                         &thread_for_roster,
                     );
                     return;
+                }
+                let turn = params["threadId"]
+                    .as_str()
+                    .zip(params["turn"]["id"].as_str());
+                if matches!(method, "turn/started" | "turn/completed") {
+                    if let Some((thread, _)) = turn {
+                        if thread_for_roster
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .as_deref()
+                            .is_some_and(|own| own != thread)
+                        {
+                            return;
+                        }
+                    }
+                }
+                if matches!(method, "turn/started" | "turn/completed") {
+                    if let Some((thread, id)) = turn {
+                        let target = (thread.to_string(), id.to_string());
+                        notified_turns.send_modify(|state| {
+                            let mut emit = method == "turn/started"
+                                || state.active.as_ref().is_none_or(|active| active == &target);
+                            if method == "turn/started" {
+                                state.active = Some(target);
+                            } else {
+                                state.completed = Some(target.clone());
+                                if emit {
+                                    state.active = None;
+                                }
+                                if let Some(pending) = &mut state.interruption {
+                                    if pending.target == target {
+                                        pending.terminal = Some(params.clone());
+                                        // The daemon settles a requested Stop after interrupt()
+                                        // returns. Do not also queue a terminal event which might
+                                        // be consumed after the next user message (#646).
+                                        emit = false;
+                                    }
+                                }
+                            }
+                            // Queue the event before waking Stop, so its final settlement cannot
+                            // overtake this notification and accidentally settle a following turn.
+                            if emit {
+                                for event in normalize_app_server_notification(method, params) {
+                                    notification_sink.push(event);
+                                }
+                            }
+                        });
+                        return;
+                    }
                 }
                 for event in normalize_app_server_notification(method, params) {
                     notification_sink.push(event);
@@ -235,14 +317,17 @@ impl AgentAdapter for CodexAppServerAdapter {
                     return;
                 }
                 let request_id = id_key(id);
-                pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(
-                    request_id.clone(),
-                    PendingApproval {
-                        id: id.clone(),
-                        method: method.to_string(),
-                        params: params.clone(),
-                    },
-                );
+                pending
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(
+                        request_id.clone(),
+                        PendingApproval {
+                            id: id.clone(),
+                            method: method.to_string(),
+                            params: params.clone(),
+                        },
+                    );
                 request_sink.emit(
                     EventKind::PermissionRequest,
                     json!({ "requestId": request_id, "tool": method, "input": params }),
@@ -253,9 +338,13 @@ impl AgentAdapter for CodexAppServerAdapter {
         let session = CodexAppServerSession {
             client: Arc::clone(&client),
             approvals,
+            turns,
+            turn_operation: tokio::sync::Mutex::new(()),
             thread_id: roster_thread,
             mcp_config,
-            _sink: sink,
+            roster: session_roster,
+            session_mcp,
+            sink,
         };
         session.init(&opts).await?;
 
@@ -385,7 +474,11 @@ async fn harvest_codex_models(
             complete = true;
             break;
         }
-        match answer.get("nextCursor").and_then(Value::as_str).filter(|c| !c.is_empty()) {
+        match answer
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty())
+        {
             Some(next) => cursor = Some(next.to_string()),
             None => {
                 complete = true;
@@ -422,9 +515,51 @@ struct PendingApproval {
     params: Value,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct TurnState {
+    active: Option<(String, String)>,
+    completed: Option<(String, String)>,
+    interruption: Option<PendingInterrupt>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingInterrupt {
+    target: (String, String),
+    terminal: Option<Value>,
+}
+
+// Restore a withheld terminal if Stop exits without settling it (RPC error/timeout/abort).
+struct InterruptGuard<'a> {
+    turns: &'a tokio::sync::watch::Sender<TurnState>,
+    sink: &'a crate::queue::EventSink,
+    committed: bool,
+}
+impl Drop for InterruptGuard<'_> {
+    fn drop(&mut self) {
+        self.turns.send_modify(|state| {
+            let Some(pending) = state.interruption.take() else {
+                return;
+            };
+            if !self.committed
+                && state.active.is_none()
+                && state.completed.as_ref() == Some(&pending.target)
+            {
+                if let Some(params) = pending.terminal {
+                    for event in normalize_app_server_notification("turn/completed", &params) {
+                        self.sink.push(event);
+                    }
+                }
+            }
+        });
+    }
+}
+
 #[derive(Debug)]
 pub struct CodexAppServerSession {
     client: Arc<JsonRpcClient>,
+    turns: tokio::sync::watch::Sender<TurnState>,
+    // Stop must not observe idle while a concurrent turn/start is still awaiting its response.
+    turn_operation: tokio::sync::Mutex<()>,
     /// `request_id` -> the approval waiting on it.
     approvals: Arc<Mutex<HashMap<String, PendingApproval>>>,
     /// Shared with the notification handler, which needs it to ask `mcpServerStatus/list` about
@@ -434,7 +569,12 @@ pub struct CodexAppServerSession {
     /// The `config` override `thread/start` carries — see [`mcp::thread_config`]. `None` sends the
     /// byte-identical request that shipped before.
     mcp_config: Option<Value>,
-    _sink: crate::queue::EventSink,
+    /// Shared with the notification handler, so an asked-for refresh folds its answer into the same
+    /// roster the notifications fold into. Two rosters would be two answers to one question.
+    roster: Arc<Mutex<mcp::McpRoster>>,
+    /// The names CADRE itself passed for this session, which is what stamps each row's `origin`.
+    session_mcp: Arc<BTreeSet<String>>,
+    sink: crate::queue::EventSink,
 }
 
 /// The notification codex sends as each MCP server moves through startup.
@@ -464,7 +604,9 @@ fn on_mcp_startup(
     thread_id: &Arc<Mutex<Option<String>>>,
 ) {
     let (changed, snapshot, connected) = {
-        let mut roster = roster.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut roster = roster
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let changed = roster.apply_startup(params);
         let connected = params
             .get("name")
@@ -479,46 +621,121 @@ fn on_mcp_startup(
     if !connected {
         return;
     }
-    let Some(client) = client.upgrade() else { return };
+    let Some(client) = client.upgrade() else {
+        return;
+    };
     let roster = Arc::clone(roster);
     let session_mcp = Arc::clone(session_mcp);
     let sink = sink.clone();
     let thread_id = Arc::clone(thread_id);
     tokio::spawn(async move {
-        // **Wait for the thread id, bounded.** A fast server reports `ready` while `thread/start`
-        // is still being answered, and a list asked without `threadId` answers from the global
-        // config — the servers this session added are not in it (measured). So the id is polled
-        // for rather than read once; a `None` after the bound means the thread never started,
-        // and the global list is the honest fallback.
-        let mut id = None;
-        for _ in 0..MCP_LIST_THREAD_ID_POLLS {
-            id = thread_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-            if id.is_some() {
-                break;
-            }
+        // The error is dropped on purpose here: a failed list loses a tool count and nothing else,
+        // because the roster already said the server is connected, which is the fact that matters.
+        // The *asked-for* refresh keeps it — see [`CodexAppServerSession::refresh_mcp`].
+        let _ = harvest_roster(
+            &client,
+            &roster,
+            &session_mcp,
+            &sink,
+            &thread_id,
+            Harvest::Startup,
+        )
+        .await;
+    });
+}
+
+/// Which caller a [`harvest_roster`] is serving. The two differ in what they are willing to wait
+/// for and in what silence means to them, and both differences are decisions rather than defaults.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Harvest {
+    /// A server just came up. The thread id may not exist yet, and an unchanged roster is a
+    /// non-event nobody is waiting on.
+    Startup,
+    /// Somebody asked. The thread has long since started, and an unchanged roster is the *answer* —
+    /// a person who pressed refresh and saw nothing has been told nothing.
+    Refresh,
+}
+
+/// Ask `mcpServerStatus/list` for what the notification does not carry, and republish the roster.
+///
+/// Shared by the startup handler and by an explicit refresh, deliberately: two paths to the same
+/// answer would be two chances to disagree about what a roster is, and the second one would be the
+/// one nobody notices is wrong.
+///
+/// # Two harvests in flight are not ordered, and that is tolerated rather than overlooked
+///
+/// The lock is taken to apply an answer and dropped before the next request, so two harvests whose
+/// answers cross publish in the order the answers arrive rather than the order they were asked.
+/// This is not new — the startup handler already spawns one of these per server reaching
+/// `connected`, so a session with five servers has always had five in flight — and a refresh only
+/// adds one more participant.
+///
+/// It is left alone because of what can actually be stale: [`mcp::McpRoster::apply_list`] reads
+/// **tool counts** and adds servers that advertise tools; every status in the roster comes from the
+/// notifications, which are ordered by the transport. So the worst outcome is a tool count from the
+/// older of two answers taken seconds apart, on a roster that the next notification or refresh
+/// corrects. Serialising these would mean holding a lock across a vendor round trip, or a
+/// generation counter on a value nobody makes a decision from — a real cost against a stale integer.
+async fn harvest_roster(
+    client: &JsonRpcClient,
+    roster: &Arc<Mutex<mcp::McpRoster>>,
+    session_mcp: &BTreeSet<String>,
+    sink: &crate::queue::EventSink,
+    thread_id: &Arc<Mutex<Option<String>>>,
+    caller: Harvest,
+) -> Result<(), String> {
+    // **Wait for the thread id, bounded.** A fast server reports `ready` while `thread/start` is
+    // still being answered, and a list asked without `threadId` answers from the global config —
+    // the servers this session added are not in it (measured). So the id is polled for rather than
+    // read once; a `None` after the bound means the thread never started, and the global list is
+    // the honest fallback. A refresh reads it once: by the time anyone can press a button the
+    // thread has started, and sleeping two seconds to discover otherwise helps nobody.
+    let polls = match caller {
+        Harvest::Startup => MCP_LIST_THREAD_ID_POLLS,
+        Harvest::Refresh => 1,
+    };
+    let mut id = None;
+    for poll in 0..polls {
+        id = thread_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if id.is_some() {
+            break;
+        }
+        if poll + 1 < polls {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        let mut params = json!({ "detail": "toolsAndAuthOnly" });
-        if let Some(thread_id) = id {
-            params["threadId"] = json!(thread_id);
-        }
-        // A failure here loses a tool count and nothing else: the roster already said the server
-        // is connected, which is the fact that matters, and an older build without the method
-        // answers an error that is not worth an event of its own.
-        let Ok(Ok(answer)) =
-            tokio::time::timeout(MCP_LIST_TIMEOUT, client.request("mcpServerStatus/list", params))
-                .await
-        else {
-            return;
-        };
-        let republish = {
-            let mut roster = roster.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            roster.apply_list(&answer).then(|| roster.snapshot(&session_mcp))
-        };
-        if let Some(snapshot) = republish {
-            sink.emit(EventKind::McpStatus, snapshot);
-        }
-    });
+    }
+    let mut params = json!({ "detail": "toolsAndAuthOnly" });
+    if let Some(thread_id) = id {
+        params["threadId"] = json!(thread_id);
+    }
+    let answer = match tokio::time::timeout(
+        MCP_LIST_TIMEOUT,
+        client.request("mcpServerStatus/list", params),
+    )
+    .await
+    {
+        Ok(Ok(answer)) => answer,
+        // An older build without the method answers an error, and a build that never answers hits
+        // the bound. Both are reported as text to whoever asked, and both are ignored by startup.
+        Ok(Err(error)) => return Err(error),
+        Err(_) => return Err("codex did not answer mcpServerStatus/list in time".to_string()),
+    };
+    let publish = {
+        let mut roster = roster
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let changed = roster.apply_list(&answer);
+        // The snapshot is taken under the lock that applied the answer, so a refresh publishes the
+        // roster this answer produced rather than one a concurrent notification wrote afterwards.
+        (changed || caller == Harvest::Refresh).then(|| roster.snapshot(session_mcp))
+    };
+    if let Some(snapshot) = publish {
+        sink.emit(EventKind::McpStatus, snapshot);
+    }
+    Ok(())
 }
 
 impl CodexAppServerSession {
@@ -540,6 +757,11 @@ impl CodexAppServerSession {
         let mut params = serde_json::Map::new();
         params.insert("cwd".into(), json!(opts.cwd));
         params.insert("approvalPolicy".into(), json!("on-request"));
+        // Provider probes bypass the session manager; saving their rollouts would cause mirror
+        // discovery (and the vendor's own history UI) to display internal health checks as chats.
+        if opts.args.get("persistSession") == Some(&json!(false)) {
+            params.insert("ephemeral".into(), json!(true));
+        }
         // Omitted entirely when the binding names no model, so a thread started without one is the
         // byte-identical request that shipped before.
         if let Some(model) = &opts.model {
@@ -571,7 +793,10 @@ impl CodexAppServerSession {
             .and_then(Value::as_str)
             .map(str::to_string)
             .or(resume);
-        *self.thread_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = id;
+        *self
+            .thread_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = id;
         Ok(())
     }
 }
@@ -579,6 +804,7 @@ impl CodexAppServerSession {
 #[async_trait]
 impl AgentSession for CodexAppServerSession {
     async fn send(&self, text: &str) -> Result<(), AdapterError> {
+        let _operation = self.turn_operation.lock().await;
         let thread_id = self
             .thread_id
             .lock()
@@ -592,7 +818,9 @@ impl AgentSession for CodexAppServerSession {
                 "this codex session has no thread, so the message was not sent".into(),
             ));
         };
-        self.client
+        let before = self.turns.borrow().clone();
+        let response = self
+            .client
             .request(
                 "turn/start",
                 json!({
@@ -602,6 +830,25 @@ impl AgentSession for CodexAppServerSession {
             )
             .await
             .map_err(AdapterError::Other)?;
+        if let Some(id) = response["turn"]["id"].as_str() {
+            let target = (thread_id, id.to_string());
+            // The reply may precede turn/started. Conversely, a complete short turn may have
+            // arrived before the reply: never resurrect it or overwrite a newer notification.
+            self.turns.send_if_modified(|state| {
+                if *state == before
+                    && state.completed.as_ref() != Some(&target)
+                    && !matches!(
+                        response["turn"]["status"].as_str(),
+                        Some("completed" | "failed" | "interrupted")
+                    )
+                {
+                    state.active = Some(target);
+                    true
+                } else {
+                    false
+                }
+            });
+        }
         Ok(())
     }
 
@@ -616,6 +863,33 @@ impl AgentSession for CodexAppServerSession {
     /// rather than quietly treating it as a one-shot.
     fn session_scoped_approvals(&self) -> bool {
         true
+    }
+
+    /// The one adapter that can be asked for its MCP roster twice.
+    ///
+    /// `mcpServerStatus/list` is the same request the startup handler already makes, taken through
+    /// the same [`harvest_roster`] — so what a person gets by pressing refresh is exactly what they
+    /// would have got had a server finished starting a moment later, and there is no second reading
+    /// of a roster that could disagree with the first.
+    ///
+    /// Awaited rather than detached, unlike the startup harvest: somebody is waiting for this one,
+    /// and a failure they are not told about is a button that appears to work. It is still bounded
+    /// by `MCP_LIST_TIMEOUT`, so a codex that never answers refuses rather than hangs.
+    ///
+    /// **A re-query, not a reconnect** — see [`AgentSession::refresh_mcp`]. A server that failed at
+    /// startup is reported as failed again, which is the honest answer and the reason the panel
+    /// offers a restart beside this.
+    async fn refresh_mcp(&self) -> Result<(), AdapterError> {
+        harvest_roster(
+            &self.client,
+            &self.roster,
+            &self.session_mcp,
+            &self.sink,
+            &self.thread_id,
+            Harvest::Refresh,
+        )
+        .await
+        .map_err(AdapterError::Other)
     }
 
     async fn respond_permission(
@@ -635,8 +909,10 @@ impl AgentSession for CodexAppServerSession {
         // both claim one approval and answer the same JSON-RPC id twice — something the single
         // `remove` this replaced could not do, so it must not be lost in the rearrangement.
         let (id, reply) = {
-            let mut pending =
-                self.approvals.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut pending = self
+                .approvals
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let Some(entry) = pending.get(request_id) else {
                 return Err(AdapterError::BadRequest(format!(
                     "no tool call is waiting on {request_id} in this codex session"
@@ -644,11 +920,63 @@ impl AgentSession for CodexAppServerSession {
             };
             // `?` leaves the entry in the map. That is the refusal path, not an oversight.
             let reply = approval_reply(entry, allow, scope, by)?;
-            let entry = pending.remove(request_id).expect("the entry just read is still there");
+            let entry = pending
+                .remove(request_id)
+                .expect("the entry just read is still there");
             (entry.id, reply)
         };
         self.client.respond(&id, reply);
         Ok(())
+    }
+
+    async fn interrupt(&self) -> Result<InterruptOutcome, AdapterError> {
+        // The RPC acknowledgement only accepts the request. Wait for the vendor's terminal
+        // notification too; otherwise a hung tool still looks cancelled in Cadre (#646).
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let _operation = self.turn_operation.lock().await;
+            let mut turns = self.turns.subscribe();
+            let mut target = None;
+            self.turns.send_if_modified(|state| {
+                target = state.active.clone();
+                if let Some(target) = &target {
+                    state.interruption = Some(PendingInterrupt { target: target.clone(), terminal: None });
+                    true
+                } else { false }
+            });
+            let Some(target) = target else { return Ok(InterruptOutcome::AlreadyIdle) };
+            let mut intent = InterruptGuard { turns: &self.turns, sink: &self.sink, committed: false };
+            let request = self.client.request("turn/interrupt", json!({
+                "threadId": target.0, "turnId": target.1,
+            }));
+            let confirmation = async {
+                drop(turns.wait_for(|state| {
+                    state.interruption.as_ref().is_some_and(|pending| pending.terminal.is_some())
+                }).await.map_err(|_| AdapterError::Other(
+                    "Codex closed before confirming interruption".into()))?);
+                Ok::<(), AdapterError>(())
+            };
+            tokio::pin!(request, confirmation);
+            tokio::select! {
+                // A matching terminal notification is sufficient proof even if the RPC reply
+                // is late. The request drop guard releases its correlation entry.
+                result = &mut confirmation => { result?; }
+                result = &mut request => {
+                    if let Err(message) = result {
+                        if self.turns.borrow().interruption.as_ref().is_none_or(|p| p.terminal.is_none()) {
+                            return Err(AdapterError::Other(message));
+                        }
+                    }
+                    confirmation.await?;
+                }
+            }
+            if self.turns.borrow().active.is_some() {
+                return Err(AdapterError::Other("a different Codex turn started while interruption was pending".into()));
+            }
+            intent.committed = true;
+            Ok(InterruptOutcome::Confirmed)
+        }).await.map_err(|_| AdapterError::Other(
+            "Codex did not confirm interruption within 10s; the turn may still be running".into()
+        ))?
     }
 
     async fn stop(&self) -> Result<(), AdapterError> {
@@ -657,7 +985,10 @@ impl AgentSession for CodexAppServerSession {
     }
 
     fn vendor_session_id(&self) -> Option<String> {
-        self.thread_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        self.thread_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -781,7 +1112,9 @@ fn permissions_grant(
 /// [`super::protocol`]), and a profile CADRE neither reads nor rewrites is one the vendor is
 /// answering to itself.
 fn requested_profile(params: &Value) -> Option<&Value> {
-    params.get("permissions").filter(|profile| profile.is_object())
+    params
+        .get("permissions")
+        .filter(|profile| profile.is_object())
 }
 
 /// The `codex` this spawns is resolved rather than left to the OS (see [`crate::codex`]): the
@@ -807,12 +1140,19 @@ fn spawn_app_server(opts: &SpawnOptions) -> Result<(Arc<dyn Transport>, String),
     }
     command
         .arg("app-server")
-        .current_dir(&opts.cwd)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         // Inherited, as the TypeScript does: the app-server writes its own diagnostics there and a
         // captured stderr nobody reads is a pipe that fills and blocks the child.
         .stderr(std::process::Stdio::inherit());
+    // **Only when there is one**, which is the same rule `ClaudeOptions::cwd` now applies and for
+    // the same measured reason: `SpawnOptions::default().cwd` is `""`, and `current_dir("")` fails
+    // the spawn outright (`os error 123` on Windows) rather than inheriting. No caller passes a
+    // defaulted `SpawnOptions` here today; the claude side had exactly one and it cost every model
+    // refresh on this platform, so the guard goes on both.
+    if !opts.cwd.is_empty() {
+        command.current_dir(&opts.cwd);
+    }
     if let Some(env) = env {
         // Omitted unless there is something to carry, so the child keeps inheriting this process's
         // environment as it always has rather than receiving a snapshot of it.
@@ -833,7 +1173,10 @@ fn spawn_app_server(opts: &SpawnOptions) -> Result<(Arc<dyn Transport>, String),
     })?;
     // The resolved command travels back with the transport so the version probe asks about the
     // binary this session is actually driving — not about whatever a second `PATH` walk would find.
-    Ok((Arc::new(ChildTransport::new(child, stdin, stdout)), resolved.command))
+    Ok((
+        Arc::new(ChildTransport::new(child, stdin, stdout)),
+        resolved.command,
+    ))
 }
 
 /// A child-process failure turned into something the operator can act on.
@@ -948,8 +1291,11 @@ impl Transport for ChildTransport {
     }
 
     fn close(&self) {
-        if let Some(mut child) =
-            self.killer.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+        if let Some(mut child) = self
+            .killer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
         {
             // `start_kill` rather than `kill().await`: `close` is called from a synchronous
             // teardown path, and a child that has already exited makes this a no-op.
@@ -973,9 +1319,13 @@ mod tests {
     async fn handshake(transport: &Arc<ScriptedTransport>, thread_id: &str) {
         assert!(transport.wrote(1).await, "initialize was never sent");
         transport.feed(json!({ "jsonrpc": "2.0", "id": 1, "result": {} }));
-        assert!(transport.wrote(3).await, "initialized + thread/start were never sent");
-        transport
-            .feed(json!({ "jsonrpc": "2.0", "id": 2, "result": { "thread": { "id": thread_id } } }));
+        assert!(
+            transport.wrote(3).await,
+            "initialized + thread/start were never sent"
+        );
+        transport.feed(
+            json!({ "jsonrpc": "2.0", "id": 2, "result": { "thread": { "id": thread_id } } }),
+        );
     }
 
     async fn started(
@@ -987,9 +1337,252 @@ mod tests {
         let feeding = Arc::clone(&transport);
         let thread = thread_id.to_string();
         let driver = tokio::spawn(async move { handshake(&feeding, &thread).await });
-        let (session, events) = adapter.start(opts).await.expect("the handshake to complete");
+        let (session, events) = adapter
+            .start(opts)
+            .await
+            .expect("the handshake to complete");
         driver.await.unwrap();
         (transport, session, events)
+    }
+
+    async fn issue_646_start_turn(transport: &ScriptedTransport, events: &mut Events, turn: &str) {
+        transport.feed(json!({ "method": "turn/started", "params": {
+            "threadId": "t-1", "turn": { "id": turn, "status": "inProgress" }
+        } }));
+        while events.recv().await.unwrap().data["phase"] != "turn/started" {}
+    }
+
+    #[tokio::test]
+    async fn issue_646_interrupt_sends_the_active_turn_and_waits_for_completion() {
+        let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        issue_646_start_turn(&transport, &mut events, "turn-1").await;
+        let task = tokio::spawn(async move {
+            let result = session.interrupt().await;
+            (session, result)
+        });
+        let request = spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .find(|v| v["method"] == "turn/interrupt")
+        })
+        .await
+        .expect("Stop must reach Codex");
+        assert_eq!(
+            request["params"],
+            json!({ "threadId": "t-1", "turnId": "turn-1" })
+        );
+        transport.feed(json!({ "id": request["id"], "result": {} }));
+        transport.feed(json!({ "method": "turn/completed", "params": {
+            "threadId": "other-thread", "turn": { "id": "turn-1", "status": "interrupted" }
+        } }));
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        assert!(
+            !task.is_finished(),
+            "RPC acknowledgement or another thread cannot confirm cancellation"
+        );
+        transport.feed(json!({ "method": "turn/completed", "params": {
+            "threadId": "t-1", "turn": { "id": "turn-1", "status": "interrupted" }
+        } }));
+        let (session, result) = task.await.unwrap();
+        result.unwrap();
+        session.interrupt().await.unwrap(); // Idle remains usable and sends no stale interrupt.
+        assert_eq!(
+            transport
+                .sent()
+                .iter()
+                .filter(|v| v["method"] == "turn/interrupt")
+                .count(),
+            1
+        );
+        session.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn issue_646_stop_during_turn_start_waits_for_the_turn_id() {
+        for notification_first in [false, true] {
+            let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+            let session: Arc<dyn AgentSession> = Arc::from(session);
+            let sending = Arc::clone(&session);
+            let send = tokio::spawn(async move { sending.send("hello").await });
+            let request = spin_for(|| {
+                transport
+                    .sent()
+                    .into_iter()
+                    .find(|v| v["method"] == "turn/start")
+            })
+            .await
+            .unwrap();
+            let stopping = Arc::clone(&session);
+            let stop = tokio::spawn(async move { stopping.interrupt().await });
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            assert!(!stop.is_finished(), "a pending start is not an idle turn");
+            if notification_first {
+                issue_646_start_turn(&transport, &mut events, "turn-1").await;
+            }
+            transport
+                .feed(json!({ "id": request["id"], "result": { "turn": { "id": "turn-1" } } }));
+            send.await.unwrap().unwrap();
+            let request = spin_for(|| {
+                transport
+                    .sent()
+                    .into_iter()
+                    .find(|v| v["method"] == "turn/interrupt")
+            })
+            .await
+            .unwrap();
+            assert_eq!(request["params"]["turnId"], "turn-1");
+            if !notification_first {
+                issue_646_start_turn(&transport, &mut events, "turn-1").await;
+            }
+            transport.feed(json!({ "id": request["id"], "result": {} }));
+            transport.feed(json!({ "method": "turn/completed", "params": {
+            "threadId": "t-1", "turn": { "id": "turn-1", "status": "interrupted" }
+        } }));
+            stop.await.unwrap().unwrap();
+            session.stop().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn issue_646_a_new_turn_is_not_confirmation_of_the_interrupted_turn() {
+        let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        issue_646_start_turn(&transport, &mut events, "turn-1").await;
+        let task = tokio::spawn(async move { session.interrupt().await });
+        let request = spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .find(|v| v["method"] == "turn/interrupt")
+        })
+        .await
+        .unwrap();
+        transport.feed(json!({ "id": request["id"], "result": {} }));
+        issue_646_start_turn(&transport, &mut events, "turn-2").await;
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        assert!(!task.is_finished());
+        transport.feed(json!({ "method": "turn/completed", "params": {
+            "threadId": "t-1", "turn": { "id": "turn-1", "status": "interrupted" }
+        } }));
+        assert!(task
+            .await
+            .unwrap()
+            .unwrap_err()
+            .to_string()
+            .contains("different Codex turn"));
+        transport.close();
+    }
+
+    #[tokio::test]
+    async fn issue_646_confirmation_survives_other_completions_without_a_late_settle() {
+        let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        issue_646_start_turn(&transport, &mut events, "turn-1").await;
+        let task = tokio::spawn(async move { session.interrupt().await });
+        spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .find(|v| v["method"] == "turn/interrupt")
+        })
+        .await
+        .unwrap();
+        // No RPC acknowledgement: the matching terminal notification is still proof. Another
+        // completion must not erase it before the waiter runs on this current-thread runtime.
+        for (method, id) in [
+            ("turn/completed", "turn-1"),
+            ("turn/started", "turn-2"),
+            ("turn/completed", "turn-2"),
+        ] {
+            transport.feed(json!({ "method": method, "params": {
+                "threadId": "t-1", "turn": { "id": id, "status": "completed" }
+            } }));
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        while let Ok(Some(event)) =
+            tokio::time::timeout(std::time::Duration::from_millis(10), events.recv()).await
+        {
+            assert!(
+                !(event.data["phase"] == "turn/completed"
+                    && event.data["detail"]["turn"]["id"] == "turn-1"),
+                "the daemon must not consume a second settle for the requested Stop"
+            );
+        }
+        transport.close();
+    }
+
+    #[tokio::test]
+    async fn issue_646_a_failed_interrupt_does_not_discard_a_racing_terminal() {
+        let (sink, mut events) = queue::channel();
+        let target = ("t-1".to_string(), "turn-1".to_string());
+        let terminal =
+            json!({ "threadId": "t-1", "turn": { "id": "turn-1", "status": "completed" } });
+        let (turns, _) = tokio::sync::watch::channel(TurnState {
+            active: None,
+            completed: Some(target.clone()),
+            interruption: Some(PendingInterrupt {
+                target,
+                terminal: Some(terminal),
+            }),
+        });
+        // This is the ordering where the RPC failure check won, then a completion arrived,
+        // then the request scope exited. The terminal must reach the daemon on the error path.
+        drop(InterruptGuard {
+            turns: &turns,
+            sink: &sink,
+            committed: false,
+        });
+        let event = events.recv().await.unwrap();
+        assert_eq!(event.data["phase"], "turn/completed");
+        assert_eq!(event.data["detail"]["turn"]["id"], "turn-1");
+        assert!(turns.borrow().interruption.is_none());
+    }
+
+    #[tokio::test]
+    async fn issue_646_interrupt_reports_rpc_failure() {
+        let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        issue_646_start_turn(&transport, &mut events, "turn-1").await;
+        let task = tokio::spawn(async move { session.interrupt().await });
+        let request = spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .find(|v| v["method"] == "turn/interrupt")
+        })
+        .await
+        .expect("Stop must reach Codex");
+        transport.feed(
+            json!({ "id": request["id"], "error": { "code": -1, "message": "interrupt refused" } }),
+        );
+        assert!(task
+            .await
+            .unwrap()
+            .unwrap_err()
+            .to_string()
+            .contains("interrupt refused"));
+        transport.close();
+    }
+
+    #[tokio::test]
+    async fn issue_646_interrupt_timeout_is_an_error_not_a_cancellation() {
+        let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        issue_646_start_turn(&transport, &mut events, "turn-1").await;
+        tokio::time::pause();
+        let task = tokio::spawn(async move { session.interrupt().await });
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(std::time::Duration::from_secs(20)).await;
+        assert!(task
+            .await
+            .unwrap()
+            .unwrap_err()
+            .to_string()
+            .contains("confirm"));
+        transport.close();
     }
 
     /// `started`, plus a scripted version probe, so the reported build can be asserted without a
@@ -1000,7 +1593,12 @@ mod tests {
         let transport = ScriptedTransport::new(None);
         let probe = Arc::new(crate::version::VersionProbe::scripted(
             move |_| version_line.clone(),
-            |_| Some(crate::version::Stamp { len: 1, modified_ms: 0 }),
+            |_| {
+                Some(crate::version::Stamp {
+                    len: 1,
+                    modified_ms: 0,
+                })
+            },
         ));
         let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport))
             .with_versions(probe, "/usr/bin/codex");
@@ -1014,15 +1612,18 @@ mod tests {
     #[tokio::test]
     async fn the_first_event_of_a_session_says_what_it_is_running_against() {
         // Before the handshake, so a transcript opens with the fact every later frame has to be
-        // read against. The recorded build is 0.147.0, so 0.150.1 is drift the client can render.
-        let (_session, mut events) = started_reporting(Ok("codex-cli 0.150.1".into())).await;
+        // read against. Use a distant future fixture so updating the recorded build keeps testing ahead drift.
+        let (_session, mut events) = started_reporting(Ok("codex-cli 99.0.0".into())).await;
         let first = events.recv().await.unwrap();
         assert_eq!(first.kind, EventKind::Status);
         assert_eq!(first.data["phase"], json!("vendor_version"));
         assert_eq!(first.data["vendor"], json!("codex"));
-        assert_eq!(first.data["version"], json!("0.150.1"));
+        assert_eq!(first.data["version"], json!("99.0.0"));
         assert_eq!(first.data["drift"], json!("ahead"));
-        assert_eq!(first.data["recordedAgainst"], json!(contract::RECORDED_AGAINST));
+        assert_eq!(
+            first.data["recordedAgainst"],
+            json!(contract::RECORDED_AGAINST)
+        );
     }
 
     #[tokio::test]
@@ -1032,7 +1633,11 @@ mod tests {
         let (session, mut events) = started_reporting(Err("no such file".into())).await;
         let first = events.recv().await.unwrap();
         assert_eq!(first.data["drift"], json!("unknown"));
-        assert_eq!(session.vendor_session_id().as_deref(), Some("t-1"), "the session still started");
+        assert_eq!(
+            session.vendor_session_id().as_deref(),
+            Some("t-1"),
+            "the session still started"
+        );
     }
 
     #[tokio::test]
@@ -1056,6 +1661,23 @@ mod tests {
         let mut opts = SpawnOptions::new("/repo");
         opts.mcp_servers = serde_json::from_value(servers).unwrap();
         opts
+    }
+
+    #[tokio::test]
+    async fn provider_probes_are_ephemeral_but_ordinary_threads_keep_the_default() {
+        for persist in [None, Some(true), Some(false)] {
+            let mut opts = SpawnOptions::new("/repo");
+            if let Some(value) = persist {
+                opts.args.insert("persistSession".into(), json!(value));
+            }
+            let (transport, _session, _events) = started(opts, "probe-thread").await;
+            let sent = transport.sent();
+            let start = sent.iter().find(|m| m["method"] == "thread/start").unwrap();
+            assert_eq!(
+                start["params"].get("ephemeral"),
+                (persist == Some(false)).then_some(&json!(true))
+            );
+        }
     }
 
     /// Drain events until one of `kind` arrives, or give up.
@@ -1102,7 +1724,10 @@ mod tests {
         // And none when nothing was named: the request that shipped before, byte for byte.
         let (transport, _session, _events) = started(SpawnOptions::new("/repo"), "t-2").await;
         let sent = transport.sent();
-        let start = sent.iter().find(|m| m.get("method") == Some(&json!("thread/start"))).unwrap();
+        let start = sent
+            .iter()
+            .find(|m| m.get("method") == Some(&json!("thread/start")))
+            .unwrap();
         assert!(start["params"].get("config").is_none(), "{start}");
     }
 
@@ -1119,12 +1744,17 @@ mod tests {
         let transport = ScriptedTransport::new(None);
         let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport));
         let err = adapter
-            .start(with_mcp(json!({ "events": { "type": "sse", "url": "https://e/sse" } })))
+            .start(with_mcp(
+                json!({ "events": { "type": "sse", "url": "https://e/sse" } }),
+            ))
             .await
             .unwrap_err();
         assert!(matches!(err, AdapterError::BadRequest(_)), "{err}");
         assert!(err.to_string().contains("events"), "{err}");
-        assert!(transport.sent().is_empty(), "nothing may be written for a request that is refused");
+        assert!(
+            transport.sent().is_empty(),
+            "nothing may be written for a request that is refused"
+        );
     }
 
     /*
@@ -1169,14 +1799,20 @@ mod tests {
         // Nothing has asked for the list yet: a pending or failed server has no tools to count.
         let before = transport.sent().len();
         assert!(
-            !transport.sent().iter().any(|m| m.get("method") == Some(&json!("mcpServerStatus/list"))),
+            !transport
+                .sent()
+                .iter()
+                .any(|m| m.get("method") == Some(&json!("mcpServerStatus/list"))),
             "the list was asked before any server was ready"
         );
 
         transport.feed(notify("openaiDeveloperDocs", "ready", None));
         let ready = next_of(&mut events, EventKind::McpStatus).await;
         assert_eq!(ready.data["servers"][0]["status"], json!("connected"));
-        assert!(transport.wrote(before + 1).await, "mcpServerStatus/list was never asked");
+        assert!(
+            transport.wrote(before + 1).await,
+            "mcpServerStatus/list was never asked"
+        );
         let sent = transport.sent();
         let list = sent
             .iter()
@@ -1187,11 +1823,13 @@ mod tests {
             json!({ "detail": "toolsAndAuthOnly", "threadId": "t-9" }),
             "asked about this thread — the global list omits the servers thread/start added"
         );
-        transport.feed(json!({ "jsonrpc": "2.0", "id": list["id"], "result": { "data": [
+        transport.feed(
+            json!({ "jsonrpc": "2.0", "id": list["id"], "result": { "data": [
             { "name": "openaiDeveloperDocs", "authStatus": "unsupported",
               "tools": { "search": {}, "fetch": {}, "list": {}, "get": {}, "read": {} } },
             { "name": "probe", "authStatus": "unsupported", "tools": {} },
-        ] } }));
+        ] } }),
+        );
         let counted = next_of(&mut events, EventKind::McpStatus).await;
         assert_eq!(
             counted.data,
@@ -1201,6 +1839,138 @@ mod tests {
                   "error": "MCP client for `probe` failed to start: MCP startup failed: program not found" },
             ] })
         );
+    }
+
+    /// The `mcpServerStatus/list` a refresh sends, once one is in flight.
+    async fn awaited_list(transport: &ScriptedTransport) -> Value {
+        spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .find(|m| m.get("method") == Some(&json!("mcpServerStatus/list")))
+        })
+        .await
+        .expect("a refresh must ask mcpServerStatus/list")
+    }
+
+    /// An answer naming one server with `n` tools.
+    fn list_answer(id: &Value, tools: usize) -> Value {
+        let tools: serde_json::Map<String, Value> =
+            (0..tools).map(|i| (format!("t{i}"), json!({}))).collect();
+        json!({ "jsonrpc": "2.0", "id": id, "result": { "data": [
+            { "name": "docs", "authStatus": "unsupported", "tools": tools },
+        ] } })
+    }
+
+    /**
+        **The re-query behind `session.mcp.refresh`.** Nothing has come up on its own here — no
+        startup notification is fed — so the only thing that can put a `mcpServerStatus/list` on the
+        wire is the ask, and the only thing that can produce an `mcp_status` is its answer.
+
+        Falsified by removing the `refresh_mcp` override: the session inherits the trait's refusal,
+        no list is ever sent, and `awaited_list` panics.
+    */
+    #[tokio::test]
+    async fn a_refresh_asks_the_list_again_and_republishes_the_roster() {
+        let (transport, session, mut events) = started(
+            with_mcp(json!({ "docs": { "type": "http", "url": "https://d/mcp" } })),
+            "t-1",
+        )
+        .await;
+
+        let task = tokio::spawn(async move {
+            let result = session.refresh_mcp().await;
+            (session, result)
+        });
+        let list = awaited_list(&transport).await;
+        assert_eq!(
+            list["params"],
+            json!({ "detail": "toolsAndAuthOnly", "threadId": "t-1" }),
+            "asked about this thread — the global list omits the servers thread/start added"
+        );
+        transport.feed(list_answer(&list["id"], 3));
+
+        let (session, result) = task.await.unwrap();
+        result.expect("codex answered");
+        let published = next_of(&mut events, EventKind::McpStatus).await;
+        assert_eq!(
+            published.data,
+            json!({ "servers": [
+                { "name": "docs", "status": "connected", "origin": "session", "tools": 3 },
+            ] })
+        );
+        session.stop().await.unwrap();
+    }
+
+    /**
+        **An unchanged roster is still published to whoever asked**, which is the one place the
+        refresh deliberately differs from the startup harvest.
+
+        A person who pressed refresh and received nothing has been told nothing — they cannot tell a
+        roster that is unchanged from a button that is broken. Startup keeps the change-gate because
+        nobody is waiting on it.
+
+        Falsified by dropping `|| caller == Harvest::Refresh` from `harvest_roster`: the second
+        answer changes nothing, no second event is emitted, and the `next_of` below hangs.
+    */
+    #[tokio::test]
+    async fn a_second_refresh_republishes_a_roster_that_did_not_change() {
+        let (transport, session, mut events) = started(
+            with_mcp(json!({ "docs": { "type": "http", "url": "https://d/mcp" } })),
+            "t-1",
+        )
+        .await;
+        let session = Arc::<dyn AgentSession>::from(session);
+
+        for round in 0..2 {
+            let asking = Arc::clone(&session);
+            let task = tokio::spawn(async move { asking.refresh_mcp().await });
+            let list = spin_for(|| {
+                let sent = transport.sent();
+                let mut lists = sent
+                    .into_iter()
+                    .filter(|m| m.get("method") == Some(&json!("mcpServerStatus/list")));
+                lists.nth(round)
+            })
+            .await
+            .expect("each refresh asks its own list");
+            transport.feed(list_answer(&list["id"], 3));
+            task.await.unwrap().expect("codex answered");
+            let published = next_of(&mut events, EventKind::McpStatus).await;
+            assert_eq!(
+                published.data["servers"][0]["tools"],
+                json!(3),
+                "round {round}"
+            );
+        }
+        session.stop().await.unwrap();
+    }
+
+    /// A vendor that was asked and refused reports *that*, rather than a silent success — the
+    /// difference between "this cannot be asked" and "this was asked and could not answer".
+    #[tokio::test]
+    async fn a_refresh_reports_what_the_vendor_said_when_the_list_fails() {
+        let (transport, session, _events) = started(
+            with_mcp(json!({ "docs": { "type": "http", "url": "https://d/mcp" } })),
+            "t-1",
+        )
+        .await;
+
+        let task = tokio::spawn(async move {
+            let result = session.refresh_mcp().await;
+            (session, result)
+        });
+        let list = awaited_list(&transport).await;
+        transport.feed(json!({ "jsonrpc": "2.0", "id": list["id"], "error": {
+            "code": -32601, "message": "Method not found",
+        } }));
+
+        let (session, result) = task.await.unwrap();
+        let message = result
+            .expect_err("a refused list is not a refresh")
+            .to_string();
+        assert!(message.contains("Method not found"), "{message}");
+        session.stop().await.unwrap();
     }
 
     /*
@@ -1220,16 +1990,23 @@ mod tests {
         let driver = tokio::spawn(async move {
             assert!(feeding.wrote(1).await, "initialize was never sent");
             feeding.feed(json!({ "jsonrpc": "2.0", "id": 1, "result": {} }));
-            assert!(feeding.wrote(3).await, "initialized + thread/start were never sent");
+            assert!(
+                feeding.wrote(3).await,
+                "initialized + thread/start were never sent"
+            );
             // The notification first, the answer that names the thread only afterwards.
             feeding.feed(json!({ "jsonrpc": "2.0", "method": MCP_STARTUP_STATUS, "params": {
                 "threadId": "t-late", "name": "docs", "status": "ready", "error": null, "failureReason": null,
             } }));
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            feeding.feed(json!({ "jsonrpc": "2.0", "id": 2, "result": { "thread": { "id": "t-late" } } }));
+            feeding.feed(
+                json!({ "jsonrpc": "2.0", "id": 2, "result": { "thread": { "id": "t-late" } } }),
+            );
         });
         let (_session, mut events) = adapter
-            .start(with_mcp(json!({ "docs": { "type": "http", "url": "https://d/mcp" } })))
+            .start(with_mcp(
+                json!({ "docs": { "type": "http", "url": "https://d/mcp" } }),
+            ))
             .await
             .expect("the handshake to complete");
         driver.await.unwrap();
@@ -1237,7 +2014,11 @@ mod tests {
         let ready = next_of(&mut events, EventKind::McpStatus).await;
         assert_eq!(ready.data["servers"][0]["status"], json!("connected"));
         for _ in 0..100 {
-            if transport.sent().iter().any(|m| m.get("method") == Some(&json!("mcpServerStatus/list"))) {
+            if transport
+                .sent()
+                .iter()
+                .any(|m| m.get("method") == Some(&json!("mcpServerStatus/list")))
+            {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -1268,7 +2049,10 @@ mod tests {
             .iter()
             .position(|m| m.get("method") == Some(&json!("thread/start")))
             .expect("thread/start");
-        assert!(asked > thread, "model/list was asked before the thread started");
+        assert!(
+            asked > thread,
+            "model/list was asked before the thread started"
+        );
         // Every member of `ModelListParams` is optional at the recorded build, so `{}` is a complete
         // request -- and `includeHidden` is deliberately absent: the vendor's own word for those
         // models is "hidden from the default picker list", and this list is a picker.
@@ -1343,16 +2127,27 @@ mod tests {
         let (session, _events) = adapter.start(SpawnOptions::new("/repo")).await.unwrap();
         driver.await.unwrap();
         assert_eq!(session.vendor_session_id().as_deref(), Some("t-1"));
-        assert!(adapter.models().is_empty(), "a refusal must not become a model");
+        assert!(
+            adapter.models().is_empty(),
+            "a refusal must not become a model"
+        );
 
         // **And it must not become a silence either**, which is what it used to be: the error broke
         // the pagination loop, the pages were discarded, and the empty `Vec` that reached the
         // catalog was indistinguishable from a codex nobody had ever asked. The list stays empty;
         // the *reason* is now readable.
-        let harvest = spin_for(|| adapter.harvest()).await.expect("the refusal must be reported");
-        assert_eq!(harvest.outcome, cadre_protocol::generated::ModelHarvestOutcome::VendorError);
+        let harvest = spin_for(|| adapter.harvest())
+            .await
+            .expect("the refusal must be reported");
+        assert_eq!(
+            harvest.outcome,
+            cadre_protocol::generated::ModelHarvestOutcome::VendorError
+        );
         assert!(
-            harvest.detail.as_deref().is_some_and(|d| d.contains("model/list")),
+            harvest
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("model/list")),
             "the reason must name what was asked: {:?}",
             harvest.detail
         );
@@ -1433,8 +2228,13 @@ mod tests {
         // The good list surviving is only half the answer. Without the other half, a client sees a
         // one-entry menu and no hint that the machine just tried and failed to refresh it -- so it
         // says "start a session to fill this in", which is exactly what did just happen.
-        let harvest = spin_for(|| adapter.harvest()).await.expect("the failure must be reported");
-        assert_eq!(harvest.outcome, cadre_protocol::generated::ModelHarvestOutcome::VendorError);
+        let harvest = spin_for(|| adapter.harvest())
+            .await
+            .expect("the failure must be reported");
+        assert_eq!(
+            harvest.outcome,
+            cadre_protocol::generated::ModelHarvestOutcome::VendorError
+        );
     }
 
     #[tokio::test]
@@ -1469,7 +2269,10 @@ mod tests {
             .into_iter()
             .find(|m| m.get("method") == Some(&json!("thread/start")))
             .unwrap();
-        assert!(start["params"].get("model").is_none(), "an absent model must omit the key");
+        assert!(
+            start["params"].get("model").is_none(),
+            "an absent model must omit the key"
+        );
     }
 
     #[tokio::test]
@@ -1485,7 +2288,10 @@ mod tests {
         }));
         let raised = events.recv().await.unwrap();
         assert_eq!(raised.kind, EventKind::PermissionRequest);
-        session.respond_permission("a1", true, ApprovalScope::Once, None).await.unwrap();
+        session
+            .respond_permission("a1", true, ApprovalScope::Once, None)
+            .await
+            .unwrap();
 
         // v2, with a session scope this adapter can actually keep.
         transport.feed(json!({
@@ -1494,10 +2300,16 @@ mod tests {
         }));
         let raised = events.recv().await.unwrap();
         assert_eq!(raised.data["requestId"], json!("a2"));
-        session.respond_permission("a2", true, ApprovalScope::Session, None).await.unwrap();
+        session
+            .respond_permission("a2", true, ApprovalScope::Session, None)
+            .await
+            .unwrap();
 
-        let replies: Vec<Value> =
-            transport.sent().into_iter().filter(|m| m.get("method").is_none() && m.get("id").is_some()).collect();
+        let replies: Vec<Value> = transport
+            .sent()
+            .into_iter()
+            .filter(|m| m.get("method").is_none() && m.get("id").is_some())
+            .collect();
         assert_eq!(replies[0]["result"]["decision"], json!("approved"));
         assert_eq!(replies[1]["result"]["decision"], json!("acceptForSession"));
     }
@@ -1505,15 +2317,26 @@ mod tests {
     #[tokio::test]
     async fn a_denial_uses_each_dialects_own_refusal() {
         let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
-        transport.feed(json!({ "jsonrpc": "2.0", "id": "a1", "method": "applyPatchApproval", "params": {} }));
+        transport.feed(
+            json!({ "jsonrpc": "2.0", "id": "a1", "method": "applyPatchApproval", "params": {} }),
+        );
         events.recv().await.unwrap();
-        session.respond_permission("a1", false, ApprovalScope::Once, None).await.unwrap();
+        session
+            .respond_permission("a1", false, ApprovalScope::Once, None)
+            .await
+            .unwrap();
         transport.feed(json!({ "jsonrpc": "2.0", "id": "a2", "method": "item/fileChange/requestApproval", "params": {} }));
         events.recv().await.unwrap();
-        session.respond_permission("a2", false, ApprovalScope::Once, None).await.unwrap();
+        session
+            .respond_permission("a2", false, ApprovalScope::Once, None)
+            .await
+            .unwrap();
 
-        let replies: Vec<Value> =
-            transport.sent().into_iter().filter(|m| m.get("method").is_none() && m.get("id").is_some()).collect();
+        let replies: Vec<Value> = transport
+            .sent()
+            .into_iter()
+            .filter(|m| m.get("method").is_none() && m.get("id").is_some())
+            .collect();
         assert_eq!(
             replies[0]["result"]["decision"],
             json!({ "denied": { "rejection": "a CADRE reviewer denied this tool call in CADRE" } })
@@ -1527,16 +2350,32 @@ mod tests {
         // `scope: "session"` through and records it on `approval_resolved`. Sending plain
         // `"approved"` would make that record a standing rule the agent never agreed to.
         let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
-        transport.feed(json!({ "jsonrpc": "2.0", "id": "a1", "method": "execCommandApproval", "params": {} }));
+        transport.feed(
+            json!({ "jsonrpc": "2.0", "id": "a1", "method": "execCommandApproval", "params": {} }),
+        );
         events.recv().await.unwrap();
-        session.respond_permission("a1", true, ApprovalScope::Session, None).await.unwrap();
-        transport.feed(json!({ "jsonrpc": "2.0", "id": "a2", "method": "applyPatchApproval", "params": {} }));
+        session
+            .respond_permission("a1", true, ApprovalScope::Session, None)
+            .await
+            .unwrap();
+        transport.feed(
+            json!({ "jsonrpc": "2.0", "id": "a2", "method": "applyPatchApproval", "params": {} }),
+        );
         events.recv().await.unwrap();
-        session.respond_permission("a2", true, ApprovalScope::Once, None).await.unwrap();
+        session
+            .respond_permission("a2", true, ApprovalScope::Once, None)
+            .await
+            .unwrap();
 
-        let replies: Vec<Value> =
-            transport.sent().into_iter().filter(|m| m.get("method").is_none() && m.get("id").is_some()).collect();
-        assert_eq!(replies[0]["result"]["decision"], json!("approved_for_session"));
+        let replies: Vec<Value> = transport
+            .sent()
+            .into_iter()
+            .filter(|m| m.get("method").is_none() && m.get("id").is_some())
+            .collect();
+        assert_eq!(
+            replies[0]["result"]["decision"],
+            json!("approved_for_session")
+        );
         assert_eq!(replies[1]["result"]["decision"], json!("approved"));
     }
 
@@ -1545,10 +2384,18 @@ mod tests {
         // `ReviewDecision::denied` is an externally-tagged object with a **required** `rejection`
         // at 0.147; a bare `"denied"` is not one of the seven variants and fails to deserialize.
         let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
-        transport.feed(json!({ "jsonrpc": "2.0", "id": "a1", "method": "execCommandApproval", "params": {} }));
+        transport.feed(
+            json!({ "jsonrpc": "2.0", "id": "a1", "method": "execCommandApproval", "params": {} }),
+        );
         events.recv().await.unwrap();
-        let by = ApprovalDecider { user_id: "u-1".into(), name: "Ada".into() };
-        session.respond_permission("a1", false, ApprovalScope::Once, Some(&by)).await.unwrap();
+        let by = ApprovalDecider {
+            user_id: "u-1".into(),
+            name: "Ada".into(),
+        };
+        session
+            .respond_permission("a1", false, ApprovalScope::Once, Some(&by))
+            .await
+            .unwrap();
 
         let reply = transport
             .sent()
@@ -1584,7 +2431,10 @@ mod tests {
         let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
         transport.feed(permissions_request("p1"));
         events.recv().await.unwrap();
-        session.respond_permission("p1", true, ApprovalScope::Once, None).await.unwrap();
+        session
+            .respond_permission("p1", true, ApprovalScope::Once, None)
+            .await
+            .unwrap();
 
         let reply = transport
             .sent()
@@ -1609,7 +2459,10 @@ mod tests {
         let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
         transport.feed(permissions_request("p1"));
         events.recv().await.unwrap();
-        session.respond_permission("p1", true, ApprovalScope::Session, None).await.unwrap();
+        session
+            .respond_permission("p1", true, ApprovalScope::Session, None)
+            .await
+            .unwrap();
         let reply = transport
             .sent()
             .into_iter()
@@ -1635,13 +2488,22 @@ mod tests {
             "the refusal has to say where the escalation can be declined: {err}"
         );
         assert!(
-            !transport.sent().iter().any(|m| m.get("method").is_none() && m.get("id") == Some(&json!("p1"))),
+            !transport
+                .sent()
+                .iter()
+                .any(|m| m.get("method").is_none() && m.get("id") == Some(&json!("p1"))),
             "a refused decision must send nothing at all"
         );
         // And the request stays open, so the caller can still allow it. A refusal that consumed the
         // pending entry would leave the CLI blocked forever on a prompt nothing can answer.
-        session.respond_permission("p1", true, ApprovalScope::Once, None).await.unwrap();
-        assert!(transport.sent().iter().any(|m| m.get("method").is_none() && m.get("id") == Some(&json!("p1"))));
+        session
+            .respond_permission("p1", true, ApprovalScope::Once, None)
+            .await
+            .unwrap();
+        assert!(transport
+            .sent()
+            .iter()
+            .any(|m| m.get("method").is_none() && m.get("id") == Some(&json!("p1"))));
     }
 
     #[tokio::test]
@@ -1660,14 +2522,27 @@ mod tests {
             },
         }));
         let raised = events.recv().await.unwrap();
-        assert_eq!(raised.kind, EventKind::Error, "an unanswerable ask must not become a prompt");
+        assert_eq!(
+            raised.kind,
+            EventKind::Error,
+            "an unanswerable ask must not become a prompt"
+        );
         assert!(
-            raised.data["message"].as_str().unwrap().contains("Codex TUI"),
+            raised.data["message"]
+                .as_str()
+                .unwrap()
+                .contains("Codex TUI"),
             "it has to say where the escalation can still be answered: {}",
             raised.data
         );
-        assert!(session.respond_permission("p1", true, ApprovalScope::Once, None).await.is_err());
-        assert!(!transport.sent().iter().any(|m| m.get("method").is_none() && m.get("id") == Some(&json!("p1"))));
+        assert!(session
+            .respond_permission("p1", true, ApprovalScope::Once, None)
+            .await
+            .is_err());
+        assert!(!transport
+            .sent()
+            .iter()
+            .any(|m| m.get("method").is_none() && m.get("id") == Some(&json!("p1"))));
     }
 
     #[test]
@@ -1723,9 +2598,15 @@ mod tests {
         use crate::codex_app_server::contract::{At, Use, CONTRACT};
 
         for (method, reply) in every_reply_shape() {
-            let spec = CONTRACT.iter().find(|s| s.method == method).expect("declared in CONTRACT");
-            let written: Vec<&crate::codex_app_server::contract::Claim> =
-                spec.claims.iter().filter(|c| c.at == At::Result && c.use_ == Use::Writes).collect();
+            let spec = CONTRACT
+                .iter()
+                .find(|s| s.method == method)
+                .expect("declared in CONTRACT");
+            let written: Vec<&crate::codex_app_server::contract::Claim> = spec
+                .claims
+                .iter()
+                .filter(|c| c.at == At::Result && c.use_ == Use::Writes)
+                .collect();
 
             for (field, value) in reply.as_object().expect("a reply object") {
                 let claim = written
@@ -1748,7 +2629,8 @@ mod tests {
             for claim in &written {
                 for literal in claim.literals {
                     let produced = every_reply_shape().into_iter().any(|(m, reply)| {
-                        m == method && reply.get(claim.path).and_then(Value::as_str) == Some(literal)
+                        m == method
+                            && reply.get(claim.path).and_then(Value::as_str) == Some(literal)
                     });
                     assert!(
                         produced,
@@ -1763,16 +2645,24 @@ mod tests {
     #[tokio::test]
     async fn a_server_request_cadre_does_not_serve_raises_no_prompt() {
         let (transport, _session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
-        transport.feed(json!({ "jsonrpc": "2.0", "id": "x", "method": "somethingElse", "params": {} }));
+        transport
+            .feed(json!({ "jsonrpc": "2.0", "id": "x", "method": "somethingElse", "params": {} }));
         transport.feed(json!({ "jsonrpc": "2.0", "method": "turn/started" }));
         let next = events.recv().await.unwrap();
-        assert_eq!(next.kind, EventKind::Status, "the unserved request must not have raised one");
+        assert_eq!(
+            next.kind,
+            EventKind::Status,
+            "the unserved request must not have raised one"
+        );
     }
 
     #[tokio::test]
     async fn answering_a_request_that_is_not_open_is_an_error() {
         let (_transport, session, _events) = started(SpawnOptions::new("/repo"), "t-1").await;
-        assert!(session.respond_permission("nope", true, ApprovalScope::Once, None).await.is_err());
+        assert!(session
+            .respond_permission("nope", true, ApprovalScope::Once, None)
+            .await
+            .is_err());
     }
 
     #[tokio::test]
@@ -1813,13 +2703,22 @@ mod tests {
         };
         let error = std::io::Error::from(std::io::ErrorKind::NotFound);
 
-        let missing = std::env::temp_dir().join("cadre-no-such-directory-9f3a").join("nested");
-        assert!(!missing.exists(), "fixture must not exist: {}", missing.display());
+        let missing = std::env::temp_dir()
+            .join("cadre-no-such-directory-9f3a")
+            .join("nested");
+        assert!(
+            !missing.exists(),
+            "fixture must not exist: {}",
+            missing.display()
+        );
         let missing = missing.to_string_lossy().into_owned();
 
         let message = codex_spawn_error(&error, &resolved, &missing);
 
-        assert!(message.contains(&missing), "the directory must be named: {message}");
+        assert!(
+            message.contains(&missing),
+            "the directory must be named: {message}"
+        );
         assert!(message.contains("does not exist"), "{message}");
         assert!(
             !message.contains("Check the installation") && !message.contains("was not found"),
@@ -1855,7 +2754,10 @@ mod tests {
         };
         let error = std::io::Error::from(std::io::ErrorKind::NotFound);
         // This source file, which is certainly a file and certainly not a directory.
-        let a_file = concat!(env!("CARGO_MANIFEST_DIR"), "/src/codex_app_server/adapter.rs");
+        let a_file = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/codex_app_server/adapter.rs"
+        );
 
         let message = codex_spawn_error(&error, &resolved, a_file);
 

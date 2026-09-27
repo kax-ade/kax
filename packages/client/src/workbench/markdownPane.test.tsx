@@ -66,6 +66,10 @@ describe("markdown pane body", () => {
     expect(container.querySelector("[data-markdown-mode-button=preview]")?.getAttribute("aria-current")).toBe(
       "true",
     );
+    // Both states follow the theme's control radius, as every other control does.
+    for (const button of container.querySelectorAll("[data-markdown-mode-button]")) {
+      expect(button.className.split(/\s+/)).toContain("rounded-md");
+    }
 
     fireEvent.click(screen.getByRole("button", { name: "Source" }));
     fireEvent.click(screen.getByRole("button", { name: "Side by side" }));

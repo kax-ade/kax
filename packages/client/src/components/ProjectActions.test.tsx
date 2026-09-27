@@ -1,6 +1,6 @@
 import { emptyConfigStore } from "../store/configStore.js";
 import { emptyCredentialStore } from "../store/credentials.js";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OrgTree, ProjectInfo } from "@cadre/protocol";
@@ -10,8 +10,10 @@ import { createSessionStore } from "../store/store.js";
 import { PlatformProvider } from "../platform/context.js";
 import { getWorkspaceRoute, resetWorkspacePage } from "./workspacePages/route.js";
 import type { Platform } from "../platform/types.js";
-import { ProjectSwitcher } from "./ProjectSwitcher.js";
+import { MachineSwitcher } from "./MachineSwitcher.js";
 import { ChatList } from "./ChatList.js";
+import { ProjectHealthAction } from "./ProjectActions.js";
+import { useChatListModel } from "./use-chat-list.js";
 
 /**
  * Every action the retired Projects pane owned, in its new home.
@@ -79,15 +81,60 @@ function machines(store: ReturnType<typeof createSessionStore>, contextId?: stri
   );
 }
 
-function renderSwitcher(store = createSessionStore(), controller = stubController()) {
+/**
+ * The switcher above the list and the list below it, in one tree.
+ *
+ * They are separate components in separate parts of the window -- the switcher is in the sidebar
+ * column, the list is portaled into the workbench's sidebar part -- but they read the same scope,
+ * and a click on one is meant to show up in the other. Rendering only half of the pair would leave
+ * the `+` with nothing to prove and the draft row with nothing to create it; it would also leave the
+ * project headings, which are where every project-scoped action lives since the 2026-09-12
+ * inversion, off screen entirely.
+ */
+function renderSidebar(store = createSessionStore(), controller = stubController()) {
   render(
     <PlatformProvider value={webPlatform}>
       <AppProvider value={{ store, controller }}>
-        <ProjectSwitcher />
+        <MachineSwitcher />
+        <ChatList onOpenSession={vi.fn()} />
       </AppProvider>
     </PlatformProvider>,
   );
   return { store, controller };
+}
+
+/** The switcher on its own, for the workspace-level items that never belonged to a project. */
+function renderMachineSwitcher(store = createSessionStore(), controller = stubController()) {
+  render(
+    <PlatformProvider value={webPlatform}>
+      <AppProvider value={{ store, controller }}>
+        <MachineSwitcher />
+      </AppProvider>
+    </PlatformProvider>,
+  );
+  return { store, controller };
+}
+
+/**
+ * Put a machine in scope the way a reader would: through the switcher.
+ *
+ * The sidebar shows one machine at a time, so a second machine is reached by switching rather than
+ * by scrolling to its heading, and the `+` that follows always belongs to whatever is in scope.
+ */
+async function selectMachine(user: ReturnType<typeof userEvent.setup>, name: string): Promise<void> {
+  await user.click(screen.getByLabelText("Switch machine"));
+  await user.click(screen.getByLabelText(`show ${name}`));
+}
+
+/**
+ * Open a project heading's `⋯`, which is where `ProjectActions` renders now.
+ *
+ * It used to render inside `ProjectSwitcher`'s dropdown, under whichever project that control had
+ * selected. There is no such control and no such selection since 2026-09-12: the project is a
+ * heading in the list, and the actions hang off the heading that names the project they act on.
+ */
+async function openProjectMenu(user: ReturnType<typeof userEvent.setup>, name: string): Promise<void> {
+  await user.click(screen.getByLabelText(`actions for ${name}`));
 }
 
 /** A relay context whose tree names one project checked out on two machines. */
@@ -135,27 +182,25 @@ beforeEach(() => localStorage.clear());
 /**
  * Starting a chat, which opens a **draft** rather than the spawn dialog it used to open.
  *
- * These render the chat list rather than the switcher for the reason they always did: a project is a
- * name, and something further down has to say where a session should run. There is now exactly one
- * place that says it -- the `+` on a machine's row. The `+` on the CHATS heading is gone with the
- * four-rule inference behind it, and `New chat here` is gone from the machine menu, because a second
- * control with the same accessible name one glyph away is a thing to disambiguate rather than to
- * offer twice (design 2026-08-28). The tab itself is the workbench's, and `e2e/interactions.spec.ts`
- * is where a real one is opened.
+ * These render the switcher *and* the list, which is the pair the question now spans: a project is a
+ * name, something has to say where a session should run, and since the 2026-09-12 inversion the
+ * thing that says it is the machine switcher at the top of the sidebar. The machine-level `+` sits
+ * beside it for that reason -- it starts a chat on whatever box is in scope -- while the draft row
+ * it creates is drawn down in the list. One control, still naming its machine out loud; what changed
+ * is that the machine is chosen once, above, rather than once per row in a roster that no longer
+ * exists.
+ *
+ * A project heading carries a `+` of its own, which is a different button answering a different
+ * question ("a chat *here*"): it is labelled with a project rather than a machine, so the two cannot
+ * collide in a query. `SessionGroup` owns it.
+ *
+ * The `+` on the CHATS heading is gone with the four-rule inference behind it, and `New chat here`
+ * is gone from the machine menu, because a second control with the same accessible name one glyph
+ * away is a thing to disambiguate rather than to offer twice (design 2026-08-28). The tab itself is
+ * the workbench's, and `e2e/interactions.spec.ts` is where a real one is opened.
  */
 describe("new chat", () => {
-  function renderChats(store = createSessionStore(), controller = stubController()) {
-    render(
-      <PlatformProvider value={webPlatform}>
-        <AppProvider value={{ store, controller }}>
-          <ChatList onOpenSession={vi.fn()} />
-        </AppProvider>
-      </PlatformProvider>,
-    );
-    return { store, controller };
-  }
-
-  /** One machine's `+`, on the row itself -- no menu to open on the way. */
+  /** The machine-level `+`, beside the switcher -- no menu to open on the way. */
   async function newChatOn(user: ReturnType<typeof userEvent.setup>, machine: string): Promise<void> {
     await user.click(screen.getByLabelText(`new chat on ${machine}`));
   }
@@ -164,8 +209,11 @@ describe("new chat", () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     machines(store);
+    // Named rather than left to the fallback: `resolveActiveMachine` takes the first online machine
+    // by name, which is `Laptop`, and this case is about `Studio`'s draft in particular.
+    store.getState().setActiveMachineId("m-1");
     store.getState().applyEvent({ type: "project.list.result", projects: [project()] });
-    renderChats(store);
+    renderSidebar(store);
     expect(store.getState().drafts["m-1"]).toBeUndefined();
 
     await newChatOn(user, "Studio");
@@ -184,34 +232,48 @@ describe("new chat", () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     machines(store);
+    store.getState().setActiveMachineId("m-1");
     store.getState().applyEvent({ type: "project.list.result", projects: [project()] });
     store.getState().setDraft("m-1", { text: "half a thought", vendor: "claude" });
-    renderChats(store);
+    renderSidebar(store);
 
     await newChatOn(user, "Studio");
 
     expect(store.getState().drafts["m-1"]).toMatchObject({ text: "half a thought", vendor: "claude" });
   });
 
-  /** One draft per machine, so two machines are two drafts and two rows. */
+  /**
+   * One draft per machine, so two machines are two drafts.
+   *
+   * Reached by *switching*, which is the part the inversion changed: both machines used to have a
+   * row and a `+` on screen at once, and now the one `+` means whichever machine is in scope. What
+   * the case still fences is that the second click aims at the machine the switcher was moved to
+   * rather than at the first one -- a `+` that kept its original target would leave one draft here,
+   * not two.
+   */
   it("gives each machine in the workspace its own way in", async () => {
     const user = userEvent.setup();
-    const { store } = renderChats(relayStore());
+    const { store } = renderSidebar(relayStore());
 
+    await selectMachine(user, "Studio");
     await newChatOn(user, "Studio");
+    await selectMachine(user, "Laptop");
     await newChatOn(user, "Laptop");
 
     expect(Object.keys(store.getState().drafts).sort()).toEqual(["m-1", "m-2"]);
   });
 
   /**
-   * A `machineId` only a session names gets a synthetic row so the session is visible - and that row
-   * has no capabilities to advertise and no owner to ask, so a draft aimed there could offer nothing
-   * in its strip and explain nothing. Refused rather than absent: a control that is simply dead is
-   * indistinguishable from a bug.
+   * A `machineId` only a session names is still offered as somewhere to look -- it is the only way
+   * its session is reachable at all -- and it has no capabilities to advertise and no owner to ask,
+   * so a draft aimed there could offer nothing in its strip and explain nothing. Refused rather than
+   * absent: a control that is simply dead is indistinguishable from a bug.
    *
-   * The row is named by its **id**, which is what the refusal has to say out loud: "m-gone is not in
-   * this workspace's machine list" tells you which box was meant, and the placeholder it replaced
+   * It is a **switcher entry** now rather than a row in a roster, which is why the case has to put
+   * it in scope before there is a `+` to refuse. Nothing else about the refusal moved with it.
+   *
+   * The machine is named by its **id**, which is what the refusal has to say out loud: "m-gone is not
+   * in this workspace's machine list" tells you which box was meant, and the placeholder it replaced
    * ("Unknown machine is not in…") was a sentence with a hole where its subject should be.
    *
    * `aria-disabled` rather than the native `disabled` this button once used: a disabled button leaves
@@ -227,7 +289,8 @@ describe("new chat", () => {
         status: "running", startedAt: "2026-06-15T09:00:00.000Z", lastSeq: -1, state: "alive" as const,
       }],
     });
-    renderChats(store);
+    renderSidebar(store);
+    await selectMachine(user, "m-gone");
 
     const ghost = screen.getByLabelText("new chat on m-gone");
     expect((ghost as HTMLButtonElement).disabled).toBe(false);
@@ -256,6 +319,7 @@ describe("new chat", () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     machines(store);
+    store.getState().setActiveMachineId("m-1");
     store.getState().applyEvent({
       type: "session.list.result",
       sessions: [{
@@ -263,7 +327,7 @@ describe("new chat", () => {
         status: "running", startedAt: "2026-06-15T09:00:00.000Z", lastSeq: -1, state: "alive" as const,
       }],
     });
-    renderChats(store);
+    renderSidebar(store);
 
     await newChatOn(user, "Studio");
 
@@ -272,13 +336,29 @@ describe("new chat", () => {
 
 });
 
+/**
+ * Reaching a machine's permissions from the project that is checked out on it.
+ *
+ * The items are `ProjectActions`' own and have not changed; what changed is the menu they hang off.
+ * They were in `ProjectSwitcher`'s dropdown, which no longer exists -- so the cases open the project
+ * heading's `⋯` instead, which is the only place in the running app that renders them.
+ *
+ * The machine is put in scope explicitly rather than left to `resolveActiveMachine`, whose fallback
+ * is the first *online* machine by name (`Laptop`): the heading only appears for a project with a
+ * checkout on the machine being shown, and a case that relied on the alphabet to supply one would
+ * start failing the day a fixture gained a machine called `Alpha`.
+ */
 describe("permissions", () => {
   it("offers one permissions item per machine the project is checked out on", async () => {
     const user = userEvent.setup();
-    renderSwitcher(relayStore());
+    const store = relayStore();
+    store.getState().setActiveMachineId("m-1");
+    renderSidebar(store);
 
-    await user.click(screen.getByLabelText("active workspace"));
+    await openProjectMenu(user, "cadre");
 
+    // Both machines, from one heading: the items are keyed on the *project's* checkouts, not on the
+    // machine in scope, so a project spanning two boxes still offers the permissions of both.
     expect(screen.getByLabelText("permissions for Studio")).toBeDefined();
     expect(screen.getByLabelText("permissions for Laptop")).toBeDefined();
   });
@@ -292,17 +372,20 @@ describe("permissions", () => {
     module-level route that no React tree owns, and the item writes it directly. Asserted on the
     route rather than on a rendered dialog, because nothing in *this* tree renders the page --
     `WorkspacePageHost` does, one level up in `AppShell`, and standing it up here would be testing
-    the page from the switcher's suite.
+    the page from the sidebar's suite.
 
-    The machine chosen is `Laptop`, not the first in the list: an item that ignored its own machine
-    and opened whichever one sorted first is the defect this names.
+    The machine chosen is `Laptop`, which is deliberately **not** the one in scope: an item that
+    ignored its own machine and opened whichever one the sidebar happened to be showing is the defect
+    this names.
   */
   it("asks for machine settings for the machine chosen, after the menu closes", async () => {
     const user = userEvent.setup();
     resetWorkspacePage();
-    renderSwitcher(relayStore());
+    const store = relayStore();
+    store.getState().setActiveMachineId("m-1");
+    renderSidebar(store);
 
-    await user.click(screen.getByLabelText("active workspace"));
+    await openProjectMenu(user, "cadre");
     await user.click(screen.getByLabelText("permissions for Laptop"));
 
     expect(screen.queryByLabelText("permissions for Laptop")).toBeNull();
@@ -319,36 +402,73 @@ describe("permissions", () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     machines(store);
+    store.getState().setActiveMachineId("m-1");
     store.getState().applyEvent({ type: "project.list.result", projects: [project()] });
-    renderSwitcher(store);
+    renderSidebar(store);
 
-    await user.click(screen.getByLabelText("active workspace"));
+    await openProjectMenu(user, "cadre");
 
+    // The menu is open -- its other items are there -- and holds no permissions item at all.
+    expect(screen.getByLabelText("actions for cadre").getAttribute("data-state")).toBe("open");
     expect(screen.queryByLabelText(/^permissions for/)).toBeNull();
   });
 });
 
+/**
+ * **`ProjectHealthAction` is mounted by nothing in the running app, and these cases say so.**
+ *
+ * It hung under `ProjectSwitcher`'s trigger, and the 2026-09-12 inversion retired that control
+ * without re-homing this half of `ProjectActions`: `SessionGroup` renders `ProjectActions` on the
+ * project heading's `⋯`, but nothing renders `ProjectHealthAction`. The design's own table
+ * (§"Controls that move") puts health on the project heading, so the gap is an unfinished move
+ * rather than a decision -- and a reader whose checkout has gone unreachable currently has no
+ * surface anywhere that says so or offers the reconnect.
+ *
+ * The cases are therefore mounted **directly on the component**, which is honest about what they
+ * prove: the reconnect prompt still behaves, and it is still not on screen. Deleting them would have
+ * removed the only description of the behaviour the re-home has to restore; pretending they run
+ * through a menu would have been a test that could never fail for the right reason.
+ *
+ * The other half of the original first case -- the `offline` badge inside `select project cadre` --
+ * is gone rather than moved. It asserted on a row of `ProjectSwitcher`'s *project list*, and there
+ * is no project list: a project is a heading now, chosen by the tab in front of you rather than
+ * picked out of a dropdown.
+ */
+function HealthProbe() {
+  const { entries } = useChatListModel();
+  const entry = entries[0];
+  return entry ? <ProjectHealthAction entry={entry} /> : null;
+}
+
+function renderHealth(store = createSessionStore(), controller = stubController()) {
+  render(
+    <PlatformProvider value={webPlatform}>
+      <AppProvider value={{ store, controller }}>
+        <HealthProbe />
+      </AppProvider>
+    </PlatformProvider>,
+  );
+  return { store, controller };
+}
+
 describe("health", () => {
-  it("marks an unreachable project in the list and offers the reconnect beside the switcher", async () => {
+  it("offers a reconnect for an unreachable checkout", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     machines(store);
     store.getState().applyEvent({ type: "project.list.result", projects: [project({ health: "unreachable" })] });
-    const { controller } = renderSwitcher(store);
+    const { controller } = renderHealth(store);
 
-    const reconnect = screen.getByLabelText("reconnect cadre");
-    await user.click(reconnect);
+    await user.click(screen.getByLabelText("reconnect cadre"));
+
     expect(controller.reconnectProject).toHaveBeenCalledWith("p-1");
-
-    await user.click(screen.getByLabelText("active workspace"));
-    expect(within(screen.getByLabelText("select project cadre")).getByText("offline")).toBeDefined();
   });
 
   it("says Sign in rather than Reconnect when the VCS wants credentials", () => {
     const store = createSessionStore();
     machines(store);
     store.getState().applyEvent({ type: "project.list.result", projects: [project({ health: "unauthenticated" })] });
-    renderSwitcher(store);
+    renderHealth(store);
 
     expect(screen.getByLabelText("reconnect cadre").textContent).toContain("Sign in");
   });
@@ -357,18 +477,43 @@ describe("health", () => {
     const store = createSessionStore();
     machines(store);
     store.getState().applyEvent({ type: "project.list.result", projects: [project()] });
-    renderSwitcher(store);
+    renderHealth(store);
 
+    expect(screen.queryByLabelText("reconnect cadre")).toBeNull();
+  });
+
+  /**
+   * The gap itself, fenced so that closing it is a deliberate act rather than an accident.
+   *
+   * Delete this case in the same change that re-homes the prompt -- that is what it is here to make
+   * impossible to forget.
+   */
+  it("is currently reachable from nowhere in the sidebar", async () => {
+    const store = createSessionStore();
+    machines(store);
+    store.getState().setActiveMachineId("m-1");
+    store.getState().applyEvent({ type: "project.list.result", projects: [project({ health: "unreachable" })] });
+    renderSidebar(store);
+
+    await screen.findByLabelText("actions for cadre");
     expect(screen.queryByLabelText("reconnect cadre")).toBeNull();
   });
 });
 
+/**
+ * The workspace-level items, which went the *other* way from the project-level ones.
+ *
+ * `Add project…` and `New workspace…` are not about a project -- one creates the first, the other
+ * creates the thing projects live in -- so retiring `ProjectSwitcher` sent them up to
+ * `MachineSwitcher` rather than down onto a project heading that may not exist yet. A project is
+ * added *to a machine*, and that is the control naming the machine.
+ */
 describe("org creation", () => {
   it("offers new workspace in a writable relay workspace", async () => {
     const user = userEvent.setup();
-    renderSwitcher(relayStore());
+    renderMachineSwitcher(relayStore());
 
-    await user.click(screen.getByLabelText("active workspace"));
+    await user.click(screen.getByLabelText("Switch machine"));
 
     expect(screen.getByLabelText("new workspace")).toBeDefined();
   });
@@ -381,9 +526,9 @@ describe("org creation", () => {
    */
   it("no longer offers a way to add a checkout on its own", async () => {
     const user = userEvent.setup();
-    renderSwitcher(relayStore());
+    renderMachineSwitcher(relayStore());
 
-    await user.click(screen.getByLabelText("active workspace"));
+    await user.click(screen.getByLabelText("Switch machine"));
 
     expect(screen.queryByLabelText("add checkout")).toBeNull();
     expect(screen.queryByText(/Add checkout/)).toBeNull();
@@ -394,20 +539,20 @@ describe("org creation", () => {
     const store = createSessionStore();
     machines(store);
     store.getState().applyEvent({ type: "project.list.result", projects: [project()] });
-    renderSwitcher(store);
+    renderMachineSwitcher(store);
 
-    await user.click(screen.getByLabelText("active workspace"));
+    await user.click(screen.getByLabelText("Switch machine"));
 
     expect(screen.queryByLabelText("new workspace")).toBeNull();
-    // "Add project" is the local flow and stays exactly where it was.
+    // "Add project" is the local flow, and it is in this menu now rather than the project one.
     expect(screen.getByLabelText("add project")).toBeDefined();
   });
 
   it("opens the new-workspace dialog", async () => {
     const user = userEvent.setup();
-    renderSwitcher(relayStore());
+    renderMachineSwitcher(relayStore());
 
-    await user.click(screen.getByLabelText("active workspace"));
+    await user.click(screen.getByLabelText("Switch machine"));
     await user.click(screen.getByLabelText("new workspace"));
 
     expect(screen.getByLabelText("workspace name")).toBeDefined();
@@ -417,6 +562,10 @@ describe("org creation", () => {
    * The user who needs "New workspace" most is the one with no writable workspace to hang it off.
    * Gating it on `useAddProjectTarget`'s writable-workspace verdict - which "Add project" does need -
    * made the *first* workspace impossible to create from the GUI, and the switcher itself unopenable.
+   *
+   * The trigger is checked for `disabled` here as it was on the old switcher, and for the same
+   * reason: this store has no machines *and* no workspaces, which is the state a control is most
+   * tempted to close over -- and closing over it would hide the one item that gets the reader out.
    */
   it("still offers new workspace to a relay user with no writable workspace", async () => {
     const user = userEvent.setup();
@@ -425,14 +574,80 @@ describe("org creation", () => {
     store.getState().ensureContextForServer(RELAY_USER);
     store.getState().setActiveScope({ contextId: SERVER_ID });
     store.getState().setOrgTree({ workspaces: [] }, SERVER_ID);
-    renderSwitcher(store);
+    renderMachineSwitcher(store);
 
-    const trigger = screen.getByLabelText("active workspace");
+    const trigger = screen.getByLabelText("Switch machine");
     expect(trigger.hasAttribute("disabled")).toBe(false);
     await user.click(trigger);
 
     expect(screen.getByLabelText("new workspace")).toBeDefined();
     // "Add project" genuinely needs a workspace, so it stays absent.
     expect(screen.queryByLabelText("add project")).toBeNull();
+  });
+});
+
+/**
+ * `Project settings…`, which went down onto the heading rather than up into the machine menu.
+ *
+ * It is a project-scoped action, and the project is a heading now -- so the item is `Edit project`
+ * on that heading's `⋯`, reading the same entry the heading was built from. The switcher's version
+ * had to guess nothing because a control had *selected* a project; this one has to guess nothing
+ * because the reader pointed at one.
+ */
+describe("project settings", () => {
+  it("opens project settings from the heading's own menu, seeded with its name", async () => {
+    const user = userEvent.setup();
+    const store = relayStore();
+    store.getState().setActiveMachineId("m-1");
+    renderSidebar(store);
+
+    await openProjectMenu(user, "cadre");
+    await user.click(screen.getByRole("menuitem", { name: "Edit project" }));
+
+    const nav = await screen.findByLabelText("project settings sections");
+    expect(nav.textContent).toContain("cadre");
+    expect((screen.getByLabelText("project name") as HTMLInputElement).value).toBe("cadre");
+  });
+
+  /*
+    The rename, end to end through the model the whole window reads.
+
+    Mounting the modal alone cannot prove this. `renameOrgProject` refetches the org tree and nothing
+    else -- there is no local patch anywhere -- so "the new name appears" is a claim about the
+    sidebar re-deriving its tree from the store, and about every label being taken from that entry
+    rather than kept beside it. The stub therefore does what the real controller does (write, then
+    land a fresh tree) and the assertion is on the **heading**, which the settings page never touches.
+
+    It used to be asserted on the switcher's own line, because the switcher named the project. It
+    names the machine now, so the heading is where a rename has to land.
+  */
+  it("a rename reaches the project heading it was opened from", async () => {
+    const user = userEvent.setup();
+    const store = relayStore();
+    store.getState().setActiveMachineId("m-1");
+    const withName = (name: string): OrgTree => {
+      const tree = orgTree();
+      tree.workspaces[0]!.projects[0]!.name = name;
+      return tree;
+    };
+    const renameOrgProject = vi.fn(async (_projectId: string, name: string) => {
+      // What `refreshOrgTree` does after the relay answers, and the only thing that does.
+      act(() => { store.getState().setOrgTree(withName(name), SERVER_ID); });
+    });
+    renderSidebar(store, { ...stubController(), renameOrgProject } as unknown as Controller);
+
+    expect(screen.getByLabelText("details for cadre")).toBeDefined();
+
+    await openProjectMenu(user, "cadre");
+    await user.click(screen.getByRole("menuitem", { name: "Edit project" }));
+    const field = await screen.findByLabelText("project name");
+    await user.clear(field);
+    await user.type(field, "Ledger");
+    await user.click(screen.getByLabelText("rename project"));
+
+    await waitFor(() => expect(renameOrgProject).toHaveBeenCalledWith("org-1", "Ledger"));
+    await waitFor(() => expect(screen.getByLabelText("details for Ledger")).toBeDefined());
+    // And the page that did it agrees, from the same entry rather than from what was typed.
+    expect(screen.getByLabelText("project settings sections").textContent).toContain("Ledger");
   });
 });

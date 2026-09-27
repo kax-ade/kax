@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/dbtest"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
 )
 
 // The password used in every DSN below. Distinctive so a test can assert its absence from an

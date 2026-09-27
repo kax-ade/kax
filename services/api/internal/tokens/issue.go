@@ -50,6 +50,22 @@ type Principal struct {
 	//     day a device is challenged at connect, this is where that decision gets made -- not
 	//     silently, by a claim that was already being minted.
 	KeyThumbprint string
+	// DeviceID is the device a user token was minted for, and it becomes the `did` claim (#869).
+	// Set when the mint authenticated a device -- a device-key `/auth/verify`, the device flow's
+	// poll, or a refresh token bound to a device -- and empty for a password login, which has no
+	// device to name.
+	//
+	// It is what makes revoking a device reach the tokens already minted for it: revocation bumps
+	// the device's authorization epoch, and the verifier refuses a token whose `dze` is below that
+	// floor, so a revoked device's access token stops working at the next request instead of at
+	// its expiry. **Refused for KindMachine**: a machine is its own principal, and a `did` on its
+	// token would name a revocation nothing checks.
+	DeviceID string
+	// DeviceAze is the device's authorization epoch at mint, and it becomes `dze`. Required
+	// exactly when DeviceID is set. An epoch rather than a "revoked" bit because a device's epoch
+	// is also bumped by a suspension, which can be lifted: a token minted after the unsuspend
+	// carries the new epoch and verifies, one minted before it does not.
+	DeviceAze *int64
 }
 
 // MaxAze is the largest authorization epoch that can be minted: 2^53-1.
@@ -155,6 +171,17 @@ func (i *Issuer) IssueAccessToken(principal Principal) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if principal.DeviceID != "" && principal.Kind != KindUser {
+		return "", errors.New("only a user principal names a device")
+	}
+	if (principal.DeviceID == "") != (principal.DeviceAze == nil) {
+		// A `did` without its epoch is a binding no revocation can be compared against, and an
+		// epoch without a device is a claim about nothing.
+		return "", errors.New("a device binding needs both the device id and its epoch")
+	}
+	if principal.DeviceAze != nil && (*principal.DeviceAze < 0 || *principal.DeviceAze > MaxAze) {
+		return "", fmt.Errorf("dze %d is outside the usable epoch range [0, %d]", *principal.DeviceAze, MaxAze)
+	}
 	now := time.Now
 	if i.now != nil {
 		now = i.now
@@ -171,6 +198,8 @@ func (i *Issuer) IssueAccessToken(principal Principal) (string, error) {
 			Exp:  issuedAt.Add(i.config.AccessTokenTTL).Unix(),
 			Aze:  principal.Aze,
 			Cnf:  confirmation,
+			Did:  principal.DeviceID,
+			Dze:  principal.DeviceAze,
 		},
 	)
 }
@@ -210,8 +239,9 @@ type header struct {
 }
 
 // Claims is the access-token claim set: who the holder is, how long for, which lifecycle
-// epoch, and - on a machine token - which key it is bound to. This is the final set, not an
-// interim one.
+// epoch, on a machine token which key it is bound to, and on a device's user token which device
+// and that device's epoch (#869). `did`/`dze` are the device-level twin of `sub`/`aze` -- they say
+// which credential the token came from so its revocation can reach it, never what it may do.
 //
 // It carries *no* authorization claims, and none are coming. §4.2's resolved `mach`/`ws`
 // claims and their 4 KiB budget were withdrawn on 2026-08-18 (#154). Authorization is a
@@ -251,6 +281,11 @@ type Claims struct {
 	// token. A pointer so that "absent" is a shape on the wire rather than `"cnf":{"jkt":""}`,
 	// which a verifier would have to special-case.
 	Cnf *Confirmation `json:"cnf,omitempty"`
+	// Did is the device a user token was minted for (#869); see Principal.DeviceID. Absent on a
+	// password-login token and on every machine token.
+	Did string `json:"did,omitempty"`
+	// Dze is that device's authorization epoch at mint; present exactly when Did is.
+	Dze *int64 `json:"dze,omitempty"`
 }
 
 // signRaw is the whole JWS: two base64url JSON segments, an Ed25519 signature over them.

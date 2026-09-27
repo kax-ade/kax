@@ -1,6 +1,6 @@
-export const GODOT_PLAY_PLUGIN_ID = "godot-play";
-export const GODOT_PLAY_EDITOR_CONTRIBUTION = "godot-play.editor";
-export const GODOT_PLAY_SERVICE_CONTRIBUTION = "godot-play.service";
+export const GODOT_PLAY_PLUGIN_ID = "cadre.godot-play";
+export const GODOT_PLAY_EDITOR_CONTRIBUTION = "cadre.godot-play.editor";
+export const GODOT_PLAY_SERVICE_CONTRIBUTION = "cadre.godot-play.service";
 export const GODOT_PLAY_METHODS = ["status", "project.list", "scene.list", "run.start", "run.stop", "run.poll"] as const;
 export type GodotPlayMethod = typeof GODOT_PLAY_METHODS[number];
 export const GODOT_PLAY_WRITE_METHODS: ReadonlySet<GodotPlayMethod> = new Set(["run.start", "run.stop", "run.poll"]);
@@ -24,7 +24,7 @@ export interface GodotPlayRun {
 }
 export interface GodotPlayLog { cursor: number; stream: "stdout" | "stderr"; text: string }
 export interface GodotPlayPoll { run: GodotPlayRun; logs: GodotPlayLog[]; cursor: number; truncated?: boolean }
-export interface GodotPlayCapabilities { native: boolean; canWrite: boolean; reason?: string }
+export interface GodotPlayCapabilities { native: boolean; canWrite: boolean; reason?: string; workspacePath?: string }
 /** CSS-pixel coordinates relative to the iframe viewport. Only a hint: the host clips and translates it. */
 export interface GodotPlayViewport { x: number; y: number; width: number; height: number; visible: boolean }
 export interface GodotPlayViewportRequest { runId?: string; viewport: GodotPlayViewport }

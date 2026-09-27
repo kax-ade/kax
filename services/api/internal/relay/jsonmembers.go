@@ -3,7 +3,7 @@ package relay
 import (
 	"encoding/json"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/jsonx"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/jsonx"
 )
 
 // Reading a JSON object the way JavaScript reads one, in this package's vocabulary.

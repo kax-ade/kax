@@ -52,3 +52,12 @@ export const FOCUS_RING_ALWAYS = "focus:[outline:2px_var(--ring-style,solid)_var
  * cascade and invisible on screen.
  */
 export const FOCUS_RING_INSET = "focus:[outline:2px_var(--ring-style,solid)_var(--ring,currentColor)] focus:[outline-offset:-2px]";
+
+/**
+ * The inset ring for a **full-width row in a scrolling list**: the chat list's session and draft
+ * rows. Inset for the reason {@link FOCUS_RING_INSET} gives - the list clips a ring drawn outside a
+ * row that spans it - but on `:focus-visible`, because these are ordinary buttons the user clicks,
+ * and a ring left on the row just clicked reads as a second selection beside the real one.
+ */
+export const FOCUS_RING_ROW =
+  "focus-visible:[outline:2px_var(--ring-style,solid)_var(--ring,currentColor)] focus-visible:[outline-offset:-2px]";

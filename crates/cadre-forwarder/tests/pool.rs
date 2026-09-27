@@ -68,7 +68,9 @@ struct FakeTransport {
 
 impl std::fmt::Debug for FakeTransport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FakeTransport").field("machine_id", &self.machine_id).finish_non_exhaustive()
+        f.debug_struct("FakeTransport")
+            .field("machine_id", &self.machine_id)
+            .finish_non_exhaustive()
     }
 }
 
@@ -132,7 +134,10 @@ impl FakeTransport {
             .iter()
             .map(|(_, handler)| Arc::clone(handler))
             .collect();
-        let info = TransportCloseInfo { code: None, reason: Some(reason.to_owned()) };
+        let info = TransportCloseInfo {
+            code: None,
+            reason: Some(reason.to_owned()),
+        };
         for handler in handlers {
             handler(&info);
         }
@@ -143,7 +148,10 @@ impl SessionTransport for FakeTransport {
     fn connect(&self) -> BoxFuture<'_, Result<(), ClientError>> {
         Box::pin(async move {
             if self.refuses {
-                Err(ClientError::Timeout { url: self.machine_id.clone(), timeout_ms: 1 })
+                Err(ClientError::Timeout {
+                    url: self.machine_id.clone(),
+                    timeout_ms: 1,
+                })
             } else {
                 Ok(())
             }
@@ -151,7 +159,11 @@ impl SessionTransport for FakeTransport {
     }
 
     fn send(&self, command: &ClientCommand) {
-        self.inner.lock().expect("fake mutex").sent.push(command.clone());
+        self.inner
+            .lock()
+            .expect("fake mutex")
+            .sent
+            .push(command.clone());
     }
 
     fn on_event(&self, handler: EventHandler) -> Subscription {
@@ -199,15 +211,19 @@ impl SessionTransport for FakeTransport {
 
 /// A pool over a fixed set of prebuilt members.
 fn pool_over(members: Vec<Arc<FakeTransport>>) -> Arc<MultiMachineTransport> {
-    let by_id: Vec<(String, Arc<FakeTransport>)> =
-        members.into_iter().map(|member| (member.machine_id.clone(), member)).collect();
-    MultiMachineTransport::new(MultiMachineTransportOptions::new(move |machine_id: &str| {
-        by_id
-            .iter()
-            .find(|(id, _)| id == machine_id)
-            .map(|(_, member)| Arc::clone(member) as Arc<dyn SessionTransport>)
-            .unwrap_or_else(|| panic!("the test asked for an unknown machine {machine_id}"))
-    }))
+    let by_id: Vec<(String, Arc<FakeTransport>)> = members
+        .into_iter()
+        .map(|member| (member.machine_id.clone(), member))
+        .collect();
+    MultiMachineTransport::new(MultiMachineTransportOptions::new(
+        move |machine_id: &str| {
+            by_id
+                .iter()
+                .find(|(id, _)| id == machine_id)
+                .map(|(_, member)| Arc::clone(member) as Arc<dyn SessionTransport>)
+                .unwrap_or_else(|| panic!("the test asked for an unknown machine {machine_id}"))
+        },
+    ))
 }
 
 fn spawn_on(machine_id: &str) -> ClientCommand {
@@ -268,14 +284,22 @@ async fn a_command_is_routed_to_the_machine_it_names() {
     let before_b = b.sent().len();
     pool.send(&spawn_on("m-b"));
 
-    assert_eq!(a.sent().len(), before_a, "the unnamed machine received nothing");
+    assert_eq!(
+        a.sent().len(),
+        before_a,
+        "the unnamed machine received nothing"
+    );
     assert_eq!(b.sent().len(), before_b + 1);
 
     // ...and a hello and a list really are for everybody: the pool has one identity, and it needs
     // every member's inventory before it can route anything by session id.
     let hello_and_list = a.sent()[..before_a].to_vec();
-    assert!(hello_and_list.iter().any(|command| matches!(command, ClientCommand::SessionList(_))));
-    pool.send(&ClientCommand::SessionList(SessionList { r#type: SessionList::TYPE.to_owned() }));
+    assert!(hello_and_list
+        .iter()
+        .any(|command| matches!(command, ClientCommand::SessionList(_))));
+    pool.send(&ClientCommand::SessionList(SessionList {
+        r#type: SessionList::TYPE.to_owned(),
+    }));
     assert_eq!(a.sent().len(), before_a + 1);
     assert_eq!(b.sent().len(), before_b + 2);
 }
@@ -292,21 +316,25 @@ async fn a_session_scoped_command_follows_the_machine_that_announced_the_session
 
     let before_a = a.sent().len();
     let before_b = b.sent().len();
-    pool.send(&ClientCommand::SessionAttach(cadre_protocol::generated::SessionAttach {
-        from_seq: 0,
-        session_id: "s-1".to_owned(),
-        r#type: cadre_protocol::generated::SessionAttach::TYPE.to_owned(),
-    }));
+    pool.send(&ClientCommand::SessionAttach(
+        cadre_protocol::generated::SessionAttach {
+            from_seq: 0,
+            session_id: "s-1".to_owned(),
+            r#type: cadre_protocol::generated::SessionAttach::TYPE.to_owned(),
+        },
+    ));
     assert_eq!(a.sent().len(), before_a);
     assert_eq!(b.sent().len(), before_b + 1);
 
     // An unknown session has no route, and is dropped rather than broadcast: a `session.input`
     // fanned out would be typed into every session that happened to share the id.
-    pool.send(&ClientCommand::SessionAttach(cadre_protocol::generated::SessionAttach {
-        from_seq: 0,
-        session_id: "s-unknown".to_owned(),
-        r#type: cadre_protocol::generated::SessionAttach::TYPE.to_owned(),
-    }));
+    pool.send(&ClientCommand::SessionAttach(
+        cadre_protocol::generated::SessionAttach {
+            from_seq: 0,
+            session_id: "s-unknown".to_owned(),
+            r#type: cadre_protocol::generated::SessionAttach::TYPE.to_owned(),
+        },
+    ));
     assert_eq!(a.sent().len(), before_a);
     assert_eq!(b.sent().len(), before_b + 1);
 }
@@ -318,17 +346,21 @@ async fn a_session_event_teaches_the_pool_where_the_session_lives() {
     let pool = pool_over(vec![Arc::clone(&a)]);
     pool.add_machine("m-a").await;
     // Any event carrying a top-level `sessionId` teaches the pool; `presence` is the cheapest.
-    a.emit(&DaemonEvent::Presence(cadre_protocol::generated::Presence {
-        session_id: "s-evt".to_owned(),
-        r#type: cadre_protocol::generated::Presence::TYPE.to_owned(),
-        viewers: Vec::new(),
-    }));
+    a.emit(&DaemonEvent::Presence(
+        cadre_protocol::generated::Presence {
+            session_id: "s-evt".to_owned(),
+            r#type: cadre_protocol::generated::Presence::TYPE.to_owned(),
+            viewers: Vec::new(),
+        },
+    ));
 
     let before = a.sent().len();
-    pool.send(&ClientCommand::SessionDetach(cadre_protocol::generated::SessionDetach {
-        session_id: "s-evt".to_owned(),
-        r#type: cadre_protocol::generated::SessionDetach::TYPE.to_owned(),
-    }));
+    pool.send(&ClientCommand::SessionDetach(
+        cadre_protocol::generated::SessionDetach {
+            session_id: "s-evt".to_owned(),
+            r#type: cadre_protocol::generated::SessionDetach::TYPE.to_owned(),
+        },
+    ));
     assert_eq!(a.sent().len(), before + 1);
 }
 
@@ -399,9 +431,11 @@ async fn local_only_commands_are_dropped_rather_than_broadcast() {
         rows: None,
         r#type: ShellOpen::TYPE.to_owned(),
     }));
-    pool.send(&ClientCommand::DaemonShutdownCmd(cadre_protocol::generated::DaemonShutdownCmd {
-        r#type: cadre_protocol::generated::DaemonShutdownCmd::TYPE.to_owned(),
-    }));
+    pool.send(&ClientCommand::DaemonShutdownCmd(
+        cadre_protocol::generated::DaemonShutdownCmd {
+            r#type: cadre_protocol::generated::DaemonShutdownCmd::TYPE.to_owned(),
+        },
+    ));
 
     assert_eq!(a.sent().len(), before_a);
     assert_eq!(b.sent().len(), before_b);
@@ -423,7 +457,9 @@ async fn an_inbound_binary_frame_is_stamped_with_the_pool_s_own_machine_id() {
     let seen: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&seen);
     let _subscription = pool.on_binary(Arc::new(move |frame: &BinaryFrameMessage| {
-        sink.lock().expect("seen mutex").push(frame.header.machine_id.clone());
+        sink.lock()
+            .expect("seen mutex")
+            .push(frame.header.machine_id.clone());
     }));
 
     a.emit_binary(&binary_frame(
@@ -443,7 +479,10 @@ async fn an_inbound_binary_frame_is_stamped_with_the_pool_s_own_machine_id() {
         b"x",
     ));
 
-    assert_eq!(*seen.lock().expect("seen mutex"), vec![Some("m-a".to_owned())]);
+    assert_eq!(
+        *seen.lock().expect("seen mutex"),
+        vec![Some("m-a".to_owned())]
+    );
 }
 
 /// An outbound bulk payload routes on the same rule the `binary.frame` text command does.
@@ -496,7 +535,11 @@ async fn binary_capability_is_reported_conservatively() {
     pool.add_machine("m-a").await;
     assert_eq!(pool.can_receive_binary(), Some(true));
     pool.add_machine("m-b").await;
-    assert_eq!(pool.can_receive_binary(), Some(false), "a mixed pool answers false");
+    assert_eq!(
+        pool.can_receive_binary(),
+        Some(false),
+        "a mixed pool answers false"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -534,17 +577,31 @@ async fn a_failed_dial_is_recorded_and_the_machine_is_not_redialled_inside_its_w
 
     pool.add_machine("m-down").await;
     assert_eq!(dialled.load(Ordering::SeqCst), 1);
-    let failure = pool.machine_dial_failure("m-down").expect("a recorded failure");
+    let failure = pool
+        .machine_dial_failure("m-down")
+        .expect("a recorded failure");
     assert_eq!(failure.attempts, 1);
     assert_eq!(failure.retry_after, 2_000);
-    assert!(pool.connected_machines().is_empty(), "a refused member is not in the pool");
+    assert!(
+        pool.connected_machines().is_empty(),
+        "a refused member is not in the pool"
+    );
     assert_eq!(changes.lock().expect("changes mutex").len(), 1);
 
     // Inside the window: not dialled at all.
     *now.lock().expect("clock mutex") = 1_500;
     pool.add_machine("m-down").await;
-    assert_eq!(dialled.load(Ordering::SeqCst), 1, "no dial inside the backoff window");
-    assert_eq!(pool.machine_dial_failure("m-down").expect("still failing").attempts, 1);
+    assert_eq!(
+        dialled.load(Ordering::SeqCst),
+        1,
+        "no dial inside the backoff window"
+    );
+    assert_eq!(
+        pool.machine_dial_failure("m-down")
+            .expect("still failing")
+            .attempts,
+        1
+    );
 
     // Past it: dialled again, and the window widens because the failures are consecutive.
     *now.lock().expect("clock mutex") = 2_000;
@@ -588,7 +645,9 @@ async fn the_last_member_out_closes_the_pool() {
     let closed: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&closed);
     let _subscription = pool.on_close(Arc::new(move |info: &TransportCloseInfo| {
-        sink.lock().expect("closed mutex").push(info.reason.clone().unwrap_or_default());
+        sink.lock()
+            .expect("closed mutex")
+            .push(info.reason.clone().unwrap_or_default());
     }));
 
     pool.add_machine("m-a").await;
@@ -596,7 +655,10 @@ async fn the_last_member_out_closes_the_pool() {
 
     a.die("daemon restarted");
     assert_eq!(pool.connected_machines(), vec!["m-b".to_owned()]);
-    assert!(closed.lock().expect("closed mutex").is_empty(), "one live member is still a pool");
+    assert!(
+        closed.lock().expect("closed mutex").is_empty(),
+        "one live member is still a pool"
+    );
     assert!(
         pool.machine_dial_failure("m-a").is_some(),
         "a member that died is as unreachable as one that never answered"
@@ -604,7 +666,10 @@ async fn the_last_member_out_closes_the_pool() {
 
     b.die("relay hung up");
     assert!(pool.connected_machines().is_empty());
-    assert_eq!(closed.lock().expect("closed mutex").as_slice(), ["relay hung up".to_owned()]);
+    assert_eq!(
+        closed.lock().expect("closed mutex").as_slice(),
+        ["relay hung up".to_owned()]
+    );
 }
 
 /// A pool that never had a member is *waiting*, not closed — and an emptying pool says so **once**
@@ -635,7 +700,11 @@ async fn an_empty_pool_that_never_had_a_member_is_not_closed() {
     }));
 
     pool.connect().await.expect("a pool connects trivially");
-    assert_eq!(announcements.load(Ordering::SeqCst), 0, "an empty pool at boot is not a closed one");
+    assert_eq!(
+        announcements.load(Ordering::SeqCst),
+        0,
+        "an empty pool at boot is not a closed one"
+    );
 
     // The only member fails: the pool is now carrying nothing, and that is news exactly once.
     pool.add_machine("m-down").await;
@@ -697,7 +766,10 @@ async fn closing_the_pool_clears_and_announces_its_failures() {
     assert!(pool.machine_dial_failure("m-down").is_none());
     let announced = changes.lock().expect("changes mutex").clone();
     assert_eq!(announced.len(), 2);
-    assert!(announced[1].failure.is_none(), "the clearing is announced, not merely applied");
+    assert!(
+        announced[1].failure.is_none(),
+        "the clearing is announced, not merely applied"
+    );
 
     // A closed pool stays closed: a reconciler still holding a reference must not repopulate it.
     pool.add_machine("m-down").await;

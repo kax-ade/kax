@@ -22,9 +22,7 @@
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::Path;
 
-use cadre_protocol::generated::{
-    SessionHistoryEvent, SessionHistoryEventEvent, Timestamp, Vendor,
-};
+use cadre_protocol::generated::{SessionHistoryEvent, SessionHistoryEventEvent, Timestamp, Vendor};
 use serde_json::Value;
 
 use crate::claude_tail::{
@@ -89,7 +87,10 @@ impl HistoryCursor {
     pub fn parse(raw: &str) -> Option<Self> {
         let mut parts = raw.splitn(2, ':');
         let offset = parts.next()?.parse::<u64>().ok()?;
-        Some(Self { offset, session: parts.next().unwrap_or_default().to_owned() })
+        Some(Self {
+            offset,
+            session: parts.next().unwrap_or_default().to_owned(),
+        })
     }
 }
 
@@ -202,13 +203,17 @@ pub fn read_window(
         .ok()
         .and_then(|meta| meta.modified().ok())
         .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX));
+        .map_or(0, |since| {
+            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        });
 
     // Line 0's extent, for Codex: `floor` is the offset below which there is nothing left to page.
     let floor = if vendor == Vendor::Codex {
         let (line, end) = first_line(&mut file)?;
         let record = serde_json::from_str::<Value>(line.trim()).ok();
-        if record.and_then(|r| r.get("type").and_then(Value::as_str).map(str::to_owned)).as_deref()
+        if record
+            .and_then(|r| r.get("type").and_then(Value::as_str).map(str::to_owned))
+            .as_deref()
             != Some("session_meta")
         {
             return Err(HistoryError::NotARollout);
@@ -230,11 +235,17 @@ pub fn read_window(
     // land on a boundary — permanently, since the cursor then names the record after it. Starting
     // one byte earlier makes the aligned case carry the previous record's newline at index 0, so
     // "up to the first newline" discards a single byte and the whole record survives.
-    let read_from = if raw_start > floor { raw_start - 1 } else { raw_start };
+    let read_from = if raw_start > floor {
+        raw_start - 1
+    } else {
+        raw_start
+    };
     let mut buf = vec![0u8; usize::try_from(upper.saturating_sub(read_from)).unwrap_or(0)];
     if !buf.is_empty() {
-        file.seek(SeekFrom::Start(read_from)).map_err(|_| HistoryError::Unreadable)?;
-        file.read_exact(&mut buf).map_err(|_| HistoryError::Unreadable)?;
+        file.seek(SeekFrom::Start(read_from))
+            .map_err(|_| HistoryError::Unreadable)?;
+        file.read_exact(&mut buf)
+            .map_err(|_| HistoryError::Unreadable)?;
     }
 
     // Where the first *complete* record starts inside `buf`. Zero at the floor, because a read that
@@ -244,7 +255,9 @@ pub fn read_window(
     let head = if read_from < raw_start {
         // No newline at all in the window means it fell entirely inside one enormous record; there
         // is nothing complete here, and `buf.len()` yields the empty window that says so.
-        buf.iter().position(|byte| *byte == b'\n').map_or(buf.len(), |at| at + 1)
+        buf.iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(buf.len(), |at| at + 1)
     } else {
         0
     };
@@ -269,7 +282,11 @@ pub fn read_window(
         Vendor::Codex => resolve_codex(&lines, modified_ms),
         Vendor::Gemini => Vec::new(),
     };
-    Ok(HistoryWindow { events, has_more: start > floor, start })
+    Ok(HistoryWindow {
+        events,
+        has_more: start > floor,
+        start,
+    })
 }
 
 /// One line of a transcript and where it sits in the file.
@@ -289,7 +306,10 @@ fn split_lines(buf: &[u8], base: u64) -> Vec<WindowLine> {
     let mut out = Vec::new();
     let mut start = 0usize;
     loop {
-        let end = buf[start..].iter().position(|b| *b == b'\n').map(|rel| start + rel);
+        let end = buf[start..]
+            .iter()
+            .position(|b| *b == b'\n')
+            .map(|rel| start + rel);
         let stop = end.unwrap_or(buf.len());
         let mut body = &buf[start..stop];
         if body.last() == Some(&b'\r') {
@@ -464,7 +484,10 @@ fn wire_event(seq: i64, event: &NormalizedEvent, modified_ms: i64) -> SessionHis
             kind: event.kind,
         },
         seq,
-        ts: event.occurred_at.clone().unwrap_or_else(|| iso_of(modified_ms)),
+        ts: event
+            .occurred_at
+            .clone()
+            .unwrap_or_else(|| iso_of(modified_ms)),
     }
 }
 
@@ -493,11 +516,14 @@ fn iso_of(ms: i64) -> Timestamp {
 const FIRST_LINE_BUDGET: usize = 256 * 1024;
 
 fn first_line(file: &mut std::fs::File) -> Result<(String, u64), HistoryError> {
-    file.seek(SeekFrom::Start(0)).map_err(|_| HistoryError::Unreadable)?;
+    file.seek(SeekFrom::Start(0))
+        .map_err(|_| HistoryError::Unreadable)?;
     let mut buf = vec![0u8; FIRST_LINE_BUDGET];
     let mut filled = 0usize;
     while filled < buf.len() {
-        let read = file.read(&mut buf[filled..]).map_err(|_| HistoryError::Unreadable)?;
+        let read = file
+            .read(&mut buf[filled..])
+            .map_err(|_| HistoryError::Unreadable)?;
         if read == 0 {
             break;
         }
@@ -509,7 +535,10 @@ fn first_line(file: &mut std::fs::File) -> Result<(String, u64), HistoryError> {
     let body = &buf[..filled];
     let nl = body.iter().position(|b| *b == b'\n');
     let end = nl.map_or(filled, |at| at + 1);
-    Ok((String::from_utf8_lossy(&body[..nl.unwrap_or(filled)]).into_owned(), end as u64))
+    Ok((
+        String::from_utf8_lossy(&body[..nl.unwrap_or(filled)]).into_owned(),
+        end as u64,
+    ))
 }
 
 #[cfg(test)]
@@ -564,7 +593,10 @@ mod tests {
     }
 
     fn req(max_bytes: u64) -> HistoryRequest {
-        HistoryRequest { max_bytes, ..HistoryRequest::default() }
+        HistoryRequest {
+            max_bytes,
+            ..HistoryRequest::default()
+        }
     }
 
     /* -------------------------------------------------------------- *
@@ -578,8 +610,9 @@ mod tests {
     #[test]
     fn pages_walk_backwards_and_cover_the_whole_history_exactly_once() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let lines: Vec<String> =
-            (0..12).map(|i| claude_user(i, &format!("message {i}"))).collect();
+        let lines: Vec<String> = (0..12)
+            .map(|i| claude_user(i, &format!("message {i}")))
+            .collect();
         let path = write(dir.path(), "s.jsonl", &lines);
 
         let mut seen: Vec<String> = Vec::new();
@@ -607,7 +640,10 @@ mod tests {
             );
             before = Some(window.start);
         }
-        assert!(pages > 2, "the fixture must need several pages to prove anything: {pages}");
+        assert!(
+            pages > 2,
+            "the fixture must need several pages to prove anything: {pages}"
+        );
         assert_eq!(
             seen,
             (0..12).map(|i| format!("message {i}")).collect::<Vec<_>>(),
@@ -635,7 +671,11 @@ mod tests {
 
         // A budget that lands inside the first record.
         let mid = read_window(&path, Vendor::Claude, &req(size - 10)).expect("a window");
-        assert_eq!(texts(&mid), vec!["second"], "the straddled record goes whole");
+        assert_eq!(
+            texts(&mid),
+            vec!["second"],
+            "the straddled record goes whole"
+        );
         assert!(mid.has_more, "and the reader is told history is missing");
         assert_eq!(
             mid.start, second_begins,
@@ -674,14 +714,20 @@ mod tests {
             vec!["m1", "m2"],
             "the record the budget landed on is whole, so it belongs to this window"
         );
-        assert_eq!(window.start, m1_begins, "and the cursor names it rather than skipping it");
+        assert_eq!(
+            window.start, m1_begins,
+            "and the cursor names it rather than skipping it"
+        );
         assert!(window.has_more, "m0 is still below");
 
         // And the page below reaches m0 with nothing lost between the two.
         let next = read_window(
             &path,
             Vendor::Claude,
-            &HistoryRequest { before: Some(window.start), ..req(HISTORY_MAX_BYTES_DEFAULT) },
+            &HistoryRequest {
+                before: Some(window.start),
+                ..req(HISTORY_MAX_BYTES_DEFAULT)
+            },
         )
         .expect("a window");
         assert_eq!(texts(&next), vec!["m0"]);
@@ -694,7 +740,11 @@ mod tests {
     fn a_window_with_no_newline_in_it_at_all_is_empty_rather_than_a_fragment() {
         let dir = tempfile::tempdir().expect("tempdir");
         let huge = "x".repeat(8192);
-        let path = write(dir.path(), "s.jsonl", &[claude_user(0, "below"), claude_user(1, &huge)]);
+        let path = write(
+            dir.path(),
+            "s.jsonl",
+            &[claude_user(0, "below"), claude_user(1, &huge)],
+        );
         let window = read_window(&path, Vendor::Claude, &req(64)).expect("a window");
         assert!(window.events.is_empty(), "{:?}", window.events.len());
         assert!(window.has_more);
@@ -707,11 +757,15 @@ mod tests {
         let path = dir.path().join("s.jsonl");
         std::fs::write(
             &path,
-            format!("{}\n{}", claude_user(0, "settled"), claude_user(1, "still being written")),
+            format!(
+                "{}\n{}",
+                claude_user(0, "settled"),
+                claude_user(1, "still being written")
+            ),
         )
         .expect("fixture");
-        let window = read_window(&path, Vendor::Claude, &req(HISTORY_MAX_BYTES_DEFAULT))
-            .expect("a window");
+        let window =
+            read_window(&path, Vendor::Claude, &req(HISTORY_MAX_BYTES_DEFAULT)).expect("a window");
         assert_eq!(texts(&window), vec!["settled"]);
     }
 
@@ -725,7 +779,11 @@ mod tests {
         let window = read_window(
             &path,
             Vendor::Claude,
-            &HistoryRequest { before: None, max_bytes: HISTORY_MAX_BYTES_DEFAULT, max_lines: 3 },
+            &HistoryRequest {
+                before: None,
+                max_bytes: HISTORY_MAX_BYTES_DEFAULT,
+                max_lines: 3,
+            },
         )
         .expect("a window");
         assert_eq!(texts(&window), vec!["m7", "m8", "m9"]);
@@ -741,7 +799,11 @@ mod tests {
             },
         )
         .expect("a window");
-        assert_eq!(texts(&next), vec!["m4", "m5", "m6"], "no line falls between the two pages");
+        assert_eq!(
+            texts(&next),
+            vec!["m4", "m5", "m6"],
+            "no line falls between the two pages"
+        );
     }
 
     /* -------------------------------------------------------------- *
@@ -763,7 +825,10 @@ mod tests {
 
         let whole = read_window(&path, Vendor::Claude, &req(size * 4)).expect("a window");
         let tail = read_window(&path, Vendor::Claude, &req(size / 2)).expect("a window");
-        assert!(tail.events.len() < whole.events.len(), "the fixture must actually be windowed");
+        assert!(
+            tail.events.len() < whole.events.len(),
+            "the fixture must actually be windowed"
+        );
 
         let seq_of = |window: &HistoryWindow, text: &str| -> Option<i64> {
             window
@@ -817,7 +882,12 @@ mod tests {
             read_window(&path, Vendor::Claude, &req(HISTORY_MAX_BYTES_DEFAULT)).expect("a window");
         assert!(window.events.len() >= 5, "{:?}", window.events.len());
         for pair in window.events.windows(2) {
-            assert!(pair[0].seq < pair[1].seq, "{} then {}", pair[0].seq, pair[1].seq);
+            assert!(
+                pair[0].seq < pair[1].seq,
+                "{} then {}",
+                pair[0].seq,
+                pair[1].seq
+            );
         }
         assert!(window.events[0].seq >= 0);
     }
@@ -858,7 +928,11 @@ mod tests {
         let path = write(dir.path(), "s.jsonl", &[root, draft, sent]);
         let window =
             read_window(&path, Vendor::Claude, &req(HISTORY_MAX_BYTES_DEFAULT)).expect("a window");
-        assert_eq!(texts(&window), vec!["second try"], "the abandoned draft never renders");
+        assert_eq!(
+            texts(&window),
+            vec!["second try"],
+            "the abandoned draft never renders"
+        );
     }
 
     /* -------------------------------------------------------------- *
@@ -901,9 +975,15 @@ mod tests {
         let mut before = None;
         let mut seen: Vec<String> = Vec::new();
         for _ in 0..20 {
-            let window =
-                read_window(&path, Vendor::Codex, &HistoryRequest { before, ..req(size / 4) })
-                    .expect("a window");
+            let window = read_window(
+                &path,
+                Vendor::Codex,
+                &HistoryRequest {
+                    before,
+                    ..req(size / 4)
+                },
+            )
+            .expect("a window");
             let mut page: Vec<String> = window
                 .events
                 .iter()
@@ -934,7 +1014,11 @@ mod tests {
     #[test]
     fn a_file_that_does_not_open_with_session_meta_is_not_a_rollout() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = write(dir.path(), "rollout-2026-08-20-c1.jsonl", &[codex_user(0, "hi")]);
+        let path = write(
+            dir.path(),
+            "rollout-2026-08-20-c1.jsonl",
+            &[codex_user(0, "hi")],
+        );
         assert_eq!(
             read_window(&path, Vendor::Codex, &req(HISTORY_MAX_BYTES_DEFAULT)),
             Err(HistoryError::NotARollout)
@@ -983,10 +1067,14 @@ mod tests {
         let path = write(
             dir.path(),
             "s.jsonl",
-            &["{not json".to_owned(), String::new(), claude_user(1, "survives")],
+            &[
+                "{not json".to_owned(),
+                String::new(),
+                claude_user(1, "survives"),
+            ],
         );
-        let window = read_window(&path, Vendor::Claude, &req(HISTORY_MAX_BYTES_DEFAULT))
-            .expect("a window");
+        let window =
+            read_window(&path, Vendor::Claude, &req(HISTORY_MAX_BYTES_DEFAULT)).expect("a window");
         assert!(texts(&window).contains(&"survives".to_owned()));
     }
 
@@ -1010,12 +1098,18 @@ mod tests {
         let window = read_window(&path, Vendor::Claude, &req(64)).expect("a window");
         assert!(window.events.is_empty(), "{:?}", window.events.len());
         assert!(window.has_more);
-        assert!(window.start < size, "the cursor must be below the window's upper bound");
+        assert!(
+            window.start < size,
+            "the cursor must be below the window's upper bound"
+        );
         // And the next page reaches the record the first one straddled.
         let next = read_window(
             &path,
             Vendor::Claude,
-            &HistoryRequest { before: Some(window.start), ..req(HISTORY_MAX_BYTES_DEFAULT) },
+            &HistoryRequest {
+                before: Some(window.start),
+                ..req(HISTORY_MAX_BYTES_DEFAULT)
+            },
         )
         .expect("a window");
         assert!(texts(&next).contains(&"far below".to_owned()));
@@ -1027,14 +1121,20 @@ mod tests {
 
     #[test]
     fn a_cursor_round_trips_and_a_mangled_one_is_refused() {
-        let cursor = HistoryCursor { offset: 4096, session: "s:with:colons".to_owned() };
+        let cursor = HistoryCursor {
+            offset: 4096,
+            session: "s:with:colons".to_owned(),
+        };
         assert_eq!(HistoryCursor::parse(&cursor.encode()), Some(cursor));
         assert_eq!(HistoryCursor::parse("not-a-number:s1"), None);
         assert_eq!(HistoryCursor::parse(""), None);
         // A cursor from a build that carried no session id still names its offset.
         assert_eq!(
             HistoryCursor::parse("12"),
-            Some(HistoryCursor { offset: 12, session: String::new() })
+            Some(HistoryCursor {
+                offset: 12,
+                session: String::new()
+            })
         );
     }
 }

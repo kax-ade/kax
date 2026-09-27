@@ -3,6 +3,7 @@ import type { KeyBindings } from "../store/store.js";
 import { navigateBack, navigateForward } from "../workbench/history.js";
 import { requestSearch } from "../search/intent.js";
 import { openWorkspacePage } from "../components/workspacePages/route.js";
+import { closeActiveSessionView } from "../components/closeSession.js";
 
 /** Serialize a keyboard event to a combo string, e.g. "Ctrl+Shift+K". */
 export function eventToCombo(e: KeyboardEvent): string {
@@ -69,6 +70,56 @@ export function isTypingTarget(target: EventTarget | null): boolean {
   return role === "textbox" || role === "searchbox" || role === "spinbutton";
 }
 
+/** The close chord as last configured, for {@link keepCloseChordInTextField}. */
+let closeChord: string | undefined;
+
+/**
+ * Does this keystroke press `chord`? Letter case is ignored - Shift is its own part of the combo - so
+ * Caps Lock turns neither `Ctrl+w` nor `Ctrl+Shift+Q` into something else, nor the shield below off.
+ */
+export function matchesChord(e: KeyboardEvent, chord: string | undefined): boolean {
+  if (chord === undefined) return false;
+  const combo = eventToCombo(e);
+  if (combo === chord) return true;
+  return e.key.length === 1 && combo.toLowerCase() === chord.toLowerCase();
+}
+
+/**
+ * VS Code's own close-editor chord, Ctrl+W or Cmd+W, which its keybinding service answers whatever
+ * CADRE's binding has been set to - so the shield has to know it as well as the configured one.
+ */
+function isPlatformCloseChord(e: KeyboardEvent): boolean {
+  return (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "w";
+}
+
+/**
+ * Keep the close chord (#975) inside the text field, menu or dialog it was pressed in.
+ *
+ * VS Code's keybinding service maps Ctrl/Cmd+W to "close the active editor" and hears keys on the
+ * way up to the window - so without this the chord closed the chat from inside the composer, or from
+ * behind an open dialog, whatever CADRE's own handler decided. Installed as a *bubbling* listener on
+ * the session pane, its hoisted header and the document (`panes.tsx`, {@link useKeybindings}): the
+ * field itself - the composer, a terminal's Ctrl+W delete-word - has had the key by then, and only
+ * what is above stops hearing it. A file's Monaco editor is left alone, so closing a file tab with
+ * the chord stays exactly as VS Code ships it.
+ */
+export function keepCloseChordInTextField(e: KeyboardEvent): void {
+  if (!matchesChord(e, closeChord) && !isPlatformCloseChord(e)) return;
+  const inFileEditor = e.target instanceof Element && e.target.closest(".monaco-editor") !== null;
+  if ((isTypingTarget(e.target) && !inFileEditor) || isOverlayTarget(e.target)) e.stopPropagation();
+}
+
+/**
+ * Is the keystroke aimed at a surface that owns its own keys - a menu, a listbox or a dialog?
+ *
+ * Closing the chat underneath an open menu or dialog would pull the ground out from under the thing
+ * the reader is looking at, so the close chord (#975) yields to them the way it yields to typing.
+ */
+function isOverlayTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  return target.closest("[role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox']") !== null;
+}
+
 /**
  * Dispatch the configured nav shortcuts to `IHistoryService`.
  *
@@ -77,7 +128,44 @@ export function isTypingTarget(target: EventTarget | null): boolean {
  * empty history is a no-op rather than a null dereference - and it covers editors VS Code opened
  * itself, which the dock's own cursor never saw.
  */
-export function useKeybindings(bindings: KeyBindings): void {
+export function useKeybindings(
+  bindings: KeyBindings,
+  /**
+   * Whether the focused editor is a chat, read synchronously when the close chord is pressed. Absent
+   * means no chat can be closed from here (a jsdom test of the other chords).
+   */
+  chatEditorActive?: () => boolean,
+): void {
+  useEffect(() => {
+    closeChord = bindings.closeSession;
+    document.addEventListener("keydown", keepCloseChordInTextField);
+    return () => document.removeEventListener("keydown", keepCloseChordInTextField);
+  }, [bindings.closeSession]);
+  /*
+    The close chord (#975), in the **capture** phase and ahead of everything else on the page.
+
+    VS Code's keybinding service answers Ctrl/Cmd+W on the window as well, and it does not look at
+    `defaultPrevented`. Two bubbling handlers would therefore both run whenever the chord is the
+    default one: VS Code would close the chat, and ours - reading the active editor a tick later,
+    after a lazy import - would find the *next* tab active and close that too. Claiming the key on
+    the way down and stopping it there means exactly one close. Only when a chat is the focused editor,
+    decided synchronously: a file tab is VS Code's to close, and the key passes through untouched.
+
+    It does not fire in a text field, a menu or a dialog, even though the chord types nothing: closing
+    the pane you are writing in takes the field away, and a menu or dialog owns its own keys.
+  */
+  useEffect(() => {
+    function onCloseChord(e: KeyboardEvent) {
+      if (!matchesChord(e, bindings.closeSession)) return;
+      if (isTypingTarget(e.target) || isOverlayTarget(e.target)) return;
+      if (chatEditorActive?.() !== true) return;
+      e.preventDefault();
+      e.stopPropagation();
+      void closeActiveSessionView();
+    }
+    window.addEventListener("keydown", onCloseChord, true);
+    return () => window.removeEventListener("keydown", onCloseChord, true);
+  }, [bindings.closeSession, chatEditorActive]);
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       // A Monaco action that already claimed this keystroke wins. Deliberately

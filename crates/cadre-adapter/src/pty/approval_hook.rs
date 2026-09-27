@@ -163,7 +163,10 @@ pub fn approval_hook_command(exe_path: &str) -> Result<String, String> {
     if exe_path.is_empty() {
         return Err("the approval hook needs the path of the daemon executable".to_string());
     }
-    if let Some(bad) = exe_path.chars().find(|c| matches!(c, '"' | '$' | '`' | '\n' | '\r')) {
+    if let Some(bad) = exe_path
+        .chars()
+        .find(|c| matches!(c, '"' | '$' | '`' | '\n' | '\r'))
+    {
         return Err(format!(
             "the daemon executable path contains {bad:?}, which cannot be quoted the same way in \
              cmd.exe and in POSIX sh; the approval hook would be built wrong in one of them, and a \
@@ -253,8 +256,12 @@ impl ShimEnv {
     #[must_use]
     pub fn from_process() -> Self {
         Self {
-            url: std::env::var(APPROVAL_URL_ENV).ok().filter(|v| !v.is_empty()),
-            token: std::env::var(APPROVAL_TOKEN_ENV).ok().filter(|v| !v.is_empty()),
+            url: std::env::var(APPROVAL_URL_ENV)
+                .ok()
+                .filter(|v| !v.is_empty()),
+            token: std::env::var(APPROVAL_TOKEN_ENV)
+                .ok()
+                .filter(|v| !v.is_empty()),
             timeout_ms: std::env::var(APPROVAL_TIMEOUT_ENV)
                 .ok()
                 .and_then(|v| v.parse::<u64>().ok())
@@ -347,7 +354,10 @@ pub fn ask_gate(env: &ShimEnv, payload: &str) -> ShimOutcome {
         len = payload.len(),
         header = super::approval_gate::APPROVAL_TOKEN_HEADER,
     );
-    if let Err(e) = stream.write_all(request.as_bytes()).and_then(|()| stream.write_all(payload.as_bytes())) {
+    if let Err(e) = stream
+        .write_all(request.as_bytes())
+        .and_then(|()| stream.write_all(payload.as_bytes()))
+    {
         return block(&e.to_string());
     }
     if let Err(e) = stream.flush() {
@@ -365,8 +375,9 @@ pub fn ask_gate(env: &ShimEnv, payload: &str) -> ShimOutcome {
                     return block("the reply is implausibly large");
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock
-                || e.kind() == std::io::ErrorKind::TimedOut =>
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
             {
                 return block("the approval service went quiet");
             }
@@ -391,7 +402,10 @@ pub fn ask_gate(env: &ShimEnv, payload: &str) -> ShimOutcome {
     }
     // Forwarded as received. The bytes were validated above; re-encoding them would be a second
     // chance to fail on a fail-open path.
-    ShimOutcome { code: 0, text: String::from_utf8_lossy(body).into_owned() }
+    ShimOutcome {
+        code: 0,
+        text: String::from_utf8_lossy(body).into_owned(),
+    }
 }
 
 /// `http://127.0.0.1:PORT/path` -> `("127.0.0.1:PORT", "/path")`.
@@ -462,10 +476,14 @@ pub fn run_approval_shim() -> ! {
     // say" and falls through on. So a failed write downgrades the outcome to a refusal.
     let wrote = if outcome.code == 0 {
         let mut out = std::io::stdout();
-        out.write_all(outcome.text.as_bytes()).and_then(|()| out.flush()).is_ok()
+        out.write_all(outcome.text.as_bytes())
+            .and_then(|()| out.flush())
+            .is_ok()
     } else {
         let mut err = std::io::stderr();
-        err.write_all(outcome.text.as_bytes()).and_then(|()| err.flush()).is_ok()
+        err.write_all(outcome.text.as_bytes())
+            .and_then(|()| err.flush())
+            .is_ok()
     };
     std::process::exit(if wrote { outcome.code } else { 2 });
 }
@@ -477,7 +495,10 @@ mod tests {
     #[test]
     fn the_hook_command_is_one_quoted_path_and_one_flag() {
         let command = approval_hook_command(r"C:\Program Files\cadre\cadred.exe").unwrap();
-        assert_eq!(command, r#""C:\Program Files\cadre\cadred.exe" --approve-hook"#);
+        assert_eq!(
+            command,
+            r#""C:\Program Files\cadre\cadred.exe" --approve-hook"#
+        );
         // The measured reason the TypeScript gzipped its program: this whole string is prepended
         // to the tool result the model reads whenever the hook exits 2. 1,504 characters was the
         // compressed best case there.
@@ -492,7 +513,11 @@ mod tests {
     fn a_path_that_cannot_be_quoted_for_both_shells_is_refused_rather_than_emitted() {
         // A command correct in one shell and not the other is a hook that fails, and a hook that
         // fails runs the tool. Refusing at build time is the only loud version of this.
-        for bad in [r#"C:\a"b\cadred.exe"#, "/usr/bin/$(evil)/cadred", "/usr/bin/`x`/cadred"] {
+        for bad in [
+            r#"C:\a"b\cadred.exe"#,
+            "/usr/bin/$(evil)/cadred",
+            "/usr/bin/`x`/cadred",
+        ] {
             assert!(approval_hook_command(bad).is_err(), "{bad} must be refused");
         }
         assert!(approval_hook_command("").is_err());
@@ -505,7 +530,10 @@ mod tests {
             .to_json();
         let parsed: serde_json::Value = serde_json::from_str(&settings).unwrap();
         let group = &parsed["hooks"]["PreToolUse"][0];
-        assert_eq!(group["matcher"], serde_json::json!(DEFAULT_APPROVAL_MATCHER));
+        assert_eq!(
+            group["matcher"],
+            serde_json::json!(DEFAULT_APPROVAL_MATCHER)
+        );
         // `command`, not `http`: the http hook type was measured working and is still wrong,
         // because only a command hook's exit 2 is fail-closed (run `G` vs runs `D`/`P2`/`C`).
         assert_eq!(group["hooks"][0]["type"], serde_json::json!("command"));
@@ -523,12 +551,18 @@ mod tests {
         // Asserted by name because the list is a promise about the threat model, and a silent
         // removal is indistinguishable from a tool that stopped being gated.
         for tool in ["Bash", "Edit", "Write", "WebFetch", "WebSearch", "mcp__"] {
-            assert!(DEFAULT_APPROVAL_MATCHER.contains(tool), "{tool} must stay gated");
+            assert!(
+                DEFAULT_APPROVAL_MATCHER.contains(tool),
+                "{tool} must stay gated"
+            );
         }
         // …and does not gate the read-only ones, which would put a remote round trip in front of
         // every `Read`.
         for tool in ["Read", "Glob", "Grep"] {
-            assert!(!DEFAULT_APPROVAL_MATCHER.contains(tool), "{tool} must not be gated");
+            assert!(
+                !DEFAULT_APPROVAL_MATCHER.contains(tool),
+                "{tool} must not be gated"
+            );
         }
     }
 
@@ -539,12 +573,10 @@ mod tests {
         // mistake that fails open, so it earns the stronger fence.
         const {
             assert!(
-                DEFAULT_SHIM_DEADLINE_MS - DEFAULT_APPROVAL_DEADLINE_MS
-                    >= MIN_DEADLINE_MARGIN_MS
+                DEFAULT_SHIM_DEADLINE_MS - DEFAULT_APPROVAL_DEADLINE_MS >= MIN_DEADLINE_MARGIN_MS
             );
             assert!(
-                DEFAULT_HOOK_TIMEOUT_S * 1000 - DEFAULT_SHIM_DEADLINE_MS
-                    >= MIN_DEADLINE_MARGIN_MS
+                DEFAULT_HOOK_TIMEOUT_S * 1000 - DEFAULT_SHIM_DEADLINE_MS >= MIN_DEADLINE_MARGIN_MS
             );
         }
     }
@@ -560,13 +592,26 @@ mod tests {
             timeout_ms: Some(1_000),
         };
         for env in [
-            ShimEnv { url: None, ..full.clone() },
-            ShimEnv { token: None, ..full.clone() },
-            ShimEnv { timeout_ms: None, ..full.clone() },
+            ShimEnv {
+                url: None,
+                ..full.clone()
+            },
+            ShimEnv {
+                token: None,
+                ..full.clone()
+            },
+            ShimEnv {
+                timeout_ms: None,
+                ..full.clone()
+            },
         ] {
             let outcome = ask_gate(&env, "{}");
             assert_eq!(outcome.code, 2);
-            assert!(outcome.text.contains("no approval endpoint"), "{}", outcome.text);
+            assert!(
+                outcome.text.contains("no approval endpoint"),
+                "{}",
+                outcome.text
+            );
         }
     }
 

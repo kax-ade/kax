@@ -55,7 +55,10 @@ async fn creates_no_database_until_something_is_written() {
 #[tokio::test]
 async fn keeps_exactly_one_live_binding_per_conversation_across_a_rebind() {
     let (_dir, _path, store) = temp_store();
-    store.create_conversation(conversation("c-1")).await.unwrap();
+    store
+        .create_conversation(conversation("c-1"))
+        .await
+        .unwrap();
     store
         .open_binding("c-1", spec(SessionMode::Sdk), "T1")
         .await
@@ -96,7 +99,10 @@ async fn keeps_exactly_one_live_binding_per_conversation_across_a_rebind() {
 #[tokio::test]
 async fn round_trips_the_whole_binding_including_the_mcp_name_set() {
     let (_dir, _path, store) = temp_store();
-    store.create_conversation(conversation("c-1")).await.unwrap();
+    store
+        .create_conversation(conversation("c-1"))
+        .await
+        .unwrap();
     let binding = BindingSpec {
         model: Some("opus".into()),
         endpoint: Some("https://p.test".into()),
@@ -113,7 +119,10 @@ async fn round_trips_the_whole_binding_including_the_mcp_name_set() {
 #[tokio::test]
 async fn round_trips_a_pty_bindings_terminal_size() {
     let (_dir, _path, store) = temp_store();
-    store.create_conversation(conversation("c-1")).await.unwrap();
+    store
+        .create_conversation(conversation("c-1"))
+        .await
+        .unwrap();
     let binding = BindingSpec {
         cols: Some(120),
         rows: Some(40),
@@ -160,7 +169,7 @@ async fn adds_the_cwd_column_to_a_database_written_before_it_existed() {
     store
         .create_conversation(NewConversation {
             id: "c-1".into(),
-            cwd: Some("/home/liu/cadre-mm".into()),
+            cwd: Some("/home/you/cadre-mm".into()),
             at: "T1".into(),
             ..NewConversation::default()
         })
@@ -170,7 +179,7 @@ async fn adds_the_cwd_column_to_a_database_written_before_it_existed() {
     // And it has to be readable, not merely writable: the migrated column is the one every resume
     // path reads back.
     let record = store.get_conversation("c-1").await.unwrap().unwrap();
-    assert_eq!(record.cwd.as_deref(), Some("/home/liu/cadre-mm"));
+    assert_eq!(record.cwd.as_deref(), Some("/home/you/cadre-mm"));
 
     // The row that predates the column reads back with no cwd rather than failing.
     let old = store.get_conversation("c-old").await.unwrap().unwrap();
@@ -192,12 +201,24 @@ async fn adds_the_cwd_column_to_a_database_written_before_it_existed() {
         .await
         .unwrap();
     assert_eq!(
-        reopened.get_conversation("c-2").await.unwrap().unwrap().cwd.as_deref(),
+        reopened
+            .get_conversation("c-2")
+            .await
+            .unwrap()
+            .unwrap()
+            .cwd
+            .as_deref(),
         Some("/second/boot")
     );
     assert_eq!(
-        reopened.get_conversation("c-1").await.unwrap().unwrap().cwd.as_deref(),
-        Some("/home/liu/cadre-mm"),
+        reopened
+            .get_conversation("c-1")
+            .await
+            .unwrap()
+            .unwrap()
+            .cwd
+            .as_deref(),
+        Some("/home/you/cadre-mm"),
         "the first boot's row must survive the second boot's migration"
     );
     reopened.close().await.unwrap();
@@ -228,7 +249,10 @@ async fn adds_the_size_columns_to_a_database_written_by_the_previous_schema() {
     }
 
     let store = SqliteConversationStore::new(&path);
-    store.create_conversation(conversation("c-1")).await.unwrap();
+    store
+        .create_conversation(conversation("c-1"))
+        .await
+        .unwrap();
     store
         .open_binding(
             "c-1",
@@ -269,11 +293,21 @@ async fn reads_session_meta_back_in_the_order_it_was_written() {
         name: None,
         done: true,
         updated_at: at.into(),
+        kept: false,
     };
-    store.save(&[row("z", "T1"), row("a", "T2"), row("m", "T1")]).await.unwrap();
+    store
+        .save(&[row("z", "T1"), row("a", "T2"), row("m", "T1")])
+        .await
+        .unwrap();
 
     assert_eq!(
-        store.load().await.unwrap().iter().map(|r| r.session_id.clone()).collect::<Vec<_>>(),
+        store
+            .load()
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.session_id.clone())
+            .collect::<Vec<_>>(),
         ["z".to_string(), "a".to_string(), "m".to_string()]
     );
     store.close().await.unwrap();
@@ -320,6 +354,7 @@ async fn upgrades_a_database_written_before_session_meta_existed() {
             name: Some("the deploy one".into()),
             done: true,
             updated_at: "T1".into(),
+            kept: false,
         }])
         .await
         .unwrap();
@@ -336,7 +371,11 @@ async fn upgrades_a_database_written_before_session_meta_existed() {
 
     // And again on the next boot, which is the run that would notice a non-idempotent `CREATE`.
     let reopened = SqliteConversationStore::new(&path);
-    assert_eq!(reopened.load().await.unwrap().len(), 1, "the rows survive a reopen");
+    assert_eq!(
+        reopened.load().await.unwrap().len(),
+        1,
+        "the rows survive a reopen"
+    );
     assert!(reopened.migration_flag("done.json").await.unwrap());
     reopened.close().await.unwrap();
 }
@@ -344,7 +383,10 @@ async fn upgrades_a_database_written_before_session_meta_existed() {
 #[tokio::test]
 async fn re_running_the_migration_on_an_already_migrated_database_is_not_an_error() {
     let (_dir, path, store) = temp_store();
-    store.create_conversation(conversation("c-1")).await.unwrap();
+    store
+        .create_conversation(conversation("c-1"))
+        .await
+        .unwrap();
     store
         .open_binding(
             "c-1",
@@ -435,7 +477,10 @@ async fn records_and_forgets_the_pty_processes_the_daemon_owns() {
 #[tokio::test]
 async fn reports_no_live_binding_once_it_is_closed() {
     let (_dir, _path, store) = temp_store();
-    store.create_conversation(conversation("c-1")).await.unwrap();
+    store
+        .create_conversation(conversation("c-1"))
+        .await
+        .unwrap();
     store
         .open_binding("c-1", spec(SessionMode::Sdk), "T1")
         .await
@@ -447,8 +492,14 @@ async fn reports_no_live_binding_once_it_is_closed() {
 #[tokio::test]
 async fn keeps_conversations_independent() {
     let (_dir, _path, store) = temp_store();
-    store.create_conversation(conversation("c-1")).await.unwrap();
-    store.create_conversation(conversation("c-2")).await.unwrap();
+    store
+        .create_conversation(conversation("c-1"))
+        .await
+        .unwrap();
+    store
+        .create_conversation(conversation("c-2"))
+        .await
+        .unwrap();
     store
         .open_binding("c-1", spec(SessionMode::Sdk), "T1")
         .await
@@ -492,7 +543,10 @@ fn artifact(vendor: Vendor, native: &str, path: &str) -> ArtifactRecord {
 #[tokio::test]
 async fn dedups_artifacts_by_native_session_id_so_rediscovery_is_idempotent() {
     let (_dir, _path, store) = temp_store();
-    store.create_conversation(conversation("c-1")).await.unwrap();
+    store
+        .create_conversation(conversation("c-1"))
+        .await
+        .unwrap();
     store
         .record_artifact(artifact(Vendor::Claude, "n-1", "/one.jsonl"))
         .await
@@ -508,13 +562,19 @@ async fn dedups_artifacts_by_native_session_id_so_rediscovery_is_idempotent() {
         store.conversation_for_native_id("n-1").await.unwrap(),
         Some("c-1".into())
     );
-    assert_eq!(store.conversation_for_native_id("nope").await.unwrap(), None);
+    assert_eq!(
+        store.conversation_for_native_id("nope").await.unwrap(),
+        None
+    );
 }
 
 #[tokio::test]
 async fn namespaces_artifact_ids_by_vendor_so_two_vendors_ids_cannot_collide() {
     let (_dir, _path, store) = temp_store();
-    store.create_conversation(conversation("c-1")).await.unwrap();
+    store
+        .create_conversation(conversation("c-1"))
+        .await
+        .unwrap();
     store
         .record_artifact(artifact(Vendor::Claude, "same", "/claude.jsonl"))
         .await
@@ -563,7 +623,10 @@ async fn records_the_conversations_cwd_which_every_resume_path_needs() {
 #[tokio::test]
 async fn preserves_owned_false_so_cadre_never_gcs_or_copies_a_humans_own_files() {
     let (_dir, _path, store) = temp_store();
-    store.create_conversation(conversation("c-1")).await.unwrap();
+    store
+        .create_conversation(conversation("c-1"))
+        .await
+        .unwrap();
     store
         .record_artifact(ArtifactRecord {
             owned: false,
@@ -614,9 +677,15 @@ async fn survives_being_reopened_the_point_of_persisting_at_all() {
 #[tokio::test]
 async fn reopens_lazily_after_close_so_a_stop_start_cycle_needs_no_new_instance() {
     let (_dir, _path, store) = temp_store();
-    store.create_conversation(conversation("c-1")).await.unwrap();
+    store
+        .create_conversation(conversation("c-1"))
+        .await
+        .unwrap();
     store.close().await.unwrap();
-    store.create_conversation(conversation("c-2")).await.unwrap();
+    store
+        .create_conversation(conversation("c-2"))
+        .await
+        .unwrap();
     assert!(store.get_conversation("c-1").await.unwrap().is_some());
     assert!(store.get_conversation("c-2").await.unwrap().is_some());
 }
@@ -627,7 +696,10 @@ async fn reopens_lazily_after_close_so_a_stop_start_cycle_needs_no_new_instance(
 #[tokio::test]
 async fn the_database_refuses_a_second_live_binding_even_when_the_code_does_not() {
     let (_dir, path, store) = temp_store();
-    store.create_conversation(conversation("c-1")).await.unwrap();
+    store
+        .create_conversation(conversation("c-1"))
+        .await
+        .unwrap();
     store
         .open_binding("c-1", spec(SessionMode::Sdk), "T1")
         .await
@@ -836,7 +908,10 @@ fn keeps_vendors_in_separate_directories_matching_their_own_naming() {
 #[tokio::test]
 async fn materializes_a_swept_transcript_back_into_the_vendor_directory() {
     let dir = TempDir::new("cadre-vault");
-    let source = dir.write(std::path::Path::new("vendor").join("n-1.jsonl"), "{\"a\":1}\n");
+    let source = dir.write(
+        std::path::Path::new("vendor").join("n-1.jsonl"),
+        "{\"a\":1}\n",
+    );
     let vault = TranscriptVault::new(dir.join("vault"));
     vault.capture(Vendor::Claude, "n-1", &source).await.unwrap();
 
@@ -952,12 +1027,19 @@ async fn a_derived_title_is_read_back_after_a_restart() {
         updated_at: "2026-08-27T00:00:00.000Z".into(),
         cwd: Some("C:/work/registered".into()),
     };
-    MirrorTitleStore::put(&SqliteConversationStore::new(&path), &record, DEFAULT_MIRROR_TITLE_CAP)
-        .await
-        .unwrap();
+    MirrorTitleStore::put(
+        &SqliteConversationStore::new(&path),
+        &record,
+        DEFAULT_MIRROR_TITLE_CAP,
+    )
+    .await
+    .unwrap();
 
     let reopened = SqliteConversationStore::new(&path);
-    assert_eq!(MirrorTitleStore::load(&reopened).await.unwrap(), vec![record]);
+    assert_eq!(
+        MirrorTitleStore::load(&reopened).await.unwrap(),
+        vec![record]
+    );
 }
 
 /// Re-deriving the same session **replaces** its row rather than adding one.
@@ -977,17 +1059,28 @@ async fn a_re_derived_title_replaces_the_row_it_supersedes() {
         updated_at: "2026-08-27T00:00:00.000Z".into(),
         cwd: Some("C:/work/registered".into()),
     };
-    MirrorTitleStore::put(&store, &row("Opening question", 1_024), DEFAULT_MIRROR_TITLE_CAP)
-        .await
-        .unwrap();
-    MirrorTitleStore::put(&store, &row("What it became about", 9_001), DEFAULT_MIRROR_TITLE_CAP)
-        .await
-        .unwrap();
+    MirrorTitleStore::put(
+        &store,
+        &row("Opening question", 1_024),
+        DEFAULT_MIRROR_TITLE_CAP,
+    )
+    .await
+    .unwrap();
+    MirrorTitleStore::put(
+        &store,
+        &row("What it became about", 9_001),
+        DEFAULT_MIRROR_TITLE_CAP,
+    )
+    .await
+    .unwrap();
 
     let rows = MirrorTitleStore::load(&store).await.unwrap();
     assert_eq!(rows.len(), 1, "one session, one row");
     assert_eq!(rows[0].title, "What it became about");
-    assert_eq!(rows[0].size, 9_001, "the size moved with the title it belongs to");
+    assert_eq!(
+        rows[0].size, 9_001,
+        "the size moved with the title it belongs to"
+    );
 }
 
 /// The cap is enforced on write, so the table cannot grow without bound.
@@ -1025,7 +1118,11 @@ async fn the_table_is_pruned_to_the_cap_newest_first() {
         .map(|r| r.session_id)
         .collect();
     kept.sort();
-    assert_eq!(kept, ["s-3", "s-4", "s-5"], "the three newest survived the cap of 3");
+    assert_eq!(
+        kept,
+        ["s-3", "s-4", "s-5"],
+        "the three newest survived the cap of 3"
+    );
 }
 
 /// A `cadre.db` written before `mirror_title` existed gains the table rather than failing.
@@ -1060,7 +1157,9 @@ async fn upgrades_a_database_written_before_mirror_title_existed() {
         updated_at: "2026-08-27T00:00:00.000Z".into(),
         cwd: Some("C:/work/registered".into()),
     };
-    MirrorTitleStore::put(&store, &record, DEFAULT_MIRROR_TITLE_CAP).await.unwrap();
+    MirrorTitleStore::put(&store, &record, DEFAULT_MIRROR_TITLE_CAP)
+        .await
+        .unwrap();
     assert_eq!(MirrorTitleStore::load(&store).await.unwrap(), vec![record]);
 }
 
@@ -1098,7 +1197,10 @@ async fn upgrades_a_mirror_title_table_written_before_the_cwd_column() {
     let rows = MirrorTitleStore::load(&store).await.unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].session_id, "s-legacy");
-    assert_eq!(rows[0].cwd, None, "a row from before the column cannot answer the scope question");
+    assert_eq!(
+        rows[0].cwd, None,
+        "a row from before the column cannot answer the scope question"
+    );
 
     // And a write still lands, which is the half that would have failed with `no such column`.
     let record = MirrorTitleRecord {
@@ -1108,9 +1210,14 @@ async fn upgrades_a_mirror_title_table_written_before_the_cwd_column() {
         updated_at: "2026-08-27T00:00:01.000Z".into(),
         cwd: Some("C:/work/registered".into()),
     };
-    MirrorTitleStore::put(&store, &record, DEFAULT_MIRROR_TITLE_CAP).await.unwrap();
+    MirrorTitleStore::put(&store, &record, DEFAULT_MIRROR_TITLE_CAP)
+        .await
+        .unwrap();
     let after = MirrorTitleStore::load(&store).await.unwrap();
-    assert_eq!(after.iter().find(|r| r.session_id == "s-new"), Some(&record));
+    assert_eq!(
+        after.iter().find(|r| r.session_id == "s-new"),
+        Some(&record)
+    );
 }
 
 /// `delete` removes exactly the named rows and leaves the rest — the disk half of the #485 purge.
@@ -1139,8 +1246,12 @@ async fn delete_removes_only_the_named_titles() {
         .await
         .unwrap();
 
-    let kept: Vec<String> =
-        MirrorTitleStore::load(&store).await.unwrap().into_iter().map(|r| r.session_id).collect();
+    let kept: Vec<String> = MirrorTitleStore::load(&store)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.session_id)
+        .collect();
     assert_eq!(kept, ["s-keep"]);
 }
 
@@ -1158,7 +1269,10 @@ async fn deleting_nothing_is_not_an_error_and_does_not_open_the_database() {
     let path = dir.join("cadre.db");
     let store = SqliteConversationStore::new(&path);
     MirrorTitleStore::delete(&store, &[]).await.unwrap();
-    assert!(!path.exists(), "an empty delete must not create the database");
+    assert!(
+        !path.exists(),
+        "an empty delete must not create the database"
+    );
 
     MirrorTitleStore::put(
         &store,
@@ -1173,7 +1287,9 @@ async fn deleting_nothing_is_not_an_error_and_does_not_open_the_database() {
     )
     .await
     .unwrap();
-    MirrorTitleStore::delete(&store, &["s-absent".to_string()]).await.unwrap();
+    MirrorTitleStore::delete(&store, &["s-absent".to_string()])
+        .await
+        .unwrap();
     assert_eq!(MirrorTitleStore::load(&store).await.unwrap().len(), 1);
 }
 
@@ -1203,13 +1319,17 @@ fn a_busy_commit_does_not_wedge_the_connection() {
     let path = dir.join("cadre.db");
 
     let writer = rusqlite::Connection::open(&path).expect("writer");
-    writer.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY)").expect("schema");
+    writer
+        .execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+        .expect("schema");
 
     let blocked = {
         // A reader holding SHARED for the length of this block.
         let reader = rusqlite::Connection::open(&path).expect("reader");
         reader.execute_batch("BEGIN").expect("reader begin");
-        reader.query_row("SELECT count(*) FROM t", [], |row| row.get::<_, i64>(0)).expect("read");
+        reader
+            .query_row("SELECT count(*) FROM t", [], |row| row.get::<_, i64>(0))
+            .expect("read");
 
         let outcome = in_transaction(&writer, |db| {
             db.execute("INSERT INTO t (id) VALUES (1)", [])?;
@@ -1221,7 +1341,10 @@ fn a_busy_commit_does_not_wedge_the_connection() {
         reader.execute_batch("ROLLBACK").expect("reader rollback");
         outcome
     };
-    assert!(blocked.is_err(), "the commit was expected to be refused while a reader held SHARED");
+    assert!(
+        blocked.is_err(),
+        "the commit was expected to be refused while a reader held SHARED"
+    );
 
     // The connection must still be usable. Without the rollback on the commit path this fails with
     // `cannot start a transaction within a transaction`, which is the wedge.
@@ -1231,9 +1354,13 @@ fn a_busy_commit_does_not_wedge_the_connection() {
     })
     .expect("the connection is still usable after a failed commit");
 
-    let rows: i64 =
-        writer.query_row("SELECT count(*) FROM t", [], |row| row.get(0)).expect("count");
-    assert_eq!(rows, 1, "the refused transaction applied nothing; the later one applied once");
+    let rows: i64 = writer
+        .query_row("SELECT count(*) FROM t", [], |row| row.get(0))
+        .expect("count");
+    assert_eq!(
+        rows, 1,
+        "the refused transaction applied nothing; the later one applied once"
+    );
 }
 
 /// A failing **body** rolls back and leaves the connection usable — the half that already worked.
@@ -1247,7 +1374,8 @@ fn a_failing_body_rolls_back_and_leaves_the_connection_usable() {
     let dir = TempDir::new("cadre-failing-body");
     let path = dir.join("cadre.db");
     let db = rusqlite::Connection::open(&path).expect("db");
-    db.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY)").expect("schema");
+    db.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+        .expect("schema");
 
     let outcome = in_transaction(&db, |db| {
         db.execute("INSERT INTO t (id) VALUES (1)", [])?;
@@ -1270,7 +1398,11 @@ fn a_failing_body_rolls_back_and_leaves_the_connection_usable() {
         .expect("query")
         .collect::<Result<_, _>>()
         .expect("rows");
-    assert_eq!(ids, vec![2], "the first transaction's partial write was rolled back whole");
+    assert_eq!(
+        ids,
+        vec![2],
+        "the first transaction's partial write was rolled back whole"
+    );
 }
 
 /// `mirror_entry` rows written before the subagent columns carry no `rules`, which is what makes
@@ -1315,6 +1447,8 @@ async fn upgrades_a_mirror_entry_table_written_before_the_subagent_columns() {
                 parent_session_id: Some("s-parent".into()),
                 parent_tool_call_id: Some("toolu_1".into()),
                 rules: Some(LOCATE_RULES),
+                spawn_source: Some("claude-sdk".into()),
+                spawn_source_detail: Some("sdk-cli".into()),
             },
             100,
         )
@@ -1322,6 +1456,9 @@ async fn upgrades_a_mirror_entry_table_written_before_the_subagent_columns() {
         .unwrap();
     let rows = store.load().await.unwrap();
     assert_eq!(rows.len(), 1);
+    // #977's two columns, added to a database written before them.
+    assert_eq!(rows[0].spawn_source.as_deref(), Some("claude-sdk"));
+    assert_eq!(rows[0].spawn_source_detail.as_deref(), Some("sdk-cli"));
     assert_eq!(rows[0].parent_session_id.as_deref(), Some("s-parent"));
     assert_eq!(rows[0].parent_tool_call_id.as_deref(), Some("toolu_1"));
     assert_eq!(rows[0].rules, Some(LOCATE_RULES));

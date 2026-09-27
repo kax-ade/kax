@@ -4,6 +4,7 @@ import { useT, type MessageKey } from "../../i18n/index.js";
 import { useSessionState } from "../../react/context.js";
 import { useLocalDaemonControls } from "../../daemon/context.js";
 import { useMachineAccessState, useMachineManageable, type MachineWriteAccess } from "../MachinePermissionIcon.js";
+import { useRelayOffline } from "../relayOffline.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
@@ -31,6 +32,9 @@ import { Label } from "../ui/label.js";
  *   *permission* is `write`, so that notice renders nothing.
  * - **`denied`** — the relay resolved a role and it was not enough. The only one of the four that is
  *   a statement about permissions, and now the only one worded as one.
+ * - **`offline`** — the relay is unreachable, so the `PATCH` cannot leave this client. Last, and
+ *   deliberately: every refusal above it will still be true when the relay comes back, and this one
+ *   will not, so a reader is better served by the durable answer where there is one.
  *
  * A pure function so the precedence is testable without mounting anything.
  */
@@ -39,12 +43,17 @@ export function renameBlock(
   manageable: boolean,
   /** `false` when the roster row is present and carries no `defaultName`. See `unsupported`. */
   relayKnowsRenames: boolean,
+  /** The relay behind this context is unreachable. Optional, so existing callers are unchanged. */
+  relayOffline = false,
 ): { key: MessageKey; retry: boolean } | undefined {
   if (access === "local") return { key: "machine.settings.renameLocal", retry: false };
   if (!relayKnowsRenames) return { key: "machine.settings.renameUnsupported", retry: false };
   if (access === "checking") return { key: "machine.settings.accessChecking", retry: false };
   if (access === "unknown") return { key: "machine.settings.accessUnknown", retry: true };
   if (!manageable) return { key: "machine.settings.renameDenied", retry: false };
+  // A retry here would be the bar's Retry with a different label, and the bar is where a reader
+  // meets the outage first — so this one states the fact and leaves the recovery in one place.
+  if (relayOffline) return { key: "connection.relayOffline.controlTooltip", retry: false };
   return undefined;
 }
 
@@ -130,7 +139,7 @@ export function GeneralSection({
   */
   const relayKnowsRenames = machine === undefined || defaultName !== undefined;
   const access = useMachineAccessState(machineId);
-  const blocked = renameBlock(access, manageable, relayKnowsRenames);
+  const blocked = renameBlock(access, manageable, relayKnowsRenames, useRelayOffline());
   const [rechecking, setRechecking] = useState(false);
 
   const [name, setName] = useState(current);
@@ -156,7 +165,7 @@ export function GeneralSection({
     generation.current += 1;
     // `current` is deliberately absent: this arm is the *machine* changing. The roster following is
     // the effect below, which is conditional rather than unconditional.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the machine changing, not its name, see above
   }, [machineId]);
 
   useEffect(() => {
@@ -304,7 +313,7 @@ export function GeneralSection({
           </div>
         ) : null}
         {error === undefined ? null : (
-          <p aria-label={t("machine.settings.renameErrorAria")} className="text-xs text-destructive">
+          <p role="alert" aria-label={t("machine.settings.renameErrorAria")} className="text-xs text-destructive">
             {error}
           </p>
         )}
@@ -455,7 +464,7 @@ function DefaultNameField({ machineId, mayEdit }: { machineId: string; mayEdit: 
           {t("machine.settings.defaultNameSave")}
         </Button>
       </form>
-      <span className="text-[10px] text-muted-foreground">{t("machine.settings.defaultNameHint")}</span>
+      <span className="text-xs text-muted-foreground">{t("machine.settings.defaultNameHint")}</span>
       {/* Said on the page, not only in the button's `title` -- the same argument the rename makes. */}
       {mayEdit ? null : (
         <p role="status" className="text-xs text-muted-foreground">
@@ -463,12 +472,12 @@ function DefaultNameField({ machineId, mayEdit }: { machineId: string; mayEdit: 
         </p>
       )}
       {error === undefined ? null : (
-        <p aria-label={t("machine.settings.defaultNameErrorAria")} className="text-xs text-destructive">
+        <p role="alert" aria-label={t("machine.settings.defaultNameErrorAria")} className="text-xs text-destructive">
           {error}
         </p>
       )}
       {saved && error === undefined ? (
-        <p role="status" className="text-[10px] text-muted-foreground">
+        <p role="status" className="text-xs text-muted-foreground">
           {t("machine.settings.defaultNameSaved")}
         </p>
       ) : null}

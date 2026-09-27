@@ -4,6 +4,7 @@ import { X } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 import { FOCUS_RING_ALWAYS } from "./focus.js"
+import { HIT_TARGET_24_POSITIONED } from "./hit-target.js"
 import { useT } from "../../i18n/index.js";
 
 const Dialog = DialogPrimitive.Root
@@ -91,6 +92,7 @@ const DialogContent = React.forwardRef<
     <DialogOverlay />
     <DialogPrimitive.Content
       ref={ref}
+      data-close={showCloseButton ? "true" : undefined}
       /*
         Capture runs **first and unconditionally**, ahead of any handler the caller passed. Noting
         where focus came from is not a "default action" a caller could sensibly cancel, and a caller
@@ -129,14 +131,21 @@ const DialogContent = React.forwardRef<
         target.focus()
       })}
       className={cn(
-        "surface-pop fixed left-[50%] top-[50%] z-50 grid w-full max-w-lg translate-x-[-50%] translate-y-[-50%] gap-4 bg-background p-6 shadow-lg duration-200 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[state=closed]:slide-out-to-left-1/2 data-[state=closed]:slide-out-to-top-[48%] data-[state=open]:slide-in-from-left-1/2 data-[state=open]:slide-in-from-top-[48%] sm:rounded-lg",
+        /*
+          **Bounded, and scrolls inside itself.** A dialog is `fixed` and centred, so content taller
+          than the window - a recovery ceremony with several shares, a target list with many plugins -
+          pushed its own buttons off both edges, and the page under a modal cannot scroll to reach
+          them. `100dvh - 2rem` keeps a margin of backdrop above and below; a caller that lays out its
+          own scrolling body still overrides both classes through `cn`.
+        */
+        "surface-pop fixed left-[50%] top-[50%] z-50 grid max-h-[calc(100dvh-2rem)] w-full max-w-lg translate-x-[-50%] translate-y-[-50%] gap-4 overflow-y-auto scrollbar-monaco bg-background p-6 shadow-lg duration-200 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[state=closed]:slide-out-to-left-1/2 data-[state=closed]:slide-out-to-top-[48%] data-[state=open]:slide-in-from-left-1/2 data-[state=open]:slide-in-from-top-[48%] sm:rounded-lg",
         className
       )}
       {...props}
     >
       {children}
       {showCloseButton ? (
-        <DialogPrimitive.Close className={cn("absolute right-4 top-4 rounded-sm opacity-70 transition-opacity hover:opacity-100 disabled:pointer-events-none data-[state=open]:bg-accent data-[state=open]:text-muted-foreground", FOCUS_RING_ALWAYS)}>
+        <DialogPrimitive.Close className={cn(`absolute right-4 top-4 rounded-sm opacity-70 transition-opacity hover:opacity-100 disabled:pointer-events-none data-[state=open]:bg-accent data-[state=open]:text-muted-foreground ${HIT_TARGET_24_POSITIONED}`, FOCUS_RING_ALWAYS)}>
           <X className="h-4 w-4" />
           <span className="sr-only">{t("misc.dialog.close")}</span>
         </DialogPrimitive.Close>
@@ -153,7 +162,10 @@ const DialogHeader = ({
 }: React.HTMLAttributes<HTMLDivElement>) => (
   <div
     className={cn(
-      "flex flex-col space-y-1.5 text-center sm:text-left",
+      // Clear of the close control, which is absolute in the corner: a long title ran underneath it.
+      // Only when the dialog has one (`data-close` on the content), and symmetric while the header is
+      // centred on narrow screens, so a centred title stays centred.
+      "flex flex-col space-y-1.5 text-center sm:text-left [[data-close=true]_&]:pr-6 max-sm:[[data-close=true]_&]:pl-6",
       className
     )}
     {...props}
@@ -167,7 +179,8 @@ const DialogFooter = ({
 }: React.HTMLAttributes<HTMLDivElement>) => (
   <div
     className={cn(
-      "flex flex-col-reverse sm:flex-row sm:justify-end sm:space-x-2",
+      // `gap-2` rather than `sm:space-x-2`: the stacked (narrow) layout had no spacing at all.
+      "flex flex-col-reverse gap-2 sm:flex-row sm:justify-end",
       className
     )}
     {...props}
@@ -182,7 +195,10 @@ const DialogTitle = React.forwardRef<
   <DialogPrimitive.Title
     ref={ref}
     className={cn(
-      "text-lg font-semibold leading-none tracking-tight",
+      // The display face, as every page title is (`PAGE_TITLE`): a dialog title heads a surface.
+      // `overflow-wrap:anywhere`: a title often names a machine or folder, which need not contain a
+      // space to break at. `leading-tight` rather than `none`, so a title that wraps has room to.
+      "font-display text-lg font-semibold leading-tight tracking-tight [overflow-wrap:anywhere]",
       className
     )}
     {...props}

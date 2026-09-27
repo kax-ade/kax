@@ -25,6 +25,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DAEMON_TEST_TIMEOUT_MS,
+  helloFor,
   startDaemon,
   writeClaudeTranscript,
   type RunningDaemon,
@@ -74,7 +75,8 @@ afterEach(async () => {
 /** The panel's own seam: an engine on the daemon's socket, with a `SearchClient` over it. */
 async function connect(): Promise<SearchClient> {
   engine = createEngine();
-  await engine.connect(daemon!.url);
+  // Authenticated: the daemon requires its loopback token by default (#746).
+  await engine.connect(daemon!.url, { handshake: () => helloFor(daemon!.url, "search-e2e", "search e2e") });
   client = new SearchClient(engine, { timeoutMs: 20_000 });
   return client;
 }
@@ -136,7 +138,7 @@ describe("global search, against the daemon that ships", () => {
      * daemon.
      */
     const wire = (engine = createEngine());
-    await wire.connect(daemon!.url);
+    await wire.connect(daemon!.url, { handshake: () => helloFor(daemon!.url, "search-e2e", "search e2e") });
     const pool: SearchWire = {
       // An `in` narrowing because the command union is not uniform: `daemon.info` and friends carry
       // no `machineId` at all, and an unaddressed command is not one this pool would refuse.

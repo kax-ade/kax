@@ -5,7 +5,7 @@
 //! have no way to run them.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 /// The OS questions [`super::ClaudeLiveness`] and [`super::CodexLiveness`] ask about a pid.
 #[async_trait::async_trait]
@@ -153,7 +153,9 @@ pub(super) async fn stop_pid(
     // user can signal. Refusing is the only outcome that is not catastrophic, and no test
     // asserts the other one.
     if pid <= 0 {
-        return Some(format!("pid {pid} is not a process id; refusing to signal it"));
+        return Some(format!(
+            "pid {pid} is not a process id; refusing to signal it"
+        ));
     }
 
     // Captured before the signal so the post-stop comparison has something to compare against.
@@ -251,10 +253,13 @@ async fn read_start_token(pid: i64) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
+// Only the Windows and Linux `booted_at_ms` derive boot time from an uptime; macOS reads an
+// absolute instant and never calls this.
+#[cfg(any(windows, target_os = "linux"))]
 fn now_ms() -> i64 {
     i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis(),
     )
@@ -265,9 +270,7 @@ fn now_ms() -> i64 {
 mod platform {
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED};
     use windows_sys::Win32::System::SystemInformation::GetTickCount64;
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
     /// `process.kill(pid, 0)`, which libuv implements on Windows as an `OpenProcess` probe.
     ///
@@ -475,9 +478,8 @@ mod platform {
         let mut buffer = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
         // SAFETY: `proc_pidpath` writes at most `buffersize` bytes into `buffer` and returns the
         // length written, or 0 on failure.
-        let len = unsafe {
-            libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32)
-        };
+        let len =
+            unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
         if len <= 0 {
             return None;
         }
@@ -601,9 +603,14 @@ mod tests {
     #[test]
     fn the_current_process_names_itself() {
         let probe = DefaultProcessProbe::new();
-        let name = probe.name_of(i64::from(std::process::id())).expect("the OS names this process");
+        let name = probe
+            .name_of(i64::from(std::process::id()))
+            .expect("the OS names this process");
         assert!(!name.is_empty());
-        assert!(!name.contains('/') && !name.contains('\\'), "a file name, not a path: {name}");
+        assert!(
+            !name.contains('/') && !name.contains('\\'),
+            "a file name, not a path: {name}"
+        );
         if cfg!(windows) {
             assert!(name.to_ascii_lowercase().ends_with(".exe"), "{name}");
         }
@@ -618,8 +625,14 @@ mod tests {
 
     #[test]
     fn file_name_of_takes_the_last_component_on_either_separator() {
-        assert_eq!(file_name_of(r"C:\Users\a\claude.exe").as_deref(), Some("claude.exe"));
-        assert_eq!(file_name_of("/usr/local/bin/codex").as_deref(), Some("codex"));
+        assert_eq!(
+            file_name_of(r"C:\Users\a\claude.exe").as_deref(),
+            Some("claude.exe")
+        );
+        assert_eq!(
+            file_name_of("/usr/local/bin/codex").as_deref(),
+            Some("codex")
+        );
         assert_eq!(file_name_of("node").as_deref(), Some("node"));
         assert_eq!(file_name_of(""), None);
         assert_eq!(file_name_of("   "), None);

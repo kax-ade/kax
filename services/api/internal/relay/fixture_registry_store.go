@@ -175,6 +175,32 @@ func (s *FixtureRegistryStore) RemoveSession(_ context.Context, sessionID, machi
 	return true, nil
 }
 
+// CountRunningSessions mirrors the SQL store's count. A fixture session with no parseable
+// `updatedAt` counts as recent, which is what a seeded fixture means.
+func (s *FixtureRegistryStore) CountRunningSessions(_ context.Context, machineID, except string, since time.Time) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	count := 0
+	for id, session := range s.sessions {
+		if session.MachineID != machineID || session.Status != SessionStatusRunning || id == except {
+			continue
+		}
+		if updated, err := time.Parse(time.RFC3339Nano, session.UpdatedAt); err == nil && updated.Before(since) {
+			continue
+		}
+		count++
+	}
+	return count, nil
+}
+
+// SessionExists mirrors the SQL store's.
+func (s *FixtureRegistryStore) SessionExists(_ context.Context, sessionID string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.sessions[sessionID]
+	return ok, nil
+}
+
 // ListSessions returns a machine's sessions, oldest update first -- the SQL store's `ORDER BY
 // "updatedAt" ASC`, reproduced because a caller that relied on the order would otherwise pass here
 // and fail there.

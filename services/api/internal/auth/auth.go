@@ -8,10 +8,10 @@
 // caller to identify. A service that serves a recovery route has to know who is asking, and
 // there is exactly one honest way to find out -- verify the credential it minted itself.
 //
-// # The reference implementation is `packages/relay/src/auth.ts`
+// # The reference implementation was the TypeScript relay's `auth.ts`
 //
-// The relay has verified `cadre-api`'s EdDSA tokens since spec 2a, and its rules were
-// hardened over four review rounds. This package reproduces them rather than reinventing
+// That relay (deleted in #112) verified `cadre-api`'s EdDSA tokens from spec 2a on, and its
+// rules were hardened over four review rounds. This package reproduces them rather than reinventing
 // them, because two services that disagree about what a token means is worse than either
 // rule set being marginally wrong:
 //
@@ -64,9 +64,10 @@
 //     this one does not.
 //   - `crit` is refused outright rather than interpreted, which is the conservative half of
 //     RFC 7515 §4.1.11.
-//   - The corpus in contract_test.go is the relay's corpus, so a rule this verifier gets
-//     wrong disagrees with a committed artifact that a second implementation in a second
-//     language also asserts.
+//   - The corpus in contract_test.go is the relay's corpus. The second implementation that
+//     once asserted it went with the relay, so contract_claims_test.go now holds the committed
+//     artifact against expectations derived without the issuer (#159): a rule this verifier
+//     gets wrong, or a signer that drifts, still disagrees with something it cannot regenerate.
 //
 // That is a smaller surface than a general JOSE library would need to expose, and it is the
 // whole of it. The trade would stop being sound the moment this service had to verify a token
@@ -77,7 +78,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 // Principal is the verified caller. Mirrors the relay's `Principal` in auth.ts, including the
@@ -98,6 +99,13 @@ type Principal struct {
 	// with the key this names (internal/relay/pop.go). A caller that has this string and does not
 	// challenge has learned nothing; that is the honest state of every REST route today.
 	KeyThumbprint string
+	// DeviceID is the token's `did`: the device a user token was minted for (#869), or empty for a
+	// password-login token and every machine token. Verify has already refused the token if its
+	// `dze` is below the device's floor; the relay also seats the connection in the device's room
+	// so a revocation that lands later drops it.
+	DeviceID string
+	// DeviceAze is the token's `dze`, non-nil exactly when DeviceID is set.
+	DeviceAze *int64
 }
 
 // IsUser reports whether this principal may reach a product route. Written as a method so the
@@ -141,6 +149,9 @@ func isRejection(err error) bool {
 // every principal today.
 type EpochFloor interface {
 	FloorFor(ctx context.Context, kind tokens.Kind, id string) (int64, error)
+	// DeviceFloor is a device's epoch (#869), for a user token whose `did` names it. Bumped when
+	// the device is revoked and when its account is suspended; zero means never.
+	DeviceFloor(ctx context.Context, deviceID string) (int64, error)
 }
 
 // noEpochFloor is what a nil Floor means: nothing revoked, ever. The relay's NO_EPOCH_FLOOR,
@@ -148,5 +159,9 @@ type EpochFloor interface {
 type noEpochFloor struct{}
 
 func (noEpochFloor) FloorFor(context.Context, tokens.Kind, string) (int64, error) {
+	return 0, nil
+}
+
+func (noEpochFloor) DeviceFloor(context.Context, string) (int64, error) {
 	return 0, nil
 }

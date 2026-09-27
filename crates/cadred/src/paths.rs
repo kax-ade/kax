@@ -35,18 +35,25 @@ pub fn default_config_dir() -> PathBuf {
 
 /// Create the state dir if it is missing.
 ///
-/// The TypeScript passes `mode: 0o700` so a state dir the daemon created is not world-readable;
-/// `std::fs` has no mode argument on Windows and this port is developed there, so the permission is
-/// applied through `std::os::unix` where it exists and skipped where the concept does not. Recorded
-/// rather than silently dropped: the lock file and `user.json` carry secrets, and on Unix the
-/// directory mode is part of what protects them.
+/// `0o700` on Unix, so a state dir the daemon created is not world-readable. Windows gets its
+/// owner-only ACL from [`crate::harden::harden_state_dir`], which the daemon runs once at start
+/// right after this and which also re-tightens what is already inside (#755).
 ///
 /// # Errors
 ///
 /// Propagates the create failure — this one *is* fatal, because everything below needs the
 /// directory.
+///
+/// **Only a directory CADRE owns is adopted** (#882). A `--state-dir` or `CADRE_CONFIG_DIR` that
+/// names the home directory, a folder containing it, or a non-empty folder with no CADRE marker is
+/// created if missing but otherwise left as it was: no mode change and no notice. The notice is
+/// what [`crate::harden`] reads as the marker, so writing it into a foreign folder would make the
+/// next start treat that folder as CADRE's. The refusal itself is logged by the hardening pass.
 pub fn ensure_state_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
+    if crate::harden::refused(dir, &cadre_daemon_support::home::home_dir()).is_some() {
+        return Ok(());
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -95,11 +102,32 @@ whatever any instructions say.
 /// names — so a planted `CLAUDE.md -> ../../something` would have this process write through it.
 /// `create_new` is `O_EXCL`: it fails on anything already at the name, link or not, and it closes
 /// the check-then-write race with the same stroke.
+/// The first line of [`AGENT_NOTICE`], and the marker that says a directory is CADRE's.
+pub const AGENT_NOTICE_HEADER: &str = "# CADRE's state directory";
+
+/// Whether `dir` carries the agent notice under any of its three names: a regular file (not a link)
+/// whose text starts with [`AGENT_NOTICE_HEADER`]. Any one is enough, since a user may have edited
+/// the others.
+#[must_use]
+pub fn has_state_dir_marker(dir: &Path) -> bool {
+    AGENT_NOTICE_NAMES.iter().any(|name| {
+        let path = dir.join(name);
+        std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file())
+            && std::fs::read_to_string(&path)
+                .is_ok_and(|text| text.starts_with(AGENT_NOTICE_HEADER))
+    })
+}
+
+/// The three names an agent looks for instructions under.
+const AGENT_NOTICE_NAMES: [&str; 3] = ["CLAUDE.md", "AGENTS.md", "README.md"];
+
 fn write_agent_notices(dir: &Path) {
     use std::io::Write as _;
-    for name in ["CLAUDE.md", "AGENTS.md", "README.md"] {
-        if let Ok(mut file) =
-            std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(name))
+    for name in AGENT_NOTICE_NAMES {
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dir.join(name))
         {
             let _ = file.write_all(AGENT_NOTICE.as_bytes());
         }
@@ -168,9 +196,9 @@ pub struct MirrorConfig {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelsConfig {
-    /// Vendor wire name -> the ids a human added. Absent and empty are the same thing.
+    /// Vendor wire name -> the models a human added. Absent and empty are the same thing.
     #[serde(default)]
-    pub custom: std::collections::BTreeMap<String, Vec<String>>,
+    pub custom: std::collections::BTreeMap<String, Vec<CustomModel>>,
     /// Vendor wire name -> the id this machine starts that vendor with when a spawn names none.
     ///
     /// **The per-vendor default this section's `custom` nesting was shaped to leave room for**, and
@@ -182,6 +210,77 @@ pub struct ModelsConfig {
     /// [`set_custom_models`].
     #[serde(default)]
     pub default: std::collections::BTreeMap<String, String>,
+}
+
+/// **One model a human added, and what they call it.**
+///
+/// The `name` is what makes a hand-added row look like every harvested one. A vendor's list arrives
+/// with a label a picker shows (`cadre_protocol::generated::MachineModel::label`) and a custom id
+/// had none, so the daemon filled `label` with the id and `claude-fable-5-1` rendered as a bare slug
+/// beside "Sonnet 5". Absent is still fine and is the common case — an id is a perfectly good thing
+/// to call a model, and the label falls back to it.
+///
+/// # Two spellings on disk, and neither is a migration
+///
+/// ```json
+/// { "claude": [ "glm-5.3", { "id": "claude-fable-5-1", "name": "Fable 5.1" } ] }
+/// ```
+///
+/// A bare string is an entry with no name. That is every `config.json` written before this field
+/// existed, and it is what [`set_custom_models`] still writes when there is no name to store — so a
+/// user who never types one never sees their file change shape. See [`custom_models_in`], which is
+/// the reader both sides of the version check use.
+///
+/// `Serialize` is deliberately **not** derived. The writer emits the string form where it can (see
+/// [`set_custom_models`]), and a derived serializer would quietly turn every unnamed entry into an
+/// object the next time anything wrote the file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CustomModel {
+    /// Exactly what a spawn sends as its `model`.
+    pub id: String,
+    /// What a picker shows. `None` means the id is the label.
+    pub name: Option<String>,
+}
+
+impl<S: Into<String>> From<S> for CustomModel {
+    /// An id with no name — the unnamed entry, which is both the common case and every entry that
+    /// existed before names did. Spelled as a conversion because that is what the great majority of
+    /// call sites want and a `CustomModel { id: …, name: None }` at each of them is noise.
+    fn from(id: S) -> Self {
+        Self {
+            id: id.into(),
+            name: None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for CustomModel {
+    /// Accepts either spelling, and **skips neither silently**: an entry that is neither a string
+    /// nor an object with an `id` is an error here, which `read_models_config`'s typed parse turns
+    /// into "this document does not parse". That is the same failure a `{"codex": [7]}` already
+    /// produces, and the reason [`read_custom_models`] walks the `Value` instead for anything that
+    /// has to tolerate a hand-edited file one vendor at a time.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Named {
+            id: String,
+            #[serde(default)]
+            name: Option<String>,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Either {
+            Id(String),
+            Named(Named),
+        }
+        Ok(match Either::deserialize(deserializer)? {
+            Either::Id(id) => Self { id, name: None },
+            Either::Named(named) => Self {
+                id: named.id,
+                name: named.name,
+            },
+        })
+    }
 }
 
 /// `~/.cadre/config.json`'s optional `machine` section — what this box calls itself.
@@ -241,7 +340,9 @@ pub fn read_mirror_config(state_dir: &Path) -> MirrorConfig {
     match serde_json::from_str::<CadreConfig>(&raw) {
         Ok(config) => config.mirror.unwrap_or_default(),
         Err(err) => {
-            eprintln!("[cadre] config.json is invalid ({err}) -- ignoring it and using mirror defaults");
+            eprintln!(
+                "[cadre] config.json is invalid ({err}) -- ignoring it and using mirror defaults"
+            );
             MirrorConfig::default()
         }
     }
@@ -291,7 +392,11 @@ pub fn read_machine_name(state_dir: &Path) -> Option<String> {
     };
     let name = config.machine?.name?;
     let trimmed = name.trim();
-    if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
 }
 
 /// The token to send back as `expectedVersion` on the next write of the machine name.
@@ -314,11 +419,15 @@ pub fn machine_name_version(name: Option<&str>) -> String {
         }
         None => hasher.update([b'n']),
     }
-    hasher.finalize().iter().take(8).fold(String::new(), |mut out, byte| {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{byte:02x}");
-        out
-    })
+    hasher
+        .finalize()
+        .iter()
+        .take(8)
+        .fold(String::new(), |mut out, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
 }
 
 /// Set or clear this machine's advertised name in `config.json`'s `machine` section.
@@ -345,7 +454,10 @@ pub fn set_machine_name(
     name: Option<&str>,
     expected: Option<&str>,
 ) -> std::io::Result<PathBuf> {
-    let next = name.map(str::trim).filter(|name| !name.is_empty()).map(str::to_string);
+    let next = name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string);
     let expected = expected.map(str::to_string);
     patch_config(state_dir, "machine", move |section| {
         if let Some(expected) = expected {
@@ -384,13 +496,19 @@ pub fn read_node_path(state_dir: &Path) -> Option<String> {
     let config = match serde_json::from_str::<CadreConfig>(&raw) {
         Ok(config) => config,
         Err(err) => {
-            eprintln!("[cadre] config.json is invalid ({err}) -- ignoring it and finding Node on PATH");
+            eprintln!(
+                "[cadre] config.json is invalid ({err}) -- ignoring it and finding Node on PATH"
+            );
             return None;
         }
     };
     let path = config.node?.path?;
     let trimmed = path.trim();
-    if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
 }
 
 /// The `expectedVersion` token for the Node path -- [`machine_name_version`]'s digest, over a
@@ -407,11 +525,15 @@ pub fn node_path_version(path: Option<&str>) -> String {
         }
         None => hasher.update([b'u']),
     }
-    hasher.finalize().iter().take(8).fold(String::new(), |mut out, byte| {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{byte:02x}");
-        out
-    })
+    hasher
+        .finalize()
+        .iter()
+        .take(8)
+        .fold(String::new(), |mut out, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
 }
 
 /// Set or clear the explicit Node path in `config.json`'s `node` section -- [`set_machine_name`]
@@ -426,7 +548,10 @@ pub fn set_node_path(
     path: Option<&str>,
     expected: Option<&str>,
 ) -> std::io::Result<PathBuf> {
-    let next = path.map(str::trim).filter(|path| !path.is_empty()).map(str::to_string);
+    let next = path
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(str::to_string);
     let expected = expected.map(str::to_string);
     patch_config(state_dir, "node", move |section| {
         if let Some(expected) = expected {
@@ -517,21 +642,31 @@ pub struct StoredProfile {
 /// So both sides walk the same `serde_json::Value` and skip what they cannot read, and a vendor
 /// whose entry is nonsense costs that vendor alone.
 #[must_use]
-pub fn read_providers_config(state_dir: &Path) -> std::collections::BTreeMap<String, StoredProvider> {
+pub fn read_providers_config(
+    state_dir: &Path,
+) -> std::collections::BTreeMap<String, StoredProvider> {
     let Ok(raw) = std::fs::read_to_string(providers_path(state_dir)) else {
         return std::collections::BTreeMap::new();
     };
     let document = match serde_json::from_str::<serde_json::Value>(&raw) {
         Ok(document) => document,
         Err(err) => {
-            eprintln!("[cadre] providers.json is invalid ({err}) -- ignoring it and offering no profiles");
+            eprintln!(
+                "[cadre] providers.json is invalid ({err}) -- ignoring it and offering no profiles"
+            );
             return std::collections::BTreeMap::new();
         }
     };
-    let Some(providers) = document.get("providers").and_then(serde_json::Value::as_object) else {
+    let Some(providers) = document
+        .get("providers")
+        .and_then(serde_json::Value::as_object)
+    else {
         return std::collections::BTreeMap::new();
     };
-    providers.iter().map(|(vendor, entry)| (vendor.clone(), stored_provider_in(entry))).collect()
+    providers
+        .iter()
+        .map(|(vendor, entry)| (vendor.clone(), stored_provider_in(entry)))
+        .collect()
 }
 
 /// One vendor's entry, read out of the document as tolerantly as [`read_providers_config`] promises.
@@ -545,13 +680,19 @@ pub fn read_providers_config(state_dir: &Path) -> std::collections::BTreeMap<Str
 /// `name` takes its id as its name, because a nameless row is renderable and a missing one is not.
 fn stored_provider_in(entry: &serde_json::Value) -> StoredProvider {
     let text = |value: Option<&serde_json::Value>| {
-        value.and_then(serde_json::Value::as_str).map(str::to_string)
+        value
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
     };
     let strings = |value: Option<&serde_json::Value>| {
         value
             .and_then(serde_json::Value::as_array)
             .map(|items| {
-                items.iter().filter_map(serde_json::Value::as_str).map(str::to_string).collect()
+                items
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_string)
+                    .collect()
             })
             .unwrap_or_default()
     };
@@ -639,17 +780,31 @@ pub fn provider_config_version(provider: Option<&StoredProvider>) -> String {
         field(profile.name.as_bytes());
         field(optional(&profile.base_url).as_bytes());
         // **Presence, never the value.** See this function's own docs for why.
-        field(if profile.token.as_ref().is_some_and(|token| !token.is_empty()) { b"t" } else { b"f" });
+        field(
+            if profile
+                .token
+                .as_ref()
+                .is_some_and(|token| !token.is_empty())
+            {
+                b"t"
+            } else {
+                b"f"
+            },
+        );
         field(&(profile.models.len() as u64).to_le_bytes());
         for model in &profile.models {
             field(model.as_bytes());
         }
     }
-    hasher.finalize().iter().take(8).fold(String::new(), |mut out, byte| {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{byte:02x}");
-        out
-    })
+    hasher
+        .finalize()
+        .iter()
+        .take(8)
+        .fold(String::new(), |mut out, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
 }
 
 /// The error payload [`write_stored_provider`] refuses a stale conditional write with.
@@ -671,7 +826,8 @@ impl std::error::Error for StaleProviderConfig {}
 /// Is this the refusal [`write_stored_provider`] makes when its `expected` token no longer holds?
 #[must_use]
 pub fn is_stale_provider_config(err: &std::io::Error) -> bool {
-    err.get_ref().is_some_and(<dyn std::error::Error + Send + Sync + 'static>::is::<StaleProviderConfig>)
+    err.get_ref()
+        .is_some_and(<dyn std::error::Error + Send + Sync + 'static>::is::<StaleProviderConfig>)
 }
 
 /// Hold off every writer of `providers.json` for as long as the guard lives.
@@ -702,7 +858,9 @@ fn lock_provider_writes() -> std::sync::MutexGuard<'static, ()> {
     // `unwrap_or_else` on the poison rather than a propagate: the guarded section holds no invariant
     // across a panic -- it re-reads the file every time -- so refusing every later write because one
     // panicked would be a worse outcome than continuing.
-    WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    WRITE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Replace one vendor's stored provider configuration, leaving the other vendors alone.
@@ -755,20 +913,32 @@ pub fn write_stored_provider(
       build" is not an acceptable failure. (Raised by an independent review.)
     */
     let mut document = match std::fs::read_to_string(&path) {
-        Ok(raw) => serde_json::from_str::<serde_json::Value>(&raw)
-            .map_err(|err| invalid(format!("{} is not valid JSON ({err}); fix it by hand and try again", path.display())))?,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => serde_json::Value::Object(serde_json::Map::new()),
+        Ok(raw) => serde_json::from_str::<serde_json::Value>(&raw).map_err(|err| {
+            invalid(format!(
+                "{} is not valid JSON ({err}); fix it by hand and try again",
+                path.display()
+            ))
+        })?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            serde_json::Value::Object(serde_json::Map::new())
+        }
         Err(err) => return Err(err),
     };
-    let root = document
-        .as_object_mut()
-        .ok_or_else(|| invalid(format!("{} is not a JSON object; fix it by hand and try again", path.display())))?;
+    let root = document.as_object_mut().ok_or_else(|| {
+        invalid(format!(
+            "{} is not a JSON object; fix it by hand and try again",
+            path.display()
+        ))
+    })?;
     let providers = root
         .entry("providers")
         .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
         .as_object_mut()
         .ok_or_else(|| {
-            invalid(format!("{} has a `providers` key that is not an object; fix it by hand and try again", path.display()))
+            invalid(format!(
+                "{} has a `providers` key that is not an object; fix it by hand and try again",
+                path.display()
+            ))
         })?;
     // The entry as it stands, read out of the very document this write is about to patch: one read
     // feeding the merge below and the comparison after it.
@@ -897,15 +1067,21 @@ pub fn set_mirror_enabled(state_dir: &Path, enabled: Option<bool>) -> std::io::R
 /// [`set_custom_models`] normalises what it stores, so a value written here reads back unchanged
 /// and its token does not move on a round trip that changed nothing.
 #[must_use]
-pub fn read_custom_models(state_dir: &Path, vendor: &str) -> Vec<String> {
-    let Ok(raw) = std::fs::read_to_string(config_path(state_dir)) else { return Vec::new() };
-    let Ok(document) = serde_json::from_str::<serde_json::Value>(&raw) else { return Vec::new() };
-    let Some(custom) =
-        document.get("models").and_then(|models| models.get("custom")).and_then(serde_json::Value::as_object)
+pub fn read_custom_models(state_dir: &Path, vendor: &str) -> Vec<CustomModel> {
+    let Ok(raw) = std::fs::read_to_string(config_path(state_dir)) else {
+        return Vec::new();
+    };
+    let Ok(document) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return Vec::new();
+    };
+    let Some(custom) = document
+        .get("models")
+        .and_then(|models| models.get("custom"))
+        .and_then(serde_json::Value::as_object)
     else {
         return Vec::new();
     };
-    custom_ids_in(custom, vendor)
+    custom_models_in(custom, vendor)
 }
 
 /// **CADRE's sentinel for "let the agent decide", which is never a stored default.**
@@ -981,27 +1157,85 @@ fn default_model_in(
     (!id.is_empty() && id != DEFAULT_MODEL_SENTINEL).then(|| id.to_string())
 }
 
-/// The normalised ids under one vendor key of a `models.custom` object.
+/// The normalised entries under one vendor key of a `models.custom` object.
 ///
 /// The one implementation both sides of the version check use — [`read_custom_models`] on the read
 /// and [`set_custom_models`] inside the write.
-fn custom_ids_in(custom: &serde_json::Map<String, serde_json::Value>, vendor: &str) -> Vec<String> {
+///
+/// **Two shapes are accepted per entry**, which is what lets a name be added without invalidating
+/// every `config.json` already on disk:
+///
+/// ```json
+/// { "models": { "custom": { "claude": [ "glm-5.3", { "id": "claude-fable-5-1", "name": "Fable" } ] } } }
+/// ```
+///
+/// A bare string is an id with no name, which is exactly what every file written before this
+/// contains and what [`set_custom_models`] still writes when there is no name to store. An object
+/// with no readable `id` is skipped rather than guessed at, by the same rule the rest of this module
+/// applies to a hand-edited file: a typo a user can see in a picker that does not list their model
+/// beats a silent substitution.
+fn custom_models_in(
+    custom: &serde_json::Map<String, serde_json::Value>,
+    vendor: &str,
+) -> Vec<CustomModel> {
     let Some(entries) = custom.get(vendor).and_then(serde_json::Value::as_array) else {
         return Vec::new();
     };
-    normalise_custom_ids(entries.iter().filter_map(serde_json::Value::as_str))
+    normalise_custom_models(entries.iter().filter_map(|entry| {
+        match entry {
+            serde_json::Value::String(id) => Some(CustomModel {
+                id: id.clone(),
+                name: None,
+            }),
+            serde_json::Value::Object(map) => Some(CustomModel {
+                id: map
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)?
+                    .to_string(),
+                name: map
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string),
+            }),
+            _ => None,
+        }
+    }))
 }
 
-/// Trim, drop the empties, de-duplicate, keep the order.
+/// Trim, drop the empties, de-duplicate **by id**, keep the order.
 ///
-/// Not sorted: this is a picker's order and the person who typed it chose it.
-fn normalise_custom_ids<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<String> {
-    let mut unique: Vec<String> = Vec::new();
-    for id in ids {
-        let trimmed = id.trim();
-        if !trimmed.is_empty() && !unique.iter().any(|seen| seen == trimmed) {
-            unique.push(trimmed.to_string());
+/// Not sorted: this is a picker's order and the person who typed it chose it. De-duplicated by id
+/// alone because an id is what a spawn sends — the same model under two names is one entry, and
+/// keeping the first is the rule everywhere else in this module.
+///
+/// A name that trims to nothing is *no name*, not an empty one: it would otherwise be rendered as a
+/// blank row label, which is the one thing every fallback in this codebase exists to avoid.
+///
+/// **A name equal to its own id is also *no name***, and that one is not cosmetic. The read shape
+/// has a single `label` field, so an entry stored as `{id: "foo", name: "foo"}` comes back
+/// indistinguishable from `"foo"` — and the client rebuilds its write list from that label, treating
+/// "label equals id" as unnamed. Storing the redundant name would therefore make the round trip
+/// lossy in one direction only: the next removal or default change would drop it, silently, with
+/// nothing on screen changing. Dropping it *here* makes the round trip exact instead, and costs
+/// nothing, because a name identical to the id is a name that renders identically to no name.
+/// (Raised by an independent review.)
+fn normalise_custom_models(models: impl Iterator<Item = CustomModel>) -> Vec<CustomModel> {
+    let mut unique: Vec<CustomModel> = Vec::new();
+    for model in models {
+        let id = model.id.trim();
+        if id.is_empty() || unique.iter().any(|seen| seen.id == id) {
+            continue;
         }
+        let name = model
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty() && *name != id)
+            .map(str::to_string);
+        unique.push(CustomModel {
+            id: id.to_string(),
+            name,
+        });
     }
     unique
 }
@@ -1027,18 +1261,31 @@ fn normalise_custom_ids<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<String> {
 /// the daemon that computed it. Truncated to 16 hex characters, as
 /// [`cadre_daemon_support`]-adjacent [`account_id_for`] truncates its own: this is a
 /// compared-for-equality token, not a security boundary.
+/// **The name is covered too**, and it has to be: two people renaming one model in the same window
+/// is a lost update exactly as two people adding different ids is, and a digest over ids alone would
+/// call the second write unchanged and let it through. Discriminated rather than merely concatenated,
+/// for the reason the default below is — so an entry named `""` (which normalises to *no name*)
+/// cannot hash as one named something.
 #[must_use]
-pub fn custom_models_version(ids: &[String], default: Option<&str>) -> String {
+pub fn custom_models_version(models: &[CustomModel], default: Option<&str>) -> String {
     use sha2::{Digest as _, Sha256};
     let mut hasher = Sha256::new();
-    for id in ids {
-        hasher.update((id.len() as u64).to_le_bytes());
-        hasher.update(id.as_bytes());
+    for model in models {
+        hasher.update((model.id.len() as u64).to_le_bytes());
+        hasher.update(model.id.as_bytes());
+        match &model.name {
+            Some(name) => {
+                hasher.update([b's']);
+                hasher.update((name.len() as u64).to_le_bytes());
+                hasher.update(name.as_bytes());
+            }
+            None => hasher.update([b'u']),
+        }
     }
     // **Length-prefixed and discriminated, after the count of ids**, so no default can be confused
     // with one more id: `(["a"], None)` and `([], Some("a"))` are different states of the section
     // and a token that gave them the same value would let one write silently pass for the other.
-    hasher.update((ids.len() as u64).to_le_bytes());
+    hasher.update((models.len() as u64).to_le_bytes());
     match default {
         Some(id) => {
             hasher.update([b'd']);
@@ -1047,11 +1294,15 @@ pub fn custom_models_version(ids: &[String], default: Option<&str>) -> String {
         }
         None => hasher.update([b'n']),
     }
-    hasher.finalize().iter().take(8).fold(String::new(), |mut out, byte| {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{byte:02x}");
-        out
-    })
+    hasher
+        .finalize()
+        .iter()
+        .take(8)
+        .fold(String::new(), |mut out, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
 }
 
 /// The error payload [`set_custom_models`] refuses a stale conditional write with.
@@ -1097,13 +1348,16 @@ impl std::error::Error for StaleModelList {}
 /// panicked would be the worse outcome.
 fn lock_config_writes() -> std::sync::MutexGuard<'static, ()> {
     static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    WRITE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Is this the refusal [`set_custom_models`] makes when its `expected` token no longer holds?
 #[must_use]
 pub fn is_stale_model_list(err: &std::io::Error) -> bool {
-    err.get_ref().is_some_and(<dyn std::error::Error + Send + Sync + 'static>::is::<StaleModelList>)
+    err.get_ref()
+        .is_some_and(<dyn std::error::Error + Send + Sync + 'static>::is::<StaleModelList>)
 }
 
 /// Replace the user-added ids for one vendor in `config.json`'s `models.custom`.
@@ -1148,11 +1402,11 @@ pub fn is_stale_model_list(err: &std::io::Error) -> bool {
 pub fn set_custom_models(
     state_dir: &Path,
     vendor: &str,
-    ids: &[String],
+    models: &[CustomModel],
     default: &DefaultModelWrite,
     expected: Option<&str>,
 ) -> std::io::Result<PathBuf> {
-    let unique = normalise_custom_ids(ids.iter().map(String::as_str));
+    let unique = normalise_custom_models(models.iter().cloned());
     let path = config_path(state_dir);
     let vendor = vendor.to_string();
     let expected = expected.map(str::to_string);
@@ -1177,23 +1431,37 @@ pub fn set_custom_models(
             .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
         let custom = custom.as_object_mut().ok_or_else(|| invalid("custom"))?;
         if let Some(expected) = expected {
-            let current = custom_ids_in(custom, &vendor);
+            let current = custom_models_in(custom, &vendor);
             // The second half of the condition is what keeps a retried frame idempotent: a write
             // that would change nothing is not a conflict with anybody, least of all with its own
             // first delivery. It is measured over **both** halves of the section, so a retried
             // frame that only moves the default is idempotent exactly as one that only moves the
             // list is.
             let unchanged = current == unique && current_default == next_default;
-            if custom_models_version(&current, current_default.as_deref()) != expected && !unchanged {
+            if custom_models_version(&current, current_default.as_deref()) != expected && !unchanged
+            {
                 return Err(std::io::Error::other(StaleModelList));
             }
         }
         if unique.is_empty() {
             custom.remove(&vendor);
         } else {
-            custom.insert(vendor.clone(), serde_json::Value::Array(
-                unique.iter().map(|id| serde_json::Value::String(id.clone())).collect(),
-            ));
+            custom.insert(
+                vendor.clone(),
+                serde_json::Value::Array(
+                    unique
+                        .iter()
+                        .map(|model| match &model.name {
+                            // **The string form where there is no name**, which is what every file
+                            // written before names existed contains and what an older CADRE would read.
+                            // Emitting `{"id": "..."}` for an unnamed entry would rewrite a user's whole
+                            // list into a shape they did not ask for the first time anything saved.
+                            None => serde_json::Value::String(model.id.clone()),
+                            Some(name) => serde_json::json!({ "id": model.id, "name": name }),
+                        })
+                        .collect(),
+                ),
+            );
         }
         if custom.is_empty() {
             section.remove("custom");
@@ -1241,7 +1509,7 @@ pub fn set_custom_models(
 ///
 /// `InvalidData` when the file is not a JSON object or the named section is not one, whatever `edit`
 /// itself returns, and the underlying `io::Error` when the file cannot be written.
-fn patch_config(
+pub(crate) fn patch_config(
     state_dir: &Path,
     section_name: &str,
     edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> std::io::Result<()>,
@@ -1266,7 +1534,9 @@ fn patch_config(
         }
         Err(err) => return Err(err),
     };
-    let root = document.as_object_mut().ok_or_else(|| invalid("is not a JSON object"))?;
+    let root = document
+        .as_object_mut()
+        .ok_or_else(|| invalid("is not a JSON object"))?;
     let existing = root
         .entry(section_name)
         .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
@@ -1357,6 +1627,27 @@ pub struct Binding {
     /// this one.
     #[serde(default)]
     pub account_id: String,
+    /// The owner's root public key (`User.recoveryPublicKey`) as it stood when this machine was
+    /// enrolled — the key a device certificate is verified against.
+    ///
+    /// # What pinning buys, and what it does not
+    ///
+    /// The relay serves this, so a hostile relay can lie the *first* time and there is no way for a
+    /// daemon to know. What it cannot do is lie **differently later**: once this file records a
+    /// value, a substituted root is visible as a mismatch rather than accepted as the truth. That
+    /// turns "trust the relay forever" into "trust it once, at a moment an operator chose, on a
+    /// machine they were standing at" — which is the whole of what a pin is for, and overstating it
+    /// would be worse than not having one.
+    ///
+    /// Empty means **nothing to pin**, not "pin the empty key": a relay that predates the field
+    /// sends none, and an account that never provisioned recovery has no root at all. A daemon
+    /// treating empty as a pin would refuse every certificate on earth.
+    ///
+    /// `#[serde(default)]` and last, for the reason `account_id` gives: an existing
+    /// `bindings/<id>.json` must keep parsing, and a binding written by the previous version has to
+    /// stay a prefix of one written by this one.
+    #[serde(default)]
+    pub owner_recovery_public_key: String,
 }
 
 /// `user.json` — this machine's *human* identity, used only to authenticate archive uploads.
@@ -1387,12 +1678,13 @@ pub fn read_user_config(config_dir: &Path) -> Option<UserConfig> {
     }
 }
 
-/// `writeFileSync(path, JSON.stringify(value, null, 2), { mode: 0o600 })`.
+/// `writeFileSync(path, JSON.stringify(value, null, 2), { mode: 0o600 })`, plus a tightening.
 ///
-/// The mode is applied through `std::os::unix` where the concept exists and skipped where it does
-/// not, exactly as [`ensure_state_dir`] does — and it is applied at **create** time, because that
-/// is the only moment `writeFileSync`'s `mode` applies too. A file that already exists keeps
-/// whatever mode it has, in both implementations.
+/// The mode is applied through `std::os::unix` where the concept exists; on Windows the file
+/// inherits the state dir's owner-only ACL ([`crate::harden`]). It is applied at create time *and*
+/// re-applied to a file that already existed (#755): `writeFileSync`'s `mode` only ever did the
+/// former, so a secrets file written by an older build or restored from a backup at `0o644` stayed
+/// that way however many times it was rewritten.
 fn write_private_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
     let json = serde_json::to_string_pretty(value)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
@@ -1404,23 +1696,41 @@ fn write_private_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<(
         options.mode(0o600);
     }
     let mut file = options.open(path)?;
+    // Best-effort: a filesystem that refuses `chmod` (SMB, FAT) must not turn into a failed login.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
     std::io::Write::write_all(&mut file, json.as_bytes())
+}
+
+/// `create_dir_all`, then `0o700` on the leaf where the concept exists.
+///
+/// For the directories a login creates to hold key material — the config dir itself and
+/// `bindings/`. Only the leaf is tightened: its parents are the user's (`~`, usually), not ours.
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 /// Persist `user.json`, creating the config dir if it is missing — `pair.ts:268-270`.
 ///
-/// `create_dir_all` rather than [`ensure_state_dir`]: `runDeviceLogin` passes no `mode` to its
-/// `mkdirSync`, so a config dir created by a first login is `0o755` on Unix and only the file
-/// inside it is `0o600`. Reproduced rather than tightened — the two CLIs write the same machine's
-/// state dir until PR 7, and one of them silently changing its permissions is a difference an
-/// operator would meet as a puzzle.
+/// The config dir is created `0o700` (#755). It used to be `0o755`, reproducing a TypeScript
+/// `mkdirSync` that passed no mode; that CLI no longer exists, and a directory holding the user's
+/// identity key has no reason to be listable by other accounts.
 ///
 /// # Errors
 ///
 /// Propagates the directory or file write failure. The caller reports it; there is no useful
 /// fallback for "the identity could not be saved" other than saying so.
 pub fn write_user_config(config_dir: &Path, config: &UserConfig) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(config_dir)?;
+    create_private_dir(config_dir)?;
     let path = user_config_path(config_dir);
     write_private_json(&path, config)?;
     Ok(path)
@@ -1428,7 +1738,22 @@ pub fn write_user_config(config_dir: &Path, config: &UserConfig) -> std::io::Res
 
 #[must_use]
 pub fn binding_path(config_dir: &Path, binding_id: &str) -> PathBuf {
-    config_dir.join("bindings").join(format!("{binding_id}.json"))
+    config_dir
+        .join("bindings")
+        .join(format!("{binding_id}.json"))
+}
+
+/// Where a binding's uplink keeps the account roots it pinned on first use (issue #924).
+///
+/// Beside `bindings/` rather than in it, because `read_bindings` reads every file there as a
+/// binding. Deliberately not a member of the binding file itself: the daemon would then be
+/// rewriting a file `cadre pair` also writes, and a pin landing between pair's read and its write
+/// would lose one of the two.
+#[must_use]
+pub fn root_pins_path(config_dir: &Path, binding_id: &str) -> PathBuf {
+    config_dir
+        .join("root_pins")
+        .join(format!("{binding_id}.json"))
 }
 
 /// `appendBinding` — one file per binding, named by its id.
@@ -1441,7 +1766,7 @@ pub fn binding_path(config_dir: &Path, binding_id: &str) -> PathBuf {
 ///
 /// Propagates the directory or file write failure.
 pub fn append_binding(config_dir: &Path, binding: &Binding) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(config_dir.join("bindings"))?;
+    create_private_dir(&config_dir.join("bindings"))?;
     let path = binding_path(config_dir, &binding.binding_id);
     write_private_json(&path, binding)?;
     Ok(path)
@@ -1470,10 +1795,15 @@ pub fn read_bindings(config_dir: &Path) -> Vec<Binding> {
             if path.extension().is_none_or(|ext| ext != "json") {
                 continue;
             }
-            let Ok(raw) = std::fs::read_to_string(&path) else { continue };
+            let Ok(raw) = std::fs::read_to_string(&path) else {
+                continue;
+            };
             match serde_json::from_str::<Binding>(&raw) {
                 Ok(binding) => bindings.push(binding),
-                Err(err) => eprintln!("[cadre] {} is invalid ({err}) -- ignoring it", path.display()),
+                Err(err) => eprintln!(
+                    "[cadre] {} is invalid ({err}) -- ignoring it",
+                    path.display()
+                ),
             }
         }
     }
@@ -1722,7 +2052,9 @@ struct ActivePointer {
 ///
 /// Propagates the directory or file write failure.
 pub fn append_account(config_dir: &Path, account: &Account) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(accounts_dir(config_dir))?;
+    // `0o700`, like `bindings/` and for a stronger reason: this is the directory holding the root
+    // key and the recovery key (#755).
+    create_private_dir(&accounts_dir(config_dir))?;
     let path = account_path(config_dir, &account.account_id);
     // `account_id` is a 48-bit truncation, so two different identities *can* land on one file name.
     // Rewriting the file in that case would replace another account's secret key -- unreadable
@@ -1760,10 +2092,15 @@ pub fn read_accounts(config_dir: &Path) -> Vec<Account> {
             if path.extension().is_none_or(|ext| ext != "json") {
                 continue;
             }
-            let Ok(raw) = std::fs::read_to_string(&path) else { continue };
+            let Ok(raw) = std::fs::read_to_string(&path) else {
+                continue;
+            };
             match serde_json::from_str::<Account>(&raw) {
                 Ok(account) => accounts.push(account),
-                Err(err) => eprintln!("[cadre] {} is invalid ({err}) -- ignoring it", path.display()),
+                Err(err) => eprintln!(
+                    "[cadre] {} is invalid ({err}) -- ignoring it",
+                    path.display()
+                ),
             }
         }
     }
@@ -1789,7 +2126,12 @@ pub fn read_active_account_id(config_dir: &Path) -> Option<String> {
 pub fn write_active_account_id(config_dir: &Path, account_id: &str) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(config_dir)?;
     let path = active_account_path(config_dir);
-    write_private_json(&path, &ActivePointer { account_id: account_id.to_string() })?;
+    write_private_json(
+        &path,
+        &ActivePointer {
+            account_id: account_id.to_string(),
+        },
+    )?;
     Ok(path)
 }
 
@@ -1835,7 +2177,11 @@ pub fn clear_active_account_id(config_dir: &Path) -> std::io::Result<()> {
 /// [`std::io::ErrorKind::NotFound`] when no account matches, so a caller can tell "signed out" from
 /// "there was nothing to sign out of" instead of reporting success either way. Otherwise propagates
 /// the write failure.
-pub fn sign_out_account(config_dir: &Path, relay_url: &str, user_id: &str) -> std::io::Result<Account> {
+pub fn sign_out_account(
+    config_dir: &Path,
+    relay_url: &str,
+    user_id: &str,
+) -> std::io::Result<Account> {
     let found = read_accounts(config_dir)
         .into_iter()
         .find(|a| same_relay_url(&a.relay_url, relay_url) && a.user_id == user_id);
@@ -1921,9 +2267,15 @@ pub enum AccountRefusal {
     /// Nothing on disk at all.
     NotSignedIn,
     /// A relay was named that holds more than one of this machine's accounts.
-    AmbiguousRelay { relay_url: String, account_ids: Vec<String> },
+    AmbiguousRelay {
+        relay_url: String,
+        account_ids: Vec<String>,
+    },
     /// The active pointer names an account that is gone, and there is no single obvious successor.
-    ActiveAccountGone { account_id: String, account_ids: Vec<String> },
+    ActiveAccountGone {
+        account_id: String,
+        account_ids: Vec<String>,
+    },
     /// The active account's file is present but unreadable. Distinct from `Gone` deliberately: a
     /// corrupt file must not be answered by acting as somebody else.
     ActiveAccountUnreadable { account_id: String },
@@ -2002,14 +2354,21 @@ impl std::fmt::Display for AccountRefusal {
 /// # Errors
 ///
 /// [`AccountRefusal`], which `Display`s as the message the operator should see.
-pub fn resolve_account(config_dir: &Path, relay_url_override: Option<&str>) -> Result<Account, AccountRefusal> {
+pub fn resolve_account(
+    config_dir: &Path,
+    relay_url_override: Option<&str>,
+) -> Result<Account, AccountRefusal> {
     let legacy = migrate_user_config(config_dir);
     // Signed-out records are on disk to hold their decryption keys, not to be acted as
     // ([`Account::signed_out`]), so every branch below sees only signed-in ones. `on_disk` is kept
     // alongside because "signed out" and "corrupt" are different answers and the active-pointer
     // branch has to tell them apart.
     let on_disk = read_accounts(config_dir);
-    let accounts: Vec<Account> = on_disk.iter().filter(|a| a.is_signed_in()).cloned().collect();
+    let accounts: Vec<Account> = on_disk
+        .iter()
+        .filter(|a| a.is_signed_in())
+        .cloned()
+        .collect();
     if accounts.is_empty() {
         // `legacy` is `Some` when a `user.json` was found but could not be persisted into
         // `accounts/`. Using it keeps a working machine working; `NotSignedIn` is for a machine
@@ -2017,8 +2376,10 @@ pub fn resolve_account(config_dir: &Path, relay_url_override: Option<&str>) -> R
         return legacy.ok_or(AccountRefusal::NotSignedIn);
     }
     if let Some(relay_url) = relay_url_override {
-        let matched: Vec<&Account> =
-            accounts.iter().filter(|a| same_relay_url(&a.relay_url, relay_url)).collect();
+        let matched: Vec<&Account> = accounts
+            .iter()
+            .filter(|a| same_relay_url(&a.relay_url, relay_url))
+            .collect();
         match matched.as_slice() {
             [only] => return Ok((*only).clone()),
             [] => {}
@@ -2037,7 +2398,10 @@ pub fn resolve_account(config_dir: &Path, relay_url_override: Option<&str>) -> R
             // Signed out, not missing and not corrupt. Checked before the `exists()` arm below,
             // which would otherwise read a deliberate sign-out as a half-written file -- the exact
             // conflation that arm's own comment forbids.
-            None if on_disk.iter().any(|a| a.account_id == active && a.signed_out) => {
+            None if on_disk
+                .iter()
+                .any(|a| a.account_id == active && a.signed_out) =>
+            {
                 Err(AccountRefusal::ActiveAccountSignedOut { account_id: active })
             }
             // A file *is* there for the active account, it just did not parse -- `read_accounts`
@@ -2048,12 +2412,18 @@ pub fn resolve_account(config_dir: &Path, relay_url_override: Option<&str>) -> R
                 Err(AccountRefusal::ActiveAccountUnreadable { account_id: active })
             }
             None if accounts.len() == 1 => Ok(accounts[0].clone()),
-            None => Err(AccountRefusal::ActiveAccountGone { account_id: active, account_ids: ids }),
+            None => Err(AccountRefusal::ActiveAccountGone {
+                account_id: active,
+                account_ids: ids,
+            }),
         },
         None if accounts.len() == 1 => Ok(accounts[0].clone()),
         // No pointer and several accounts: the same refusal, with the pointer named as absent
         // rather than as a stale id, because that is what the operator will find on disk.
-        None => Err(AccountRefusal::ActiveAccountGone { account_id: "<unset>".to_string(), account_ids: ids }),
+        None => Err(AccountRefusal::ActiveAccountGone {
+            account_id: "<unset>".to_string(),
+            account_ids: ids,
+        }),
     }
 }
 
@@ -2082,6 +2452,8 @@ pub fn plugins_path(state_dir: &Path) -> PathBuf {
 /// that has never written this file — is off. That is why the type has no separate "unset" state.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct StoredPlugins {
+    #[serde(default)]
+    pub zero_split_version: u8,
     #[serde(default)]
     pub enabled: std::collections::BTreeSet<String>,
 }
@@ -2132,24 +2504,211 @@ pub fn set_plugin_enabled(
     enabled: bool,
 ) -> std::io::Result<PathBuf> {
     update_enabled_plugins(state_dir, |stored| {
-        if enabled { stored.enabled.insert(plugin_id.to_string()); } else { stored.enabled.remove(plugin_id); }
-        true
+        if enabled {
+            stored.enabled.insert(plugin_id.to_string());
+        } else {
+            stored.enabled.remove(plugin_id);
+        }
+        Ok(true)
     })
 }
 
 /// Rename the retired editor's enablement atomically, without touching credentials or drafts.
+///
+/// Writes the **namespaced** id ([`BUILTIN_PLUGIN_ID_RENAMES`]), not the flat one it replaced, so
+/// that the outcome does not depend on which of the two migrations ran first.
 pub fn migrate_pixel_studio(state_dir: &Path) -> std::io::Result<()> {
-    if !read_enabled_plugins(state_dir).contains("aseprite") { return Ok(()); }
+    if !read_enabled_plugins(state_dir).contains("aseprite") {
+        return Ok(());
+    }
     update_enabled_plugins(state_dir, |stored| {
-        if !stored.enabled.remove("aseprite") { return false; }
-        stored.enabled.insert("asset-studio".to_string());
-        true
+        if !stored.enabled.remove("aseprite") {
+            return Ok(false);
+        }
+        stored.enabled.insert("cadre.asset-studio".to_string());
+        Ok(true)
     })?;
     Ok(())
 }
 
-fn update_enabled_plugins(state_dir: &Path, change: impl FnOnce(&mut StoredPlugins) -> bool) -> std::io::Result<PathBuf> {
+/// The flat ids the built-ins shipped with, and the namespaced ones they took when the
+/// registry made a publisher prefix mean something (spec 2026-09-08 §1.3).
+///
+/// A registry publish is refused unless the id sits under a publisher the caller owns, so a flat id
+/// is one no third party could ever publish and one no account owns. `cadre.` is the publisher the
+/// built-ins belong to; the grammar already admitted both forms, so nothing on the wire changes.
+pub const BUILTIN_PLUGIN_ID_RENAMES: &[(&str, &str)] = &[
+    ("3d-previewer", "cadre.3d-previewer"),
+    ("asset-studio", "cadre.asset-studio"),
+    ("desktop-pet", "cadre.desktop-pet"),
+    ("gear-zero-assets", "cadre.gear-zero-assets"),
+    ("gear-zero-help", "cadre.gear-zero-help"),
+    ("gear-zero-sync", "cadre.gear-zero-sync"),
+    ("godot-play", "cadre.godot-play"),
+    ("ui-studio", "cadre.ui-studio"),
+    ("zero-theme", "cadre.zero-theme"),
+];
+
+/// `<state_dir>/.plugin-ids-migrated` -- the marker that says [`migrate_plugin_ids`] has run.
+#[must_use]
+pub fn plugin_ids_migrated_marker(state_dir: &Path) -> PathBuf {
+    state_dir.join(".plugin-ids-migrated")
+}
+
+/// Move one machine's plugin state onto the namespaced ids, once.
+///
+/// What moves: the enable set in `plugins.json`, `<state_dir>/<id>.json` and
+/// `<state_dir>/<id>.secrets.json`, and `<state_dir>/<id>/` -- the last because Gear Zero Sync keeps
+/// a directory of per-project sync state there, and leaving it behind would make every project
+/// re-sync from nothing. What does **not** move: anything under a workspace. A plugin's project data
+/// (`.dsh/<name>/`, `.cadre/<name>/`) is keyed by the package's *name*, which this rename does not
+/// touch.
+///
+/// **A file already at the new name wins**, and the old one is left beside it rather than clobbered
+/// or deleted: the two cannot be merged, and the person can look at both. That is precisely why this
+/// needs a marker rather than the natural idempotence [`migrate_pixel_studio`] has -- a flat file
+/// left standing is a live source, so a second run after the person cleared the new name would put
+/// the old contents back. Once the marker is written, nothing here reads the flat names again.
+///
+/// The marker is written even when there was nothing to move: "this machine has been through the
+/// rename" is the fact being recorded, not "something changed".
+///
+/// **The whole rename is one critical section.** Every other writer of this state -- the enable
+/// toggle, a settings write, a secrets write -- takes [`lock_plugin_writes`] first, so holding it
+/// across the enable-set rewrite, the moves and the marker is what makes those three a unit. Split
+/// across three locks instead (which is how this first shipped), two windows open between them: a
+/// settings write landing on the *new* name after the target was checked and before the move would
+/// be silently replaced by the flat file (`fs::rename` replaces its target on Windows as well as on
+/// Unix), and an id written back into `plugins.json` by another process would survive the marker
+/// that claims the rename is done. The marker is re-read once the lock is held for the same reason:
+/// two daemons starting together must not both migrate.
+///
+/// # Errors
+///
+/// The first `io::Error` from taking the lock, the enable-set rewrite, a rename, or writing the
+/// marker. Nothing is recorded in that case, so the next constructor tries again -- each move is
+/// guarded, so a retry resumes rather than repeats.
+pub fn migrate_plugin_ids(state_dir: &Path) -> std::io::Result<()> {
+    let marker = plugin_ids_migrated_marker(state_dir);
+    if marker.exists() {
+        return Ok(());
+    }
     let _guard = lock_plugin_writes(state_dir)?;
+    if marker.exists() {
+        return Ok(());
+    }
+    update_enabled_plugins_locked(state_dir, |stored| {
+        let mut changed = false;
+        for (old, new) in BUILTIN_PLUGIN_ID_RENAMES {
+            if stored.enabled.remove(*old) {
+                stored.enabled.insert((*new).to_string());
+                changed = true;
+            }
+        }
+        Ok(changed)
+    })?;
+    for (old, new) in BUILTIN_PLUGIN_ID_RENAMES {
+        rename_plugin_state(
+            &plugin_config_path(state_dir, old),
+            &plugin_config_path(state_dir, new),
+        )?;
+        rename_plugin_state(
+            &plugin_secrets_path(state_dir, old),
+            &plugin_secrets_path(state_dir, new),
+        )?;
+        rename_plugin_state(&state_dir.join(old), &state_dir.join(new))?;
+    }
+    std::fs::write(
+        &marker,
+        "The built-in plugins were renamed onto their `cadre.` namespace on this machine.\n\
+         Deleting this file makes the next daemon run the rename again, which would move a\n\
+         flat-named settings file back over a namespaced one you have since deleted.\n",
+    )
+}
+
+/// One `<old>` -> `<new>` inside the state dir: absent source, or an occupied target, means no move.
+///
+/// `symlink_metadata` rather than `exists`, so a dangling link at either name counts as present --
+/// a broken link at the target is still something the person put there, and following one at the
+/// source would move whatever it points at instead of the link.
+///
+/// **Only `NotFound` means "not there".** Any other error -- a permission the daemon has lost, a
+/// path that stopped being readable -- is returned, so [`migrate_plugin_ids`] fails without writing
+/// its marker and the next start tries again. Reading every error as absence would let one
+/// unreadable settings file be recorded as migrated and never looked at again.
+fn rename_plugin_state(from: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(from) {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    }
+    match std::fs::symlink_metadata(to) {
+        Ok(_) => return Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+    std::fs::rename(from, to)
+}
+
+/// Split the old combined Gear Zero plugin exactly once, in the roster's existing atomic
+/// transaction: Gear Zero Help inherits the three settings it shares with Gear Zero Sync, and is
+/// switched on wherever Sync already was.
+///
+/// **Either id form.** This runs before [`migrate_plugin_ids`] in the store's constructor, so a
+/// machine coming from a flat-id build is split under the flat names and the rename then moves
+/// both; but a state dir can already hold the namespaced pair, so each pair is split under its own
+/// names rather than guessing which one the machine is on.
+pub fn migrate_zero_plugins(state_dir: &Path) -> std::io::Result<()> {
+    const PAIRS: [(&str, &str); 2] = [
+        ("gear-zero-sync", "gear-zero-help"),
+        ("cadre.gear-zero-sync", "cadre.gear-zero-help"),
+    ];
+    update_enabled_plugins(state_dir, |stored| {
+        if stored.zero_split_version >= 1 {
+            return Ok(false);
+        }
+        for (sync_id, help_id) in PAIRS {
+            let target = plugin_config_path(state_dir, help_id);
+            if !target.exists() {
+                if let Some(settings) = read_plugin_json::<
+                    serde_json::Map<String, serde_json::Value>,
+                >(&plugin_config_path(state_dir, sync_id))?
+                {
+                    let inherited: serde_json::Map<_, _> = settings
+                        .into_iter()
+                        .filter(|(key, _)| {
+                            matches!(key.as_str(), "server" | "previewUrl" | "godotPath")
+                        })
+                        .collect();
+                    publish_json(&target, &serde_json::Value::Object(inherited), false)?;
+                }
+            }
+            if stored.enabled.contains(sync_id) {
+                stored.enabled.insert(help_id.into());
+            }
+        }
+        stored.zero_split_version = 1;
+        Ok(true)
+    })?;
+    Ok(())
+}
+
+fn update_enabled_plugins(
+    state_dir: &Path,
+    change: impl FnOnce(&mut StoredPlugins) -> std::io::Result<bool>,
+) -> std::io::Result<PathBuf> {
+    let _guard = lock_plugin_writes(state_dir)?;
+    update_enabled_plugins_locked(state_dir, change)
+}
+
+/// [`update_enabled_plugins`] for a caller **already inside** [`lock_plugin_writes`].
+///
+/// The lock is not reentrant -- it takes a process-wide mutex before the file lock -- so a caller
+/// holding it must come here. Nothing else may: the read-modify-write below is only safe under it.
+fn update_enabled_plugins_locked(
+    state_dir: &Path,
+    change: impl FnOnce(&mut StoredPlugins) -> std::io::Result<bool>,
+) -> std::io::Result<PathBuf> {
     let path = plugins_path(state_dir);
     let mut stored = match std::fs::read_to_string(&path) {
         Ok(raw) => serde_json::from_str::<StoredPlugins>(&raw).map_err(|err| {
@@ -2169,7 +2728,9 @@ fn update_enabled_plugins(state_dir: &Path, change: impl FnOnce(&mut StoredPlugi
         std::fs::write(marker, b"read")?;
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
-    if !change(&mut stored) { return Ok(path); }
+    if !change(&mut stored)? {
+        return Ok(path);
+    }
     std::fs::create_dir_all(state_dir)?;
     let json = serde_json::to_string_pretty(&stored)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
@@ -2183,7 +2744,7 @@ fn update_enabled_plugins(state_dir: &Path, change: impl FnOnce(&mut StoredPlugi
 }
 
 /// `<state_dir>/<plugin_id>.json` -- one plugin's non-secret settings, the file its service is
-/// configured from (`asset_studio::router::StudioConfig::read` reads `asset-studio.json`).
+/// configured from (`asset_studio::router::StudioConfig::read` reads `cadre.asset-studio.json`).
 #[must_use]
 pub fn plugin_config_path(state_dir: &Path, plugin_id: &str) -> PathBuf {
     state_dir.join(format!("{plugin_id}.json"))
@@ -2294,7 +2855,10 @@ pub fn update_installed_plugins(
 
 /// The plugin's settings object, empty when the file is missing or is not a JSON object.
 #[must_use]
-pub fn read_plugin_config(state_dir: &Path, plugin_id: &str) -> serde_json::Map<String, serde_json::Value> {
+pub fn read_plugin_config(
+    state_dir: &Path,
+    plugin_id: &str,
+) -> serde_json::Map<String, serde_json::Value> {
     std::fs::read_to_string(plugin_config_path(state_dir, plugin_id))
         .ok()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
@@ -2342,7 +2906,10 @@ pub fn write_plugin_config(
 }
 
 #[must_use]
-pub fn read_plugin_secrets(state_dir: &Path, plugin_id: &str) -> std::collections::BTreeMap<String, String> {
+pub fn read_plugin_secrets(
+    state_dir: &Path,
+    plugin_id: &str,
+) -> std::collections::BTreeMap<String, String> {
     std::fs::read_to_string(plugin_secrets_path(state_dir, plugin_id))
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
@@ -2367,7 +2934,10 @@ fn read_plugin_json<T: serde::de::DeserializeOwned>(path: &Path) -> std::io::Res
 fn not_an_object(path: &Path) -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::InvalidData,
-        format!("{} is not a JSON object; fix it by hand and try again", path.display()),
+        format!(
+            "{} is not a JSON object; fix it by hand and try again",
+            path.display()
+        ),
     )
 }
 
@@ -2425,7 +2995,8 @@ pub fn write_plugin_secrets(
 ) -> std::io::Result<()> {
     let _guard = lock_plugin_writes(state_dir)?;
     let path = plugin_secrets_path(state_dir, plugin_id);
-    let mut stored = read_plugin_json::<std::collections::BTreeMap<String, String>>(&path)?.unwrap_or_default();
+    let mut stored =
+        read_plugin_json::<std::collections::BTreeMap<String, String>>(&path)?.unwrap_or_default();
     for (key, value) in updates {
         match value {
             Some(value) if !value.is_empty() => {
@@ -2452,6 +3023,8 @@ fn lock_plugin_writes(
         .read(true)
         .write(true)
         .create(true)
+        // A lock file: nothing is ever written to it, so there is nothing to truncate.
+        .truncate(false)
         .open(state_dir.join(".plugins.lock"))?;
     file.lock()?;
     Ok((process, file))
@@ -2480,11 +3053,45 @@ mod tests {
         ensure_state_dir(&dir).expect("state dir");
         for name in ["CLAUDE.md", "AGENTS.md", "README.md"] {
             let body = std::fs::read_to_string(dir.join(name)).expect(name);
-            assert!(body.contains("Do not read, write, or delete"), "{name}: {body}");
+            assert!(
+                body.contains("Do not read, write, or delete"),
+                "{name}: {body}"
+            );
             // It must say it is advisory. A notice that reads as the control would leave the next
             // person believing the folder is protected *by this file*, which it is not.
-            assert!(body.contains("a notice, not a control"), "{name} does not say what it is");
+            assert!(
+                body.contains("a notice, not a control"),
+                "{name} does not say what it is"
+            );
         }
+    }
+
+    /// A mistyped `--state-dir` naming a folder of the user's own files is not adopted: no notice
+    /// is planted (it is the marker the hardening pass trusts) and its mode is left alone (#882).
+    #[test]
+    fn a_non_empty_foreign_folder_is_not_adopted() {
+        let dir = temp_dir("foreign");
+        std::fs::write(dir.join("main.rs"), "fn main() {}").expect("write");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        ensure_state_dir(&dir).expect("state dir");
+        assert!(!has_state_dir_marker(&dir));
+        assert!(!dir.join("CLAUDE.md").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&dir).expect("stat").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o755);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_notice_starts_with_the_marker_header() {
+        assert!(AGENT_NOTICE.starts_with(AGENT_NOTICE_HEADER));
     }
 
     /// A notice the user edited stays edited: rewriting it on every start would be arguing with them.
@@ -2494,7 +3101,10 @@ mod tests {
         ensure_state_dir(&dir).expect("state dir");
         std::fs::write(dir.join("CLAUDE.md"), "mine").expect("overwrite");
         ensure_state_dir(&dir).expect("second start");
-        assert_eq!(std::fs::read_to_string(dir.join("CLAUDE.md")).expect("read"), "mine");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("CLAUDE.md")).expect("read"),
+            "mine"
+        );
     }
 
     #[test]
@@ -2511,7 +3121,11 @@ mod tests {
         let marker = dir.join("child-read");
         let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
         command
-            .args(["--exact", "paths::tests::plugin_write_child", "--test-threads=1"])
+            .args([
+                "--exact",
+                "paths::tests::plugin_write_child",
+                "--test-threads=1",
+            ])
             .env("CADRE_TEST_PLUGIN_WRITE_STATE", &dir)
             .env("CADRE_TEST_PLUGIN_WRITE_MARKER", &marker)
             .stdout(std::process::Stdio::null())
@@ -2526,13 +3140,18 @@ mod tests {
         while !marker.exists() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(marker.exists(), "child never reached its read-modify-write section");
+        assert!(
+            marker.exists(),
+            "child never reached its read-modify-write section"
+        );
 
         set_plugin_enabled(&dir, "parent-plugin", true).expect("parent write");
         assert!(child.wait().expect("wait child").success());
         assert_eq!(
             read_enabled_plugins(&dir),
-            ["child-plugin".to_string(), "parent-plugin".to_string()].into_iter().collect()
+            ["child-plugin".to_string(), "parent-plugin".to_string()]
+                .into_iter()
+                .collect()
         );
     }
 
@@ -2540,7 +3159,10 @@ mod tests {
     fn an_absent_config_file_is_every_default() {
         let dir = temp_dir("absent");
         assert_eq!(read_mirror_config(&dir), MirrorConfig::default());
-        assert_eq!(read_mirror_config(&dir).tuning(), cadre_daemon_support::mirror::MirrorTuning::default());
+        assert_eq!(
+            read_mirror_config(&dir).tuning(),
+            cadre_daemon_support::mirror::MirrorTuning::default()
+        );
     }
 
     #[test]
@@ -2578,7 +3200,10 @@ mod tests {
         // Untouched keys keep the crate's defaults rather than becoming zero.
         let defaults = cadre_daemon_support::mirror::MirrorTuning::default();
         assert_eq!(defaults.freshness, None, "a window ships by default again");
-        assert_eq!(defaults.max_listed_mirrors, None, "a listed cap ships by default again");
+        assert_eq!(
+            defaults.max_listed_mirrors, None,
+            "a listed cap ships by default again"
+        );
         assert_eq!(tuning.idle, defaults.idle);
         assert_eq!(tuning.poll, defaults.poll);
         assert_eq!(tuning.backfill_bytes, defaults.backfill_bytes);
@@ -2614,7 +3239,10 @@ mod tests {
         assert_eq!(config.rescan_ms, Some(5000));
         let raw = std::fs::read_to_string(config_path(&dir)).expect("read");
         let value: serde_json::Value = serde_json::from_str(&raw).expect("valid json");
-        assert_eq!(value["somethingElse"]["keep"], serde_json::Value::Bool(true));
+        assert_eq!(
+            value["somethingElse"]["keep"],
+            serde_json::Value::Bool(true)
+        );
     }
 
     #[test]
@@ -2627,12 +3255,22 @@ mod tests {
         let path = config_path(Path::new("C:/Users/dev/.cadre"));
         let first = scratch_path(&path);
         let second = scratch_path(&path);
-        assert_ne!(first, second, "two writes in one process reused a scratch path");
+        assert_ne!(
+            first, second,
+            "two writes in one process reused a scratch path"
+        );
         for scratch in [&first, &second] {
-            let name = scratch.file_name().expect("name").to_string_lossy().into_owned();
+            let name = scratch
+                .file_name()
+                .expect("name")
+                .to_string_lossy()
+                .into_owned();
             assert!(name.starts_with("config.json."), "{name}");
             assert!(name.ends_with(".tmp"), "{name}");
-            assert!(name.contains(&std::process::id().to_string()), "no pid in {name}");
+            assert!(
+                name.contains(&std::process::id().to_string()),
+                "no pid in {name}"
+            );
             assert_ne!(*scratch, path, "the scratch file is the target");
         }
     }
@@ -2647,13 +3285,21 @@ mod tests {
         // `rename` rather than on a test here.
         let dir = temp_dir("write-mirror-atomic");
         set_mirror_enabled(&dir, Some(false)).expect("write");
-        assert_eq!(read_mirror_config(&dir).enabled, Some(false), "the scratch file was never renamed");
+        assert_eq!(
+            read_mirror_config(&dir).enabled,
+            Some(false),
+            "the scratch file was never renamed"
+        );
         let names: Vec<String> = std::fs::read_dir(&dir)
             .expect("read dir")
             .flatten()
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(names, vec!["config.json".to_string()], "a scratch file survived");
+        assert_eq!(
+            names,
+            vec!["config.json".to_string()],
+            "a scratch file survived"
+        );
     }
 
     #[test]
@@ -2665,7 +3311,10 @@ mod tests {
         set_mirror_enabled(&dir, None).expect("clear");
         assert_eq!(read_mirror_config(&dir).enabled, None);
         let raw = std::fs::read_to_string(config_path(&dir)).expect("read");
-        assert!(!raw.contains("enabled"), "the key survived as a literal: {raw}");
+        assert!(
+            !raw.contains("enabled"),
+            "the key survived as a literal: {raw}"
+        );
     }
 
     #[test]
@@ -2677,7 +3326,10 @@ mod tests {
         std::fs::write(config_path(&dir), "{ not json").expect("write");
         let err = set_mirror_enabled(&dir, Some(false)).expect_err("must refuse");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
-        assert_eq!(std::fs::read_to_string(config_path(&dir)).expect("read"), "{ not json");
+        assert_eq!(
+            std::fs::read_to_string(config_path(&dir)).expect("read"),
+            "{ not json"
+        );
     }
 
     #[test]
@@ -2699,7 +3351,10 @@ mod tests {
         std::fs::write(dir.join("bindings/zzz.json"), good("zzz")).expect("write");
         std::fs::write(dir.join("bindings/aaa.json"), good("aaa")).expect("write");
         std::fs::write(dir.join("bindings/broken.json"), "{}").expect("write");
-        let ids: Vec<String> = read_bindings(&dir).into_iter().map(|b| b.binding_id).collect();
+        let ids: Vec<String> = read_bindings(&dir)
+            .into_iter()
+            .map(|b| b.binding_id)
+            .collect();
         assert_eq!(ids, vec!["aaa".to_string(), "zzz".to_string()]);
     }
 
@@ -2715,30 +3370,50 @@ mod tests {
             secret_key: "sk".into(),
             workspace_id: workspace.into(),
             account_id: account.into(),
+            owner_recovery_public_key: String::new(),
         };
         let mine = binding("http://relay.test", "w-1", "acct-1");
 
         assert!(binding_serves(&mine, "http://relay.test", "w-1", "acct-1"));
         // One trailing slash is the same relay -- the difference that enrols a machine twice.
         assert!(binding_serves(&mine, "http://relay.test/", "w-1", "acct-1"));
-        assert!(!binding_serves(&mine, "http://other.test", "w-1", "acct-1"), "a different relay");
-        assert!(!binding_serves(&mine, "http://relay.test", "w-2", "acct-1"), "a sibling workspace");
+        assert!(
+            !binding_serves(&mine, "http://other.test", "w-1", "acct-1"),
+            "a different relay"
+        );
+        assert!(
+            !binding_serves(&mine, "http://relay.test", "w-2", "acct-1"),
+            "a sibling workspace"
+        );
         // **The account leg, which is the security-relevant one.** Two humans sharing a box get two
         // machine rows, because collapsing them would mean sharing a `0o600` private key between
         // accounts.
-        assert!(!binding_serves(&mine, "http://relay.test", "w-1", "acct-2"), "another account");
+        assert!(
+            !binding_serves(&mine, "http://relay.test", "w-1", "acct-2"),
+            "another account"
+        );
 
         // An empty workspace on either side matches everything on its relay, which is the rule the
         // GUI's `servesTarget` already applies. Documented in `binding_serves`, asserted here.
         let unscoped = binding("http://relay.test", "", "acct-1");
-        assert!(binding_serves(&unscoped, "http://relay.test", "w-1", "acct-1"));
+        assert!(binding_serves(
+            &unscoped,
+            "http://relay.test",
+            "w-1",
+            "acct-1"
+        ));
         assert!(binding_serves(&mine, "http://relay.test", "", "acct-1"));
         // An empty *account* is a value like any other -- `--machine-only`, and bindings written
         // before accounts existed -- so two of those on one relay still collapse to one, and neither
         // collapses into a signed-in account's.
         let nobody = binding("http://relay.test", "w-1", "");
         assert!(binding_serves(&nobody, "http://relay.test", "w-1", ""));
-        assert!(!binding_serves(&nobody, "http://relay.test", "w-1", "acct-1"));
+        assert!(!binding_serves(
+            &nobody,
+            "http://relay.test",
+            "w-1",
+            "acct-1"
+        ));
     }
 
     #[test]
@@ -2755,6 +3430,7 @@ mod tests {
             secret_key: "sk".into(),
             workspace_id: "w-1".into(),
             account_id: "acct-1".into(),
+            owner_recovery_public_key: String::new(),
         };
         append_binding(&dir, &binding("zzz", "m-z")).expect("zzz");
         append_binding(&dir, &binding("aaa", "m-a")).expect("aaa");
@@ -2763,8 +3439,14 @@ mod tests {
             find_binding(&dir, "http://relay.test", "w-1", "acct-1").map(|b| b.machine_id),
             Some("m-a".to_string())
         );
-        assert_eq!(find_binding(&dir, "http://relay.test", "w-1", "acct-9"), None);
-        assert_eq!(find_binding(&dir, "http://relay.test", "w-9", "acct-1"), None);
+        assert_eq!(
+            find_binding(&dir, "http://relay.test", "w-1", "acct-9"),
+            None
+        );
+        assert_eq!(
+            find_binding(&dir, "http://relay.test", "w-9", "acct-1"),
+            None
+        );
     }
 
     /// `pair.test.ts`: "appends and reads bindings in stable order", including the `0o600` check
@@ -2780,28 +3462,41 @@ mod tests {
             secret_key: format!("sk-{machine}"),
             workspace_id: format!("w-{machine}"),
             account_id: format!("acc-{machine}"),
+            owner_recovery_public_key: String::new(),
         };
         let b1 = binding("bbb", "http://relay-b.test", "m-b");
         let b2 = binding("aaa", "http://relay-a.test", "m-a");
         append_binding(&dir, &b1).expect("b1");
         append_binding(&dir, &b2).expect("b2");
 
-        assert_eq!(read_bindings(&dir), vec![b2.clone(), b1.clone()], "sorted by binding id");
+        assert_eq!(
+            read_bindings(&dir),
+            vec![b2.clone(), b1.clone()],
+            "sorted by binding id"
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
             for id in ["aaa", "bbb"] {
-                let mode = std::fs::metadata(binding_path(&dir, id)).expect("stat").permissions().mode();
+                let mode = std::fs::metadata(binding_path(&dir, id))
+                    .expect("stat")
+                    .permissions()
+                    .mode();
                 assert_eq!(mode & 0o777, 0o600, "{id}");
             }
         }
-        // The keys are in `pair.ts`'s insertion order, with `accountId` appended.
+        // The keys are in `pair.ts`'s insertion order, with `accountId` and then
+        // `ownerRecoveryPublicKey` appended.
         //
         // The original point of pinning this was byte-parity with the TypeScript CLI writing the
         // same state dir. That CLI is gone (`packages/cli` was deleted by the Rust port), so the
-        // order is now pinned for a narrower reason: the first six keys must keep their positions,
+        // order is now pinned for a narrower reason: the earlier keys must keep their positions,
         // so a binding written by the previous version stays a prefix of one written by this one
         // and a diff of two state dirs reads as an addition rather than a rewrite.
+        //
+        // `ownerRecoveryPublicKey` going *last* is what keeps that true, and this assertion is
+        // what caught it being right -- an appended key extends the list, while one inserted
+        // anywhere else would have changed a position and shown up here as a reordering.
         let raw = std::fs::read_to_string(binding_path(&dir, "aaa")).expect("read");
         let keys: Vec<&str> = raw
             .lines()
@@ -2810,7 +3505,16 @@ mod tests {
             .collect();
         assert_eq!(
             keys,
-            vec!["bindingId", "relayUrl", "machineId", "publicKey", "secretKey", "workspaceId", "accountId"]
+            vec![
+                "bindingId",
+                "relayUrl",
+                "machineId",
+                "publicKey",
+                "secretKey",
+                "workspaceId",
+                "accountId",
+                "ownerRecoveryPublicKey",
+            ]
         );
     }
 
@@ -2830,19 +3534,46 @@ mod tests {
     fn an_account_id_is_twelve_lower_case_hex_and_depends_on_both_halves() {
         let id = account_id_for("http://relay.test", "u1");
         assert_eq!(id.len(), 12, "{id}");
-        assert!(id.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)), "{id}");
-        assert_eq!(id, account_id_for("http://relay.test", "u1"), "stable across calls");
-        assert_ne!(id, account_id_for("http://relay.test", "u2"), "the user is part of it");
-        assert_ne!(id, account_id_for("http://other.test", "u1"), "the relay is part of it");
+        assert!(
+            id.chars()
+                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
+            "{id}"
+        );
+        assert_eq!(
+            id,
+            account_id_for("http://relay.test", "u1"),
+            "stable across calls"
+        );
+        assert_ne!(
+            id,
+            account_id_for("http://relay.test", "u2"),
+            "the user is part of it"
+        );
+        assert_ne!(
+            id,
+            account_id_for("http://other.test", "u1"),
+            "the relay is part of it"
+        );
         // The property the whole issue turns on: same relay, two users, two distinct file names.
-        assert_ne!(account_id_for("http://r", "a"), account_id_for("http://r", "b"));
+        assert_ne!(
+            account_id_for("http://r", "a"),
+            account_id_for("http://r", "b")
+        );
     }
 
     #[test]
     fn two_accounts_on_one_relay_coexist_and_neither_overwrites_the_other() {
         let dir = temp_dir("two-on-one-relay");
-        let a = account(&account_id_for("http://relay.test", "u1"), "http://relay.test", "u1");
-        let b = account(&account_id_for("http://relay.test", "u2"), "http://relay.test", "u2");
+        let a = account(
+            &account_id_for("http://relay.test", "u1"),
+            "http://relay.test",
+            "u1",
+        );
+        let b = account(
+            &account_id_for("http://relay.test", "u2"),
+            "http://relay.test",
+            "u2",
+        );
         append_account(&dir, &a).expect("a");
         append_account(&dir, &b).expect("b");
         let mut expected = vec![a, b];
@@ -2856,7 +3587,10 @@ mod tests {
         append_account(&dir, &account("zzz", "http://z", "uz")).expect("z");
         append_account(&dir, &account("aaa", "http://a", "ua")).expect("a");
         std::fs::write(accounts_dir(&dir).join("broken.json"), "{ not json").expect("write");
-        let ids: Vec<String> = read_accounts(&dir).into_iter().map(|a| a.account_id).collect();
+        let ids: Vec<String> = read_accounts(&dir)
+            .into_iter()
+            .map(|a| a.account_id)
+            .collect();
         assert_eq!(ids, vec!["aaa".to_string(), "zzz".to_string()]);
     }
 
@@ -2878,8 +3612,18 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            let mode = std::fs::metadata(account_path(&dir, "aaa")).expect("stat").permissions().mode();
+            let mode = std::fs::metadata(account_path(&dir, "aaa"))
+                .expect("stat")
+                .permissions()
+                .mode();
             assert_eq!(mode & 0o777, 0o600);
+            // #755: and the directory holding it is owner-only, not the `0o755` a bare
+            // `create_dir_all` leaves. This is the directory with the root key in it.
+            let dir_mode = std::fs::metadata(accounts_dir(&dir))
+                .expect("stat")
+                .permissions()
+                .mode();
+            assert_eq!(dir_mode & 0o777, 0o700);
         }
     }
 
@@ -2898,9 +3642,18 @@ mod tests {
         let migrated = migrate_user_config(&dir).expect("migrates");
         let expected_id = account_id_for("http://relay.test", "u1");
         assert_eq!(migrated.account_id, expected_id);
-        assert_eq!(migrated.secret_key, "sk", "the key comes across, or archives are forfeited");
-        assert_eq!(read_active_account_id(&dir).as_deref(), Some(expected_id.as_str()));
-        assert!(user_config_path(&dir).exists(), "user.json is copied, never moved");
+        assert_eq!(
+            migrated.secret_key, "sk",
+            "the key comes across, or archives are forfeited"
+        );
+        assert_eq!(
+            read_active_account_id(&dir).as_deref(),
+            Some(expected_id.as_str())
+        );
+        assert!(
+            user_config_path(&dir).exists(),
+            "user.json is copied, never moved"
+        );
 
         // Idempotent: nothing further to do, and the account is untouched.
         assert_eq!(migrate_user_config(&dir), None);
@@ -2925,13 +3678,21 @@ mod tests {
         )
         .expect("user.json");
         assert_eq!(migrate_user_config(&dir), None);
-        assert_eq!(read_accounts(&dir).len(), 1, "the stale identity was not added");
+        assert_eq!(
+            read_accounts(&dir).len(),
+            1,
+            "the stale identity was not added"
+        );
     }
 
     #[test]
     fn resolving_one_account_with_no_override_matches_what_user_json_used_to_answer() {
         let dir = temp_dir("resolve-one");
-        let only = account(&account_id_for("http://relay.test", "u1"), "http://relay.test", "u1");
+        let only = account(
+            &account_id_for("http://relay.test", "u1"),
+            "http://relay.test",
+            "u1",
+        );
         append_account(&dir, &only).expect("a");
         assert_eq!(resolve_account(&dir, None), Ok(only));
     }
@@ -2981,7 +3742,9 @@ mod tests {
         write_active_account_id(&dir, "bbb").expect("pointer");
         assert_eq!(
             resolve_account(&dir, None).expect_err("refuses"),
-            AccountRefusal::ActiveAccountUnreadable { account_id: "bbb".into() }
+            AccountRefusal::ActiveAccountUnreadable {
+                account_id: "bbb".into()
+            }
         );
     }
 
@@ -3073,7 +3836,11 @@ mod tests {
         .expect("user.json");
         let resolved = resolve_account(&dir, None).expect("resolves");
         assert_eq!(resolved.user_id, "u1");
-        assert_eq!(read_accounts(&dir).len(), 1, "and left the account behind for next time");
+        assert_eq!(
+            read_accounts(&dir).len(),
+            1,
+            "and left the account behind for next time"
+        );
     }
 
     #[test]
@@ -3084,7 +3851,11 @@ mod tests {
         append_account(&dir, &a).expect("a");
         append_account(&dir, &b).expect("b");
         write_active_account_id(&dir, "aaa").expect("pointer");
-        assert_eq!(resolve_account(&dir, Some("http://b.test")), Ok(b), "the override beats the active account");
+        assert_eq!(
+            resolve_account(&dir, Some("http://b.test")),
+            Ok(b),
+            "the override beats the active account"
+        );
     }
 
     #[test]
@@ -3101,7 +3872,10 @@ mod tests {
             }
         );
         let message = refusal.to_string();
-        assert!(message.contains("aaa") && message.contains("bbb"), "{message}");
+        assert!(
+            message.contains("aaa") && message.contains("bbb"),
+            "{message}"
+        );
     }
 
     #[test]
@@ -3131,7 +3905,11 @@ mod tests {
         let only = account("aaa", "http://a.test", "ua");
         append_account(&dir, &only).expect("a");
         write_active_account_id(&dir, "gone").expect("pointer");
-        assert_eq!(resolve_account(&dir, None), Ok(only), "one obvious successor");
+        assert_eq!(
+            resolve_account(&dir, None),
+            Ok(only),
+            "one obvious successor"
+        );
     }
 
     #[test]
@@ -3166,8 +3944,14 @@ mod tests {
     #[test]
     fn nothing_on_disk_resolves_to_not_signed_in() {
         let dir = temp_dir("resolve-empty");
-        assert_eq!(resolve_account(&dir, None).expect_err("refuses"), AccountRefusal::NotSignedIn);
-        assert_eq!(resolve_account(&dir, Some("http://a.test")).expect_err("refuses"), AccountRefusal::NotSignedIn);
+        assert_eq!(
+            resolve_account(&dir, None).expect_err("refuses"),
+            AccountRefusal::NotSignedIn
+        );
+        assert_eq!(
+            resolve_account(&dir, Some("http://a.test")).expect_err("refuses"),
+            AccountRefusal::NotSignedIn
+        );
     }
 
     #[test]
@@ -3201,16 +3985,51 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            assert_eq!(std::fs::metadata(&path).expect("stat").permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                std::fs::metadata(&path).expect("stat").permissions().mode() & 0o777,
+                0o600
+            );
+            // #755: the directory a first login creates is owner-only too, not `0o755`.
+            assert_eq!(
+                std::fs::metadata(&dir).expect("stat").permissions().mode() & 0o777,
+                0o700
+            );
         }
+    }
+
+    /// #755: rewriting a secrets file that already existed at `0o644` tightens it. The mode used
+    /// to apply at create time only, so an old or restored file stayed readable by everyone.
+    #[cfg(unix)]
+    #[test]
+    fn rewriting_a_loose_private_file_tightens_it() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = temp_dir("user-config-loose");
+        let path = user_config_path(&dir);
+        std::fs::write(&path, "{}").expect("pre-create");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let config = UserConfig {
+            relay_url: "http://relay.test".into(),
+            user_id: "u1".into(),
+            public_key: "pk".into(),
+            secret_key: "sk".into(),
+            display_name: "Yihao".into(),
+        };
+        write_user_config(&dir, &config).expect("write");
+        assert_eq!(
+            std::fs::metadata(&path).expect("stat").permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[test]
     fn a_legacy_relay_json_yields_no_binding() {
         // Documented refusal rather than a guessed id — see `read_bindings`.
         let dir = temp_dir("legacy");
-        std::fs::write(dir.join("relay.json"), r#"{"relayUrl":"http://r","machineId":"m","publicKey":"p","secretKey":"s"}"#)
-            .expect("write");
+        std::fs::write(
+            dir.join("relay.json"),
+            r#"{"relayUrl":"http://r","machineId":"m","publicKey":"p","secretKey":"s"}"#,
+        )
+        .expect("write");
         assert!(read_bindings(&dir).is_empty());
     }
 
@@ -3231,7 +4050,10 @@ mod tests {
         assert_eq!(loaded.len(), 1, "a six-field account must still parse");
         assert_eq!(loaded[0].secret_key, "sk");
         assert_eq!(loaded[0].usk, None);
-        assert!(!loaded[0].signed_out, "absent signedOut means signed in, not signed out");
+        assert!(
+            !loaded[0].signed_out,
+            "absent signedOut means signed in, not signed out"
+        );
         assert!(loaded[0].is_signed_in());
         // And it must still resolve as an identity, which is the property a user would notice.
         assert_eq!(resolve_account(&dir, None).expect("resolves").user_id, "u");
@@ -3252,8 +4074,14 @@ mod tests {
 
         let out = sign_out_account(&dir, "https://r", "u").expect("sign out");
         assert!(out.signed_out);
-        assert_eq!(out.refresh_token, None, "the one credential sign-out revokes");
-        assert_eq!(out.secret_key, held.secret_key, "the device key is a decryption key");
+        assert_eq!(
+            out.refresh_token, None,
+            "the one credential sign-out revokes"
+        );
+        assert_eq!(
+            out.secret_key, held.secret_key,
+            "the device key is a decryption key"
+        );
         assert_eq!(out.usk, held.usk, "the usk is a decryption key too");
         assert_eq!(out.recovery_secret_key, held.recovery_secret_key);
         assert_eq!(out.device_id, held.device_id);
@@ -3280,10 +4108,16 @@ mod tests {
         };
         write_user_config(&dir, &legacy).expect("user.json");
         // Migrate it the way a first command would, then sign that account out.
-        assert!(migrate_user_config(&dir).is_some(), "the legacy identity migrates once");
+        assert!(
+            migrate_user_config(&dir).is_some(),
+            "the legacy identity migrates once"
+        );
         sign_out_account(&dir, "https://r", "u").expect("sign out");
 
-        assert!(user_config_path(&dir).exists(), "user.json is still on disk, by design");
+        assert!(
+            user_config_path(&dir).exists(),
+            "user.json is still on disk, by design"
+        );
         assert!(
             migrate_user_config(&dir).is_none(),
             "a signed-out record keeps accounts/ populated, so the legacy identity must not come back"
@@ -3304,9 +4138,17 @@ mod tests {
 
         // Only one signed-in account remains, so it resolves with no pointer and no ambiguity --
         // the signed-out one must not count towards `AmbiguousRelay` either.
-        assert_eq!(resolve_account(&dir, None).expect("resolves").user_id, "stays");
+        assert_eq!(
+            resolve_account(&dir, None).expect("resolves").user_id,
+            "stays"
+        );
         // Naming the signed-out account's relay is not a way back in.
-        assert_eq!(resolve_account(&dir, Some("https://r")).expect("resolves").user_id, "stays");
+        assert_eq!(
+            resolve_account(&dir, Some("https://r"))
+                .expect("resolves")
+                .user_id,
+            "stays"
+        );
         assert_eq!(read_accounts(&dir).len(), 2, "both files stay on disk");
     }
 
@@ -3317,7 +4159,11 @@ mod tests {
         write_active_account_id(&dir, "aaa").expect("pointer");
 
         sign_out_account(&dir, "https://r", "u").expect("sign out");
-        assert_eq!(read_active_account_id(&dir), None, "a pointer must not name a signed-out account");
+        assert_eq!(
+            read_active_account_id(&dir),
+            None,
+            "a pointer must not name a signed-out account"
+        );
     }
 
     /// The interrupted-sign-out case: the record was written, the pointer was not cleared. It must
@@ -3333,7 +4179,9 @@ mod tests {
 
         assert_eq!(
             resolve_account(&dir, None),
-            Err(AccountRefusal::ActiveAccountSignedOut { account_id: "aaa".to_string() }),
+            Err(AccountRefusal::ActiveAccountSignedOut {
+                account_id: "aaa".to_string()
+            }),
             "signed out is its own answer, not ActiveAccountUnreadable and not the other account"
         );
     }
@@ -3345,13 +4193,17 @@ mod tests {
 
         let err = sign_out_account(&dir, "https://r", "somebody-else").expect_err("must refuse");
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
-        assert!(!read_accounts(&dir)[0].signed_out, "the account it does hold is untouched");
+        assert!(
+            !read_accounts(&dir)[0].signed_out,
+            "the account it does hold is untouched"
+        );
     }
 
     #[test]
     fn clearing_an_absent_active_pointer_is_success() {
         let dir = temp_dir("clear-absent-pointer");
-        clear_active_account_id(&dir).expect("an absent pointer already satisfies the post-condition");
+        clear_active_account_id(&dir)
+            .expect("an absent pointer already satisfies the post-condition");
     }
 
     #[test]
@@ -3363,13 +4215,13 @@ mod tests {
     #[test]
     fn enabling_then_disabling_a_plugin_round_trips_through_the_file() {
         let dir = temp_dir("plugins-round-trip");
-        set_plugin_enabled(&dir, "asset-studio", true).expect("enable");
+        set_plugin_enabled(&dir, "cadre.asset-studio", true).expect("enable");
         assert_eq!(
             read_enabled_plugins(&dir),
-            ["asset-studio".to_string()].into_iter().collect()
+            ["cadre.asset-studio".to_string()].into_iter().collect()
         );
 
-        set_plugin_enabled(&dir, "asset-studio", false).expect("disable");
+        set_plugin_enabled(&dir, "cadre.asset-studio", false).expect("disable");
         assert!(
             read_enabled_plugins(&dir).is_empty(),
             "disabling removes the id from the roster"
@@ -3379,12 +4231,12 @@ mod tests {
     #[test]
     fn enabling_one_plugin_leaves_another_alone() {
         let dir = temp_dir("plugins-independent");
-        set_plugin_enabled(&dir, "asset-studio", true).expect("enable a");
+        set_plugin_enabled(&dir, "cadre.asset-studio", true).expect("enable a");
         set_plugin_enabled(&dir, "test-pet", true).expect("enable b");
-        set_plugin_enabled(&dir, "asset-studio", false).expect("disable a");
+        set_plugin_enabled(&dir, "cadre.asset-studio", false).expect("disable a");
 
         let enabled = read_enabled_plugins(&dir);
-        assert!(!enabled.contains("asset-studio"));
+        assert!(!enabled.contains("cadre.asset-studio"));
         assert!(
             enabled.contains("test-pet"),
             "disabling one id must not touch the other's entry"
@@ -3394,12 +4246,12 @@ mod tests {
     #[test]
     fn a_write_survives_across_the_scratch_and_rename_and_is_never_left_half_written() {
         let dir = temp_dir("plugins-atomic");
-        let path = set_plugin_enabled(&dir, "asset-studio", true).expect("enable");
+        let path = set_plugin_enabled(&dir, "cadre.asset-studio", true).expect("enable");
         // The published file is valid JSON immediately after the call returns -- no scratch file
         // left beside it, and nothing to reconcile on the next boot.
         let raw = std::fs::read_to_string(&path).expect("read back");
         let stored: StoredPlugins = serde_json::from_str(&raw).expect("valid json");
-        assert!(stored.enabled.contains("asset-studio"));
+        assert!(stored.enabled.contains("cadre.asset-studio"));
         let leftovers: Vec<_> = std::fs::read_dir(&dir)
             .expect("read dir")
             .filter_map(Result::ok)
@@ -3415,7 +4267,7 @@ mod tests {
     fn an_unparseable_plugins_file_is_refused_rather_than_overwritten() {
         let dir = temp_dir("plugins-invalid");
         std::fs::write(plugins_path(&dir), "{ not json").expect("write garbage");
-        let err = set_plugin_enabled(&dir, "asset-studio", true).expect_err("must refuse");
+        let err = set_plugin_enabled(&dir, "cadre.asset-studio", true).expect_err("must refuse");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         // The garbage is untouched -- a refusal must not overwrite what a hand edit was mid-way
         // through writing.
@@ -3428,21 +4280,39 @@ mod tests {
     #[test]
     fn a_plugin_settings_write_merges_and_removes_and_leaves_no_scratch_behind() {
         let dir = temp_dir("plugin-config-merge");
-        write_plugin_config(&dir, "asset-studio", &[("model".to_string(), "gpt-image-2".to_string())].into())
-            .expect("first write");
-        write_plugin_config(&dir, "asset-studio", &[("size".to_string(), "1024".to_string())].into())
-            .expect("second write");
-        write_plugin_config(&dir, "asset-studio", &[("model".to_string(), String::new())].into())
-            .expect("clearing write");
-        let stored = read_plugin_config(&dir, "asset-studio");
+        write_plugin_config(
+            &dir,
+            "cadre.asset-studio",
+            &[("model".to_string(), "gpt-image-2".to_string())].into(),
+        )
+        .expect("first write");
+        write_plugin_config(
+            &dir,
+            "cadre.asset-studio",
+            &[("size".to_string(), "1024".to_string())].into(),
+        )
+        .expect("second write");
+        write_plugin_config(
+            &dir,
+            "cadre.asset-studio",
+            &[("model".to_string(), String::new())].into(),
+        )
+        .expect("clearing write");
+        let stored = read_plugin_config(&dir, "cadre.asset-studio");
         assert_eq!(stored.get("model"), None, "an empty string removes the key");
-        assert_eq!(stored.get("size"), Some(&serde_json::Value::String("1024".into())));
+        assert_eq!(
+            stored.get("size"),
+            Some(&serde_json::Value::String("1024".into()))
+        );
         let leftovers: Vec<_> = std::fs::read_dir(&dir)
             .expect("read dir")
             .filter_map(Result::ok)
             .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
             .collect();
-        assert!(leftovers.is_empty(), "no scratch file should survive a successful write");
+        assert!(
+            leftovers.is_empty(),
+            "no scratch file should survive a successful write"
+        );
     }
 
     /// The defect this fences: the tolerant reader turned a corrupt file into `{}`, and the writer
@@ -3452,56 +4322,92 @@ mod tests {
     fn an_unparseable_plugin_settings_file_is_refused_rather_than_overwritten() {
         let dir = temp_dir("plugin-config-invalid");
         std::fs::create_dir_all(&dir).expect("state dir");
-        let config = plugin_config_path(&dir, "asset-studio");
-        let secrets = plugin_secrets_path(&dir, "asset-studio");
+        let config = plugin_config_path(&dir, "cadre.asset-studio");
+        let secrets = plugin_secrets_path(&dir, "cadre.asset-studio");
         std::fs::write(&config, "{ not json").expect("write garbage");
         // Valid JSON of the wrong shape is the same refusal: a number where a string is expected.
-        std::fs::write(&secrets, r#"{"apiKey": 123, "other": "sk-keep"}"#).expect("write wrong shape");
+        std::fs::write(&secrets, r#"{"apiKey": 123, "other": "sk-keep"}"#)
+            .expect("write wrong shape");
 
-        let err = write_plugin_config(&dir, "asset-studio", &[("size".to_string(), "1024".to_string())].into())
-            .expect_err("must refuse");
+        let err = write_plugin_config(
+            &dir,
+            "cadre.asset-studio",
+            &[("size".to_string(), "1024".to_string())].into(),
+        )
+        .expect_err("must refuse");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
-        let err = write_plugin_secrets(&dir, "asset-studio", &[("apiKey".to_string(), Some("sk-new".to_string()))].into())
-            .expect_err("must refuse");
+        let err = write_plugin_secrets(
+            &dir,
+            "cadre.asset-studio",
+            &[("apiKey".to_string(), Some("sk-new".to_string()))].into(),
+        )
+        .expect_err("must refuse");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
 
-        assert_eq!(std::fs::read_to_string(&config).expect("still there"), "{ not json");
+        assert_eq!(
+            std::fs::read_to_string(&config).expect("still there"),
+            "{ not json"
+        );
         assert_eq!(
             std::fs::read_to_string(&secrets).expect("still there"),
             r#"{"apiKey": 123, "other": "sk-keep"}"#,
             "the other secret is still in the file, not replaced by the one incoming key"
         );
         // The readers stay tolerant: a broken optional file must not stop the daemon.
-        assert!(read_plugin_config(&dir, "asset-studio").is_empty());
-        assert!(read_plugin_secrets(&dir, "asset-studio").is_empty());
+        assert!(read_plugin_config(&dir, "cadre.asset-studio").is_empty());
+        assert!(read_plugin_secrets(&dir, "cadre.asset-studio").is_empty());
     }
 
     #[test]
     fn a_plugin_settings_file_that_is_not_an_object_is_refused() {
         let dir = temp_dir("plugin-config-not-object");
         std::fs::create_dir_all(&dir).expect("state dir");
-        std::fs::write(plugin_config_path(&dir, "asset-studio"), "[1, 2]").expect("write array");
-        let err = write_plugin_config(&dir, "asset-studio", &[("size".to_string(), "1024".to_string())].into())
-            .expect_err("must refuse");
+        std::fs::write(plugin_config_path(&dir, "cadre.asset-studio"), "[1, 2]")
+            .expect("write array");
+        let err = write_plugin_config(
+            &dir,
+            "cadre.asset-studio",
+            &[("size".to_string(), "1024".to_string())].into(),
+        )
+        .expect_err("must refuse");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
     }
 
     #[test]
     fn a_plugin_secrets_write_keeps_every_key_it_was_not_asked_about() {
         let dir = temp_dir("plugin-secrets-merge");
-        write_plugin_secrets(&dir, "asset-studio", &[("apiKey".to_string(), Some("sk-a".to_string()))].into())
-            .expect("first");
-        write_plugin_secrets(&dir, "asset-studio", &[("token".to_string(), Some("t-b".to_string()))].into())
-            .expect("second");
-        write_plugin_secrets(&dir, "asset-studio", &[("apiKey".to_string(), None)].into()).expect("clear");
-        assert_eq!(plugin_secret(&dir, "asset-studio", "apiKey"), None);
-        assert_eq!(plugin_secret(&dir, "asset-studio", "token").as_deref(), Some("t-b"));
+        write_plugin_secrets(
+            &dir,
+            "cadre.asset-studio",
+            &[("apiKey".to_string(), Some("sk-a".to_string()))].into(),
+        )
+        .expect("first");
+        write_plugin_secrets(
+            &dir,
+            "cadre.asset-studio",
+            &[("token".to_string(), Some("t-b".to_string()))].into(),
+        )
+        .expect("second");
+        write_plugin_secrets(
+            &dir,
+            "cadre.asset-studio",
+            &[("apiKey".to_string(), None)].into(),
+        )
+        .expect("clear");
+        assert_eq!(plugin_secret(&dir, "cadre.asset-studio", "apiKey"), None);
+        assert_eq!(
+            plugin_secret(&dir, "cadre.asset-studio", "token").as_deref(),
+            Some("t-b")
+        );
         let leftovers: Vec<_> = std::fs::read_dir(&dir)
             .expect("read dir")
             .filter_map(Result::ok)
             .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
             .collect();
-        assert!(leftovers.is_empty(), "no scratch file should survive a successful write");
+        assert!(
+            leftovers.is_empty(),
+            "no scratch file should survive a successful write"
+        );
     }
 
     #[cfg(unix)]
@@ -3509,9 +4415,16 @@ mod tests {
     fn a_plugin_secrets_file_is_created_private_even_through_the_scratch_rename() {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = temp_dir("plugin-secrets-mode");
-        write_plugin_secrets(&dir, "asset-studio", &[("apiKey".to_string(), Some("sk-a".to_string()))].into())
-            .expect("write");
-        let mode = std::fs::metadata(plugin_secrets_path(&dir, "asset-studio")).expect("meta").permissions().mode();
+        write_plugin_secrets(
+            &dir,
+            "cadre.asset-studio",
+            &[("apiKey".to_string(), Some("sk-a".to_string()))].into(),
+        )
+        .expect("write");
+        let mode = std::fs::metadata(plugin_secrets_path(&dir, "cadre.asset-studio"))
+            .expect("meta")
+            .permissions()
+            .mode();
         assert_eq!(mode & 0o777, 0o600, "mode {mode:o}");
     }
 
@@ -3535,14 +4448,26 @@ mod tests {
         let mut expected = InstalledPlugins::default();
         expected.plugins.insert("a".into(), local);
         assert_eq!(read_installed_plugins(&dir), expected);
-        assert_eq!(installed_plugins_index_path(&dir), plugins_dir(&dir).join("installed.json"));
-        assert_eq!(plugin_package_dir(&dir, "a", "1.2.3"), plugins_dir(&dir).join("a").join("1.2.3"));
+        assert_eq!(
+            installed_plugins_index_path(&dir),
+            plugins_dir(&dir).join("installed.json")
+        );
+        assert_eq!(
+            plugin_package_dir(&dir, "a", "1.2.3"),
+            plugins_dir(&dir).join("a").join("1.2.3")
+        );
 
         // The wire shape: camelCase keys, and an absent optional is absent rather than `null`.
         let raw = std::fs::read_to_string(installed_plugins_index_path(&dir)).unwrap();
         assert!(raw.contains("\"installedAt\""), "camelCase keys: {raw}");
-        assert!(!raw.contains("\"url\""), "absent optionals are skipped: {raw}");
-        assert!(!raw.contains("\"sha256\""), "absent optionals are skipped: {raw}");
+        assert!(
+            !raw.contains("\"url\""),
+            "absent optionals are skipped: {raw}"
+        );
+        assert!(
+            !raw.contains("\"sha256\""),
+            "absent optionals are skipped: {raw}"
+        );
 
         // A second update sees the first one's record and adds beside it, optionals set this time.
         let fetched = InstalledPluginRecord {
@@ -3554,7 +4479,10 @@ mod tests {
             platform: "win32-x64".into(),
         };
         update_installed_plugins(&dir, |index| {
-            assert!(index.plugins.contains_key("a"), "the closure sees what is on disk");
+            assert!(
+                index.plugins.contains_key("a"),
+                "the closure sees what is on disk"
+            );
             index.plugins.insert("b".into(), fetched.clone());
             true
         })
@@ -3571,11 +4499,18 @@ mod tests {
             false
         })
         .unwrap();
-        assert_eq!(std::fs::read_to_string(installed_plugins_index_path(&dir)).unwrap(), before);
+        assert_eq!(
+            std::fs::read_to_string(installed_plugins_index_path(&dir)).unwrap(),
+            before
+        );
 
         std::fs::write(installed_plugins_index_path(&dir), "{").unwrap();
-        assert!(read_installed_plugins(&dir).plugins.is_empty(), "an unreadable index is empty, not fatal");
-        let err = update_installed_plugins(&dir, |_| true).expect_err("a writer refuses to overwrite it");
+        assert!(
+            read_installed_plugins(&dir).plugins.is_empty(),
+            "an unreadable index is empty, not fatal"
+        );
+        let err =
+            update_installed_plugins(&dir, |_| true).expect_err("a writer refuses to overwrite it");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         assert_eq!(
             std::fs::read_to_string(installed_plugins_index_path(&dir)).unwrap(),

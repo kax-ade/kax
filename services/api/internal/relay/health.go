@@ -566,3 +566,44 @@ func (h *HealthReporter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // HealthPath is where the reporter is mounted.
 const HealthPath = "/health"
+
+// ReadyPath is the readiness route (#749): 503 while Postgres or Redis is down, 200 otherwise, with
+// /health's body either way.
+//
+// `/health` stays 200 through an outage on purpose (see ServeHTTP's liveness argument), which
+// leaves nothing a load balancer or an uptime monitor can act on. Readiness is that signal, for
+// callers that route or page rather than restart. Only the two dependencies every connection needs
+// decide it: a stale sweep or a disabled archive GC degrades /health but does not stop this relay
+// admitting and forwarding, so paging on it would page for the wrong thing. There is no migration
+// check because the relay applies none; cadre-api owns the schema and migrates before it listens.
+const ReadyPath = "/ready"
+
+// Ready is the readiness verdict over a report.
+func Ready(report HealthReport) bool {
+	return report.Checks.Postgres != DependencyDown && report.Checks.Redis != DependencyDown
+}
+
+// Readiness serves ReadyPath from this reporter's cache.
+func (h *HealthReporter) Readiness() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		report := h.Report(r.Context())
+		body, err := json.Marshal(report)
+		if err != nil {
+			http.Error(w, "", http.StatusInternalServerError)
+			return
+		}
+		status := http.StatusOK
+		if !Ready(report) {
+			status = http.StatusServiceUnavailable
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(status)
+		_, _ = w.Write(body)
+	})
+}

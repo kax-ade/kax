@@ -107,11 +107,13 @@ describe("PluginIcon", () => {
     const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
     let fail!: (error: Error) => void;
     setPluginAssetSource({ read: () => new Promise<Uint8Array>((_, reject) => { fail = reject; }) });
-    render(<PluginIcon machineId="m" plugin={entry({}, "icon.svg")} />);
+    const { container } = render(<PluginIcon machineId="m" plugin={entry({}, "icon.svg")} />);
     expect(screen.getByTestId("plugin-icon-fallback")).toBeTruthy();
+    expect(container.querySelector("[data-cadre-icon]")?.getAttribute("data-cadre-icon")).toBe("pending");
     fail(new Error("asset.read refused"));
-    // Let the rejection settle; the fallback must still be the whole rendering.
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    // Awaited on the settled state rather than a bare timeout: a failed read has to become
+    // observably finished, or a capture waiting for artwork to stop changing waits for ever.
+    await waitFor(() => expect(container.querySelector("[data-cadre-icon]")?.getAttribute("data-cadre-icon")).toBe("failed"));
     expect(screen.getByTestId("plugin-icon-fallback")).toBeTruthy();
     expect(screen.queryByTestId("plugin-icon-image")).toBeNull();
     expect(created).not.toHaveBeenCalled();

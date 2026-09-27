@@ -78,6 +78,14 @@ export const connection = {
    * Both revisions are in the sentence because the claim has to be checkable: `git log <sha>` says
    * what is actually missing, and a bug report can quote the pair.
    */
+  keyTrust: {
+    ariaLabel: "keys refused to a device",
+    title: "This machine refused to share keys with a device",
+    body: "A device the relay listed is not certified by its account's recovery key, or the account's key no longer matches the one this machine recorded. It gets no session keys. If it is yours, sign in on it again; if you do not recognise it, treat the relay as untrusted.",
+    more: "and {{count}} more",
+    dismiss: "Dismiss",
+  },
+
   staleEngine: {
     ariaLabel: "engine older than this app",
     title: "This machine's engine is older than the app",
@@ -169,6 +177,13 @@ export const connection = {
     installing: "Installing...",
     failed: "That update could not be installed. It will be offered again next time the app starts.",
     dismiss: "Later",
+    /**
+     * A check that failed (#750). Quiet on purpose - offline is the common cause - but said, because
+     * a broken feed that read as "no update" left people on an old build without knowing.
+     */
+    checkFailedAria: "update check failed",
+    checkFailed: "Could not check for updates: {{reason}}. If you are offline this is expected; CADRE tries again in an hour.",
+    checkFailedDismiss: "Dismiss",
   },
 
   /**
@@ -281,6 +296,7 @@ export const connection = {
     advice409: "It conflicts with something already on the relay; reload and try again",
     advice429: "Too many requests; wait a moment and retry",
     advice5xx: "The relay is unavailable; try again in a moment",
+    requestId: "Request id: {{id}}",
   },
 
   /**
@@ -292,5 +308,43 @@ export const connection = {
   enrolment: {
     deviceRegistrationFailed: "device registration failed ({{status}})",
     fetchDevicesFailed: "getting devices failed ({{status}})",
+  },
+
+  /**
+   * The relay-outage bar, and the tooltip every control it disables shares.
+   *
+   * One group, because the bar is the *explanation* for the tooltips: a reader who meets a greyed
+   * sharing switch has to be able to look up and find out why, and two separately-worded strings
+   * would let those drift.
+   *
+   * `controlTooltip` is deliberately about the network rather than about the control ("unavailable
+   * while..." rather than "you cannot..."), since nothing about the reader's permissions has
+   * changed and telling them otherwise would send them looking for access they already have.
+   */
+  relayOffline: {
+    title: "Relay network disconnected",
+    asOf: "Showing machines and sessions as of {{when}}",
+    noSnapshot: "No cached machines or sessions for this workspace",
+    retry: "Retry",
+    retryAria: "retry connecting to the relay network",
+    controlTooltip: "Unavailable while the relay network is disconnected",
+    cachedMark: "cached",
+    cachedMarkTitle: "From the last time the relay answered, {{when}}",
+    // The one machine that still works, named on the bar so the reader knows there is a way
+    // forward rather than only what is broken.
+    localStillWorks: "This machine is still reachable directly.",
+    localUnreachable: "This machine's daemon is not reachable either.",
+  },
+  /**
+   * A grant this client could open came from a key other than the one it trusts for the machine
+   * (issue #876). A machine's key never changes under the same id, so this is a substitution, or a
+   * corrupted pin -- never a routine event.
+   */
+  machineKeyChanged: {
+    what: "{{machine}} is using a different key than before",
+    detail:
+      "A key for {{machine}} was sealed by {{offered}}, but this app first trusted {{pinned}}. " +
+      "A machine's key never changes, so the relay may be substituting its own. Nothing sealed by " +
+      "the new key was accepted. If {{machine}} was set up again, it will appear as a new machine.",
   },
 };

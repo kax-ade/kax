@@ -953,6 +953,15 @@ still loopback-only, still the same capability check — the window widens, the 
 
 ### 12.3 A loopback capability token (D10)
 
+> **Superseded in part (#746, 2026-09).** The token is now **required by default**: `cadre up`
+> enforces it unless `CADRE_REQUIRE_TOKEN=0` (logged on every start), the desktop webview is handed it
+> by the Tauri shell (`cadre_loopback_token`), and every CLI verb that dials the local daemon reads it
+> from `daemon.lock`. The upgrade also carries an `Origin` allowlist (no header, the Tauri origins,
+> loopback `http` in debug builds, `CADRE_ALLOWED_ORIGINS`), so a web page is refused before it has a
+> socket; the relay-served browser build is not on that list. The token is handed out only for
+> `ws://127.0.0.1:<the lock's port>`. "`requireToken` … that `cadre up` sets"
+> below described an opt-in that no longer exists. The current trust model is DESIGN.md §10.
+
 - At boot the daemon generates 32 random bytes and writes them as `token` in `daemon.lock`, which is
   already `0600` on Unix and inherits the user-profile ACL of `<stateDir>` on Windows.
 - `ClientHello` gains `token: z.string().optional()`. The local `TransportServer` requires a matching

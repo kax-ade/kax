@@ -92,6 +92,15 @@ function typePath(value: string) {
 const add = () => screen.getByRole("button", { name: /^Add$/ });
 
 describe("NewLocalProjectDialog", () => {
+  // A form like every other create dialog: Enter in the field adds, without reaching for the mouse.
+  it("adds on Enter in the path field", async () => {
+    const { controller } = mount();
+
+    await userEvent.type(screen.getByLabelText(/project path/i), "/repo{Enter}");
+
+    await waitFor(() => expect(controller.addDaemonProject).toHaveBeenCalledWith("m-1", "/repo"));
+  });
+
   it("registers the chosen folder rather than only naming a project", async () => {
     const { controller, onClose } = mount();
 

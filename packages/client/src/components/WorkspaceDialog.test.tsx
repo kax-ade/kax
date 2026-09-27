@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import userEvent from "@testing-library/user-event";
 import type { OrgWorkspaceNode } from "@cadre/protocol";
@@ -11,6 +11,7 @@ import { LocalDaemonContext } from "../daemon/context.js";
 import type { LocalDaemonControls } from "../daemon/useLocalDaemon.js";
 import type { DaemonStatus, MachineAdded } from "../platform/localDaemon.js";
 import { WorkspaceDialog } from "./WorkspaceDialog.js";
+import { workspaceInviteLink } from "../relay/invite.js";
 
 const SERVER: JoinedServer = {
   serverId: "http://a.example#u-a",
@@ -239,10 +240,47 @@ describe("WorkspaceDialog join secrets", () => {
     mount(store, controller);
 
     await user.click(screen.getByRole("tab", { name: "Join" }));
-    await user.type(screen.getByLabelText("invite code"), typed);
+    await user.type(screen.getByLabelText("invite link or code"), typed);
     await user.click(screen.getByRole("button", { name: "Join workspace" }));
     return controller;
   }
+
+  /*
+   * The link the invite page actually hands out (#138), built by the same function that page uses,
+   * so the producer and this reader cannot drift apart unnoticed. Every other case in this block
+   * pastes a `key=` link or a bare secret; nothing covered a teammate pasting a `code=` link, which
+   * is the alpha's whole "invite a teammate" step.
+   */
+  it("redeems the invite link the invite page mints, sending only its code", async () => {
+    const controller = await join(workspaceInviteLink(SERVER.relayUrl, "ABCDEFGH23"));
+
+    await waitFor(() => expect(controller.joinWorkspace).toHaveBeenCalledWith("ABCDEFGH23"));
+    expect(controller.joinWorkspace).toHaveBeenCalledTimes(1);
+  });
+
+  /*
+   * A link for another relay is refused before any call, because the code would be redeemed on the
+   * server this dialog is on, where it is not valid, and the failure would read as a bad code.
+   */
+  it("refuses a link for another relay instead of redeeming its code here", async () => {
+    const controller = await join(workspaceInviteLink("https://elsewhere.example", "ABCDEFGH23"));
+
+    await waitFor(() =>
+      expect(screen.getByText("That invite is for https://elsewhere.example. Join that server first.")).toBeDefined(),
+    );
+    expect(controller.joinWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("tells the reader the box takes the link as well as the code", async () => {
+    const user = userEvent.setup();
+    const { store, controller } = seed([]);
+    mount(store, controller);
+
+    await user.click(screen.getByRole("tab", { name: "Join" }));
+
+    expect(screen.getByText("Invite link or code")).toBeDefined();
+    expect(screen.getByText(/Paste the invite link or code/)).toBeDefined();
+  });
 
   it("never redeems a key the link named as one, even when enrolling fails", async () => {
     const controller = await join(`cadre://join?key=${KEY}&relay=http://a.example`);
@@ -287,7 +325,7 @@ describe("WorkspaceDialog join secrets", () => {
     );
 
     await user.click(screen.getByRole("tab", { name: "Join" }));
-    await user.type(screen.getByLabelText("invite code"), "ABCDEFGH23");
+    await user.type(screen.getByLabelText("invite link or code"), "ABCDEFGH23");
     await user.click(screen.getByRole("button", { name: "Join workspace" }));
 
     await waitFor(() => expect(screen.getByText("that invite has expired")).toBeDefined());
@@ -314,7 +352,7 @@ describe("WorkspaceDialog join secrets", () => {
     );
 
     await user.click(screen.getByRole("tab", { name: "Join" }));
-    await user.type(screen.getByLabelText("invite code"), "a-secret-of-some-other-shape");
+    await user.type(screen.getByLabelText("invite link or code"), "a-secret-of-some-other-shape");
     await user.click(screen.getByRole("button", { name: "Join workspace" }));
 
     await waitFor(() => expect(daemon.addThisMachine).toHaveBeenCalled());
@@ -366,7 +404,7 @@ describe("WorkspaceDialog join secrets", () => {
     );
 
     await user.click(screen.getByRole("tab", { name: "Join" }));
-    await user.type(screen.getByLabelText("invite code"), `cadre://join?key=${KEY}`);
+    await user.type(screen.getByLabelText("invite link or code"), `cadre://join?key=${KEY}`);
     await user.click(screen.getByRole("button", { name: "Join workspace" }));
 
     await waitFor(() => expect(screen.getByText("closed")).toBeDefined());
@@ -374,5 +412,34 @@ describe("WorkspaceDialog join secrets", () => {
     // Nothing was stopped or started on the way. The uplink comes up by itself.
     expect(daemon.restart).not.toHaveBeenCalled();
     expect(screen.queryByRole("status")).toBeNull();
+  });
+});
+
+/**
+ * Every workspace is a trusted-relay one, and private (end-to-end encrypted) is a future feature the
+ * relay refuses to create. The dialog shows both, with private disabled, and never sends a
+ * `trustMode` - so there is no path from here to the relay's "not available yet" 400.
+ */
+describe("WorkspaceDialog trust mode", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("offers trusted relay and shows private as not yet available", async () => {
+    const user = userEvent.setup();
+    const { store, controller, createWorkspace } = seed([]);
+    mount(store, controller);
+
+    const trusted = screen.getByRole("radio", { name: /Trusted relay/ }) as HTMLInputElement;
+    const privateMode = screen.getByRole("radio", { name: /Private \(end-to-end encrypted\)/ }) as HTMLInputElement;
+    expect(trusted.checked).toBe(true);
+    expect(privateMode.disabled).toBe(true);
+    expect(privateMode.checked).toBe(false);
+    expect(screen.getByText("Coming in a later release.")).not.toBeNull();
+
+    await user.click(privateMode);
+    expect(privateMode.checked).toBe(false);
+
+    await user.type(screen.getByLabelText("new workspace name"), "Alpha Team");
+    await user.click(createButton());
+    await waitFor(() => expect(createWorkspace).toHaveBeenCalledWith("Alpha Team"));
   });
 });

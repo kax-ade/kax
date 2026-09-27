@@ -14,10 +14,11 @@ import { pluginFrameLoaderState, whenPluginFrameLoaderResolved } from "./pluginF
 import { readPluginAssetText } from "./pluginAssets.js";
 import { machinePlugin, onMachinePluginsChanged, pluginContributionStatus, type PluginContributionStatus } from "./pluginRegistry.js";
 import { pluginHostRuntime } from "../plugins/hostRuntime.js";
+import { migratedContributionId, migratedPluginId } from "../plugins/builtinPluginIds.js";
 import { pluginSaveDirty, onPluginSaveChanged, confirmPluginClose, guardPluginNavigation } from "./pluginSaves.js";
 import { pluginTabState, samePluginTabState, type PluginTabState } from "./pluginRestore.js";
 import { registerGodotPlayFrame, type GodotPlayFrame } from "../plugins/godotPlayNative.js";
-import { addPortal, type PortalHandle } from "./portals.js";
+import { createPortalSlot } from "./portals.js";
 import { PluginTabPlaceholder } from "../components/PluginTabPlaceholder.js";
 
 export const PLUGIN_PANE_SCHEME = "cadre-plugin";
@@ -106,8 +107,12 @@ export function deserializePluginEditor(raw: string): PluginEditorRef | undefine
   if (typeof ref !== "object" || ref === null) return undefined;
   const r = ref as Record<string, unknown>;
   const str = (key: string): string | undefined => (typeof r[key] === "string" && (r[key] as string).length > 0 ? (r[key] as string) : undefined);
-  const pluginId = str("pluginId"), contributionId = str("contributionId"), machineId = str("machineId"), title = str("title");
-  if (!pluginId || !contributionId || !machineId || !title) return undefined;
+  const storedPluginId = str("pluginId"), storedContributionId = str("contributionId"), machineId = str("machineId"), title = str("title");
+  if (!storedPluginId || !storedContributionId || !machineId || !title) return undefined;
+  // A tab written before the `cadre.*` rename carries flat ids; restored inputs bypass openPlugin,
+  // so this is the one place they are renamed -- before the Gear Zero checks below read them.
+  const pluginId = migratedPluginId(storedPluginId);
+  const contributionId = migratedContributionId(storedPluginId, storedContributionId);
   // An optional link that is present but empty is refused, not dropped: dropping `sessionId: ""`
   // would quietly turn a chat's tab into its project's.
   for (const key of ["workspacePath", "sessionId", "contextId", "scopeLabel"]) {
@@ -118,7 +123,17 @@ export function deserializePluginEditor(raw: string): PluginEditorRef | undefine
   if (str("sessionId")) out.sessionId = str("sessionId");
   if (str("contextId")) out.contextId = str("contextId");
   if (str("scopeLabel")) out.scopeLabel = str("scopeLabel");
-  return validPluginScope(out) ? out : undefined;
+  if (!validPluginScope(out)) return undefined;
+  if (pluginId === "cadre.gear-zero-sync" && contributionId === "cadre.gear-zero-sync.help") {
+    // Restored inputs bypass openPlugin; the retired lobby now belongs to the machine-scoped Help package.
+    return { pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.editor", machineId,
+      contextId: out.contextId, title: "Gear Zero Assistant" };
+  }
+  if (pluginId === "cadre.gear-zero-sync" || pluginId === "cadre.gear-zero-help" || pluginId === "cadre.gear-zero-assets") {
+    const contribution = bundledPluginManifest(pluginId)?.contributions.find(c => c.id === contributionId);
+    if (contribution?.kind === "editor") out.title = contribution.title;
+  }
+  return out;
 }
 
 /**
@@ -534,7 +549,7 @@ export class PluginFrameController {
     if (this.disposed || !this.host || this.notice) return;
     const notice = document.createElement("div");
     notice.setAttribute("role", "alert");
-    notice.style.cssText = "position:absolute;inset:0;padding:24px;background:var(--vscode-editor-background);color:var(--vscode-editor-foreground);font:14px/1.5 system-ui;z-index:1";
+    notice.style.cssText = "position:absolute;inset:0;overflow-y:auto;overflow-wrap:anywhere;padding:24px;background:var(--background);color:var(--foreground);font:14px/1.5 var(--font-body, system-ui);z-index:1";
     notice.textContent = text;
     this.host.style.position = "relative";
     this.host.appendChild(notice);
@@ -748,21 +763,21 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
       // Over the frame host rather than beside it: the frame host keeps its room while empty, so a
       // sibling would get half the column. The column is positioned for exactly this.
       const host = document.createElement("div");
-      host.style.cssText = "position:absolute;inset:0;display:none;background:var(--vscode-editor-background)";
+      host.style.cssText = "position:absolute;inset:0;display:none;background:var(--background)";
       host.setAttribute("data-cadre-plugin-placeholder-host", "");
       if (getComputedStyle(column).position === "static") column.style.position = "relative";
       column.appendChild(host);
-      let portal: PortalHandle | undefined;
+      // A slot, not a bare `addPortal`: showing one commits synchronously and can reconcile the
+      // controller again mid-call, which must not leave a second "Loading…" over a live frame.
+      const slot = createPortalSlot(host);
       return {
         show(state, target) {
           const node = <PluginTabPlaceholder state={state} target={target} title={titleOf()} onClose={() => { void closePluginTab(target); }} />;
-          if (portal) portal.update(node); else portal = addPortal(host, node);
-          host.style.display = "flex";
+          if (slot.show(node)) host.style.display = "flex";
         },
         hide() {
-          portal?.dispose();
-          portal = undefined;
           host.style.display = "none";
+          slot.hide();
         },
         dispose() { this.hide(); host.remove(); },
       };
@@ -802,7 +817,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
         const column = document.createElement("div");
         column.style.cssText = "height:100%;display:flex;flex-direction:column;overflow:hidden";
         const contextLabel = document.createElement("div");
-        contextLabel.className = "shrink-0 truncate border-b border-border px-3 py-1 text-xs text-muted-foreground";
+        contextLabel.className = "shrink-0 truncate border-b border-border px-3 py-1 font-mono text-xs text-muted-foreground";
         contextLabel.setAttribute("data-cadre-plugin-context", "");
         contextLabel.hidden = true;
         const host = document.createElement("div");

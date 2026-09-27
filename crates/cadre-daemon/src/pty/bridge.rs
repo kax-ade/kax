@@ -209,7 +209,11 @@ impl PtySubscriber {
     /// registered capabilities has.
     #[must_use]
     pub fn text(send: EventSender) -> Self {
-        Self { send, send_binary: None, buffered_bytes: None }
+        Self {
+            send,
+            send_binary: None,
+            buffered_bytes: None,
+        }
     }
 }
 
@@ -266,7 +270,9 @@ impl PtyBridgeOptions {
             subscriber_limit_bytes: DEFAULT_PTY_SUBSCRIBER_LIMIT_BYTES,
             max_pause_ms: DEFAULT_PTY_MAX_PAUSE_MS,
             timers,
-            now: Arc::new(|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+            now: Arc::new(|| {
+                chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+            }),
             on_activity: None,
         }
     }
@@ -372,13 +378,17 @@ impl PtyBridge {
         options: PtyBridgeOptions,
     ) -> Arc<Self> {
         let ring = PtyRing::new(PtyRingOptions {
-            limit_bytes: options.ring_bytes.unwrap_or(super::ring::DEFAULT_PTY_RING_BYTES),
+            limit_bytes: options
+                .ring_bytes
+                .unwrap_or(super::ring::DEFAULT_PTY_RING_BYTES),
             max_age_ms: options.ring_max_age_ms,
             ..PtyRingOptions::default()
         });
         let ring = match options.ring_now {
             Some(now) => PtyRing::new(PtyRingOptions {
-                limit_bytes: options.ring_bytes.unwrap_or(super::ring::DEFAULT_PTY_RING_BYTES),
+                limit_bytes: options
+                    .ring_bytes
+                    .unwrap_or(super::ring::DEFAULT_PTY_RING_BYTES),
                 max_age_ms: options.ring_max_age_ms,
                 now,
             }),
@@ -436,12 +446,18 @@ impl PtyBridge {
 
     #[must_use]
     pub fn cols(&self) -> i64 {
-        self.channel.cols().filter(|c| *c > 0).unwrap_or(FALLBACK_COLS)
+        self.channel
+            .cols()
+            .filter(|c| *c > 0)
+            .unwrap_or(FALLBACK_COLS)
     }
 
     #[must_use]
     pub fn rows(&self) -> i64 {
-        self.channel.rows().filter(|r| *r > 0).unwrap_or(FALLBACK_ROWS)
+        self.channel
+            .rows()
+            .filter(|r| *r > 0)
+            .unwrap_or(FALLBACK_ROWS)
     }
 
     /// The PTY child's pid, so the daemon can record the process it owns (§2.2).
@@ -695,14 +711,20 @@ impl PtyBridge {
             return true;
         }
         let mut state = self.state.lock().unwrap();
-        let Some(slot) = state.cursor_requests.iter_mut().find(|(id, _)| id == connection_id) else {
+        let Some(slot) = state
+            .cursor_requests
+            .iter_mut()
+            .find(|(id, _)| id == connection_id)
+        else {
             return false;
         };
         if slot.1 < count {
             return false;
         }
         slot.1 -= count;
-        state.cursor_requests.retain(|(_, outstanding)| *outstanding > 0);
+        state
+            .cursor_requests
+            .retain(|(_, outstanding)| *outstanding > 0);
         if state.cursor_requests.is_empty() {
             cancel(&mut state.cancel_cursor_expiry);
         }
@@ -749,7 +771,9 @@ impl PtyBridge {
             // would animate a spinner for a session that has ended and nothing would contradict it.
             if !state.idle {
                 state.idle = true;
-                state.out.push(Delivery::Activity(Box::new(self.activity_msg(true))));
+                state
+                    .out
+                    .push(Delivery::Activity(Box::new(self.activity_msg(true))));
             }
             if state.paused {
                 state.paused = false;
@@ -832,7 +856,12 @@ impl PtyBridge {
     /// viewer, whose emulator answers it exactly as it would a live one. Without this the viewer's
     /// answer would take the turn lease, which is #295 for everybody who opens the terminal after the
     /// query went past.
-    fn license_replayed_queries(&self, state: &mut BridgeState, connection_id: &str, screen: &[u8]) {
+    fn license_replayed_queries(
+        &self,
+        state: &mut BridgeState,
+        connection_id: &str,
+        screen: &[u8],
+    ) {
         self.license(state, connection_id, super::count_cursor_requests(screen));
     }
 
@@ -842,11 +871,21 @@ impl PtyBridge {
         if found == 0 {
             return;
         }
-        match state.cursor_requests.iter_mut().find(|(id, _)| id == connection_id) {
-            Some(slot) => slot.1 = slot.1.saturating_add(found).min(MAX_OUTSTANDING_CURSOR_REQUESTS),
-            None => state
-                .cursor_requests
-                .push((connection_id.to_string(), found.min(MAX_OUTSTANDING_CURSOR_REQUESTS))),
+        match state
+            .cursor_requests
+            .iter_mut()
+            .find(|(id, _)| id == connection_id)
+        {
+            Some(slot) => {
+                slot.1 = slot
+                    .1
+                    .saturating_add(found)
+                    .min(MAX_OUTSTANDING_CURSOR_REQUESTS)
+            }
+            None => state.cursor_requests.push((
+                connection_id.to_string(),
+                found.min(MAX_OUTSTANDING_CURSOR_REQUESTS),
+            )),
         }
         self.arm_cursor_expiry(state);
     }
@@ -957,9 +996,10 @@ impl PtyBridge {
                 }
                 None => {
                     let msg = text.get_or_insert_with(|| self.output_msg(seq, &bytes));
-                    state
-                        .out
-                        .push(Delivery::Text(Arc::clone(&subscriber.send), Box::new(msg.clone())));
+                    state.out.push(Delivery::Text(
+                        Arc::clone(&subscriber.send),
+                        Box::new(msg.clone()),
+                    ));
                 }
             }
         }
@@ -977,7 +1017,9 @@ impl PtyBridge {
         match &subscriber.send_binary {
             None => {
                 let msg = self.snapshot_msg(&snapshot);
-                state.out.push(Delivery::Text(Arc::clone(&subscriber.send), Box::new(msg)));
+                state
+                    .out
+                    .push(Delivery::Text(Arc::clone(&subscriber.send), Box::new(msg)));
             }
             Some(send_binary) => {
                 let header = self.snapshot_header(snapshot.seq, snapshot.truncated);
@@ -1103,7 +1145,12 @@ impl PtyBridge {
         if state.disposed {
             return;
         }
-        let worst = state.subscribers.iter().map(|(_, s)| backlog_of(s)).max().unwrap_or(0);
+        let worst = state
+            .subscribers
+            .iter()
+            .map(|(_, s)| backlog_of(s))
+            .max()
+            .unwrap_or(0);
         if !state.paused {
             if worst <= self.high_water_bytes {
                 return;
@@ -1234,7 +1281,10 @@ impl PtyBridge {
                 message,
             }),
         };
-        state.out.push(Delivery::Text(Arc::clone(&subscriber.send), Box::new(event)));
+        state.out.push(Delivery::Text(
+            Arc::clone(&subscriber.send),
+            Box::new(event),
+        ));
     }
 
     // -------------------------------------------------------------- activity
@@ -1248,7 +1298,9 @@ impl PtyBridge {
         cancel(&mut state.cancel_idle);
         if state.idle {
             state.idle = false;
-            state.out.push(Delivery::Activity(Box::new(self.activity_msg(false))));
+            state
+                .out
+                .push(Delivery::Activity(Box::new(self.activity_msg(false))));
         }
         self.arm_idle(state);
     }
@@ -1275,7 +1327,9 @@ impl PtyBridge {
                     return;
                 }
                 state.idle = true;
-                state.out.push(Delivery::Activity(Box::new(bridge.activity_msg(true))));
+                state
+                    .out
+                    .push(Delivery::Activity(Box::new(bridge.activity_msg(true))));
                 std::mem::take(&mut state.out)
             };
             bridge.deliver(out);
@@ -1292,7 +1346,8 @@ impl PtyBridge {
     /// [`Self::runtime`].
     fn schedule(&self, ms: u64, cb: impl FnOnce() + Send + 'static) -> Cancel {
         let _guard = self.runtime.as_ref().map(tokio::runtime::Handle::enter);
-        self.timers.schedule(Duration::from_millis(ms), Box::new(cb))
+        self.timers
+            .schedule(Duration::from_millis(ms), Box::new(cb))
     }
 
     fn deliver(&self, out: Vec<Delivery>) {
@@ -1333,7 +1388,10 @@ fn set_subscriber(
 /// backpressure rather than its subscription — the same verdict the TypeScript reaches through a
 /// `try/catch` it needs and this does not.
 fn backlog_of(subscriber: &PtySubscriber) -> u64 {
-    subscriber.buffered_bytes.as_ref().map_or(0, |probe| probe())
+    subscriber
+        .buffered_bytes
+        .as_ref()
+        .map_or(0, |probe| probe())
 }
 
 fn cancel(slot: &mut Option<Cancel>) {

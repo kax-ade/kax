@@ -49,6 +49,15 @@ export const spawn = {
     addFolder: "Add folder…",
     providerAria: "provider",
     providerPlaceholder: "Provider",
+    /** A verdict is being fetched. Not a fault, and deliberately not worded as one. */
+    vendorTesting: "Testing…",
+    /**
+     * The fallback under a refused vendor when the machine sent no sentence of its own. Rare — both
+     * the resolver and a failed turn carry their own words — and deliberately vague, because
+     * inventing a specific reason is the thing this whole feature exists to stop.
+     */
+    vendorUnusable: "Not usable on this machine",
+    configureProviders: "Configure providers…",
     modelAria: "model",
     modelPlaceholder: "Model",
     worktreeAria: "run in",
@@ -154,15 +163,16 @@ export const spawn = {
     noPtyAdapter:
       "This machine can run {{vendor}}, but not in a terminal: its daemon advertises no {{vendor}} terminal adapter - usually because <mono>node-pty</mono> failed to load there. Another machine may still offer one.",
     /**
-     * The product-wide gate (D9). Exported from `SpawnModeChoice.tsx` as `TERMINAL_GATED_NOTE`,
-     * which reads *this* value so the session pane and the terminal placeholder cannot drift from
-     * the copy the spawn dialog shows.
+     * Why chat is the only way a session runs (#752). Read by `SessionModeBadge` and the terminal
+     * placeholder, so the badge, the pane and the spawn dialog cannot drift apart.
+     *
+     * It used to name the internal Preview gate and the release process behind it, which a reader of
+     * a shipped build has no way to act on. What is left is what they *can* act on: this is the
+     * product, not a fault in front of them, and no other machine will differ.
      */
     terminalGated:
-      "Terminal (pty) bindings are gated off for the CADRE Preview, so this conversation can only run as "
-      + "a chat binding. The terminal adapter is retained rather than removed - it is held back because "
-      + "its approval gate can fail open - so this is a product decision rather than a fault of this "
-      + "session, and no other machine running this build will differ.",
+      "Terminal (pty) bindings are not available in this release, so this conversation runs as a chat "
+      + "binding. This is the same on every machine running this build.",
     costsAria: "terminal mode costs",
     costBothViews:
       "Chat and Terminal are both available from the start, and switching between them costs nothing - one agent process feeds both.",
@@ -172,8 +182,9 @@ export const spawn = {
       "Tool calls that write, run commands or reach the network wait for an Allow / Deny here, for up to ten minutes. Nobody answering means the call is refused, so a session left alone stops rather than carrying on.",
     /** The JSX writes the apostrophe as `&apos;`; a plain `'` here renders the same character. */
     costApprovalSettings: "Approval settings come from the CLI's own configuration, not from CADRE.",
-    chatOnly:
-      "Token-by-token chat with Allow / Deny prompts here, and no terminal. Adding one later restarts the agent.",
+    // No "adding one later restarts the agent" (#752): with terminals out of this release there is
+    // no later to add one in, and the badge that shows this is on every chat session.
+    chatOnly: "Token-by-token chat with Allow / Deny prompts here, and no terminal.",
   },
 
   /**
@@ -263,6 +274,9 @@ export const spawn = {
     keystrokes: "Your keystrokes were not sent",
     terminalSwitch: "Your switch to the terminal was not sent",
     stop: "Your stop request was not sent",
+    /** The MCP column's two. A refresh and a restart fail differently and are worth saying apart. */
+    mcpRefresh: "Your MCP refresh was not sent",
+    restart: "Your restart was not sent",
     modelSwitch: "Your model change was not sent",
     permissionMode: "Your approval setting was not sent",
     /** `{{decision}}` is the wire enum the user chose (`approve`, `deny`, ...), never translated. */

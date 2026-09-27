@@ -179,29 +179,32 @@
 #![warn(missing_docs, missing_debug_implementations)]
 
 pub mod channel;
+pub mod device_cert;
 pub mod forwarder;
 pub mod grants;
 pub mod host;
 pub mod multi_machine;
 pub mod relay_transport;
 pub mod rest;
+pub mod root_pins;
 
 pub use channel::{
     mirror_openness, ChannelError, PeerChannel, WebRtcChannel, CHANNEL_QUEUE_DEPTH,
     DEFAULT_CHANNEL_MESSAGE_LIMIT, WEBRTC_RS_MESSAGE_CEILING,
 };
 pub use forwarder::{
-    BinaryReplier, Caller, ClaimLease, LogSink, MachineIdentity,
-    ForwarderError, RelayForwarder, RelayForwarderOptions, MACHINE_SCOPE_CONNECTION_PREFIX,
+    BinaryReplier, Caller, ClaimLease, ForwarderError, LogSink, MachineIdentity, RelayForwarder,
+    RelayForwarderOptions, MACHINE_SCOPE_CONNECTION_PREFIX, OWNER_PIN_KEY,
 };
-pub use grants::{seal_key_to, share_devices, GranteeDevice, GrantScope, Grantees};
+pub use grants::{seal_key_to, share_devices, GrantScope, GranteeDevice, Grantees};
 pub use host::{ForwarderHost, ManagerHost};
 pub use multi_machine::{
-    ClientFactory,
-    MachineDialChange, MachineDialFailure, MultiMachineTransport, MultiMachineTransportOptions,
-    DIAL_BASE_MS, DIAL_MAX_MS,
+    ClientFactory, MachineDialChange, MachineDialFailure, MultiMachineTransport,
+    MultiMachineTransportOptions, DIAL_BASE_MS, DIAL_MAX_MS,
 };
 pub use relay_transport::{
-    RelayEventHandler, RelayIdentity, RelayTransportClient, RelayTransportClientOptions,
+    FileMachineKeyPins, MachineKeyPinStore, RelayEventHandler, RelayIdentity, RelayTransportClient,
+    RelayTransportClientOptions,
 };
 pub use rest::{RelayRest, RelayRestError};
+pub use root_pins::{FileRootPins, MemoryRootPins, RootPinStore};

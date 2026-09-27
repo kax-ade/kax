@@ -33,6 +33,20 @@ pub trait Transport: Send + Sync + std::fmt::Debug {
 
 type Pending = Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<Result<Value, String>>>>>;
 
+// Removing on drop also covers a request future cancelled by a timeout.
+struct PendingRequest<'a> {
+    pending: &'a Pending,
+    id: String,
+}
+impl Drop for PendingRequest<'_> {
+    fn drop(&mut self) {
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.id);
+    }
+}
+
 /// A notification handler: the method and its params.
 pub type NotificationHandler = Box<dyn Fn(&str, &Value) + Send + Sync>;
 /// A server-request handler: the JSON-RPC id to answer, the method, and its params.
@@ -131,17 +145,25 @@ impl JsonRpcClient {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(id.to_string(), tx);
-        self.transport.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
-        rx.await.unwrap_or_else(|_| Err("the codex app-server transport closed".to_string()))
+        let _request = PendingRequest {
+            pending: &self.pending,
+            id: id.to_string(),
+        };
+        self.transport
+            .send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        rx.await
+            .unwrap_or_else(|_| Err("the codex app-server transport closed".to_string()))
     }
 
     pub fn notify(&self, method: &str, params: Value) {
-        self.transport.send(&json!({ "jsonrpc": "2.0", "method": method, "params": params }));
+        self.transport
+            .send(&json!({ "jsonrpc": "2.0", "method": method, "params": params }));
     }
 
     /// Answer a server request.
     pub fn respond(&self, id: &Value, result: Value) {
-        self.transport.send(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+        self.transport
+            .send(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
     }
 
     pub fn close(&self) {
@@ -187,7 +209,11 @@ impl ScriptedTransport {
 
     /// Deliver an inbound frame.
     pub fn feed(&self, value: Value) {
-        if let Some(tx) = self.feed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref()
+        if let Some(tx) = self
+            .feed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
         {
             let _ = tx.send(value);
         }
@@ -195,13 +221,19 @@ impl ScriptedTransport {
 
     /// End the inbound stream, as a child exiting would.
     pub fn end(&self) {
-        self.feed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        self.feed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
     }
 
     /// Everything the client wrote.
     #[must_use]
     pub fn sent(&self) -> Vec<Value> {
-        self.sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        self.sent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Wait until the client has written `n` messages, or give up. Returns whether it did.
@@ -224,7 +256,10 @@ impl ScriptedTransport {
 #[async_trait]
 impl Transport for ScriptedTransport {
     fn send(&self, message: &Value) {
-        self.sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(message.clone());
+        self.sent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(message.clone());
     }
     async fn recv(&self) -> Option<Value> {
         self.rx.lock().await.recv().await
@@ -254,6 +289,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn issue_646_a_dropped_request_releases_its_pending_entry() {
+        let transport = loopback(None);
+        let client = JsonRpcClient::new(Arc::clone(&transport) as Arc<dyn Transport>);
+        let requesting = Arc::clone(&client);
+        let task =
+            tokio::spawn(async move { requesting.request("turn/interrupt", json!({})).await });
+        assert!(transport.wrote(1).await);
+        assert_eq!(client.pending.lock().unwrap().len(), 1);
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(client.pending.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn a_request_resolves_with_its_own_answer_and_not_another() {
         let transport = loopback(None);
         let client = JsonRpcClient::new(Arc::clone(&transport) as Arc<dyn Transport>);
@@ -266,7 +315,8 @@ mod tests {
         assert!(transport.wrote(1).await);
         // An answer to a request nobody made must not resolve ours.
         transport.feed(json!({ "jsonrpc": "2.0", "id": 99, "result": { "wrong": true } }));
-        transport.feed(json!({ "jsonrpc": "2.0", "id": 1, "result": { "thread": { "id": "t-1" } } }));
+        transport
+            .feed(json!({ "jsonrpc": "2.0", "id": 1, "result": { "thread": { "id": "t-1" } } }));
         let answer = pending.await.unwrap().unwrap();
         assert_eq!(answer["thread"]["id"], json!("t-1"));
     }
@@ -281,8 +331,9 @@ mod tests {
             tokio::spawn(async move { client.request("turn/start", json!({})).await })
         };
         assert!(transport.wrote(1).await);
-        transport
-            .feed(json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -1, "message": "no thread" } }));
+        transport.feed(
+            json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -1, "message": "no thread" } }),
+        );
         assert_eq!(pending.await.unwrap().unwrap_err(), "no thread");
     }
 
@@ -310,7 +361,9 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::<String>::new()));
         let sink = Arc::clone(&seen);
         client.start(ClientHandlers {
-            on_notification: Box::new(move |method, _| sink.lock().unwrap().push(method.to_string())),
+            on_notification: Box::new(move |method, _| {
+                sink.lock().unwrap().push(method.to_string())
+            }),
             on_server_request: Box::new(|_, _, _| {}),
         });
         transport.feed(json!({ "hello": "world" }));

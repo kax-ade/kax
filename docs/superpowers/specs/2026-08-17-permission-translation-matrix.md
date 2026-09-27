@@ -76,7 +76,7 @@ right citation for `sessionScopedApprovals` and is replaced above.
 
 | Artifact | How it was obtained | Identity |
 |---|---|---|
-| Codex app-server schemas | `codex.exe app-server generate-json-schema --out <dir>` | `codex-cli 0.147.0` (`C:\Users\ADMIN\AppData\Local\Programs\OpenAI\Codex\bin\codex.exe`) |
+| Codex app-server schemas | `codex.exe app-server generate-json-schema --out <dir>` | `codex-cli 0.147.0` (`C:\Users\<you>\AppData\Local\Programs\OpenAI\Codex\bin\codex.exe`) |
 | ACP v1 schema | `gh api repos/agentclientprotocol/agent-client-protocol/contents/schema/v1/schema.json` | blob `a01db8187e2684a5583b36dbdf938362a4ed10e5`; repo HEAD `7b160aeda86d123f37f7a9d201e642cd7ee12ef5` (2026-08-17) |
 | CADRE code | this worktree | `f9602fd` (`origin/main`, "reduce packages/adapter to the normalizers a browser runs") |
 

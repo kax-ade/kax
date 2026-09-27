@@ -1,6 +1,6 @@
 import { registerPluginBridgeMethod } from "../workbench/pluginBridge.js";
 /**
- * A deterministic workspace of models for the 3d-previewer scenarios.
+ * A deterministic workspace of models for the cadre.3d-previewer scenarios.
  *
  * The viewer's frame is the product document: it asks the host for the workspace's models over the
  * bridge and draws them with three.js. A scenario that enabled the plugin and nothing else would
@@ -267,7 +267,7 @@ export function installThreeDPreviewerFixture(store: { getState(): PluginWriteSt
     {path:"TreeTrunk",name:"TreeTrunk",type:"MeshInstance3D",meshes:1,visible:true,materials:["bark"]},
     {path:"TreeCanopy",name:"TreeCanopy",type:"MeshInstance3D",meshes:1,visible:true,materials:["leaves"]},
   ];
-  const sceneMethod = (method:string, handler:(params:any)=>unknown) => sceneDisposers.push(registerPluginBridgeMethod("3d-previewer","3d-previewer.editor",method,{handler}));
+  const sceneMethod = (method:string, handler:(params:any)=>unknown) => sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer","cadre.3d-previewer.editor",method,{handler}));
   sceneMethod("scene.list",()=>({ok:true,value:{scenes:[{projectId:".",path:"res://scenes/garden.tscn",name:"garden.tscn",isMain:true}],truncated:false}}));
   sceneMethod("scene.preview",()=>({ok:true,value:{file:".cadre/scene-assets/fixture.glb",fingerprint:"fixture-v1",nodes:sceneNodes,total:4,next:null,warnings:[],groups:sceneGroups,scripts:[]}}));
   sceneMethod("scene.cancel",()=>({ok:true,value:{cancelled:true}}));

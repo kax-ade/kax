@@ -45,7 +45,9 @@ test("a virtual server can be joined from the corner, and the rail fills", async
 
   // The roster the connection would have delivered, which the scenario seeds on the switch: the
   // rail lists the server just joined, not the pins of one that was there before.
-  await expect(page.getByRole("button", { name: "Acme" })).toBeVisible();
+  // `exact`, because this workspace's project is called "Acme App" and its heading now carries three
+  // controls whose accessible names all contain "Acme". The rail's workspace button is the subject.
+  await expect(page.getByRole("button", { name: "Acme", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Design Guild" })).toBeVisible();
 
   // And the corner now names the membership rather than offering only a way in.

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Gear Cadre",
-  "version": "0.2.0",
+  "version": "0.2.18",
   "identifier": "dev.cadre.desktop",
   "build": {
     "frontendDist": "../dist",
@@ -29,7 +29,8 @@
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
     "externalBin": ["binaries/cadre"],
     "resources": {
-      "plugin-bundles/": "plugin-bundles/"
+      "plugin-bundles/": "plugin-bundles/",
+      "../../../THIRD_PARTY_NOTICES": "THIRD_PARTY_NOTICES"
     },
     "macOS": {
       "minimumSystemVersion": "13.0"

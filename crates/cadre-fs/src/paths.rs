@@ -512,7 +512,10 @@ mod tests {
     fn sibling_sharing_the_roots_prefix_is_not_under_it() {
         assert!(!is_under_root("/srv/project", "/srv/project-secrets/x"));
         assert!(!is_under_root("/srv/project", "/srv/projectx"));
-        assert!(!is_under_root(r"C:\srv\project", r"C:\srv\project-secrets\x"));
+        assert!(!is_under_root(
+            r"C:\srv\project",
+            r"C:\srv\project-secrets\x"
+        ));
     }
 
     #[test]
@@ -654,7 +657,10 @@ mod tests {
         // state no caller can see. Node's `isAbsolute` agrees it is relative; the danger is a port
         // that looks at the `C:` and calls it absolute.
         assert_eq!(classify(Flavor::Windows, "C:foo"), PathKind::Relative);
-        assert_eq!(classify(Flavor::Windows, r"C:..\..\Windows"), PathKind::Relative);
+        assert_eq!(
+            classify(Flavor::Windows, r"C:..\..\Windows"),
+            PathKind::Relative
+        );
         assert_eq!(classify(Flavor::Windows, r"C:\foo"), PathKind::Absolute);
         assert_eq!(classify(Flavor::Windows, "C:/foo"), PathKind::Absolute);
     }
@@ -664,8 +670,14 @@ mod tests {
         // The divergence documented on `classify`. Node calls `\srv\project` absolute and binds it
         // to the daemon's current drive; this port refuses it, so no reply can ever carry a drive
         // letter the caller did not send.
-        assert_eq!(classify(Flavor::Windows, r"\srv\project"), PathKind::Relative);
-        assert_eq!(classify(Flavor::Windows, "/srv/project"), PathKind::Relative);
+        assert_eq!(
+            classify(Flavor::Windows, r"\srv\project"),
+            PathKind::Relative
+        );
+        assert_eq!(
+            classify(Flavor::Windows, "/srv/project"),
+            PathKind::Relative
+        );
     }
 
     #[test]
@@ -692,7 +704,10 @@ mod tests {
 
     #[test]
     fn unc_shares_are_absolute_and_contain_their_own_children() {
-        assert_eq!(classify(Flavor::Windows, r"\\srv\share\x"), PathKind::Absolute);
+        assert_eq!(
+            classify(Flavor::Windows, r"\\srv\share\x"),
+            PathKind::Absolute
+        );
         assert!(matches!(
             classify(Flavor::Windows, r"\\srv"),
             PathKind::Unsupported(_)
@@ -751,7 +766,10 @@ mod tests {
             r"C:\srv\project\NUL\child.txt",
             r"C:\srv\project\nul.",
         ] {
-            assert!(has_reserved_device_component(f, path), "{path} was not caught");
+            assert!(
+                has_reserved_device_component(f, path),
+                "{path} was not caught"
+            );
         }
         for path in [
             r"C:\srv\project\NULL.txt",
@@ -762,7 +780,10 @@ mod tests {
             assert!(!has_reserved_device_component(f, path), "{path} was caught");
         }
         // POSIX has no device names in the filesystem namespace; `NUL` there is a file.
-        assert!(!has_reserved_device_component(Flavor::Posix, "/srv/project/NUL"));
+        assert!(!has_reserved_device_component(
+            Flavor::Posix,
+            "/srv/project/NUL"
+        ));
     }
 
     // ---------------------------------------------------------------- //
@@ -797,7 +818,10 @@ mod tests {
         assert_eq!(compute_parent(Flavor::Windows, r"C:\\"), None);
         assert_eq!(compute_parent(Flavor::Windows, r"\\srv\share"), None);
         assert_eq!(compute_parent(Flavor::Posix, "/"), None);
-        assert_eq!(compute_parent(Flavor::Windows, r"C:\a"), Some(r"C:\".into()));
+        assert_eq!(
+            compute_parent(Flavor::Windows, r"C:\a"),
+            Some(r"C:\".into())
+        );
         assert_eq!(compute_parent(Flavor::Posix, "/a/b"), Some("/a".into()));
     }
 

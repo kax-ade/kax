@@ -5,4 +5,12 @@
  * No `as const`: values must widen to `string`, or the `zh-CN` mirror could never be assigned
  * `typeof` this object (see catalogs/zh-CN/index.ts).
  */
-export const common = {};
+export const common = {
+  attribution: {
+    /**
+     * A decider whose identity is only what their local connection claimed (#893): the daemon
+     * records `origin: "local"` on the approval or answer. `{{name}}` is that claimed name.
+     */
+    localUnverified: "{{name}} (local, unverified)",
+  },
+};

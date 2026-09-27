@@ -195,7 +195,10 @@ impl ArchiveClientLike for ArchiveClient {
     ) -> Result<ArchiveContentsResponse> {
         let mut query = Vec::new();
         if let Some(machine_id) = options.grant_machine_id.as_deref() {
-            query.push(format!("grantMachineId={}", encode_uri_component(machine_id)));
+            query.push(format!(
+                "grantMachineId={}",
+                encode_uri_component(machine_id)
+            ));
         }
         if let Some(fork_session) = options.grant_session_id.as_deref() {
             query.push(format!(
@@ -285,11 +288,7 @@ impl ArchiveClientLike for ArchiveClient {
         Ok(())
     }
 
-    async fn post_key_wrap(
-        &self,
-        session_id: &str,
-        body: ArchiveKeyWrapPostRequest,
-    ) -> Result<()> {
+    async fn post_key_wrap(&self, session_id: &str, body: ArchiveKeyWrapPostRequest) -> Result<()> {
         let r = self
             .relay_fetch(
                 "POST",

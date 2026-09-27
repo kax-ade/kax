@@ -49,8 +49,20 @@ const (
 	// will depend on it. A hand-bumped constant also makes raising the client floor a
 	// visible edit with a reason attached, which is the property that matters -- it is a
 	// promise to every installed copy of the desktop app, not a build detail.
+	//
+	// MinClientVersion history:
+	//   - 0.2.16 (2026-09-25): the first build whose local daemon requires its loopback token and
+	//     checks Origin (#746). The desktop app checks this floor only at sign-in, so it refuses
+	//     new sign-ins from older builds; signed-in clients are moved by the update feed, not by
+	//     this. A relay serves it only after being rebuilt and redeployed -- see
+	//     docs/releasing.md, "Relay compatibility".
+	//   - 0.2.17 (2026-09-25): the first build whose daemon enforces the machine share role on
+	//     commands arriving over the relay and scopes shared file roots (#867, #877).
+	//   - 0.2.18 (2026-09-26): the first build that sends device-key proof (#871, #903), so a
+	//     relay may set CADRE_API_REQUIRE_KEY_PROOF=true without failing older builds' sign-in
+	//     rather than telling them to update.
 	APIVersion       = "0.1.0"
-	MinClientVersion = "0.1.0"
+	MinClientVersion = "0.2.18"
 )
 
 // VersionReport is the response body. The field names are the client's contract; see

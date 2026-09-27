@@ -62,6 +62,8 @@ import { SearchEmpty } from "./SearchEmpty.js";
 import { SearchFacets } from "./SearchFacets.js";
 import { SearchResults } from "./SearchResults.js";
 import { describeTokenProblem } from "./tokenProblem.js";
+import { useAutomatedFilter } from "../use-automated-filter.js";
+import { hiddenSessionIds } from "../../store/automated.js";
 
 /** Opening a session is a workbench call, injected so a jsdom test of this panel loads no VS Code. */
 export interface SearchOpener {
@@ -130,6 +132,10 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
    * fan-outs would be racing to call `setProgress` and the loser could land last.
    */
   const inflight = useRef<AbortController | undefined>(undefined);
+  // Read by `run` without rebuilding it: whether the list is hiding agents' runs (#977).
+  const automated = useAutomatedFilter();
+  const automatedRef = useRef(automated);
+  automatedRef.current = automated;
 
   /**
    * What a name in the query is resolved against: the live roster, plus the conversations the
@@ -237,7 +243,11 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
       setSearched(text);
       rememberSearch(text);
       try {
-        const final = await controller.searchSessions(targets, plan.command, {
+        // The daemon leaves hidden sessions out *before* its limit (#977), so the reader's own
+        // conversations are not crowded off the page by agents' runs; the hit filter below still
+        // applies for a daemon older than the field.
+        const command = automatedRef.current.show ? plan.command : { ...plan.command, excludeAutomated: true };
+        const final = await controller.searchSessions(targets, command, {
           signal: abort.signal,
           // Rendered as they land, so one asleep build box does not hold up the laptop's answer.
           onProgress: (snapshot) => {
@@ -287,7 +297,17 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
     [query, roster],
   );
 
-  const hits = progress?.hits ?? [];
+  // Memoised so that "no hits yet" is one array rather than a new one each render, which would
+  // re-run the sort below on every render.
+  //
+  // Hits in a session the list is hiding (#977) are left out with it, so a search does not bring
+  // back the agents' runs the setting put away; a hit in a session the store has never heard of is
+  // kept, because nothing classified it.
+  const hidden = useMemo(() => hiddenSessionIds(sessions.values(), automated), [sessions, automated]);
+  const hits = useMemo(
+    () => (progress?.hits ?? []).filter((hit) => !hidden.has(hit.sessionId)),
+    [progress?.hits, hidden],
+  );
   const sorted = useMemo(() => sortHits(hits, sort), [hits, sort]);
   const machineName = useCallback(
     (machineId: string) => machines.get(machineId)?.name ?? machineId,
@@ -357,16 +377,16 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
       {/* No heading of its own: `WorkspacePageHost` draws the page's title above this, and two
           renderings of "Search all chats" one under the other read as two panels. */}
       {sorted.length > 0 ? (
-        <label className="flex items-center justify-end gap-1 text-[10px] text-muted-foreground">
+        <label className="flex items-center justify-end gap-1 text-2xs text-muted-foreground">
           {t("search.sort.label")}
           <Select value={sort} onValueChange={(next) => setSort(next as SortMode)}>
-            {/* `text-[10px]` and `h-6`, because this whole line is a footnote above the results and
+            {/* `text-2xs` and `h-6`, because this whole line is a footnote above the results and
                 the shared `xs` size is a step louder than that. `text-foreground` against the
                 `text-muted-foreground` on the label around it: the word "Sort" is chrome and the
                 chosen mode is the value, and the value is what a reader is checking. */}
             <SelectTrigger
               size="xs"
-              className="h-6 text-[10px] text-foreground"
+              className="h-6 text-2xs text-foreground"
               aria-label={t("search.sort.labelAria")}
             >
               <SelectValue />
@@ -396,7 +416,7 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
       />
 
       {error ? (
-        <p role="alert" aria-label={t("search.panel.errorAria")} className="text-[11px] text-destructive">
+        <p role="alert" aria-label={t("search.panel.errorAria")} className="text-xs text-destructive">
           {error}
         </p>
       ) : null}
@@ -405,7 +425,7 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
         <div
           data-cadre-search-coverage
           aria-label={t("search.coverage.partialAria")}
-          className={`flex flex-col gap-0.5 rounded border px-2 py-1 text-[10px] ${
+          className={`flex flex-col gap-0.5 rounded-md border px-2 py-1 text-xs ${
             coverage.partial
               ? "border-destructive/40 bg-destructive/10 text-destructive"
               : "border-border text-muted-foreground"
@@ -440,7 +460,7 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
       <div className="min-h-0 flex-1 overflow-y-auto">
         {sorted.length > 0 ? (
           <div className="flex flex-col gap-3">
-            <span className="text-[10px] text-muted-foreground">
+            <span role="status" className="text-xs text-muted-foreground">
               {running
                 ? t("search.panel.searching")
                 : sorted.length === 1
@@ -451,7 +471,7 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
             <SearchResults hits={sorted} machineName={machineName} onOpen={open} />
           </div>
         ) : running ? (
-          <p className="p-2 text-xs text-muted-foreground">{t("search.panel.searching")}</p>
+          <p role="status" className="p-2 text-xs text-muted-foreground">{t("search.panel.searching")}</p>
         ) : (
           <SearchEmpty
             {...(searched === undefined ? {} : { searched })}

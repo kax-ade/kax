@@ -141,7 +141,9 @@ pub struct ShellBytesRequest {
 
 impl std::fmt::Debug for ShellBytesRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ShellBytesRequest").field("terminal_id", &self.terminal_id).finish_non_exhaustive()
+        f.debug_struct("ShellBytesRequest")
+            .field("terminal_id", &self.terminal_id)
+            .finish_non_exhaustive()
     }
 }
 
@@ -187,7 +189,9 @@ impl RealShellProcess {
     pub fn spawn(
         options: &cadre_adapter::pty::SpawnShellOptions,
     ) -> Result<Arc<dyn ShellProcess>, std::io::Error> {
-        Ok(Arc::new(Self { handle: Arc::new(cadre_adapter::pty::spawn_shell(options)?) }))
+        Ok(Arc::new(Self {
+            handle: Arc::new(cadre_adapter::pty::spawn_shell(options)?),
+        }))
     }
 }
 

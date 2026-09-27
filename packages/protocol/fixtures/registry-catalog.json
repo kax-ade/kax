@@ -1,0 +1,160 @@
+{
+  "$comment": [
+    "One worked example of every document the plugin registry answers with (plugin-packages design",
+    "§4.3). This file is the shared description of that contract: the Go service is held to it by",
+    "services/api/internal/registry/catalog_test.go, and the zod types in",
+    "packages/protocol/src/plugins.ts are held to it by the protocol suite. Neither side describes",
+    "the shape on its own -- two descriptions of one contract drift, and the drift is invisible",
+    "until a catalog row renders blank in the app.",
+    "",
+    "Conventions worth reading before adding a document here:",
+    "  - An optional field is OMITTED, never emptied. `minimalCatalogEntry` is the same shape with",
+    "    every optional key absent, which is what a package with no description and no icon file",
+    "    produces -- a client reading \"\" as a URL fetches the page it is already on.",
+    "  - Every URL is root-relative. The service is reached through Caddy and does not know its own",
+    "    origin, so a URL built from the Host header would be one an attacker sets; the client joins",
+    "    these against the registry URL it was configured with.",
+    "  - Every instant is UTC (`Timestamp` in the protocol: ISO-8601 with an offset).",
+    "  - `assets[].url` is the DOWNLOAD ROUTE, not a presigned URL: a presigned URL expires and a",
+    "    catalog response is cacheable for longer than its lifetime."
+  ],
+
+  "publisher": {
+    "name": "acme",
+    "createdAt": "2026-09-01T09:15:00Z"
+  },
+
+  "publishersMine": [
+    { "name": "acme", "createdAt": "2026-09-01T09:15:00Z" },
+    { "name": "acme-labs", "createdAt": "2026-09-03T11:42:07Z" }
+  ],
+
+  "catalogPage": {
+    "entries": [
+      {
+        "id": "acme.widgets",
+        "publisher": "acme",
+        "displayName": "Widgets",
+        "description": "A box of widgets",
+        "iconUrl": "/registry/v1/plugins/acme.widgets/icon",
+        "latest": {
+          "version": "1.0.10",
+          "engines": { "cadre": ">=0.2.0" },
+          "publishedAt": "2026-09-05T14:03:22Z"
+        }
+      }
+    ],
+    "nextCursor": "cDE6YWNtZS53aWRnZXRz"
+  },
+
+  "minimalCatalogEntry": {
+    "id": "acme.plain",
+    "publisher": "acme",
+    "displayName": "Plain",
+    "latest": {
+      "version": "1.0.0",
+      "engines": { "cadre": "*" },
+      "publishedAt": "2026-09-05T14:03:22Z"
+    }
+  },
+
+  "catalogDetail": {
+    "id": "acme.widgets",
+    "publisher": "acme",
+    "displayName": "Widgets",
+    "description": "A box of widgets",
+    "iconUrl": "/registry/v1/plugins/acme.widgets/icon",
+    "latest": {
+      "version": "1.0.10",
+      "engines": { "cadre": ">=0.2.0" },
+      "publishedAt": "2026-09-05T14:03:22Z"
+    },
+    "versions": [
+      {
+        "version": "1.0.10",
+        "engines": { "cadre": ">=0.2.0" },
+        "publishedAt": "2026-09-05T14:03:22Z"
+      },
+      {
+        "version": "1.0.9",
+        "engines": { "cadre": ">=0.2.0" },
+        "publishedAt": "2026-09-04T08:11:00Z"
+      }
+    ]
+  },
+
+  "catalogVersion": {
+    "id": "acme.widgets",
+    "version": "1.0.10",
+    "manifest": {
+      "id": "acme.widgets",
+      "name": "Widgets",
+      "version": "1.0.10",
+      "description": "A box of widgets",
+      "engines": { "cadre": ">=0.2.0" },
+      "permissions": [],
+      "icon": { "glyph": "canvas", "tone": "violet" },
+      "contributions": [
+        {
+          "kind": "editor",
+          "id": "acme.widgets.editor",
+          "title": "Widgets",
+          "entry": "frame/widgets.html",
+          "scope": { "min": "app", "max": "session" }
+        }
+      ]
+    },
+    "assets": [
+      {
+        "platform": "any",
+        "sha256": "9f2c1d4e6b8a07c35d19e4f7a2b6c8d0e1f3a5b7c9d1e3f5a7b9c1d3e5f7a9b1",
+        "sizeBytes": 20480,
+        "url": "/registry/v1/plugins/acme.widgets/versions/1.0.10/download?platform=any"
+      }
+    ],
+    "yanked": false,
+    "publishedAt": "2026-09-05T14:03:22Z"
+  },
+
+  "minimalCatalogVersion": {
+    "id": "acme.plain",
+    "version": "1.0.0",
+    "manifest": {
+      "id": "acme.plain",
+      "name": "Plain",
+      "version": "1.0.0",
+      "engines": { "cadre": "*" },
+      "permissions": [],
+      "icon": { "glyph": "companion", "tone": "amber" },
+      "contributions": []
+    },
+    "assets": [],
+    "yanked": true,
+    "publishedAt": "2026-09-05T14:03:22Z"
+  },
+
+  "published": {
+    "id": "acme.widgets",
+    "version": "1.0.10",
+    "platform": "any",
+    "sha256": "9f2c1d4e6b8a07c35d19e4f7a2b6c8d0e1f3a5b7c9d1e3f5a7b9c1d3e5f7a9b1",
+    "sizeBytes": 20480,
+    "url": "/registry/v1/plugins/acme.widgets/versions/1.0.10/download?platform=any",
+    "publishedAt": "2026-09-05T14:03:22Z"
+  },
+
+  "yanked": {
+    "id": "acme.widgets",
+    "version": "1.0.9",
+    "yankedAt": "2026-09-06T10:00:00Z"
+  },
+
+  "unpublished": {
+    "id": "acme.widgets",
+    "unpublishedAt": "2026-09-06T10:05:00Z"
+  },
+
+  "refusal": {
+    "error": "not found"
+  }
+}

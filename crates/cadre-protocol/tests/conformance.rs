@@ -327,8 +327,8 @@ fn collect_vectors_in(dir: &Path) -> Result<Vec<Vector>, String> {
         // `serde_json::from_str` requires the whole input to be consumed, so a second JSON value
         // appended after the corpus object is an error here as it is in TypeScript. Go needed an
         // explicit second `Decode` to get the same guarantee.
-        let corpus: Corpus =
-            serde_json::from_str(&text).map_err(|e| format!("{name} is not a valid corpus: {e}"))?;
+        let corpus: Corpus = serde_json::from_str(&text)
+            .map_err(|e| format!("{name} is not a valid corpus: {e}"))?;
         if corpus.vectors.is_empty() {
             return Err(format!("{name} holds no vectors"));
         }
@@ -357,7 +357,10 @@ fn collect_vectors_in(dir: &Path) -> Result<Vec<Vector>, String> {
 }
 
 fn file_name(path: &Path) -> String {
-    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// The load-time rules the derives cannot state.
@@ -447,8 +450,8 @@ fn text_from_pairs(pairs: &[Vec<Value>]) -> String {
 
 fn load_artifact(file: &str) -> Value {
     let path = artifact_path(file);
-    let text = fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
+    let text =
+        fs::read_to_string(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("parsing {}: {e}", path.display()))
 }
 
@@ -804,7 +807,9 @@ fn round_trip(schema: &str, source: Source) -> Result<Value, String> {
         "SessionSummary" => reserialise::<SessionSummary>(&source),
         "ToolCallData" => reserialise::<ToolCallData>(&source),
         "UplinkHello" => reserialise::<UplinkHello>(&source),
-        "WorkspaceArchiveSettingsRequest" => reserialise::<WorkspaceArchiveSettingsRequest>(&source),
+        "WorkspaceArchiveSettingsRequest" => {
+            reserialise::<WorkspaceArchiveSettingsRequest>(&source)
+        }
         other => Err(format!(
             "no generated type is wired up for {other}; add it to round_trip"
         )),
@@ -978,7 +983,10 @@ fn check_output(vector: &Vector, parsed: &Value, failures: &mut Vec<String>) {
             ));
         }
         if let Some(got) = object.get(key) {
-            failures.push(format!("{}: {key} should be absent, got {got}", vector.at()));
+            failures.push(format!(
+                "{}: {key} should be absent, got {got}",
+                vector.at()
+            ));
         }
     }
     for key in &vector.expect.degraded {
@@ -1116,7 +1124,11 @@ fn the_migration_is_what_reconciles_the_two_artifacts() {
             // unmodelled key exactly as zod does, and only then does the closed artifact agree.
             let parsed =
                 round_trip(&vector.schema, Source::Value(migrated.clone())).expect("parses");
-            assert!(parsed.get("class").is_none(), "{}: strip must drop `class`", vector.at());
+            assert!(
+                parsed.get("class").is_none(),
+                "{}: strip must drop `class`",
+                vector.at()
+            );
             assert!(
                 codegen.validate(&vector.schema, &parsed).is_ok(),
                 "{}: after preprocess and strip the closed artifact should accept",
@@ -1144,14 +1156,18 @@ fn the_migration_is_what_reconciles_the_two_artifacts() {
 fn this_runner_does_not_assert_format() {
     let permissive = Validators::load(PERMISSIVE_ARTIFACT);
     assert!(
-        permissive.validate("Timestamp", &Value::String("hello".to_owned())).is_ok(),
+        permissive
+            .validate("Timestamp", &Value::String("hello".to_owned()))
+            .is_ok(),
         "this runner now asserts `format`, so it disagrees with the TypeScript and Go runners by \
          construction"
     );
     // And the constraints that *do* travel are enforced, so the test above is not just measuring
     // a validator that validates nothing.
     assert!(
-        permissive.validate("MachineId", &Value::String(String::new())).is_err(),
+        permissive
+            .validate("MachineId", &Value::String(String::new()))
+            .is_err(),
         "`minLength: 1` is not being enforced; this runner is not validating anything"
     );
 }

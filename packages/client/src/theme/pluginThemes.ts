@@ -7,10 +7,10 @@ import { safeDecodeTheme, type Theme, type ThemeFontsSpec } from "./schema.js";
 /**
  * The client-side id of a plugin's theme contribution.
  *
- * Contribution ids follow `<pluginId>.<name>` (`asset-studio.editor`, `zero-theme.zero`), and
+ * Contribution ids follow `<pluginId>.<name>` (`cadre.asset-studio.editor`, `cadre.zero-theme.zero`), and
  * `ThemeSchema.id` is kebab-case only -- a rule a user's own theme files are held to, and not one
- * worth loosening for a plugin. So the dot becomes a dash: `zero-theme.zero` is the theme
- * `zero-theme-zero`. The plugin id stays in the name by convention, which is what keeps two plugins'
+ * worth loosening for a plugin. So the dot becomes a dash: `cadre.zero-theme.zero` is the theme
+ * `cadre-zero-theme-zero`. The plugin id stays in the name by convention, which is what keeps two plugins'
  * themes apart without a registry.
  */
 export function pluginThemeId(contributionId: string): string {

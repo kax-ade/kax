@@ -88,7 +88,10 @@ async fn a_boot_keeps_the_title_of_a_conversation_in_a_registered_folder() {
     let config_dir = std::env::temp_dir().join(format!(
         "cadred-boot-title-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     std::fs::create_dir_all(&config_dir).expect("config dir");
     // Safe here in a way it would not be in `compose.rs`: one test, one process. See the module docs.
@@ -105,6 +108,7 @@ async fn a_boot_keeps_the_title_of_a_conversation_in_a_registered_folder() {
             secret_key: "sk".to_string(),
             workspace_id: "w-boot-title".to_string(),
             account_id: "acct-boot-title".to_string(),
+            owner_recovery_public_key: String::new(),
         },
     )
     .expect("binding");
@@ -143,6 +147,7 @@ async fn a_boot_keeps_the_title_of_a_conversation_in_a_registered_folder() {
         lock: true,
         require_token: false,
         started_by: cadre_protocol::generated::DaemonInfoResultStartedBy::Foreground,
+        ..Default::default()
     })
     .await
     .expect("start");

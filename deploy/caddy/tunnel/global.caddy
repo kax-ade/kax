@@ -1,0 +1,17 @@
+# Tunnel topology only (docker-compose.tunnel.yml, #879): trust the public reverse proxy in front
+# of this caddy, so its X-Forwarded-For survives.
+#
+# Without this, caddy treats that proxy as an untrusted peer and *replaces* the header with the
+# proxy's own address. The services behind it trust two hops (TRUST_PROXY=2), so every client in
+# the deployment then resolves to the proxy's address: one rate-limit bucket and one per-address
+# socket quota shared by everybody, which one script exhausts for all of them.
+#
+# With it, caddy keeps the proxy's header and appends the proxy's address, so the chain the
+# services read is `..., <client as the proxy saw it>, <proxy>`. Two hops back is the client, and
+# anything a client wrote into its own X-Forwarded-For sits further left, where nothing reads it.
+#
+# One address and nothing wider: the proxy's address on the overlay network, from
+# CADRE_TUNNEL_PROXY_IP. Trusting a range would let any other member of it forge the header.
+servers :80 {
+	trusted_proxies static {$CADRE_TUNNEL_PROXY_IP}
+}

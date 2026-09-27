@@ -25,13 +25,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cadre_protocol::generated::{
-    BinaryFrameHeader, ClientCommand, DaemonEvent, EventKind, MachinePluginBroken, MachinePluginState, MachinePluginsAssetReadCmd, MachinePluginsConfigResult, MachinePluginsResult, PluginCall, PluginInstallSource, PluginInstalled, PluginManifest, PluginScopeLevel, PluginSettingField, PluginSettingFieldKind, PluginShadowed, SessionEvent, SessionEventEvent,
+    BinaryFrameHeader, ClientCommand, DaemonEvent, EventKind, MachinePluginBroken,
+    MachinePluginState, MachinePluginsAssetReadCmd, MachinePluginsConfigResult,
+    MachinePluginsInstallCmd, MachinePluginsResult, MachinePluginsUninstallCmd, PluginCall,
+    PluginInstallOutcome, PluginInstallRequest, PluginInstallSource, PluginInstalled,
+    PluginManifest, PluginScopeLevel, PluginSettingField, PluginSettingFieldKind, PluginShadowed,
+    SessionEvent, SessionEventEvent,
 };
 
 use crate::host::VCS_SESSION_ID;
 
+pub mod install;
 pub mod node_service;
 pub mod packages;
+pub mod unpack;
 
 use packages::{LoadedPackage, PackageRoots};
 
@@ -85,7 +92,9 @@ fn read_asset(package: &LoadedPackage, path: &str) -> Result<Vec<u8>, String> {
         return Err(too_large());
     }
     let mut bytes = Vec::with_capacity(declared as usize);
-    file.take(PLUGIN_ASSET_MAX_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(could_not)?;
+    file.take(PLUGIN_ASSET_MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(could_not)?;
     if bytes.len() > PLUGIN_ASSET_MAX_BYTES {
         return Err(too_large());
     }
@@ -121,7 +130,11 @@ impl PluginsStore {
     /// builds one of these per ask, and a read must not write.
     #[must_use]
     pub(crate) fn already_migrated(roots: PackageRoots) -> Self {
-        Self { roots, daemon_version: packages::daemon_version(), started_at: now_rfc3339() }
+        Self {
+            roots,
+            daemon_version: packages::daemon_version(),
+            started_at: now_rfc3339(),
+        }
     }
 
     /// Report bundled entries as installed at `started_at` rather than at this store's construction.
@@ -189,7 +202,10 @@ impl PluginsStore {
                 }
             })
             .collect();
-        RosterView { plugins, broken: roster.broken }
+        RosterView {
+            plugins,
+            broken: roster.broken,
+        }
     }
 
     /// Turn one plugin on or off.
@@ -225,7 +241,10 @@ impl PluginsStore {
         let mut view = PluginConfigView::default();
         for field in fields {
             if field.kind == PluginSettingFieldKind::Secret {
-                if secrets.get(&field.key).is_some_and(|value| !value.is_empty()) {
+                if secrets
+                    .get(&field.key)
+                    .is_some_and(|value| !value.is_empty())
+                {
                     view.secrets_set.push(field.key);
                 }
             } else if let Some(value) = stored.get(&field.key) {
@@ -249,24 +268,33 @@ impl PluginsStore {
         secrets: Option<&BTreeMap<String, Option<String>>>,
     ) -> std::io::Result<()> {
         let fields = self.settings_of(plugin_id)?;
-        let invalid = |message: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, message);
+        let invalid =
+            |message: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, message);
         for (key, value) in values {
             let Some(field) = fields.iter().find(|field| &field.key == key) else {
-                return Err(invalid(format!("{plugin_id} declares no setting \"{key}\"")));
+                return Err(invalid(format!(
+                    "{plugin_id} declares no setting \"{key}\""
+                )));
             };
             if field.kind == PluginSettingFieldKind::Secret {
-                return Err(invalid(format!("\"{key}\" is a secret setting and is written as one")));
+                return Err(invalid(format!(
+                    "\"{key}\" is a secret setting and is written as one"
+                )));
             }
             if field.kind == PluginSettingFieldKind::Select && !value.is_empty() {
                 let allowed = field.options.as_deref().unwrap_or_default();
                 if !allowed.iter().any(|option| &option.value == value) {
-                    return Err(invalid(format!("\"{value}\" is not one of the choices for \"{key}\"")));
+                    return Err(invalid(format!(
+                        "\"{value}\" is not one of the choices for \"{key}\""
+                    )));
                 }
             }
         }
         for key in secrets.into_iter().flat_map(BTreeMap::keys) {
             let Some(field) = fields.iter().find(|field| &field.key == key) else {
-                return Err(invalid(format!("{plugin_id} declares no setting \"{key}\"")));
+                return Err(invalid(format!(
+                    "{plugin_id} declares no setting \"{key}\""
+                )));
             };
             if field.kind != PluginSettingFieldKind::Secret {
                 return Err(invalid(format!("\"{key}\" is not a secret setting")));
@@ -298,11 +326,23 @@ fn now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-/// The one-off rename of the retired editor's enablement, run by every constructor path once
-/// rather than by every read: a store built per ask must not write.
+/// The one-off renames of a machine's plugin state, run by every constructor path once rather than
+/// by every read: a store built per ask must not write.
+///
+/// Order matters only in that none depends on another: `migrate_pixel_studio` writes the
+/// namespaced id directly, and `migrate_zero_plugins` splits under whichever id form it finds, so
+/// it does not matter whether the id migration has already run.
 fn migrate_state_dir(state_dir: &Path) {
     if let Err(error) = crate::paths::migrate_pixel_studio(state_dir) {
-        eprintln!("[cadre] Pixel Studio enablement migration failed; original settings retained: {error}");
+        eprintln!(
+            "[cadre] Pixel Studio enablement migration failed; original settings retained: {error}"
+        );
+    }
+    if let Err(error) = crate::paths::migrate_zero_plugins(state_dir) {
+        eprintln!("[cadre] Zero plugin migration failed; original settings retained: {error}");
+    }
+    if let Err(error) = crate::paths::migrate_plugin_ids(state_dir) {
+        eprintln!("[cadre] the plugin id migration failed; original settings retained: {error}");
     }
 }
 
@@ -383,7 +423,7 @@ pub fn answer(
     match command {
         ClientCommand::MachinePluginsReadCmd(cmd) => Some(result(
             store,
-            cmd.machine_id.clone(),
+            Some(cmd.machine_id.clone()),
             cmd.request_id.clone(),
         )),
         ClientCommand::MachinePluginsConfigReadCmd(cmd) => Some(config_result(
@@ -402,8 +442,17 @@ pub fn answer(
                 ));
             }
             match store.write_config(&cmd.plugin_id, &cmd.values, cmd.secrets.as_ref()) {
-                Ok(()) => Some(config_result(store, &cmd.machine_id, &cmd.plugin_id, cmd.request_id.clone(), now)),
-                Err(err) if is_unknown_plugin(&err) || err.kind() == std::io::ErrorKind::InvalidInput => {
+                Ok(()) => Some(config_result(
+                    store,
+                    &cmd.machine_id,
+                    &cmd.plugin_id,
+                    cmd.request_id.clone(),
+                    now,
+                )),
+                Err(err)
+                    if is_unknown_plugin(&err)
+                        || err.kind() == std::io::ErrorKind::InvalidInput =>
+                {
                     Some(error(&err.to_string(), cmd.request_id.clone(), now))
                 }
                 Err(err) => Some(error(
@@ -426,7 +475,7 @@ pub fn answer(
                 // now has -- the same guarantee `machine.models.result` gives after a write.
                 Ok(()) => Some(result(
                     store,
-                    cmd.machine_id.clone(),
+                    Some(cmd.machine_id.clone()),
                     cmd.request_id.clone(),
                 )),
                 Err(err) if is_unknown_plugin(&err) => {
@@ -463,22 +512,39 @@ fn config_result(
     }
 }
 
-fn result(store: &PluginsStore, machine_id: String, request_id: Option<String>) -> DaemonEvent {
+/// One roster snapshot. `machine_id` is absent only for a snapshot no command asked for -- an
+/// install's broadcast -- which is the case the wire's optional field exists for.
+fn result(
+    store: &PluginsStore,
+    machine_id: Option<String>,
+    request_id: Option<String>,
+) -> DaemonEvent {
     let view = store.list();
     DaemonEvent::MachinePluginsResult(MachinePluginsResult {
         supports_project_context: Some(true),
         // Every level a call can name on the wire. `App` is not a level a daemon serves: an
         // app-level contribution has no service to call.
-        supported_levels: Some(vec![PluginScopeLevel::Machine, PluginScopeLevel::Project, PluginScopeLevel::Session]),
+        supported_levels: Some(vec![
+            PluginScopeLevel::Machine,
+            PluginScopeLevel::Project,
+            PluginScopeLevel::Session,
+        ]),
         r#type: MachinePluginsResult::TYPE.to_string(),
-        machine_id: Some(machine_id),
+        machine_id,
         request_id,
         revision: None,
         plugins: view.plugins,
         broken: Some(view.broken),
-        // Nothing downloads yet; `Some(empty)` rather than `None` so a client reading this build
-        // sees "no installs in flight" and not "a daemon that does not report them".
+        // Empty here and filled in by whoever knows: a `PluginsStore` is one read of two directories
+        // and holds no installs, while `PluginsShared` owns them (`PluginsShared::installing`) and
+        // stamps this on every answer it makes. `Some(empty)` rather than `None` so a client reading
+        // a store-only answer sees "no installs in flight" and not "a daemon that does not report them".
         installing: Some(Vec::new()),
+        // Absent unless an install's own reply fills it in ([`PluginsShared::roster_snapshot`]): a
+        // `PluginsStore` read installed nothing, and this field names the package one install put
+        // there. `None` rather than a placeholder, since absent is what the wire means by "not an
+        // install's answer".
+        installed: None,
     })
 }
 
@@ -608,6 +674,30 @@ pub fn scope_refusal(manifest: &PluginManifest, call: &PluginCall) -> Option<Str
     Some(format!("{} needs {needs} for this call.", manifest.name))
 }
 
+/// The wire's install source as [`install::InstallSource`].
+///
+/// A total mapping rather than a fallible one: every arm the schema has is a source this daemon
+/// understands. All three resolve in [`PluginsShared::install`], which is also where each one's
+/// refusals are worded -- a `registry` source's base URL, id and version are held to their shapes
+/// there, beside the archive's, rather than half-checked here.
+fn requested_source(source: &PluginInstallRequest) -> install::InstallSource {
+    match source {
+        PluginInstallRequest::PluginInstallSourceRegistry(from) => {
+            install::InstallSource::Registry {
+                registry: from.registry.clone(),
+                plugin_id: from.plugin_id.clone(),
+                version: from.version.clone(),
+            }
+        }
+        PluginInstallRequest::PluginInstallSourceUrl(from) => {
+            install::InstallSource::Url(from.url.clone())
+        }
+        PluginInstallRequest::PluginInstallSourcePath(from) => {
+            install::InstallSource::Path(PathBuf::from(&from.path))
+        }
+    }
+}
+
 /// The two sentences a `plugin.call` nothing routed is refused with: `manifest` is the roster's
 /// entry for `plugin_id` when it has one. See [`PluginsShared::unrouted_refusal`] for when each
 /// applies; this is the wording, in one place, so a host with no roster can say the second.
@@ -640,7 +730,18 @@ pub struct PluginsShared {
     /// `PluginsShared` the relay chain already holds, and so adding a third service plugin is one
     /// line in the composition rather than a field, a match arm and a settle call in two files.
     services: std::sync::Mutex<BTreeMap<String, Arc<dyn ServicePlugin>>>,
+    /// The installs in flight, by key -- what makes a second install of one package wait for the
+    /// first rather than race it into the same directory. See [`install`].
+    installs: std::sync::Mutex<BTreeMap<String, Arc<install::InFlight>>>,
     node: std::sync::OnceLock<Arc<crate::node_runtime::NodeRuntimeStore>>,
+    /// What an install needs from the daemon around it -- the downloader, the authorizer factory, the
+    /// Node runtime, the platform, the cap. Attached like [`Self::node`] rather than taken as a
+    /// constructor argument, and for the same reason: `PluginsShared` is built at boot **before** the
+    /// routers and the authorizer chain it would need exist, and a required argument would make every
+    /// caller that only reads a roster (`with_models`, and a dozen tests) build an installer first.
+    /// Absent means this daemon cannot install, which [`Self::answer_install`] says out loud rather
+    /// than leaving the caller to a timeout.
+    install_deps: std::sync::OnceLock<Arc<install::InstallDeps>>,
     /// Where a write's uncorrelated copy goes, so every *local* window updates; relay viewers hear
     /// through the same broadcast, which the forwarders subscribe to.
     manager: cadre_daemon::SessionManager,
@@ -648,7 +749,9 @@ pub struct PluginsShared {
 
 impl std::fmt::Debug for PluginsShared {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PluginsShared").field("roots", &self.roots).finish_non_exhaustive()
+        f.debug_struct("PluginsShared")
+            .field("roots", &self.roots)
+            .finish_non_exhaustive()
     }
 }
 
@@ -676,7 +779,9 @@ impl PluginsShared {
             started_at: now_rfc3339(),
             revision: std::sync::Mutex::new(0),
             services: std::sync::Mutex::new(BTreeMap::new()),
+            installs: std::sync::Mutex::new(BTreeMap::new()),
             node: std::sync::OnceLock::new(),
+            install_deps: std::sync::OnceLock::new(),
             manager,
         }
     }
@@ -697,14 +802,16 @@ impl PluginsShared {
     /// plugin, which is what a plugin this daemon cannot see would have to be called anyway.
     #[must_use]
     pub fn plugin_name(&self, plugin_id: &str) -> String {
-        self.package(plugin_id).map_or_else(|| plugin_id.to_string(), |package| package.manifest.name)
+        self.package(plugin_id)
+            .map_or_else(|| plugin_id.to_string(), |package| package.manifest.name)
     }
 
     /// Where `plugin_id`'s service child runs, read from the roster at every ask so a reinstalled
     /// package's new directory is what the next spawn runs.
     #[must_use]
     pub fn service_entry(&self, plugin_id: &str) -> Option<packages::ServiceEntry> {
-        self.package(plugin_id).and_then(|package| package.service_entry())
+        self.package(plugin_id)
+            .and_then(|package| package.service_entry())
     }
 
     /// The sentence a `plugin.call` that **nothing routed** is refused with -- on both surfaces, so
@@ -720,14 +827,20 @@ impl PluginsShared {
     /// machine has no plugin". The daemon's boot log names each broken entry and why.
     #[must_use]
     pub fn unrouted_refusal(&self, plugin_id: &str) -> String {
-        unrouted_refusal(self.package(plugin_id).as_ref().map(|package| &package.manifest), plugin_id)
+        unrouted_refusal(
+            self.package(plugin_id)
+                .as_ref()
+                .map(|package| &package.manifest),
+            plugin_id,
+        )
     }
 
     /// [`scope_refusal`] against the roster's manifest for the call's plugin; a plugin the roster
     /// does not hold is admitted here, for the router to answer.
     #[must_use]
     pub fn scope_refusal(&self, call: &PluginCall) -> Option<String> {
-        self.package(&call.plugin_id).and_then(|package| scope_refusal(&package.manifest, call))
+        self.package(&call.plugin_id)
+            .and_then(|package| scope_refusal(&package.manifest, call))
     }
 
     /// Attach one service plugin's router under its id.
@@ -739,18 +852,76 @@ impl PluginsShared {
     pub fn set_service(&self, plugin_id: impl Into<String>, service: Arc<dyn ServicePlugin>) {
         let plugin_id = plugin_id.into();
         {
-            let mut services = self.services.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut services = self
+                .services
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             services.entry(plugin_id).or_insert(service);
         }
         self.settle_services();
+    }
+
+    /// Attach `service` under `plugin_id`, **settling whatever router was there**.
+    ///
+    /// [`Self::set_service`] is first-wins because nothing at boot attaches twice; an *install* does,
+    /// and the router it displaces is the one thing first-wins cannot handle. A package upgraded in
+    /// place keeps its id, so without this the registry would answer out of the old router -- whose
+    /// `node` child is running against a directory the install has already replaced -- for the rest of
+    /// the daemon's life, and nothing would ever settle it, because the registry no longer holds it.
+    ///
+    /// "Settle" is `ServicePlugin::set_enabled(false)`, the same call [`Self::settle_services`] makes
+    /// on a disable: it stops the child and revokes every live capability. Forced to `false` rather
+    /// than read from the roster, because the displaced router must stop whether or not the plugin
+    /// stays enabled. Made **outside** the registry lock, for `settle_services`' reason: holding this
+    /// lock across a supervisor's is how two locks become one deadlock.
+    pub fn replace_service(&self, plugin_id: impl Into<String>, service: Arc<dyn ServicePlugin>) {
+        let displaced = {
+            let mut services = self
+                .services
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            services.insert(plugin_id.into(), service)
+        };
+        if let Some(displaced) = displaced {
+            displaced.set_enabled(false);
+        }
+        self.settle_services();
+    }
+
+    /// Settle `plugin_id`'s router and forget it -- what an uninstall does, since a package that is
+    /// gone has nothing left to route to.
+    ///
+    /// A no-op for an id nothing routed, which is most uninstalls: a package with no service at all.
+    pub fn detach_service(&self, plugin_id: &str) {
+        let removed = {
+            let mut services = self
+                .services
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            services.remove(plugin_id)
+        };
+        if let Some(removed) = removed {
+            removed.set_enabled(false);
+        }
     }
 
     pub fn set_node_runtime(&self, node: Arc<crate::node_runtime::NodeRuntimeStore>) {
         let _ = self.node.set(node);
     }
 
+    /// Let this daemon install packages. **First wins**, as [`Self::set_node_runtime`] is: the daemon
+    /// attaches one set at boot, and two installers over one plugins root would be two downloaders,
+    /// two caps and two platforms writing the same `installed.json`.
+    pub fn set_install_deps(&self, deps: Arc<install::InstallDeps>) {
+        let _ = self.install_deps.set(deps);
+    }
+
     #[must_use]
-    pub fn with_service(self, plugin_id: impl Into<String>, service: Arc<dyn ServicePlugin>) -> Self {
+    pub fn with_service(
+        self,
+        plugin_id: impl Into<String>,
+        service: Arc<dyn ServicePlugin>,
+    ) -> Self {
         self.set_service(plugin_id, service);
         self
     }
@@ -761,22 +932,54 @@ impl PluginsShared {
         self
     }
 
+    /// The generic router for one package's `node` service, or `None` when it declares no service or
+    /// declares a `daemon` one -- whose router is compiled into this binary and attached by name.
+    ///
+    /// Shared by [`Self::attach_node_services`] (at boot: attach what has none) and by an install
+    /// (swap the router an upgrade displaced), so the two build the same thing. Including the
+    /// **`Weak` locator**, which is why a router survives a reinstall at all: it re-reads the roster
+    /// per spawn, so the child launches out of whichever directory is installed now. `Weak`, not
+    /// `Arc`: this shared half holds the router, so a strong reference back would be a cycle keeping
+    /// the supervisor -- and a `kill_on_drop` child -- alive past the daemon's teardown. The hosts
+    /// hold it strongly for as long as a spawn can be asked for.
+    pub(crate) fn node_router(
+        self: &Arc<Self>,
+        package: &LoadedPackage,
+        authorizer: &dyn Fn() -> crate::asset_studio::StudioAuthorizer,
+        node_runtime: Arc<crate::node_runtime::NodeRuntimeStore>,
+    ) -> Option<Arc<dyn ServicePlugin>> {
+        // Before the authorizer, so nothing is built for a package that gets no router.
+        let spec = node_service::ServiceSpec::from_manifest(&package.manifest)?;
+        let locate: crate::asset_studio::supervisor::ServiceLocator = {
+            let weak = Arc::downgrade(self);
+            let id = package.manifest.id.clone();
+            Arc::new(move || weak.upgrade()?.service_entry(&id))
+        };
+        let router = node_service::Router::new(
+            spec,
+            authorizer(),
+            self.roots.state_dir.clone(),
+            node_runtime,
+            locate,
+        );
+        Some(Arc::new(router))
+    }
+
     /// Build a generic router for every `node` service the roster holds that has none yet, and
-    /// attach it. Called once at start; a method rather than a constructor step so plan 2 can call
-    /// it again after an install.
+    /// attach it. **Boot's pass**, and only that.
     ///
     /// **Additive only, and honestly so.** A plugin that already has a router is skipped before an
     /// authorizer or a supervisor is built for it, and [`Self::set_service`] keeps the first in any
     /// case -- so a second pass attaches the packages the first did not see, and nothing else. It
-    /// does **not** swap a router when a package is upgraded in place (the old spec keeps answering
-    /// until the daemon restarts; the locator, at least, reads the new directory per spawn), and it
-    /// does not remove one when a package's directory goes away. Note what *does* happen then: the
-    /// hosts look the router up by id first and check only the enable bit, so the call reaches the
-    /// router, whose locator re-reads the roster per spawn (`service_entry`) and refuses the launch
-    /// as a missing service -- refused, but by the launcher, not by the roster, and a child already
-    /// running keeps answering until it idles out or the plugin is disabled. Plan 2's uninstall must
-    /// settle the service (spec §2.2 step 4) rather than lean on this. Both are plan 2's to decide,
-    /// and a caller relying on either here would be relying on something this does not do.
+    /// does **not** swap a router when a package is upgraded in place, and does not remove one when a
+    /// package's directory goes away. Neither is a gap any more, because neither is this method's job:
+    /// an install swaps its own package's router ([`Self::replace_service`], from `install`) and an
+    /// uninstall removes it ([`Self::detach_service`]). What is left for a caller to know is the
+    /// *third* case, which nothing repairs: a package directory that disappears without an uninstall.
+    /// The hosts look the router up by id and check only the enable bit, so the call reaches the
+    /// router, whose locator re-reads the roster per spawn (`service_entry`) and refuses the launch as
+    /// a missing service -- refused, but by the launcher, not by the roster, and a child already
+    /// running keeps answering until it idles out or the plugin is disabled.
     ///
     /// `authorizer` is a factory because every router owns its `StudioAuthorizer`, and the daemon's
     /// is built from locals (`ManagerSessions`, `create_fs_authorizer`) this type does not hold; the
@@ -784,7 +987,7 @@ impl PluginsShared {
     /// intends to call this again.
     ///
     /// **Against whatever the roster holds now.** A package that does not load -- in a checkout
-    /// without a built `dist/`, ui-studio's is `broken` because its entry files are missing -- is
+    /// without a built `dist/`, cadre.ui-studio's is `broken` because its entry files are missing -- is
     /// not in `packages` and gets no router; both surfaces then answer a `plugin.call` for it as a
     /// plugin this machine does not have, rather than dropping it. That is the design: the roster is
     /// the one source of what this daemon can run, and a router for a package that cannot launch
@@ -801,17 +1004,11 @@ impl PluginsShared {
             if self.service(&id).is_some() {
                 continue;
             }
-            let Some(spec) = node_service::ServiceSpec::from_manifest(&package.manifest) else { continue };
-            // `Weak`, not `Arc`: this shared half holds the router, so a strong reference back would
-            // be a cycle that kept the supervisor -- and a `kill_on_drop` child -- alive past the
-            // daemon's teardown. The hosts hold it strongly for as long as a spawn can be asked for.
-            let locate: crate::asset_studio::supervisor::ServiceLocator = {
-                let weak = Arc::downgrade(self);
-                let id = id.clone();
-                Arc::new(move || weak.upgrade()?.service_entry(&id))
+            let Some(router) = self.node_router(&package, &authorizer, Arc::clone(&node_runtime))
+            else {
+                continue;
             };
-            let router = node_service::Router::new(spec, authorizer(), self.roots.state_dir.clone(), Arc::clone(&node_runtime), locate);
-            self.set_service(id.clone(), Arc::new(router));
+            self.set_service(id.clone(), router);
             attached.push(id);
         }
         attached
@@ -838,13 +1035,24 @@ impl PluginsShared {
     /// The router for `plugin_id`, when this daemon attached one.
     #[must_use]
     pub fn service(&self, plugin_id: &str) -> Option<Arc<dyn ServicePlugin>> {
-        self.services.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(plugin_id).map(Arc::clone)
+        self.services
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(plugin_id)
+            .map(Arc::clone)
     }
 
     pub fn on_disconnect(&self, connection_id: &str) {
-        let services: Vec<_> = self.services.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values().cloned().collect();
-        for service in services { service.on_disconnect(connection_id); }
+        let services: Vec<_> = self
+            .services
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        for service in services {
+            service.on_disconnect(connection_id);
+        }
     }
 
     #[must_use]
@@ -863,8 +1071,14 @@ impl PluginsShared {
     /// capabilities and stops its child now, not on the next call.
     pub fn settle_services(&self) {
         let services: Vec<(String, Arc<dyn ServicePlugin>)> = {
-            let services = self.services.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            services.iter().map(|(id, service)| (id.clone(), Arc::clone(service))).collect()
+            let services = self
+                .services
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            services
+                .iter()
+                .map(|(id, service)| (id.clone(), Arc::clone(service)))
+                .collect()
         };
         // Outside the lock: `set_enabled` reaches a supervisor, and holding a registry lock across
         // another subsystem's is how two locks become one deadlock.
@@ -880,17 +1094,26 @@ impl PluginsShared {
     /// snapshots in the reverse order of their writes. A settings write is not a roster write: it
     /// bumps no revision and broadcasts nothing, since the roster every window shows did not change.
     #[must_use]
-    pub fn answer_roster(&self, may_write: bool, now: &dyn Fn() -> String, command: &ClientCommand) -> Option<Answered> {
+    pub fn answer_roster(
+        &self,
+        may_write: bool,
+        now: &dyn Fn() -> String,
+        command: &ClientCommand,
+    ) -> Option<Answered> {
         let store = self.store();
         let is_write = matches!(command, ClientCommand::MachinePluginsSetEnabledCmd(_));
         let event = {
-            let mut revision = self.revision.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut revision = self
+                .revision
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut event = answer(&store, may_write, now, command)?;
             if let DaemonEvent::MachinePluginsResult(result) = &mut event {
                 if is_write {
                     *revision += 1;
                 }
                 result.revision = Some(*revision);
+                result.installing = Some(self.installing());
             }
             // After the write, of the same predicate that gates a call.
             self.settle_services();
@@ -901,30 +1124,84 @@ impl PluginsShared {
         // a change.
         let changed = is_write && matches!(event, DaemonEvent::MachinePluginsResult(_));
         if changed {
-            if let DaemonEvent::MachinePluginsResult(mut copy) = event.clone() {
-                copy.request_id = None;
-                self.manager.broadcast(DaemonEvent::MachinePluginsResult(copy));
-            }
+            self.broadcast_roster(&event);
         }
         Some(Answered { event, changed })
     }
 
+    /// The uncorrelated copy of a roster write: what tells every *other* local window to update, and
+    /// what the relay forwarders' subscription carries to every viewer.
+    ///
+    /// Factored out of [`Self::answer_roster`] rather than written a second time in the installer: two
+    /// broadcasts of the same change are two shapes of it, and the one a client did not expect is the
+    /// one it drops.
+    fn broadcast_roster(&self, event: &DaemonEvent) {
+        if let DaemonEvent::MachinePluginsResult(mut copy) = event.clone() {
+            copy.request_id = None;
+            self.manager
+                .broadcast(DaemonEvent::MachinePluginsResult(copy));
+        }
+    }
+
+    /// Publish a roster change that no `machine.plugins.*` command made -- an install.
+    ///
+    /// The same critical section [`Self::answer_roster`] holds for a set-enabled write, and for the
+    /// same reason: the revision is bumped, the snapshot is taken under it, the services are settled
+    /// against what is now on disk, and the uncorrelated copy goes out. `machineId` is absent because
+    /// nothing about an install names one -- a client reads a machine from the binding it arrived on --
+    /// and the event is returned so a caller answering a command can reply with the same snapshot it
+    /// broadcast rather than take a second one.
+    pub fn publish_roster(&self) -> DaemonEvent {
+        let event = {
+            let mut revision = self
+                .revision
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *revision += 1;
+            let mut event = result(&self.store(), None, None);
+            if let DaemonEvent::MachinePluginsResult(result) = &mut event {
+                result.revision = Some(*revision);
+                result.installing = Some(self.installing());
+            }
+            self.settle_services();
+            event
+        };
+        self.broadcast_roster(&event);
+        event
+    }
+
     /// Answer one `machine.node.*` command under `may_write`, or `None` when it is not one or this
     /// daemon has no runtime store. Async because an install downloads; callers spawn it.
-    pub async fn answer_node(&self, may_write: bool, now: &(dyn Fn() -> String + Send + Sync), command: &ClientCommand) -> Option<Answered> {
+    pub async fn answer_node(
+        &self,
+        may_write: bool,
+        now: &(dyn Fn() -> String + Send + Sync),
+        command: &ClientCommand,
+    ) -> Option<Answered> {
         let store = self.node.get()?;
         let (event, changed) = match command {
             ClientCommand::MachineNodeInstallCmd(cmd) => {
                 if !may_write {
                     return Some(Answered {
-                        event: crate::models::refusal("only the machine's owner can install its Node runtime", cmd.request_id.clone(), now),
+                        event: crate::models::refusal(
+                            "only the machine's owner can install its Node runtime",
+                            cmd.request_id.clone(),
+                            now,
+                        ),
                         changed: false,
                     });
                 }
                 match store.install().await {
-                    Ok(_) => (crate::node_runtime::result(store, &cmd.machine_id, cmd.request_id.clone()), true),
+                    Ok(_) => (
+                        crate::node_runtime::result(store, &cmd.machine_id, cmd.request_id.clone()),
+                        true,
+                    ),
                     Err(err) => (
-                        crate::models::refusal(&format!("Node.js could not be installed: {err}"), cmd.request_id.clone(), now),
+                        crate::models::refusal(
+                            &format!("Node.js could not be installed: {err}"),
+                            cmd.request_id.clone(),
+                            now,
+                        ),
                         false,
                     ),
                 }
@@ -936,7 +1213,12 @@ impl PluginsShared {
                 let now_value = now();
                 // The probes run processes; off the async executor's threads.
                 let answered = tokio::task::spawn_blocking(move || {
-                    crate::node_runtime::answer(&store, may_write, &move || now_value.clone(), &command)
+                    crate::node_runtime::answer(
+                        &store,
+                        may_write,
+                        &move || now_value.clone(),
+                        &command,
+                    )
                 })
                 .await
                 .ok()
@@ -953,6 +1235,173 @@ impl PluginsShared {
             }
         }
         Some(Answered { event, changed })
+    }
+
+    /// Answer `machine.plugins.install` or `machine.plugins.uninstall` under `may_write`, or `None`
+    /// when the command is neither.
+    ///
+    /// The pair [`Self::answer_node`] is to `machine.node.*`: async because the work is a download and
+    /// an unpack, `Option` because both surfaces hand it whatever command arrived, and one `Answered`
+    /// so a caller cannot forget that the uncorrelated copy has already gone out.
+    pub async fn answer_packages(
+        self: &Arc<Self>,
+        may_write: bool,
+        now: &(dyn Fn() -> String + Send + Sync),
+        command: &ClientCommand,
+    ) -> Option<Answered> {
+        match command {
+            ClientCommand::MachinePluginsInstallCmd(cmd) => {
+                Some(self.answer_install(may_write, now, cmd).await)
+            }
+            ClientCommand::MachinePluginsUninstallCmd(cmd) => {
+                Some(self.answer_uninstall(may_write, now, cmd).await)
+            }
+            _ => None,
+        }
+    }
+
+    /// Install one package and answer with the roster it produced.
+    ///
+    /// **`may_write` is `owner` on a relay and unconditional on the local socket**, the rule every
+    /// write on this surface follows -- and the one it matters most for: an install puts code of the
+    /// asker's choosing on this disk, and a `node` service then runs with the same access the daemon
+    /// has. A collaborator with a share is told so; see [`RelayPluginsHost`] for what a caller with no
+    /// role gets, which is not this method's business.
+    ///
+    /// **Every outcome is answered, correlated by `requestId`** -- the rule [`answer`] states, for the
+    /// same failure: a refusal the caller cannot see is indistinguishable from a daemon that does not
+    /// know the command, and the client sits on its deadline instead of learning that the archive was
+    /// not an archive. `Answered::changed` is the successful install, whose uncorrelated copy
+    /// [`PluginsShared::install`] has already broadcast through [`Self::publish_roster`]: the reply is
+    /// a second copy of *that* snapshot rather than a fresh one, so the two carry one revision.
+    ///
+    /// **An install can outlive the connection that asked for it, and that is deliberate.** Both
+    /// surfaces spawn this (an install is a download plus an unpack, and neither belongs on a
+    /// connection's read loop), holding an owned reply channel. If the window closes first the
+    /// correlated reply is written into a dead channel and dropped -- but the install itself finishes,
+    /// the record and the files land, and the broadcast reaches every window that *is* still there.
+    /// So the person sees the package appear rather than an install that half-happened; what they lose
+    /// is only the "done" for a request they are no longer waiting on.
+    pub async fn answer_install(
+        self: &Arc<Self>,
+        may_write: bool,
+        now: &(dyn Fn() -> String + Send + Sync),
+        cmd: &MachinePluginsInstallCmd,
+    ) -> Answered {
+        let refuse = |message: &str| Answered {
+            event: error(message, Some(cmd.request_id.clone()), now),
+            changed: false,
+        };
+        if !may_write {
+            return refuse("only the machine's owner can install a plugin");
+        }
+        let Some(deps) = self.install_deps.get() else {
+            // Said rather than fallen through: a daemon built without an installer cannot answer this
+            // command, and silence would leave the caller to its own deadline (see `answer`).
+            return refuse("this machine cannot install plugin packages");
+        };
+        match self.install(requested_source(&cmd.source), deps).await {
+            // The outcome is put **on the reply** rather than left for the caller to work out. The
+            // roster is the whole machine's, so an id in it is not an answer to "what did this
+            // install put there"; both clients used to reconstruct one by difference, and both were
+            // wrong for a reinstall of a version that was already recorded. The daemon knew.
+            Ok(outcome) => Answered {
+                event: self.roster_snapshot(
+                    Some(cmd.machine_id.clone()),
+                    Some(cmd.request_id.clone()),
+                    Some(outcome),
+                ),
+                changed: true,
+            },
+            Err(message) => refuse(&message),
+        }
+    }
+
+    /// Remove one package and answer with the roster that is left. Gated and answered exactly as
+    /// [`Self::answer_install`] is, and needing no [`install::InstallDeps`]: an uninstall downloads
+    /// nothing, so a daemon that cannot install can still undo one.
+    ///
+    /// The wire carries `pluginId` **or** `directory` and cannot express "exactly one" in a schema, so
+    /// the daemon is what refuses both and neither. Both is a caller that cannot say what it meant, and
+    /// guessing would pick between removing one version and removing a whole plugin.
+    pub async fn answer_uninstall(
+        self: &Arc<Self>,
+        may_write: bool,
+        now: &(dyn Fn() -> String + Send + Sync),
+        cmd: &MachinePluginsUninstallCmd,
+    ) -> Answered {
+        let refuse = |message: &str| Answered {
+            event: error(message, Some(cmd.request_id.clone()), now),
+            changed: false,
+        };
+        if !may_write {
+            return refuse("only the machine's owner can uninstall a plugin");
+        }
+        let target = match (&cmd.plugin_id, &cmd.directory) {
+            (Some(plugin_id), None) => install::UninstallTarget::Id(plugin_id.clone()),
+            (None, Some(directory)) => install::UninstallTarget::Directory(directory.clone()),
+            (Some(_), Some(_)) => {
+                return refuse(
+                    "an uninstall names either a plugin or a package directory, not both",
+                )
+            }
+            (None, None) => return refuse("an uninstall names a plugin or a package directory"),
+        };
+        match self.uninstall(target).await {
+            // `None`: an uninstall installed nothing, and the wire's `installed` says which package
+            // an install put there. Naming the one just removed would read as the opposite.
+            Ok(()) => Answered {
+                event: self.roster_snapshot(
+                    Some(cmd.machine_id.clone()),
+                    Some(cmd.request_id.clone()),
+                    None,
+                ),
+                changed: true,
+            },
+            Err(message) => refuse(&message),
+        }
+    }
+
+    /// One correlated roster snapshot at the revision that is current -- what a caller answers with
+    /// after an install or an uninstall has already published its own copy.
+    ///
+    /// **It does not bump the revision**, and that is the point: [`Self::publish_roster`] bumped it and
+    /// broadcast the uncorrelated copy, so this reads that number back rather than numbering the reply
+    /// *after* the broadcast every other window already received -- which a client comparing the two
+    /// would read as the broadcast being the older state.
+    ///
+    /// `installed` is the package an install put there, and it is on the **correlated reply only**:
+    /// the uncorrelated broadcast [`Self::publish_roster`] sends carries none, because a window that
+    /// did not ask for the install has no request to attribute it to and must not read another
+    /// window's install as its own answer.
+    ///
+    /// **The same critical section [`Self::answer_roster`] holds, and for its reason**: the revision and
+    /// the roster read under it are one moment. Taking the snapshot outside the lock would stamp a
+    /// number from after a concurrent write onto a list from before it -- a reply that says "this is
+    /// revision 4" while describing revision 3, which is worse than either. With no other write in
+    /// between this is exactly the snapshot that was broadcast; if another one did land, the reply is
+    /// *newer* than the broadcast rather than older, which is the direction a client can absorb.
+    fn roster_snapshot(
+        &self,
+        machine_id: Option<String>,
+        request_id: Option<String>,
+        installed: Option<install::InstallOutcome>,
+    ) -> DaemonEvent {
+        let revision = self
+            .revision
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut event = result(&self.store(), machine_id, request_id);
+        if let DaemonEvent::MachinePluginsResult(result) = &mut event {
+            result.revision = Some(*revision);
+            result.installing = Some(self.installing());
+            result.installed = installed.map(|outcome| PluginInstallOutcome {
+                plugin_id: outcome.plugin_id,
+                version: outcome.version,
+                replaced: outcome.replaced,
+            });
+        }
+        event
     }
 
     /// Stream one package file the manifest names, as [`PLUGIN_ASSET_CHUNK`] frames on `ctx`'s
@@ -975,13 +1424,16 @@ impl PluginsShared {
         ctx: Arc<dyn cadre_fs::ReplyContext>,
         now: &(dyn Fn() -> String + Send + Sync),
     ) {
-        let refuse = |message: String| ctx.reply(error(&message, Some(cmd.request_id.clone()), now));
+        let refuse =
+            |message: String| ctx.reply(error(&message, Some(cmd.request_id.clone()), now));
         let store = self.store();
         let plugin_id = cmd.plugin_id.clone();
         let path = cmd.path.clone();
         let supports_binary = ctx.supports_binary();
         let read = tokio::task::spawn_blocking(move || {
-            let package = store.package(&plugin_id).ok_or_else(|| UnknownPlugin(plugin_id.clone()).to_string())?;
+            let package = store
+                .package(&plugin_id)
+                .ok_or_else(|| UnknownPlugin(plugin_id.clone()).to_string())?;
             if !package.readable_paths().iter().any(|named| named == &path) {
                 return Err(format!("{} does not provide {path}", package.manifest.name));
             }
@@ -1070,17 +1522,37 @@ impl RelayPluginsHost {
         role_for: crate::projects::ProjectRoleResolver,
         now: cadre_daemon_support::projects::Clock,
     ) -> Self {
-        Self { inner, shared, machine_id: machine_id.into(), role_for, now }
+        Self {
+            inner,
+            shared,
+            machine_id: machine_id.into(),
+            role_for,
+            now,
+        }
     }
 
     /// The machine a plugin-system command says it is about, when it is one of ours.
     fn addressed_machine(command: &ClientCommand) -> Option<(&str, Option<String>)> {
         match command {
             ClientCommand::MachinePluginsReadCmd(c) => Some((&c.machine_id, c.request_id.clone())),
-            ClientCommand::MachinePluginsSetEnabledCmd(c) => Some((&c.machine_id, c.request_id.clone())),
-            ClientCommand::MachinePluginsConfigReadCmd(c) => Some((&c.machine_id, c.request_id.clone())),
-            ClientCommand::MachinePluginsConfigWriteCmd(c) => Some((&c.machine_id, c.request_id.clone())),
-            ClientCommand::MachinePluginsAssetReadCmd(c) => Some((&c.machine_id, Some(c.request_id.clone()))),
+            ClientCommand::MachinePluginsSetEnabledCmd(c) => {
+                Some((&c.machine_id, c.request_id.clone()))
+            }
+            ClientCommand::MachinePluginsConfigReadCmd(c) => {
+                Some((&c.machine_id, c.request_id.clone()))
+            }
+            ClientCommand::MachinePluginsConfigWriteCmd(c) => {
+                Some((&c.machine_id, c.request_id.clone()))
+            }
+            ClientCommand::MachinePluginsAssetReadCmd(c) => {
+                Some((&c.machine_id, Some(c.request_id.clone())))
+            }
+            ClientCommand::MachinePluginsInstallCmd(c) => {
+                Some((&c.machine_id, Some(c.request_id.clone())))
+            }
+            ClientCommand::MachinePluginsUninstallCmd(c) => {
+                Some((&c.machine_id, Some(c.request_id.clone())))
+            }
             ClientCommand::MachineNodeReadCmd(c) => Some((&c.machine_id, c.request_id.clone())),
             ClientCommand::MachineNodeWriteCmd(c) => Some((&c.machine_id, c.request_id.clone())),
             ClientCommand::MachineNodeInstallCmd(c) => Some((&c.machine_id, c.request_id.clone())),
@@ -1094,7 +1566,10 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
         self.inner.list_sessions()
     }
 
-    fn subscribe_events(&self, handler: cadre_transport::host::EventHandler) -> cadre_transport::host::Subscription {
+    fn subscribe_events(
+        &self,
+        handler: cadre_transport::host::EventHandler,
+    ) -> cadre_transport::host::Subscription {
         self.inner.subscribe_events(handler)
     }
 
@@ -1110,7 +1585,10 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
             if let Some((machine_id, request_id)) = Self::addressed_machine(&command) {
                 if machine_id != self.machine_id {
                     caller.reply(crate::models::refusal(
-                        &format!("this command is addressed to machine {machine_id}, and this is {}", self.machine_id),
+                        &format!(
+                            "this command is addressed to machine {machine_id}, and this is {}",
+                            self.machine_id
+                        ),
                         request_id,
                         &*self.now,
                     ));
@@ -1135,7 +1613,10 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
                     crate::asset_studio::router::reply_unroutable(
                         crate::fs::RelayFsContext::of(caller).as_ref(),
                         call,
-                        &format!("This call is for machine {}, and this is {}.", call.context.machine_id, self.machine_id),
+                        &format!(
+                            "This call is for machine {}, and this is {}.",
+                            call.context.machine_id, self.machine_id
+                        ),
                     );
                     return;
                 }
@@ -1145,7 +1626,14 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
                     // socket: a disable that lands between here and the task is caught, not borrowed from.
                     let generation = service.generation();
                     if !self.shared.plugin_enabled(&call.plugin_id) {
-                        service.refuse(ctx.as_ref(), call, &format!("{} is turned off on this machine.", self.shared.plugin_name(&call.plugin_id)));
+                        service.refuse(
+                            ctx.as_ref(),
+                            call,
+                            &format!(
+                                "{} is turned off on this machine.",
+                                self.shared.plugin_name(&call.plugin_id)
+                            ),
+                        );
                         return;
                     }
                     if let Some(message) = self.shared.scope_refusal(call) {
@@ -1188,13 +1676,49 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
                     caller.reply(answered.event);
                     return;
                 }
+                // Installing and uninstalling a package. **Spawned**, for the Node install's reason and
+                // more of it: this downloads an archive and unpacks it, and `ForwarderHost::handle` is
+                // awaited, so answering inline would hold every other command on this connection behind
+                // somebody else's server. `answer_install` broadcasts the new roster itself; only the
+                // correlated copy is this caller's, and the `Caller` is cloned (its own docs say a clone
+                // answers the same caller) so an owned copy cannot become a broadcast.
+                //
+                // Claimed for **any** role rather than only for `owner`, and then refused inside: a
+                // collaborator who fell through here would reach the inner host's silence and wait out
+                // its own deadline, which is the one outcome this whole family of hosts exists to
+                // prevent. A caller with *no* role still falls through, as the roster commands above do.
+                //
+                // What the spawn gives up is arrival order between two package commands on one
+                // connection, which nothing here needs: both are `requestId`-correlated, and two
+                // commands about the *same* plugin are serialised by the install claim rather than by
+                // the order they were read in (`PluginsShared::claim`). Awaiting instead would hold
+                // every other command on this connection behind a multi-minute download.
+                if matches!(
+                    command,
+                    ClientCommand::MachinePluginsInstallCmd(_)
+                        | ClientCommand::MachinePluginsUninstallCmd(_)
+                ) {
+                    let shared = Arc::clone(&self.shared);
+                    let caller = caller.clone();
+                    let now = Arc::clone(&self.now);
+                    tokio::spawn(async move {
+                        if let Some(answered) =
+                            shared.answer_packages(may_write, &*now, &command).await
+                        {
+                            caller.reply(answered.event);
+                        }
+                    });
+                    return;
+                }
                 // Claimed only when there is a store to answer from -- the filter the local socket
                 // applies for the same reason. Without it a daemon with no Node runtime would
                 // `return` here and then answer nothing at all, leaving the caller to its own
                 // deadline: the silence every host in this family exists to prevent.
                 if matches!(
                     command,
-                    ClientCommand::MachineNodeReadCmd(_) | ClientCommand::MachineNodeWriteCmd(_) | ClientCommand::MachineNodeInstallCmd(_)
+                    ClientCommand::MachineNodeReadCmd(_)
+                        | ClientCommand::MachineNodeWriteCmd(_)
+                        | ClientCommand::MachineNodeInstallCmd(_)
                 ) && self.shared.node_runtime().is_some()
                 {
                     // Spawned for the discovery command's reason: a read probes executables and an
@@ -1203,7 +1727,8 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
                     let caller = caller.clone();
                     let now = Arc::clone(&self.now);
                     tokio::spawn(async move {
-                        if let Some(answered) = shared.answer_node(may_write, &*now, &command).await {
+                        if let Some(answered) = shared.answer_node(may_write, &*now, &command).await
+                        {
                             caller.reply(answered.event);
                         }
                     });
@@ -1292,11 +1817,15 @@ pub(crate) mod test_support {
     /// Copies, not the checkout's own `plugins/` root: what the roster holds must not depend on
     /// whether `plugins/*/dist/` happens to exist on the machine running the suite.
     pub(crate) fn fixture(name: &str) -> (PathBuf, PackageRoots) {
-        let dir = std::env::temp_dir().join(format!("cadred-plugins-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("cadred-plugins-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let bundled = dir.join("bundled");
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
-        for entry in std::fs::read_dir(&source).expect("the checkout's plugins/ directory").flatten() {
+        for entry in std::fs::read_dir(&source)
+            .expect("the checkout's plugins/ directory")
+            .flatten()
+        {
             let manifest_path = entry.path().join("manifest.json");
             if !manifest_path.is_file() {
                 continue;
@@ -1309,25 +1838,39 @@ pub(crate) mod test_support {
             // Probed off the source directory, the way the loader probes the package it reads: the
             // manifest's `icon` is a glyph and a tone, and names no file at all.
             if let Some(icon) = packages::discovered_icon_file(&entry.path()) {
-                std::fs::write(out.join(packages::icon_file_name(icon)), "<svg/>").expect("icon file");
+                std::fs::write(out.join(packages::icon_file_name(icon)), "<svg/>")
+                    .expect("icon file");
             }
             for contribution in &manifest.contributions {
                 let entry = match contribution {
-                    PluginContribution::PluginContributionEditor(editor) => Some(editor.entry.clone()),
-                    PluginContribution::PluginContributionWidget(widget) => Some(widget.entry.clone()),
+                    PluginContribution::PluginContributionEditor(editor) => {
+                        Some(editor.entry.clone())
+                    }
+                    PluginContribution::PluginContributionWidget(widget) => {
+                        Some(widget.entry.clone())
+                    }
                     PluginContribution::PluginContributionService(service) => service.entry.clone(),
                     PluginContribution::PluginContributionTheme(_) => None,
                 };
                 if let Some(entry) = entry {
-                    let path = entry.split('/').fold(out.clone(), |path, segment| path.join(segment));
-                    std::fs::create_dir_all(path.parent().expect("entry parent")).expect("entry dir");
+                    let path = entry
+                        .split('/')
+                        .fold(out.clone(), |path, segment| path.join(segment));
+                    std::fs::create_dir_all(path.parent().expect("entry parent"))
+                        .expect("entry dir");
                     std::fs::write(path, "").expect("entry file");
                 }
             }
         }
         let state = dir.join("state");
         std::fs::create_dir_all(&state).expect("state dir");
-        (state.clone(), PackageRoots { bundled: Some(bundled), state_dir: state })
+        (
+            state.clone(),
+            PackageRoots {
+                bundled: Some(bundled),
+                state_dir: state,
+            },
+        )
     }
 }
 
@@ -1371,11 +1914,183 @@ mod tests {
         let (state, roots) = fixture("pixel-migration");
         crate::paths::set_plugin_enabled(&state, "aseprite", true).unwrap();
         let store = PluginsStore::with_roots(roots.clone());
-        assert!(!store.list().plugins.iter().any(|item| item.manifest.id == "aseprite"));
-        assert!(store.list().plugins.iter().any(|item| item.manifest.id == "asset-studio" && item.enabled));
-        store.set_enabled("asset-studio", false).unwrap();
+        assert!(!store
+            .list()
+            .plugins
+            .iter()
+            .any(|item| item.manifest.id == "aseprite"));
+        assert!(store
+            .list()
+            .plugins
+            .iter()
+            .any(|item| item.manifest.id == "cadre.asset-studio" && item.enabled));
+        store.set_enabled("cadre.asset-studio", false).unwrap();
         let reopened = PluginsStore::with_roots(roots);
         assert!(!reopened.list().plugins.iter().any(|item| item.enabled));
+    }
+
+    /// The one-time rename of the built-ins onto their `cadre.` namespace (spec §1.3). Every case
+    /// below drives `crate::paths::migrate_plugin_ids` directly rather than through a constructor,
+    /// because what is under test is the migration's own discipline -- what it moves, what it
+    /// refuses to clobber, and that it runs exactly once.
+    fn migration_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("cadred-id-migration-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("state dir");
+        dir
+    }
+
+    #[test]
+    fn the_plugins_id_migration_renames_the_enabled_set_and_each_plugins_state_files() {
+        let dir = migration_dir("rename");
+        crate::paths::set_plugin_enabled(&dir, "asset-studio", true).expect("enable");
+        crate::paths::set_plugin_enabled(&dir, "gear-zero-sync", true).expect("enable");
+        crate::paths::set_plugin_enabled(&dir, "third-party.thing", true).expect("enable");
+        std::fs::write(
+            crate::paths::plugin_config_path(&dir, "asset-studio"),
+            r#"{"model":"m"}"#,
+        )
+        .expect("config");
+        std::fs::write(
+            crate::paths::plugin_secrets_path(&dir, "asset-studio"),
+            r#"{"apiKey":"sk"}"#,
+        )
+        .expect("secrets");
+        // Gear Zero Sync keeps per-project sync state in `<state_dir>/<id>/`, so the directory
+        // moves with the two files or every project re-syncs from nothing.
+        std::fs::create_dir_all(dir.join("gear-zero-sync").join("abc")).expect("sync dir");
+        std::fs::write(
+            dir.join("gear-zero-sync").join("abc").join("state.json"),
+            "{}",
+        )
+        .expect("sync state");
+
+        crate::paths::migrate_plugin_ids(&dir).expect("migrates");
+
+        let enabled = crate::paths::read_enabled_plugins(&dir);
+        assert!(enabled.contains("cadre.asset-studio"), "{enabled:?}");
+        assert!(enabled.contains("cadre.gear-zero-sync"), "{enabled:?}");
+        assert!(
+            !enabled.contains("asset-studio"),
+            "the flat id is gone: {enabled:?}"
+        );
+        assert!(
+            enabled.contains("third-party.thing"),
+            "an id that is not a built-in is left alone: {enabled:?}"
+        );
+        assert!(!crate::paths::plugin_config_path(&dir, "asset-studio").exists());
+        assert!(!crate::paths::plugin_secrets_path(&dir, "asset-studio").exists());
+        assert_eq!(
+            std::fs::read_to_string(crate::paths::plugin_config_path(&dir, "cadre.asset-studio"))
+                .expect("config moved"),
+            r#"{"model":"m"}"#,
+        );
+        assert_eq!(
+            std::fs::read_to_string(crate::paths::plugin_secrets_path(
+                &dir,
+                "cadre.asset-studio"
+            ))
+            .expect("secrets moved"),
+            r#"{"apiKey":"sk"}"#,
+        );
+        assert!(!dir.join("gear-zero-sync").exists());
+        assert_eq!(
+            std::fs::read_to_string(
+                dir.join("cadre.gear-zero-sync")
+                    .join("abc")
+                    .join("state.json")
+            )
+            .expect("sync state moved"),
+            "{}",
+        );
+    }
+
+    #[test]
+    fn the_plugins_id_migration_leaves_a_pre_existing_new_name_file_untouched() {
+        let dir = migration_dir("pre-existing");
+        std::fs::write(
+            crate::paths::plugin_config_path(&dir, "ui-studio"),
+            r#"{"from":"old"}"#,
+        )
+        .expect("old");
+        std::fs::write(
+            crate::paths::plugin_config_path(&dir, "cadre.ui-studio"),
+            r#"{"from":"new"}"#,
+        )
+        .expect("new");
+
+        crate::paths::migrate_plugin_ids(&dir).expect("migrates");
+
+        assert_eq!(
+            std::fs::read_to_string(crate::paths::plugin_config_path(&dir, "cadre.ui-studio"))
+                .expect("new kept"),
+            r#"{"from":"new"}"#,
+            "the new name wins",
+        );
+        assert_eq!(
+            std::fs::read_to_string(crate::paths::plugin_config_path(&dir, "ui-studio"))
+                .expect("old kept"),
+            r#"{"from":"old"}"#,
+            "and the old one is left beside it rather than clobbered or discarded",
+        );
+    }
+
+    #[test]
+    fn the_plugins_id_migration_runs_once_and_does_not_resurrect_a_deleted_file() {
+        let dir = migration_dir("once");
+        std::fs::write(
+            crate::paths::plugin_config_path(&dir, "ui-studio"),
+            r#"{"from":"old"}"#,
+        )
+        .expect("old");
+        std::fs::write(
+            crate::paths::plugin_config_path(&dir, "cadre.ui-studio"),
+            r#"{"from":"new"}"#,
+        )
+        .expect("new");
+        crate::paths::migrate_plugin_ids(&dir).expect("migrates");
+        // The flat file is still on disk (the case above), so a migration that ran a second time
+        // would move it into the name the person has since cleared.
+        std::fs::remove_file(crate::paths::plugin_config_path(&dir, "cadre.ui-studio"))
+            .expect("the person deletes it");
+
+        crate::paths::migrate_plugin_ids(&dir).expect("second call");
+
+        assert!(
+            !crate::paths::plugin_config_path(&dir, "cadre.ui-studio").exists(),
+            "a deleted file must stay deleted -- the migration runs once, not on every boot",
+        );
+        assert!(
+            crate::paths::plugin_config_path(&dir, "ui-studio").exists(),
+            "and nothing else moved either"
+        );
+    }
+
+    #[test]
+    fn the_plugins_id_migration_touches_nothing_a_project_keyed_by_name_owns() {
+        let dir = migration_dir("dsh");
+        // `.dsh/<name>/` and `.cadre/<name>/` are the plugin's *project* data, keyed by the
+        // package's name rather than its id, and no id rename may reach them.
+        let dsh = dir.join(".dsh").join("asset-studio");
+        std::fs::create_dir_all(&dsh).expect("dsh dir");
+        std::fs::write(dsh.join("index.json"), r#"{"formatVersion":1}"#).expect("index");
+        assert!(
+            dsh.join("index.json").exists(),
+            "the project store exists before"
+        );
+
+        crate::paths::migrate_plugin_ids(&dir).expect("migrates");
+
+        assert_eq!(
+            std::fs::read_to_string(dsh.join("index.json"))
+                .expect("the project store exists after"),
+            r#"{"formatVersion":1}"#,
+        );
+        assert!(
+            !dir.join(".dsh").join("cadre.asset-studio").exists(),
+            "nothing under .dsh/ was renamed"
+        );
     }
 
     #[test]
@@ -1394,16 +2109,18 @@ mod tests {
         assert!(result
             .plugins
             .iter()
-            .any(|state| state.manifest.id == "asset-studio"));
+            .any(|state| state.manifest.id == "cadre.asset-studio"));
     }
 
     fn config_read_cmd(plugin_id: &str) -> ClientCommand {
-        ClientCommand::MachinePluginsConfigReadCmd(cadre_protocol::generated::MachinePluginsConfigReadCmd {
-            r#type: cadre_protocol::generated::MachinePluginsConfigReadCmd::TYPE.to_string(),
-            machine_id: "m-1".to_string(),
-            plugin_id: plugin_id.to_string(),
-            request_id: Some("r-c".to_string()),
-        })
+        ClientCommand::MachinePluginsConfigReadCmd(
+            cadre_protocol::generated::MachinePluginsConfigReadCmd {
+                r#type: cadre_protocol::generated::MachinePluginsConfigReadCmd::TYPE.to_string(),
+                machine_id: "m-1".to_string(),
+                plugin_id: plugin_id.to_string(),
+                request_id: Some("r-c".to_string()),
+            },
+        )
     }
 
     fn config_write_cmd(
@@ -1411,16 +2128,24 @@ mod tests {
         values: &[(&str, &str)],
         secrets: Option<&[(&str, Option<&str>)]>,
     ) -> ClientCommand {
-        ClientCommand::MachinePluginsConfigWriteCmd(cadre_protocol::generated::MachinePluginsConfigWriteCmd {
-            r#type: cadre_protocol::generated::MachinePluginsConfigWriteCmd::TYPE.to_string(),
-            machine_id: "m-1".to_string(),
-            plugin_id: plugin_id.to_string(),
-            request_id: Some("r-w".to_string()),
-            values: values.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect(),
-            secrets: secrets.map(|pairs| {
-                pairs.iter().map(|(k, v)| ((*k).to_string(), v.map(str::to_string))).collect()
-            }),
-        })
+        ClientCommand::MachinePluginsConfigWriteCmd(
+            cadre_protocol::generated::MachinePluginsConfigWriteCmd {
+                r#type: cadre_protocol::generated::MachinePluginsConfigWriteCmd::TYPE.to_string(),
+                machine_id: "m-1".to_string(),
+                plugin_id: plugin_id.to_string(),
+                request_id: Some("r-w".to_string()),
+                values: values
+                    .iter()
+                    .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                    .collect(),
+                secrets: secrets.map(|pairs| {
+                    pairs
+                        .iter()
+                        .map(|(k, v)| ((*k).to_string(), v.map(str::to_string)))
+                        .collect()
+                }),
+            },
+        )
     }
 
     fn config_of(event: DaemonEvent) -> cadre_protocol::generated::MachinePluginsConfigResult {
@@ -1432,7 +2157,10 @@ mod tests {
 
     fn error_message(event: DaemonEvent) -> String {
         match event {
-            DaemonEvent::SessionEvent(event) => event.event.data.expect("data")["message"].as_str().expect("message").to_string(),
+            DaemonEvent::SessionEvent(event) => event.event.data.expect("data")["message"]
+                .as_str()
+                .expect("message")
+                .to_string(),
             other => panic!("expected an error, got {other:?}"),
         }
     }
@@ -1447,8 +2175,12 @@ mod tests {
                 true,
                 &now,
                 &config_write_cmd(
-                    "asset-studio",
-                    &[("provider", "openai-compatible"), ("baseUrl", "https://api.example/v1"), ("model", "gpt-image-1")],
+                    "cadre.asset-studio",
+                    &[
+                        ("provider", "openai-compatible"),
+                        ("baseUrl", "https://api.example/v1"),
+                        ("model", "gpt-image-1"),
+                    ],
                     Some(&[("apiKey", Some("sk-secret"))]),
                 ),
             )
@@ -1457,57 +2189,110 @@ mod tests {
         assert_eq!(written.values["provider"], "openai-compatible");
         assert_eq!(written.values["model"], "gpt-image-1");
         assert_eq!(written.secrets_set, vec!["apiKey".to_string()]);
-        assert!(!serde_json::to_string(&written).expect("json").contains("sk-secret"));
+        assert!(!serde_json::to_string(&written)
+            .expect("json")
+            .contains("sk-secret"));
 
         // A read (no permit needed) reports the same state; only the correlation id differs.
-        let read = config_of(answer(&store, false, &now, &config_read_cmd("asset-studio")).expect("answered"));
-        assert_eq!((read.values, read.secrets_set), (written.values.clone(), written.secrets_set.clone()));
+        let read = config_of(
+            answer(&store, false, &now, &config_read_cmd("cadre.asset-studio")).expect("answered"),
+        );
+        assert_eq!(
+            (read.values, read.secrets_set),
+            (written.values.clone(), written.secrets_set.clone())
+        );
         // On disk: the values file the service reads, and the secret apart from it.
-        let values_file = std::fs::read_to_string(dir.join("asset-studio.json")).expect("values file");
+        let values_file =
+            std::fs::read_to_string(dir.join("cadre.asset-studio.json")).expect("values file");
         assert!(values_file.contains("gpt-image-1") && !values_file.contains("sk-secret"));
-        assert_eq!(crate::paths::plugin_secret(&dir, "asset-studio", "apiKey").as_deref(), Some("sk-secret"));
+        assert_eq!(
+            crate::paths::plugin_secret(&dir, "cadre.asset-studio", "apiKey").as_deref(),
+            Some("sk-secret")
+        );
 
         // Clearing: an empty value drops the key, a null secret drops the secret; unmentioned keys stay.
         let cleared = config_of(
-            answer(&store, true, &now, &config_write_cmd("asset-studio", &[("model", "")], Some(&[("apiKey", None)])))
-                .expect("answered"),
+            answer(
+                &store,
+                true,
+                &now,
+                &config_write_cmd(
+                    "cadre.asset-studio",
+                    &[("model", "")],
+                    Some(&[("apiKey", None)]),
+                ),
+            )
+            .expect("answered"),
         );
         assert!(!cleared.values.contains_key("model"));
         assert_eq!(cleared.values["provider"], "openai-compatible");
         assert!(cleared.secrets_set.is_empty());
-        assert_eq!(crate::paths::plugin_secret(&dir, "asset-studio", "apiKey"), None);
+        assert_eq!(
+            crate::paths::plugin_secret(&dir, "cadre.asset-studio", "apiKey"),
+            None
+        );
     }
 
     #[test]
     fn config_write_refuses_undeclared_keys_secrets_as_values_and_unknown_choices() {
         let store = store_for("config-refusals");
         let undeclared = error_message(
-            answer(&store, true, &now, &config_write_cmd("asset-studio", &[("bogus", "x")], None)).expect("answered"),
+            answer(
+                &store,
+                true,
+                &now,
+                &config_write_cmd("cadre.asset-studio", &[("bogus", "x")], None),
+            )
+            .expect("answered"),
         );
         assert!(undeclared.contains("bogus"), "{undeclared}");
         let leaked = error_message(
-            answer(&store, true, &now, &config_write_cmd("asset-studio", &[("apiKey", "sk")], None)).expect("answered"),
+            answer(
+                &store,
+                true,
+                &now,
+                &config_write_cmd("cadre.asset-studio", &[("apiKey", "sk")], None),
+            )
+            .expect("answered"),
         );
         assert!(leaked.contains("secret"), "{leaked}");
         let choice = error_message(
-            answer(&store, true, &now, &config_write_cmd("asset-studio", &[("provider", "dall-e")], None)).expect("answered"),
+            answer(
+                &store,
+                true,
+                &now,
+                &config_write_cmd("cadre.asset-studio", &[("provider", "dall-e")], None),
+            )
+            .expect("answered"),
         );
         assert!(choice.contains("dall-e"), "{choice}");
         let unknown = error_message(
-            answer(&store, true, &now, &config_write_cmd("no-such-plugin", &[], None)).expect("answered"),
+            answer(
+                &store,
+                true,
+                &now,
+                &config_write_cmd("no-such-plugin", &[], None),
+            )
+            .expect("answered"),
         );
         assert!(unknown.contains("no-such-plugin"), "{unknown}");
-        assert!(!store.state_dir().join("asset-studio.json").exists());
+        assert!(!store.state_dir().join("cadre.asset-studio.json").exists());
     }
 
     #[test]
     fn config_write_without_permit_is_refused_and_nothing_is_stored() {
         let store = store_for("config-no-permit");
         let message = error_message(
-            answer(&store, false, &now, &config_write_cmd("asset-studio", &[("model", "m")], None)).expect("answered"),
+            answer(
+                &store,
+                false,
+                &now,
+                &config_write_cmd("cadre.asset-studio", &[("model", "m")], None),
+            )
+            .expect("answered"),
         );
         assert!(message.contains("owner"), "{message}");
-        assert!(!store.state_dir().join("asset-studio.json").exists());
+        assert!(!store.state_dir().join("cadre.asset-studio.json").exists());
     }
 
     #[test]
@@ -1517,7 +2302,7 @@ mod tests {
             &store,
             true,
             &now,
-            &set_enabled_cmd("m-1", "asset-studio", true),
+            &set_enabled_cmd("m-1", "cadre.asset-studio", true),
         )
         .expect("answered");
         let event = answer(&store, true, &now, &read_cmd("m-1")).expect("answered");
@@ -1527,7 +2312,7 @@ mod tests {
         let asset_studio = result
             .plugins
             .iter()
-            .find(|s| s.manifest.id == "asset-studio")
+            .find(|s| s.manifest.id == "cadre.asset-studio")
             .unwrap();
         assert!(asset_studio.enabled);
     }
@@ -1542,14 +2327,14 @@ mod tests {
             &store,
             true,
             &now,
-            &set_enabled_cmd("m-1", "asset-studio", true),
+            &set_enabled_cmd("m-1", "cadre.asset-studio", true),
         )
         .expect("enable");
         answer(
             &store,
             true,
             &now,
-            &set_enabled_cmd("m-1", "asset-studio", false),
+            &set_enabled_cmd("m-1", "cadre.asset-studio", false),
         )
         .expect("disable");
 
@@ -1560,7 +2345,7 @@ mod tests {
         let asset_studio = result
             .plugins
             .iter()
-            .find(|s| s.manifest.id == "asset-studio")
+            .find(|s| s.manifest.id == "cadre.asset-studio")
             .unwrap();
         assert!(!asset_studio.enabled);
         assert_eq!(asset_studio.manifest.contributions.len(), 2);
@@ -1573,30 +2358,45 @@ mod tests {
         let store = store_for("pet-bundled");
         let listed = store.list();
         assert!(listed.broken.is_empty(), "{:?}", listed.broken);
-        let ids: std::collections::BTreeSet<&str> = listed.plugins.iter().map(|p| p.manifest.id.as_str()).collect();
+        let ids: std::collections::BTreeSet<&str> = listed
+            .plugins
+            .iter()
+            .map(|p| p.manifest.id.as_str())
+            .collect();
         assert_eq!(ids.len(), listed.plugins.len(), "bundled plugin ids repeat");
         let pet = listed
             .plugins
             .into_iter()
-            .find(|s| s.manifest.id == "desktop-pet")
-            .expect("desktop-pet is bundled");
+            .find(|s| s.manifest.id == "cadre.desktop-pet")
+            .expect("cadre.desktop-pet is bundled");
         assert!(!pet.enabled);
         assert!(pet.manifest.permissions.is_empty());
         assert_eq!(pet.manifest.contributions.len(), 1);
-        store.set_enabled("desktop-pet", true).expect("enable the pet");
-        assert!(is_enabled(store.state_dir(), "desktop-pet"));
+        store
+            .set_enabled("cadre.desktop-pet", true)
+            .expect("enable the pet");
+        assert!(is_enabled(store.state_dir(), "cadre.desktop-pet"));
     }
 
     #[test]
     fn godot_play_is_bundled_disabled_with_native_service_and_engine_setting() {
         let store = store_for("godot-play-bundled");
-        let game = store.list().plugins.into_iter().find(|s| s.manifest.id == "godot-play")
+        let game = store
+            .list()
+            .plugins
+            .into_iter()
+            .find(|s| s.manifest.id == "cadre.godot-play")
             .expect("Godot Play must be discoverable in the plugin store");
         assert!(!game.enabled);
         assert_eq!(game.manifest.contributions.len(), 2);
-        assert!(game.manifest.settings.unwrap().iter().any(|setting| setting.key == "godotPath"));
-        store.set_enabled("godot-play", true).unwrap();
-        assert!(is_enabled(store.state_dir(), "godot-play"));
+        assert!(game
+            .manifest
+            .settings
+            .unwrap()
+            .iter()
+            .any(|setting| setting.key == "godotPath"));
+        store.set_enabled("cadre.godot-play", true).unwrap();
+        assert!(is_enabled(store.state_dir(), "cadre.godot-play"));
     }
 
     /// The Zero theme is the third bundled plugin and the first `theme` contribution. Deserialising
@@ -1606,29 +2406,38 @@ mod tests {
     #[test]
     fn the_zero_theme_is_bundled_disabled_and_declares_one_theme_contribution() {
         let store = store_for("zero-theme-bundled");
-        assert_eq!(store.list().plugins.len(), 7, "asset-studio, desktop-pet, zero-theme, ui-studio, 3d-previewer, godot-play and gear-zero-sync");
+        assert_eq!(store.list().plugins.len(), 9, "cadre.asset-studio, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play, cadre.gear-zero-sync, cadre.gear-zero-help and cadre.gear-zero-assets");
         let zero = store
             .list()
             .plugins
             .into_iter()
-            .find(|s| s.manifest.id == "zero-theme")
-            .expect("zero-theme is bundled");
+            .find(|s| s.manifest.id == "cadre.zero-theme")
+            .expect("cadre.zero-theme is bundled");
         assert!(!zero.enabled);
         assert!(zero.manifest.permissions.is_empty());
         assert_eq!(zero.manifest.contributions.len(), 1);
-        let PluginContribution::PluginContributionTheme(theme) = &zero.manifest.contributions[0] else {
+        let PluginContribution::PluginContributionTheme(theme) = &zero.manifest.contributions[0]
+        else {
             panic!("the Zero theme's one contribution is a theme");
         };
-        assert_eq!(theme.id, "zero-theme.zero");
+        assert_eq!(theme.id, "cadre.zero-theme.zero");
         assert_eq!(theme.light.bg, "#f0eee9");
         assert_eq!(theme.dark.bg, "#1a1a1a");
         assert_eq!(theme.radius, "12px");
-        let surface = theme.surface.as_ref().expect("the Zero theme opts into pop surfaces");
+        let surface = theme
+            .surface
+            .as_ref()
+            .expect("the Zero theme opts into pop surfaces");
         assert_eq!(surface.border_width.as_deref(), Some("2px"));
         assert_eq!(surface.pop_shadow.as_deref(), Some("4px"));
-        assert_eq!(theme.fonts.as_ref().and_then(|f| f.body.as_deref()), Some("Space Grotesk"));
-        store.set_enabled("zero-theme", true).expect("enable the theme");
-        assert!(is_enabled(store.state_dir(), "zero-theme"));
+        assert_eq!(
+            theme.fonts.as_ref().and_then(|f| f.body.as_deref()),
+            Some("Space Grotesk")
+        );
+        store
+            .set_enabled("cadre.zero-theme", true)
+            .expect("enable the theme");
+        assert!(is_enabled(store.state_dir(), "cadre.zero-theme"));
     }
 
     /// UI Studio is the fifth bundled plugin and the second with a `service`: an editor tab whose
@@ -1642,21 +2451,36 @@ mod tests {
             .list()
             .plugins
             .into_iter()
-            .find(|s| s.manifest.id == "ui-studio")
-            .expect("ui-studio is bundled");
+            .find(|s| s.manifest.id == "cadre.ui-studio")
+            .expect("cadre.ui-studio is bundled");
         assert!(!ui_studio.enabled);
         assert_eq!(ui_studio.manifest.contributions.len(), 2);
-        let keys: Vec<&str> = ui_studio.manifest.settings.as_deref().unwrap_or_default().iter().map(|f| f.key.as_str()).collect();
+        let keys: Vec<&str> = ui_studio
+            .manifest
+            .settings
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|f| f.key.as_str())
+            .collect();
         assert_eq!(keys, ["godotPath", "renderTimeoutMs"]);
         store
-            .write_config("ui-studio", &[("godotPath".to_string(), "/opt/godot".to_string())].into_iter().collect(), None)
+            .write_config(
+                "cadre.ui-studio",
+                &[("godotPath".to_string(), "/opt/godot".to_string())]
+                    .into_iter()
+                    .collect(),
+                None,
+            )
             .expect("a declared text setting is accepted");
         assert_eq!(
-            crate::paths::read_plugin_config(store.state_dir(), "ui-studio")["godotPath"],
+            crate::paths::read_plugin_config(store.state_dir(), "cadre.ui-studio")["godotPath"],
             serde_json::Value::String("/opt/godot".into())
         );
-        store.set_enabled("ui-studio", true).expect("enable the plugin");
-        assert!(is_enabled(store.state_dir(), "ui-studio"));
+        store
+            .set_enabled("cadre.ui-studio", true)
+            .expect("enable the plugin");
+        assert!(is_enabled(store.state_dir(), "cadre.ui-studio"));
     }
 
     #[test]
@@ -1666,22 +2490,24 @@ mod tests {
             .list()
             .plugins
             .into_iter()
-            .find(|s| s.manifest.id == "3d-previewer")
-            .expect("3d-previewer is bundled");
+            .find(|s| s.manifest.id == "cadre.3d-previewer")
+            .expect("cadre.3d-previewer is bundled");
         assert!(!pbr.enabled);
         assert_eq!(pbr.manifest.name, "3D Asset Studio");
         assert!(pbr.manifest.permissions.is_empty());
         assert_eq!(pbr.manifest.contributions.len(), 2);
-        let PluginContribution::PluginContributionEditor(editor) = &pbr.manifest.contributions[0] else {
-            panic!("3d-previewer contributes an editor");
+        let PluginContribution::PluginContributionEditor(editor) = &pbr.manifest.contributions[0]
+        else {
+            panic!("cadre.3d-previewer contributes an editor");
         };
-        assert_eq!(editor.id, "3d-previewer.editor");
+        assert_eq!(editor.id, "cadre.3d-previewer.editor");
         assert_eq!(editor.title, "3D Asset Studio");
         assert_eq!(editor.entry, "frame/3d-previewer.editor.html");
-        let PluginContribution::PluginContributionService(service) = &pbr.manifest.contributions[1] else {
+        let PluginContribution::PluginContributionService(service) = &pbr.manifest.contributions[1]
+        else {
             panic!("scene assets contribute a service");
         };
-        assert_eq!(service.id, "3d-previewer.service");
+        assert_eq!(service.id, "cadre.3d-previewer.service");
     }
 
     #[test]
@@ -1707,7 +2533,7 @@ mod tests {
             &store,
             false,
             &now,
-            &set_enabled_cmd("m-1", "asset-studio", true),
+            &set_enabled_cmd("m-1", "cadre.asset-studio", true),
         )
         .expect("answered");
         let DaemonEvent::SessionEvent(event) = event else {
@@ -1730,9 +2556,12 @@ mod tests {
     fn the_asset_studio_manifest_declares_only_editor_and_service() {
         let manifest = store_for("asset-studio-manifest")
             .package(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID)
-            .expect("asset-studio is bundled")
+            .expect("cadre.asset-studio is bundled")
             .manifest;
-        assert_eq!(manifest.id, crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID);
+        assert_eq!(
+            manifest.id,
+            crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID
+        );
         let ids: Vec<&str> = manifest
             .contributions
             .iter()
@@ -1742,7 +2571,14 @@ mod tests {
                 other => panic!("unexpected contribution {other:?}"),
             })
             .collect();
-        assert_eq!(ids, crate::asset_studio::router::CONTRIBUTIONS.iter().rev().copied().collect::<Vec<_>>());
+        assert_eq!(
+            ids,
+            crate::asset_studio::router::CONTRIBUTIONS
+                .iter()
+                .rev()
+                .copied()
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -1765,28 +2601,45 @@ mod tests {
         std::fs::write(bad.join("manifest.json"), "nope").unwrap();
         let store = PluginsStore::with_roots(roots);
         let listed = store.list();
-        let studio = listed.plugins.iter().find(|p| p.manifest.id == "asset-studio").unwrap();
+        let studio = listed
+            .plugins
+            .iter()
+            .find(|p| p.manifest.id == "cadre.asset-studio")
+            .unwrap();
         let installed = studio.installed.as_ref().expect("provenance");
-        assert_eq!(installed.source, cadre_protocol::generated::PluginInstallSource::Bundled);
+        assert_eq!(
+            installed.source,
+            cadre_protocol::generated::PluginInstallSource::Bundled
+        );
         assert_eq!(installed.version, studio.manifest.version);
         assert!(!installed.installed_at.is_empty());
         assert!(studio.shadowed.is_none());
         assert_eq!(listed.broken.len(), 1, "{:?}", listed.broken);
-        assert!(listed.broken[0].directory.ends_with("broken-one"), "{}", listed.broken[0].directory);
+        assert!(
+            listed.broken[0].directory.ends_with("broken-one"),
+            "{}",
+            listed.broken[0].directory
+        );
         // And the wire event carries both lists, with nothing installing yet.
-        let DaemonEvent::MachinePluginsResult(result) = answer(&store, true, &now, &read_cmd("m-1")).unwrap() else { panic!() };
+        let DaemonEvent::MachinePluginsResult(result) =
+            answer(&store, true, &now, &read_cmd("m-1")).unwrap()
+        else {
+            panic!()
+        };
         assert_eq!(result.broken.as_deref().map(<[_]>::len), Some(1));
         assert_eq!(result.installing.as_deref(), Some(&[][..]));
-        assert_eq!(result.plugins.len(), 7);
+        assert_eq!(result.plugins.len(), 9);
     }
 
     #[test]
     fn set_enabled_refuses_an_id_the_roster_does_not_hold_and_accepts_one_it_does() {
         let (_, roots) = fixture("known-ids");
         let store = PluginsStore::with_roots(roots);
-        assert!(is_unknown_plugin(&store.set_enabled("no-such-plugin", true).unwrap_err()));
-        store.set_enabled("desktop-pet", true).unwrap();
-        assert!(is_enabled(store.state_dir(), "desktop-pet"));
+        assert!(is_unknown_plugin(
+            &store.set_enabled("no-such-plugin", true).unwrap_err()
+        ));
+        store.set_enabled("cadre.desktop-pet", true).unwrap();
+        assert!(is_enabled(store.state_dir(), "cadre.desktop-pet"));
     }
 
     /// An `installed.json` record whose `source` this build does not know is still listed -- as
@@ -1794,31 +2647,51 @@ mod tests {
     #[test]
     fn an_installed_record_with_an_unknown_source_is_listed_as_path() {
         let (state, roots) = fixture("unknown-source");
-        let dir = crate::paths::plugin_package_dir(&state, "zero-theme", "9.9.9");
+        let dir = crate::paths::plugin_package_dir(&state, "cadre.zero-theme", "9.9.9");
         std::fs::create_dir_all(&dir).unwrap();
-        let bundled = roots.bundled.clone().unwrap().join("zero-theme").join("manifest.json");
-        let mut manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(bundled).unwrap()).unwrap();
+        let bundled = roots
+            .bundled
+            .clone()
+            .unwrap()
+            .join("cadre.zero-theme")
+            .join("manifest.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(bundled).unwrap()).unwrap();
         manifest["version"] = "9.9.9".into();
         std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
         std::fs::write(dir.join("icon.svg"), "<svg/>").unwrap();
         crate::paths::update_installed_plugins(&state, |index| {
-            index.plugins.insert("zero-theme".into(), crate::paths::InstalledPluginRecord {
-                version: "9.9.9".into(),
-                source: "teleported".into(),
-                url: None,
-                sha256: None,
-                installed_at: "2026-09-08T00:00:00Z".into(),
-                platform: "any".into(),
-            });
+            index.plugins.insert(
+                "cadre.zero-theme".into(),
+                crate::paths::InstalledPluginRecord {
+                    version: "9.9.9".into(),
+                    source: "teleported".into(),
+                    url: None,
+                    sha256: None,
+                    installed_at: "2026-09-08T00:00:00Z".into(),
+                    platform: "any".into(),
+                },
+            );
             true
-        }).unwrap();
+        })
+        .unwrap();
         let listed = PluginsStore::with_roots(roots).list();
         assert!(listed.broken.is_empty(), "{:?}", listed.broken);
-        let zero = listed.plugins.iter().find(|p| p.manifest.id == "zero-theme").unwrap();
+        let zero = listed
+            .plugins
+            .iter()
+            .find(|p| p.manifest.id == "cadre.zero-theme")
+            .unwrap();
         let installed = zero.installed.as_ref().unwrap();
-        assert_eq!(installed.source, cadre_protocol::generated::PluginInstallSource::Path);
+        assert_eq!(
+            installed.source,
+            cadre_protocol::generated::PluginInstallSource::Path
+        );
         assert_eq!(installed.installed_at, "2026-09-08T00:00:00Z");
-        assert_eq!(zero.shadowed.as_ref().map(|s| s.version.as_str()), Some("0.1.0"));
+        assert_eq!(
+            zero.shadowed.as_ref().map(|s| s.version.as_str()),
+            Some("0.1.0")
+        );
     }
 
     // ------------------------------------------------------------------------------------------
@@ -1846,11 +2719,18 @@ mod tests {
                         avatar: None,
                     }),
                     binding_id: Some("b1".to_string()),
+                    local: false,
                     reply: Arc::new(move |event| events.events.lock().unwrap().push(event)),
                 },
-                Arc::new(move |header: &cadre_protocol::generated::BinaryFrameHeader, payload: &[u8]| {
-                    frames.frames.lock().unwrap().push((header.clone(), payload.to_vec()));
-                }),
+                Arc::new(
+                    move |header: &cadre_protocol::generated::BinaryFrameHeader, payload: &[u8]| {
+                        frames
+                            .frames
+                            .lock()
+                            .unwrap()
+                            .push((header.clone(), payload.to_vec()));
+                    },
+                ),
             )
         }
 
@@ -1872,9 +2752,17 @@ mod tests {
         /// The bulk frames once the spawned read has sent its **last** one -- `settled` for the
         /// binary channel, waiting for `final` rather than the first frame so a multi-frame read is
         /// whole when it is read back.
-        async fn binary_settled(&self) -> Vec<(cadre_protocol::generated::BinaryFrameHeader, Vec<u8>)> {
+        async fn binary_settled(
+            &self,
+        ) -> Vec<(cadre_protocol::generated::BinaryFrameHeader, Vec<u8>)> {
             for _ in 0..50 {
-                if self.frames.lock().unwrap().iter().any(|(header, _)| header.r#final == Some(true)) {
+                if self
+                    .frames
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(header, _)| header.r#final == Some(true))
+                {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -1899,13 +2787,22 @@ mod tests {
             Vec::new()
         }
 
-        fn subscribe_events(&self, _: cadre_transport::host::EventHandler) -> cadre_transport::host::Subscription {
+        fn subscribe_events(
+            &self,
+            _: cadre_transport::host::EventHandler,
+        ) -> cadre_transport::host::Subscription {
             cadre_transport::host::Subscription::noop()
         }
 
-        fn handle<'a>(&'a self, command: ClientCommand, _: &'a cadre_forwarder::Caller) -> cadre_forwarder::host::BoxFuture<'a, ()> {
+        fn handle<'a>(
+            &'a self,
+            command: ClientCommand,
+            _: &'a cadre_forwarder::Caller,
+        ) -> cadre_forwarder::host::BoxFuture<'a, ()> {
             Box::pin(async move {
-                let kind = serde_json::to_value(&command).ok().and_then(|v| v.get("type").and_then(|t| t.as_str()).map(str::to_string));
+                let kind = serde_json::to_value(&command)
+                    .ok()
+                    .and_then(|v| v.get("type").and_then(|t| t.as_str()).map(str::to_string));
                 self.seen.lock().unwrap().push(kind.unwrap_or_default());
             })
         }
@@ -1913,10 +2810,12 @@ mod tests {
 
     /// `owner` owns the machine, `mate` collaborates, anyone else has no role here.
     fn roles() -> crate::projects::ProjectRoleResolver {
-        Arc::new(|caller: &cadre_forwarder::Caller| match caller.identity().map(|id| id.user_id.as_str()) {
-            Some("owner") => Some(cadre_protocol::generated::Role::Owner),
-            Some("mate") => Some(cadre_protocol::generated::Role::Collaborator),
-            _ => None,
+        Arc::new(|caller: &cadre_forwarder::Caller| {
+            match caller.identity().map(|id| id.user_id.as_str()) {
+                Some("owner") => Some(cadre_protocol::generated::Role::Owner),
+                Some("mate") => Some(cadre_protocol::generated::Role::Collaborator),
+                _ => None,
+            }
         })
     }
 
@@ -1973,7 +2872,10 @@ mod tests {
             _ctx: Arc<dyn cadre_fs::ReplyContext>,
             generation: u64,
         ) -> futures::future::BoxFuture<'static, ()> {
-            self.routed.lock().unwrap().push((call.method.clone(), generation));
+            self.routed
+                .lock()
+                .unwrap()
+                .push((call.method.clone(), generation));
             Box::pin(async {})
         }
 
@@ -2021,23 +2923,38 @@ mod tests {
     #[async_trait::async_trait]
     impl crate::node_runtime::Downloader for NoNode {
         async fn fetch(&self, url: &str, _max_bytes: usize) -> std::io::Result<Vec<u8>> {
-            Err(std::io::Error::other(format!("{url} is not reachable from this test")))
+            Err(std::io::Error::other(format!(
+                "{url} is not reachable from this test"
+            )))
         }
     }
 
     /// An Asset Studio router over the echo supervisor, and the generic node router over its own,
-    /// specced from the fixture's ui-studio manifest -- what a daemon attaches, so a call routed
+    /// specced from the fixture's cadre.ui-studio manifest -- what a daemon attaches, so a call routed
     /// here reaches a real router rather than a stand-in for one.
-    fn routers(dir: &Path, roots: &packages::PackageRoots) -> (crate::asset_studio::Router, node_service::Router) {
-        let manifest = packages::read_manifest(&roots.bundled.clone().expect("a bundled root").join("ui-studio").join("manifest.json"))
-            .expect("the fixture's ui-studio manifest");
-        let spec = node_service::ServiceSpec::from_manifest(&manifest).expect("ui-studio declares a node service");
+    fn routers(
+        dir: &Path,
+        roots: &packages::PackageRoots,
+    ) -> (crate::asset_studio::Router, node_service::Router) {
+        let manifest = packages::read_manifest(
+            &roots
+                .bundled
+                .clone()
+                .expect("a bundled root")
+                .join("cadre.ui-studio")
+                .join("manifest.json"),
+        )
+        .expect("the fixture's cadre.ui-studio manifest");
+        let spec = node_service::ServiceSpec::from_manifest(&manifest)
+            .expect("cadre.ui-studio declares a node service");
         let registry = Arc::new(crate::adapters::create_adapter_registry());
         let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry));
         let projects = Arc::new(cadre_daemon_support::projects::ProjectManager::new(
             cadre_daemon_support::projects::ProjectManagerDeps {
                 vcs: Arc::new(cadre_vcs::VcsRegistry::new()),
-                store: Arc::new(cadre_daemon_support::projects::JsonProjectStore::new(dir.join("projects.json"))),
+                store: Arc::new(cadre_daemon_support::projects::JsonProjectStore::new(
+                    dir.join("projects.json"),
+                )),
                 worktree_root: Some(dir.join("worktrees")),
                 new_id: cadre_daemon_support::projects::uuid_ids(),
                 create_watcher: cadre_daemon_support::projects::default_create_watcher(),
@@ -2065,13 +2982,15 @@ mod tests {
     }
 
     fn set_enabled(plugin_id: &str, enabled: bool, request_id: &str) -> ClientCommand {
-        ClientCommand::MachinePluginsSetEnabledCmd(cadre_protocol::generated::MachinePluginsSetEnabledCmd {
-            r#type: "machine.plugins.setEnabled".to_string(),
-            machine_id: "m-1".to_string(),
-            plugin_id: plugin_id.to_string(),
-            enabled,
-            request_id: Some(request_id.to_string()),
-        })
+        ClientCommand::MachinePluginsSetEnabledCmd(
+            cadre_protocol::generated::MachinePluginsSetEnabledCmd {
+                r#type: "machine.plugins.setEnabled".to_string(),
+                machine_id: "m-1".to_string(),
+                plugin_id: plugin_id.to_string(),
+                enabled,
+                request_id: Some(request_id.to_string()),
+            },
+        )
     }
 
     fn read_roster(request_id: &str) -> ClientCommand {
@@ -2085,7 +3004,11 @@ mod tests {
     fn plugin_call(plugin_id: &str, contribution_id: &str, method: &str) -> ClientCommand {
         ClientCommand::PluginCall(cadre_protocol::generated::PluginCall {
             r#type: "plugin.call".to_string(),
-            context: cadre_protocol::generated::PluginContextRef { workspace_path: None, machine_id: "m-1".to_string(), session_id: Some("sess-a".to_string()) },
+            context: cadre_protocol::generated::PluginContextRef {
+                workspace_path: None,
+                machine_id: "m-1".to_string(),
+                session_id: Some("sess-a".to_string()),
+            },
             plugin_id: plugin_id.to_string(),
             contribution_id: contribution_id.to_string(),
             instance_id: Some("tab-1".to_string()),
@@ -2096,35 +3019,61 @@ mod tests {
     }
 
     fn studio_call(method: &str) -> ClientCommand {
-        plugin_call("asset-studio", "asset-studio.editor", method)
+        plugin_call("cadre.asset-studio", "cadre.asset-studio.editor", method)
     }
 
     fn message_of(event: &DaemonEvent) -> String {
         match event {
-            DaemonEvent::SessionEvent(e) => e.event.data.as_ref().and_then(|d| d["message"].as_str()).unwrap_or_default().to_string(),
+            DaemonEvent::SessionEvent(e) => e
+                .event
+                .data
+                .as_ref()
+                .and_then(|d| d["message"].as_str())
+                .unwrap_or_default()
+                .to_string(),
             DaemonEvent::PluginError(e) => e.message.clone(),
             other => format!("{other:?}"),
         }
     }
 
     #[tokio::test]
-    async fn over_a_relay_the_owner_turns_a_plugin_on_and_the_snapshot_is_numbered_by_the_shared_counter() {
+    async fn over_a_relay_the_owner_turns_a_plugin_on_and_the_snapshot_is_numbered_by_the_shared_counter(
+    ) {
         use cadre_forwarder::ForwarderHost as _;
         let (dir, roots) = fixture("relay-owner-write");
         let (host, inner, shared) = relay_host(roots, Vec::new());
         let wire = Arc::new(RelayWire::default());
 
-        host.handle(set_enabled("asset-studio", true, "w-1"), &wire.caller("owner")).await;
+        host.handle(
+            set_enabled("cadre.asset-studio", true, "w-1"),
+            &wire.caller("owner"),
+        )
+        .await;
         let events = wire.events();
-        let [DaemonEvent::MachinePluginsResult(reply)] = events.as_slice() else { panic!("{events:?}") };
-        assert_eq!((reply.request_id.as_deref(), reply.revision), (Some("w-1"), Some(1)));
-        assert!(reply.plugins.iter().any(|p| p.manifest.id == "asset-studio" && p.enabled));
-        assert!(is_enabled(&dir, "asset-studio"));
-        assert!(inner.seen.lock().unwrap().is_empty(), "answered here, never passed through");
+        let [DaemonEvent::MachinePluginsResult(reply)] = events.as_slice() else {
+            panic!("{events:?}")
+        };
+        assert_eq!(
+            (reply.request_id.as_deref(), reply.revision),
+            (Some("w-1"), Some(1))
+        );
+        assert!(reply
+            .plugins
+            .iter()
+            .any(|p| p.manifest.id == "cadre.asset-studio" && p.enabled));
+        assert!(is_enabled(&dir, "cadre.asset-studio"));
+        assert!(
+            inner.seen.lock().unwrap().is_empty(),
+            "answered here, never passed through"
+        );
 
         // The local socket answering next sees the same counter: one write, one number.
-        let local = shared.answer_roster(true, &now, &set_enabled("desktop-pet", true, "w-2")).expect("answered");
-        let DaemonEvent::MachinePluginsResult(local) = local.event else { panic!() };
+        let local = shared
+            .answer_roster(true, &now, &set_enabled("cadre.desktop-pet", true, "w-2"))
+            .expect("answered");
+        let DaemonEvent::MachinePluginsResult(local) = local.event else {
+            panic!()
+        };
         assert_eq!(local.revision, Some(2));
     }
 
@@ -2135,14 +3084,28 @@ mod tests {
         let (_, roots) = fixture("stable-installed-at");
         let (_, _, shared) = relay_host(roots, Vec::new());
         let installed_at = |answered: Answered| {
-            let DaemonEvent::MachinePluginsResult(result) = answered.event else { panic!() };
-            let studio = result.plugins.into_iter().find(|p| p.manifest.id == "asset-studio").expect("asset-studio");
+            let DaemonEvent::MachinePluginsResult(result) = answered.event else {
+                panic!()
+            };
+            let studio = result
+                .plugins
+                .into_iter()
+                .find(|p| p.manifest.id == "cadre.asset-studio")
+                .expect("cadre.asset-studio");
             studio.installed.expect("provenance").installed_at
         };
-        let first = installed_at(shared.answer_roster(false, &now, &read_roster("r-1")).expect("answered"));
+        let first = installed_at(
+            shared
+                .answer_roster(false, &now, &read_roster("r-1"))
+                .expect("answered"),
+        );
         // Past the millisecond the stamp is written at, so a per-read stamp would differ.
         std::thread::sleep(std::time::Duration::from_millis(5));
-        let second = installed_at(shared.answer_roster(false, &now, &read_roster("r-2")).expect("answered"));
+        let second = installed_at(
+            shared
+                .answer_roster(false, &now, &read_roster("r-2"))
+                .expect("answered"),
+        );
         assert_eq!(first, second);
     }
 
@@ -2155,12 +3118,19 @@ mod tests {
         // Written *after* construction, so only a read could move it.
         crate::paths::set_plugin_enabled(&state, "aseprite", true).unwrap();
         let before = std::fs::read_to_string(crate::paths::plugins_path(&state)).unwrap();
-        let _ = shared.answer_roster(false, &now, &read_roster("r-1")).expect("answered");
-        let _ = shared.plugin_name("asset-studio");
-        let _ = shared.unrouted_refusal("asset-studio");
-        let ClientCommand::PluginCall(call) = studio_call("listProjects") else { panic!() };
+        let _ = shared
+            .answer_roster(false, &now, &read_roster("r-1"))
+            .expect("answered");
+        let _ = shared.plugin_name("cadre.asset-studio");
+        let _ = shared.unrouted_refusal("cadre.asset-studio");
+        let ClientCommand::PluginCall(call) = studio_call("listProjects") else {
+            panic!()
+        };
         let _ = shared.scope_refusal(&call);
-        assert_eq!(std::fs::read_to_string(crate::paths::plugins_path(&state)).unwrap(), before);
+        assert_eq!(
+            std::fs::read_to_string(crate::paths::plugins_path(&state)).unwrap(),
+            before
+        );
         assert!(crate::paths::read_enabled_plugins(&state).contains("aseprite"));
     }
 
@@ -2172,12 +3142,25 @@ mod tests {
         let wire = Arc::new(RelayWire::default());
 
         host.handle(read_roster("r-1"), &wire.caller("mate")).await;
-        assert!(matches!(wire.events().as_slice(), [DaemonEvent::MachinePluginsResult(r)] if r.request_id.as_deref() == Some("r-1")));
+        assert!(
+            matches!(wire.events().as_slice(), [DaemonEvent::MachinePluginsResult(r)] if r.request_id.as_deref() == Some("r-1"))
+        );
 
-        host.handle(set_enabled("asset-studio", true, "w-1"), &wire.caller("mate")).await;
+        host.handle(
+            set_enabled("cadre.asset-studio", true, "w-1"),
+            &wire.caller("mate"),
+        )
+        .await;
         let refused = wire.events().into_iter().nth(1).expect("a refusal");
-        assert!(message_of(&refused).contains("owner"), "{}", message_of(&refused));
-        assert!(!is_enabled(&dir, "asset-studio"), "nothing was written");
+        assert!(
+            message_of(&refused).contains("owner"),
+            "{}",
+            message_of(&refused)
+        );
+        assert!(
+            !is_enabled(&dir, "cadre.asset-studio"),
+            "nothing was written"
+        );
         assert!(inner.seen.lock().unwrap().is_empty());
     }
 
@@ -2187,9 +3170,13 @@ mod tests {
         let (_, roots) = fixture("relay-stranger");
         let (host, inner, _) = relay_host(roots, Vec::new());
         let wire = Arc::new(RelayWire::default());
-        host.handle(read_roster("r-1"), &wire.caller("nobody")).await;
+        host.handle(read_roster("r-1"), &wire.caller("nobody"))
+            .await;
         assert!(wire.events().is_empty());
-        assert_eq!(inner.seen.lock().unwrap().as_slice(), ["machine.plugins.read"]);
+        assert_eq!(
+            inner.seen.lock().unwrap().as_slice(),
+            ["machine.plugins.read"]
+        );
     }
 
     /// **Every** service plugin, not just the first one: the relay decorator this replaced refused
@@ -2197,22 +3184,33 @@ mod tests {
     /// leave the second silently unreachable over a relay -- and its Plugin Store card offering an
     /// editor whose every call times out.
     #[tokio::test]
-    async fn over_a_relay_each_service_plugin_is_refused_while_off_and_routed_to_its_own_router_once_on() {
+    async fn over_a_relay_each_service_plugin_is_refused_while_off_and_routed_to_its_own_router_once_on(
+    ) {
         use cadre_forwarder::ForwarderHost as _;
         let (dir, roots) = fixture("relay-service-call");
         let (studio, ui_studio) = routers(&dir, &roots);
         let (host, inner, shared) = relay_host(
             roots,
             vec![
-                (crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(studio) as Arc<dyn ServicePlugin>),
-                ("ui-studio", Arc::new(ui_studio) as Arc<dyn ServicePlugin>),
+                (
+                    crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID,
+                    Arc::new(studio) as Arc<dyn ServicePlugin>,
+                ),
+                (
+                    "cadre.ui-studio",
+                    Arc::new(ui_studio) as Arc<dyn ServicePlugin>,
+                ),
             ],
         );
         let calls = [
-            ("asset-studio", studio_call("listProjects"), "2D Asset Studio is turned off on this machine."),
             (
-                "ui-studio",
-                plugin_call("ui-studio", "ui-studio.editor", "status"),
+                "cadre.asset-studio",
+                studio_call("listProjects"),
+                "2D Asset Studio is turned off on this machine.",
+            ),
+            (
+                "cadre.ui-studio",
+                plugin_call("cadre.ui-studio", "cadre.ui-studio.editor", "status"),
                 "UI Studio is turned off on this machine.",
             ),
         ];
@@ -2222,22 +3220,38 @@ mod tests {
             let wire = Arc::new(RelayWire::default());
             host.handle(call.clone(), &wire.caller("mate")).await;
             let events = wire.events();
-            let [refused] = events.as_slice() else { panic!("{plugin_id}: {events:?}") };
+            let [refused] = events.as_slice() else {
+                panic!("{plugin_id}: {events:?}")
+            };
             assert_eq!(message_of(refused), off_message);
             assert!(inner.seen.lock().unwrap().is_empty());
 
             // On: not refused at this layer -- the router answers, applying its own authorization.
-            shared.answer_roster(true, &now, &set_enabled(plugin_id, true, "w-1")).expect("enabled");
+            shared
+                .answer_roster(true, &now, &set_enabled(plugin_id, true, "w-1"))
+                .expect("enabled");
             let wire = Arc::new(RelayWire::default());
             host.handle(call, &wire.caller("mate")).await;
             let answered = wire.settled().await;
-            let [event] = answered.as_slice() else { panic!("{plugin_id}: {answered:?}") };
+            let [event] = answered.as_slice() else {
+                panic!("{plugin_id}: {answered:?}")
+            };
             // The router's own gate spoke -- a typed denial, because this caller has no fs role on
             // the machine yet -- rather than this layer's refusal or the inner host's silence.
-            let DaemonEvent::PluginResult(result) = event else { panic!("{plugin_id}: {event:?}") };
-            let error = result.result.as_ref().and_then(|r| r.get("error")).cloned().unwrap_or_default();
+            let DaemonEvent::PluginResult(result) = event else {
+                panic!("{plugin_id}: {event:?}")
+            };
+            let error = result
+                .result
+                .as_ref()
+                .and_then(|r| r.get("error"))
+                .cloned()
+                .unwrap_or_default();
             assert_eq!(error["denial"], "no-role", "{plugin_id}: {error}");
-            assert!(inner.seen.lock().unwrap().is_empty(), "{plugin_id}: a service call is its router's, never the inner host's");
+            assert!(
+                inner.seen.lock().unwrap().is_empty(),
+                "{plugin_id}: a service call is its router's, never the inner host's"
+            );
         }
     }
 
@@ -2250,7 +3264,7 @@ mod tests {
     /// Three ways to go unrouted, two sentences: a roster plugin with a service and no router (this
     /// fixture attaches none) and a roster plugin with no service at all both get "cannot run"; a
     /// plugin the roster does not hold gets "no plugin" -- and that is where a package that failed
-    /// to load lands (`broken`, not `packages`), so it is the case an unbuilt checkout's ui-studio
+    /// to load lands (`broken`, not `packages`), so it is the case an unbuilt checkout's cadre.ui-studio
     /// actually hits.
     #[tokio::test]
     async fn over_a_relay_every_call_nothing_routed_is_refused_rather_than_dropped() {
@@ -2263,17 +3277,46 @@ mod tests {
             async move {
                 host.handle(command, &wire.caller(user)).await;
                 let events = wire.events();
-                let [refused] = events.as_slice() else { panic!("{user}: {events:?}") };
+                let [refused] = events.as_slice() else {
+                    panic!("{user}: {events:?}")
+                };
                 message_of(refused)
             }
         };
-        assert_eq!(refusal(studio_call("listProjects"), "mate").await, "This machine cannot run 2D Asset Studio.");
-        assert_eq!(refusal(plugin_call("desktop-pet", "desktop-pet.widget", "pet.state"), "mate").await, "This machine cannot run Desktop Pet.");
-        assert_eq!(refusal(plugin_call("no-such-plugin", "no-such-plugin.editor", "status"), "mate").await, "This machine has no plugin \"no-such-plugin\".");
+        assert_eq!(
+            refusal(studio_call("listProjects"), "mate").await,
+            "This machine cannot run 2D Asset Studio."
+        );
+        assert_eq!(
+            refusal(
+                plugin_call("cadre.desktop-pet", "cadre.desktop-pet.widget", "pet.state"),
+                "mate"
+            )
+            .await,
+            "This machine cannot run Desktop Pet."
+        );
+        assert_eq!(
+            refusal(
+                plugin_call("no-such-plugin", "no-such-plugin.editor", "status"),
+                "mate"
+            )
+            .await,
+            "This machine has no plugin \"no-such-plugin\"."
+        );
         // A stranger with no role on this machine is told the same, rather than having the call
         // passed to the inner host: the roster commands below are role-gated, a `plugin.call` is not.
-        assert_eq!(refusal(plugin_call("no-such-plugin", "no-such-plugin.editor", "status"), "nobody").await, "This machine has no plugin \"no-such-plugin\".");
-        assert!(inner.seen.lock().unwrap().is_empty(), "none of the four reached the inner host");
+        assert_eq!(
+            refusal(
+                plugin_call("no-such-plugin", "no-such-plugin.editor", "status"),
+                "nobody"
+            )
+            .await,
+            "This machine has no plugin \"no-such-plugin\"."
+        );
+        assert!(
+            inner.seen.lock().unwrap().is_empty(),
+            "none of the four reached the inner host"
+        );
     }
 
     /// **The scope fence.** A contribution declares the shallowest level it works at, and a call
@@ -2287,28 +3330,54 @@ mod tests {
         let (studio, _) = routers(&dir, &roots);
         let (host, inner, shared) = relay_host(
             roots,
-            vec![(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(studio) as Arc<dyn ServicePlugin>)],
+            vec![(
+                crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID,
+                Arc::new(studio) as Arc<dyn ServicePlugin>,
+            )],
         );
-        shared.answer_roster(true, &now, &set_enabled("asset-studio", true, "w-1")).expect("enabled");
+        shared
+            .answer_roster(true, &now, &set_enabled("cadre.asset-studio", true, "w-1"))
+            .expect("enabled");
 
         // Machine level: the studio is `project..session`, so this names too little.
-        let ClientCommand::PluginCall(mut call) = studio_call("listProjects") else { panic!() };
+        let ClientCommand::PluginCall(mut call) = studio_call("listProjects") else {
+            panic!()
+        };
         call.context.session_id = None;
         let wire = Arc::new(RelayWire::default());
-        host.handle(ClientCommand::PluginCall(call.clone()), &wire.caller("mate")).await;
+        host.handle(
+            ClientCommand::PluginCall(call.clone()),
+            &wire.caller("mate"),
+        )
+        .await;
         let events = wire.events();
-        let [refused] = events.as_slice() else { panic!("{events:?}") };
-        assert_eq!(message_of(refused), "2D Asset Studio needs a project directory or a chat for this call.");
+        let [refused] = events.as_slice() else {
+            panic!("{events:?}")
+        };
+        assert_eq!(
+            message_of(refused),
+            "2D Asset Studio needs a project directory or a chat for this call."
+        );
         assert!(inner.seen.lock().unwrap().is_empty());
 
         // Project level: past this fence; the router's own gate answers (no fs role yet).
         call.context.workspace_path = Some(dir.to_string_lossy().into_owned());
         let wire = Arc::new(RelayWire::default());
-        host.handle(ClientCommand::PluginCall(call), &wire.caller("mate")).await;
+        host.handle(ClientCommand::PluginCall(call), &wire.caller("mate"))
+            .await;
         let answered = wire.settled().await;
-        let [event] = answered.as_slice() else { panic!("{answered:?}") };
-        let DaemonEvent::PluginResult(result) = event else { panic!("{event:?}") };
-        let error = result.result.as_ref().and_then(|r| r.get("error")).cloned().unwrap_or_default();
+        let [event] = answered.as_slice() else {
+            panic!("{answered:?}")
+        };
+        let DaemonEvent::PluginResult(result) = event else {
+            panic!("{event:?}")
+        };
+        let error = result
+            .result
+            .as_ref()
+            .and_then(|r| r.get("error"))
+            .cloned()
+            .unwrap_or_default();
         assert_eq!(error["denial"], "no-role", "{error}");
     }
 
@@ -2327,18 +3396,38 @@ mod tests {
         let recorder = Arc::new(Recorder::default());
         let (host, inner, _) = relay_host(
             roots,
-            vec![(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(Arc::clone(&recorder)) as Arc<dyn ServicePlugin>)],
+            vec![(
+                crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID,
+                Arc::new(Arc::clone(&recorder)) as Arc<dyn ServicePlugin>,
+            )],
         );
 
         // A roster write for another machine, by this machine's owner: refused, and nothing written.
-        let ClientCommand::MachinePluginsSetEnabledCmd(mut cmd) = set_enabled("asset-studio", true, "w-1") else { panic!() };
+        let ClientCommand::MachinePluginsSetEnabledCmd(mut cmd) =
+            set_enabled("cadre.asset-studio", true, "w-1")
+        else {
+            panic!()
+        };
         cmd.machine_id = "m-other".to_string();
         let wire = Arc::new(RelayWire::default());
-        host.handle(ClientCommand::MachinePluginsSetEnabledCmd(cmd), &wire.caller("owner")).await;
+        host.handle(
+            ClientCommand::MachinePluginsSetEnabledCmd(cmd),
+            &wire.caller("owner"),
+        )
+        .await;
         let events = wire.events();
-        let [refused] = events.as_slice() else { panic!("{events:?}") };
-        assert!(message_of(refused).contains("addressed to machine m-other"), "{}", message_of(refused));
-        assert!(!is_enabled(&dir, "asset-studio"), "this daemon's roster did not move under another machine's name");
+        let [refused] = events.as_slice() else {
+            panic!("{events:?}")
+        };
+        assert!(
+            message_of(refused).contains("addressed to machine m-other"),
+            "{}",
+            message_of(refused)
+        );
+        assert!(
+            !is_enabled(&dir, "cadre.asset-studio"),
+            "this daemon's roster did not move under another machine's name"
+        );
 
         // A Node read for another machine: the same refusal, from the same fence.
         let wire = Arc::new(RelayWire::default());
@@ -2352,14 +3441,68 @@ mod tests {
         )
         .await;
         let events = wire.events();
-        let [refused] = events.as_slice() else { panic!("{events:?}") };
-        assert!(message_of(refused).contains("addressed to machine m-other"), "{}", message_of(refused));
+        let [refused] = events.as_slice() else {
+            panic!("{events:?}")
+        };
+        assert!(
+            message_of(refused).contains("addressed to machine m-other"),
+            "{}",
+            message_of(refused)
+        );
+
+        // An install and an uninstall for another machine, by this machine's owner: the same refusal
+        // from the same fence, and neither reaches the installer. A misaddressed install is the worst
+        // of the three to answer: it would put a stranger's package on *this* disk and then broadcast
+        // the new roster under a name that belongs to somebody else's box.
+        for (command, request) in [
+            (
+                from_path(Path::new("/tmp/whatever.tgz"), "i-other"),
+                "install",
+            ),
+            (
+                uninstall_cmd(Some("cadre.asset-studio"), None, "u-other"),
+                "uninstall",
+            ),
+        ] {
+            let elsewhere = match command {
+                ClientCommand::MachinePluginsInstallCmd(mut cmd) => {
+                    cmd.machine_id = "m-other".to_string();
+                    ClientCommand::MachinePluginsInstallCmd(cmd)
+                }
+                ClientCommand::MachinePluginsUninstallCmd(mut cmd) => {
+                    cmd.machine_id = "m-other".to_string();
+                    ClientCommand::MachinePluginsUninstallCmd(cmd)
+                }
+                other => panic!("{other:?}"),
+            };
+            let wire = Arc::new(RelayWire::default());
+            host.handle(elsewhere, &wire.caller("owner")).await;
+            let events = wire.settled().await;
+            let [refused] = events.as_slice() else {
+                panic!("{request}: {events:?}")
+            };
+            assert!(
+                message_of(refused).contains("addressed to machine m-other"),
+                "{request}: {}",
+                message_of(refused)
+            );
+        }
+        assert!(
+            !crate::paths::installed_plugins_index_path(&dir).exists(),
+            "and this machine's plugin index was never written under another machine's name"
+        );
 
         // A call for a plugin this daemon *does* run, naming another machine: refused, not routed.
-        let ClientCommand::PluginCall(mut call) = studio_call("listProjects") else { panic!() };
+        let ClientCommand::PluginCall(mut call) = studio_call("listProjects") else {
+            panic!()
+        };
         call.context.machine_id = "m-other".to_string();
-        host.handle(ClientCommand::PluginCall(call), &wire.caller("mate")).await;
-        assert!(recorder.routed_settled().await.is_empty(), "a call for another machine never reaches a router");
+        host.handle(ClientCommand::PluginCall(call), &wire.caller("mate"))
+            .await;
+        assert!(
+            recorder.routed_settled().await.is_empty(),
+            "a call for another machine never reaches a router"
+        );
         assert!(
             recorder.refused().is_empty(),
             "and the fence answers before the router is consulted, so its own refusal is not used",
@@ -2368,18 +3511,33 @@ mod tests {
         // And one for a bundled plugin this daemon runs *no* router for, and one for a plugin the
         // roster does not hold at all: both refused by the same fence rather than by the unrouted
         // arm, whose either sentence would have this box speaking about m-other.
-        for (plugin_id, contribution_id) in [("ui-studio", "ui-studio.editor"), ("no-such-plugin", "no-such-plugin.editor")] {
-            let ClientCommand::PluginCall(mut call) = plugin_call(plugin_id, contribution_id, "status") else {
+        for (plugin_id, contribution_id) in [
+            ("cadre.ui-studio", "cadre.ui-studio.editor"),
+            ("no-such-plugin", "no-such-plugin.editor"),
+        ] {
+            let ClientCommand::PluginCall(mut call) =
+                plugin_call(plugin_id, contribution_id, "status")
+            else {
                 panic!()
             };
             call.context.machine_id = "m-other".to_string();
             let wire = Arc::new(RelayWire::default());
-            host.handle(ClientCommand::PluginCall(call), &wire.caller("mate")).await;
+            host.handle(ClientCommand::PluginCall(call), &wire.caller("mate"))
+                .await;
             let events = wire.events();
-            let [refused] = events.as_slice() else { panic!("{plugin_id}: {events:?}") };
-            assert!(message_of(refused).contains("for machine m-other"), "{plugin_id}: {}", message_of(refused));
+            let [refused] = events.as_slice() else {
+                panic!("{plugin_id}: {events:?}")
+            };
+            assert!(
+                message_of(refused).contains("for machine m-other"),
+                "{plugin_id}: {}",
+                message_of(refused)
+            );
         }
-        assert!(inner.seen.lock().unwrap().is_empty(), "none of the five reached the inner host");
+        assert!(
+            inner.seen.lock().unwrap().is_empty(),
+            "none of the five reached the inner host"
+        );
     }
 
     /// What the enable bit and the generation actually do to a routed call.
@@ -2388,57 +3546,182 @@ mod tests {
     /// `Supervisor::admits` reads either, so a test that asserts "the router answered" proves the
     /// call arrived and nothing more. The recorder is where the routing decision itself is visible.
     #[tokio::test]
-    async fn over_a_relay_a_disabled_plugin_is_not_routed_and_an_enabled_one_carries_its_generation() {
+    async fn over_a_relay_a_disabled_plugin_is_not_routed_and_an_enabled_one_carries_its_generation(
+    ) {
         use cadre_forwarder::ForwarderHost as _;
         let (_, roots) = fixture("relay-routing-gate");
         let recorder = Arc::new(Recorder::default());
         let (host, _inner, shared) = relay_host(
             roots,
-            vec![(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(Arc::clone(&recorder)) as Arc<dyn ServicePlugin>)],
+            vec![(
+                crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID,
+                Arc::new(Arc::clone(&recorder)) as Arc<dyn ServicePlugin>,
+            )],
         );
 
         // Off: refused with the local socket's sentence, and the router never sees the call.
         let wire = Arc::new(RelayWire::default());
-        host.handle(studio_call("listProjects"), &wire.caller("mate")).await;
-        assert_eq!(recorder.refused(), ["2D Asset Studio is turned off on this machine."]);
+        host.handle(studio_call("listProjects"), &wire.caller("mate"))
+            .await;
+        assert_eq!(
+            recorder.refused(),
+            ["2D Asset Studio is turned off on this machine."]
+        );
         assert!(recorder.routed().is_empty());
 
         // On: routed, carrying the generation read in the same stretch as the enabled check -- which
         // is what lets a `disable` landing behind this call be caught rather than borrowed from.
-        recorder.generation.store(7, std::sync::atomic::Ordering::SeqCst);
-        shared.answer_roster(true, &now, &set_enabled("asset-studio", true, "w-1")).expect("enabled");
-        host.handle(studio_call("listProjects"), &wire.caller("mate")).await;
-        assert_eq!(recorder.routed_settled().await, [("listProjects".to_string(), 7)]);
-        assert_eq!(recorder.refused().len(), 1, "the enabled call was routed rather than refused");
+        recorder
+            .generation
+            .store(7, std::sync::atomic::Ordering::SeqCst);
+        shared
+            .answer_roster(true, &now, &set_enabled("cadre.asset-studio", true, "w-1"))
+            .expect("enabled");
+        host.handle(studio_call("listProjects"), &wire.caller("mate"))
+            .await;
+        assert_eq!(
+            recorder.routed_settled().await,
+            [("listProjects".to_string(), 7)]
+        );
+        assert_eq!(
+            recorder.refused().len(),
+            1,
+            "the enabled call was routed rather than refused"
+        );
     }
 
     /// `attach_node_services` reads the roster and attaches a generic router for exactly the
-    /// `node` services in it: ui-studio, and not the daemon-runtime ones (godot-play, 3d-previewer,
-    /// gear-zero-sync, asset-studio) nor the plugins with no service at all. Attaching twice is a
-    /// no-op under `set_service`'s first-wins rule -- the shape plan 2's post-install re-attach relies on.
+    /// `node` services in it: cadre.ui-studio, and not the daemon-runtime ones (cadre.godot-play, cadre.3d-previewer,
+    /// cadre.gear-zero-sync, cadre.asset-studio) nor the plugins with no service at all. Attaching twice is a
+    /// no-op under `set_service`'s first-wins rule, which is what makes this safe to call at any point
+    /// in the composition; an install does not come through here at all, it replaces its own router.
     #[test]
-    fn attach_node_services_attaches_a_router_for_each_node_service_in_the_roster_and_nothing_else() {
+    fn attach_node_services_attaches_a_router_for_each_node_service_in_the_roster_and_nothing_else()
+    {
         let (dir, roots) = fixture("attach-node-services");
         let (_, _, shared) = relay_host(roots, Vec::new());
-        let node = Arc::new(crate::node_runtime::NodeRuntimeStore::with_parts(&dir, Arc::new(NoNode), Arc::new(NoNode), None, Arc::new(Vec::new)));
+        let node = Arc::new(crate::node_runtime::NodeRuntimeStore::with_parts(
+            &dir,
+            Arc::new(NoNode),
+            Arc::new(NoNode),
+            None,
+            Arc::new(Vec::new),
+        ));
         let registry = Arc::new(crate::adapters::create_adapter_registry());
         let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry));
         let built = std::sync::atomic::AtomicUsize::new(0);
         let authorizer = || {
             built.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let fs = Arc::new(cadre_fs::FsAuthorizer::new(cadre_fs::FsRootSources::new().build(), Arc::new(|_: &cadre_fs::FsRequester| None)));
-            crate::asset_studio::StudioAuthorizer::new(Arc::new(crate::asset_studio::ManagerSessions(manager.clone())), fs)
+            let fs = Arc::new(cadre_fs::FsAuthorizer::new(
+                cadre_fs::FsRootSources::new().build(),
+                Arc::new(|_: &cadre_fs::FsRequester| None),
+            ));
+            crate::asset_studio::StudioAuthorizer::new(
+                Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+                fs,
+            )
         };
         shared.attach_node_services(authorizer, Arc::clone(&node));
-        assert!(shared.service("ui-studio").is_some(), "ui-studio is the one node service the seven ship");
-        for daemon_or_none in ["asset-studio", "godot-play", "3d-previewer", "gear-zero-sync", "desktop-pet", "zero-theme"] {
-            assert!(shared.service(daemon_or_none).is_none(), "{daemon_or_none} gets no generic router");
+        assert!(
+            shared.service("cadre.ui-studio").is_some(),
+            "cadre.ui-studio is the one node service the seven ship"
+        );
+        for daemon_or_none in [
+            "cadre.asset-studio",
+            "cadre.godot-play",
+            "cadre.3d-previewer",
+            "cadre.gear-zero-sync",
+            "cadre.desktop-pet",
+            "cadre.zero-theme",
+        ] {
+            assert!(
+                shared.service(daemon_or_none).is_none(),
+                "{daemon_or_none} gets no generic router"
+            );
         }
-        assert_eq!(built.load(std::sync::atomic::Ordering::SeqCst), 1, "one authorizer per attached router");
-        let first = shared.service("ui-studio").unwrap();
+        assert_eq!(
+            built.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "one authorizer per attached router"
+        );
+        let first = shared.service("cadre.ui-studio").unwrap();
         shared.attach_node_services(authorizer, node);
-        assert!(Arc::ptr_eq(&first, &shared.service("ui-studio").unwrap()), "a second pass keeps the first router");
-        assert_eq!(built.load(std::sync::atomic::Ordering::SeqCst), 1, "and builds nothing for a plugin already attached");
+        assert!(
+            Arc::ptr_eq(&first, &shared.service("cadre.ui-studio").unwrap()),
+            "a second pass keeps the first router"
+        );
+        assert_eq!(
+            built.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "and builds nothing for a plugin already attached"
+        );
+    }
+
+    /// An upgrade swaps a router; an uninstall removes one. Both **settle the router they displace**,
+    /// which is the one thing `set_service`'s first-wins rule cannot do.
+    ///
+    /// `set_enabled(false)` is the same call a disable makes through `settle_services`, and it is what
+    /// stops the service's child and revokes its live capabilities. A swap that skipped it would leave
+    /// the *old* package's `node` child running against a directory the install has already replaced,
+    /// answering calls out of a version nothing on disk has any more -- and nothing else would ever
+    /// stop it, because the registry no longer holds that router to settle.
+    #[test]
+    fn replace_service_settles_the_router_it_displaces_and_detach_service_removes_it() {
+        let (state, roots) = fixture("swap-services");
+        let shared = shared_for(roots);
+        let first = Arc::new(Recorder::default());
+        let second = Arc::new(Recorder::default());
+        let first_router: Arc<dyn ServicePlugin> = Arc::new(Arc::clone(&first));
+        let second_router: Arc<dyn ServicePlugin> = Arc::new(Arc::clone(&second));
+        shared.set_service("cadre.ui-studio", Arc::clone(&first_router));
+        assert_eq!(
+            first.enabled(),
+            [false],
+            "attaching settles the new router from the roster on disk"
+        );
+
+        // The plugin is *on*, which is the case that matters: the router being replaced must be
+        // stopped whether or not its plugin stays enabled, because nothing will settle it again.
+        crate::paths::set_plugin_enabled(&state, "cadre.ui-studio", true).unwrap();
+        shared.replace_service("cadre.ui-studio", Arc::clone(&second_router));
+        assert_eq!(
+            first.enabled(),
+            [false, false],
+            "the displaced router was settled off"
+        );
+        assert_eq!(
+            second.enabled(),
+            [true],
+            "and the new one against the roster, which says on"
+        );
+        assert!(
+            Arc::ptr_eq(&shared.service("cadre.ui-studio").unwrap(), &second_router),
+            "the registry holds the new router, not the one it displaced"
+        );
+
+        // A later roster write reaches the new router and never the old one.
+        shared.settle_services();
+        assert_eq!(first.enabled(), [false, false]);
+        assert_eq!(second.enabled(), [true, true]);
+
+        shared.detach_service("cadre.ui-studio");
+        assert!(
+            shared.service("cadre.ui-studio").is_none(),
+            "detach leaves the id unrouted"
+        );
+        assert_eq!(
+            second.enabled(),
+            [true, true, false],
+            "and settles what it removed"
+        );
+        shared.settle_services();
+        assert_eq!(
+            second.enabled(),
+            [true, true, false],
+            "a removed router hears nothing more"
+        );
+        // Detaching an id nothing routed is not an error: an uninstall of a package with no service.
+        shared.detach_service("no-such-plugin");
     }
 
     /// A roster write settles **every** attached service, on whichever surface answered it.
@@ -2455,23 +3738,38 @@ mod tests {
         let (host, _inner, shared) = relay_host(
             roots,
             vec![
-                (crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(Arc::clone(&studio)) as Arc<dyn ServicePlugin>),
-                ("ui-studio", Arc::new(Arc::clone(&ui_studio)) as Arc<dyn ServicePlugin>),
+                (
+                    crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID,
+                    Arc::new(Arc::clone(&studio)) as Arc<dyn ServicePlugin>,
+                ),
+                (
+                    "cadre.ui-studio",
+                    Arc::new(Arc::clone(&ui_studio)) as Arc<dyn ServicePlugin>,
+                ),
             ],
         );
         // Attaching settles the whole registry from the roster on disk, so the first router is
         // settled again when the second arrives: both off, neither ever left unsettled.
-        assert_eq!((studio.enabled(), ui_studio.enabled()), (vec![false, false], vec![false]));
+        assert_eq!(
+            (studio.enabled(), ui_studio.enabled()),
+            (vec![false, false], vec![false])
+        );
 
         // A write over the relay settles both -- the one that changed and the one that did not, so a
         // plugin disabled by somebody else's window is stopped by this answer too.
         let wire = Arc::new(RelayWire::default());
-        host.handle(set_enabled("asset-studio", true, "w-1"), &wire.caller("owner")).await;
+        host.handle(
+            set_enabled("cadre.asset-studio", true, "w-1"),
+            &wire.caller("owner"),
+        )
+        .await;
         assert_eq!(studio.enabled(), [false, false, true]);
         assert_eq!(ui_studio.enabled(), [false, false]);
 
         // And a write over the local socket, through the same shared half, settles them again.
-        shared.answer_roster(true, &now, &set_enabled("asset-studio", false, "w-2")).expect("answered");
+        shared
+            .answer_roster(true, &now, &set_enabled("cadre.asset-studio", false, "w-2"))
+            .expect("answered");
         assert_eq!(studio.enabled(), [false, false, true, false]);
         assert_eq!(ui_studio.enabled(), [false, false, false]);
     }
@@ -2497,11 +3795,12 @@ mod tests {
             Arc::new(Vec::new),
         )));
 
-        let read = ClientCommand::MachineNodeReadCmd(cadre_protocol::generated::MachineNodeReadCmd {
-            r#type: "machine.node.read".to_string(),
-            machine_id: "m-1".to_string(),
-            request_id: Some("n-read".to_string()),
-        });
+        let read =
+            ClientCommand::MachineNodeReadCmd(cadre_protocol::generated::MachineNodeReadCmd {
+                r#type: "machine.node.read".to_string(),
+                machine_id: "m-1".to_string(),
+                request_id: Some("n-read".to_string()),
+            });
         let write = |request_id: &str| {
             ClientCommand::MachineNodeWriteCmd(cadre_protocol::generated::MachineNodeWriteCmd {
                 r#type: "machine.node.write".to_string(),
@@ -2511,34 +3810,55 @@ mod tests {
                 request_id: Some(request_id.to_string()),
             })
         };
-        let install = ClientCommand::MachineNodeInstallCmd(cadre_protocol::generated::MachineNodeInstallCmd {
-            r#type: "machine.node.install".to_string(),
-            machine_id: "m-1".to_string(),
-            request_id: Some("n-install".to_string()),
-        });
+        let install = ClientCommand::MachineNodeInstallCmd(
+            cadre_protocol::generated::MachineNodeInstallCmd {
+                r#type: "machine.node.install".to_string(),
+                machine_id: "m-1".to_string(),
+                request_id: Some("n-install".to_string()),
+            },
+        );
 
         // A collaborator reads.
         let wire = Arc::new(RelayWire::default());
         host.handle(read, &wire.caller("mate")).await;
         let answered = wire.settled().await;
-        assert!(matches!(answered.as_slice(), [DaemonEvent::MachineNodeResult(_)]), "{answered:?}");
+        assert!(
+            matches!(answered.as_slice(), [DaemonEvent::MachineNodeResult(_)]),
+            "{answered:?}"
+        );
 
         // ...and is refused a write, and an install, with nothing stored either time.
         for (command, request) in [(write("n-write"), "write"), (install, "install")] {
             let wire = Arc::new(RelayWire::default());
             host.handle(command, &wire.caller("mate")).await;
             let answered = wire.settled().await;
-            let [refused] = answered.as_slice() else { panic!("{request}: {answered:?}") };
-            assert!(message_of(refused).contains("owner"), "{request}: {}", message_of(refused));
-            assert_eq!(crate::paths::read_node_path(&dir), None, "{request} stored nothing");
+            let [refused] = answered.as_slice() else {
+                panic!("{request}: {answered:?}")
+            };
+            assert!(
+                message_of(refused).contains("owner"),
+                "{request}: {}",
+                message_of(refused)
+            );
+            assert_eq!(
+                crate::paths::read_node_path(&dir),
+                None,
+                "{request} stored nothing"
+            );
         }
 
         // The owner's write is taken.
         let wire = Arc::new(RelayWire::default());
         host.handle(write("n-owner"), &wire.caller("owner")).await;
         let answered = wire.settled().await;
-        assert!(matches!(answered.as_slice(), [DaemonEvent::MachineNodeResult(_)]), "{answered:?}");
-        assert_eq!(crate::paths::read_node_path(&dir).as_deref(), Some("/tmp/not-node"));
+        assert!(
+            matches!(answered.as_slice(), [DaemonEvent::MachineNodeResult(_)]),
+            "{answered:?}"
+        );
+        assert_eq!(
+            crate::paths::read_node_path(&dir).as_deref(),
+            Some("/tmp/not-node")
+        );
     }
 
     // ------------------------------------------------------------------------------------------
@@ -2565,7 +3885,11 @@ mod tests {
             true
         }
 
-        fn reply_binary(&self, header: cadre_protocol::generated::BinaryFrameHeader, payload: &[u8]) {
+        fn reply_binary(
+            &self,
+            header: cadre_protocol::generated::BinaryFrameHeader,
+            payload: &[u8],
+        ) {
             self.frames.lock().unwrap().push((header, payload.to_vec()));
         }
     }
@@ -2587,7 +3911,10 @@ mod tests {
         }
     }
 
-    fn asset_read(plugin_id: &str, path: &str) -> cadre_protocol::generated::MachinePluginsAssetReadCmd {
+    fn asset_read(
+        plugin_id: &str,
+        path: &str,
+    ) -> cadre_protocol::generated::MachinePluginsAssetReadCmd {
         cadre_protocol::generated::MachinePluginsAssetReadCmd {
             r#type: cadre_protocol::generated::MachinePluginsAssetReadCmd::TYPE.to_string(),
             machine_id: "m-1".to_string(),
@@ -2599,7 +3926,10 @@ mod tests {
 
     fn shared_for(roots: packages::PackageRoots) -> Arc<PluginsShared> {
         let registry = Arc::new(crate::adapters::create_adapter_registry());
-        Arc::new(PluginsShared::with_roots(roots, cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry))))
+        Arc::new(PluginsShared::with_roots(
+            roots,
+            cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry)),
+        ))
     }
 
     /// A frame document comes back in 256 KiB `seq`-numbered frames, the last marked `final`, typed
@@ -2609,15 +3939,30 @@ mod tests {
     #[tokio::test]
     async fn an_asset_read_streams_a_named_file_in_chunks_and_refuses_an_unnamed_path() {
         let (_, roots) = fixture("asset-read");
-        let frame = roots.bundled.clone().unwrap().join("desktop-pet").join("frame").join("desktop-pet.widget.html");
+        let frame = roots
+            .bundled
+            .clone()
+            .unwrap()
+            .join("cadre.desktop-pet")
+            .join("frame")
+            .join("desktop-pet.widget.html");
         // A pattern, not a constant: the reassembled bytes are compared, so a chunker that got the
         // lengths right and the offsets wrong would be caught.
         let content: Vec<u8> = (0..300 * 1024u32).map(|i| (i % 251) as u8).collect();
         std::fs::write(&frame, &content).unwrap();
         let shared = shared_for(roots);
-        assert!(!shared.plugin_enabled("desktop-pet"), "the fixture starts with every plugin off");
+        assert!(
+            !shared.plugin_enabled("cadre.desktop-pet"),
+            "the fixture starts with every plugin off"
+        );
         let wire = Arc::new(BinaryWire::default());
-        shared.answer_asset_read(&asset_read("desktop-pet", "frame/desktop-pet.widget.html"), wire.clone(), &now).await;
+        shared
+            .answer_asset_read(
+                &asset_read("cadre.desktop-pet", "frame/desktop-pet.widget.html"),
+                wire.clone(),
+                &now,
+            )
+            .await;
         let frames = wire.frames.lock().unwrap().clone();
         assert_eq!(frames.len(), 2);
         for (header, _) in &frames {
@@ -2626,30 +3971,64 @@ mod tests {
             assert_eq!(header.machine_id.as_deref(), Some("m-1"));
             assert_eq!(header.content_type.as_deref(), Some("text/html"));
         }
-        assert_eq!((frames[0].0.seq, frames[0].0.r#final), (Some(0), Some(false)));
-        assert_eq!((frames[1].0.seq, frames[1].0.r#final), (Some(1), Some(true)));
+        assert_eq!(
+            (frames[0].0.seq, frames[0].0.r#final),
+            (Some(0), Some(false))
+        );
+        assert_eq!(
+            (frames[1].0.seq, frames[1].0.r#final),
+            (Some(1), Some(true))
+        );
         assert_eq!(frames[0].1.len(), 256 * 1024);
-        let reassembled: Vec<u8> = frames.iter().flat_map(|(_, body)| body.iter().copied()).collect();
+        let reassembled: Vec<u8> = frames
+            .iter()
+            .flat_map(|(_, body)| body.iter().copied())
+            .collect();
         assert_eq!(reassembled, content);
         assert!(wire.events.lock().unwrap().is_empty());
 
-        for (plugin, path) in [("desktop-pet", "frame/other.html"), ("desktop-pet", "icon.png"), ("no-such", "icon.svg")] {
+        for (plugin, path) in [
+            ("cadre.desktop-pet", "frame/other.html"),
+            ("cadre.desktop-pet", "icon.png"),
+            ("no-such", "icon.svg"),
+        ] {
             let wire = Arc::new(BinaryWire::default());
-            shared.answer_asset_read(&asset_read(plugin, path), wire.clone(), &now).await;
+            shared
+                .answer_asset_read(&asset_read(plugin, path), wire.clone(), &now)
+                .await;
             assert!(wire.frames.lock().unwrap().is_empty(), "{plugin}/{path}");
             let events = wire.events.lock().unwrap().clone();
             assert_eq!(events.len(), 1, "{plugin}/{path}: one refusal");
-            let DaemonEvent::SessionEvent(refusal) = &events[0] else { panic!("{plugin}/{path}: {:?}", events[0]) };
-            assert_eq!((refusal.event.kind, refusal.request_id.as_deref()), (EventKind::Error, Some("a-1")), "{plugin}/{path}: an error, correlated");
-            assert!(message_of(&events[0]).contains(path) || message_of(&events[0]).contains(plugin), "{}", message_of(&events[0]));
+            let DaemonEvent::SessionEvent(refusal) = &events[0] else {
+                panic!("{plugin}/{path}: {:?}", events[0])
+            };
+            assert_eq!(
+                (refusal.event.kind, refusal.request_id.as_deref()),
+                (EventKind::Error, Some("a-1")),
+                "{plugin}/{path}: an error, correlated"
+            );
+            assert!(
+                message_of(&events[0]).contains(path) || message_of(&events[0]).contains(plugin),
+                "{}",
+                message_of(&events[0])
+            );
         }
 
         // A disabled plugin's icon still reads: the Store shows it.
         let disabled = Arc::new(BinaryWire::default());
-        shared.answer_asset_read(&asset_read("desktop-pet", "icon.svg"), disabled.clone(), &now).await;
+        shared
+            .answer_asset_read(
+                &asset_read("cadre.desktop-pet", "icon.svg"),
+                disabled.clone(),
+                &now,
+            )
+            .await;
         let frames = disabled.frames.lock().unwrap().clone();
         assert_eq!(frames.len(), 1);
-        assert_eq!((frames[0].0.seq, frames[0].0.r#final), (Some(0), Some(true)));
+        assert_eq!(
+            (frames[0].0.seq, frames[0].0.r#final),
+            (Some(0), Some(true))
+        );
         assert_eq!(frames[0].0.content_type.as_deref(), Some("image/svg+xml"));
         assert_eq!(frames[0].1, b"<svg/>");
     }
@@ -2662,10 +4041,19 @@ mod tests {
         // The fixture writes every entry file empty; the pet's frame is one of them.
         let shared = shared_for(roots);
         let wire = Arc::new(BinaryWire::default());
-        shared.answer_asset_read(&asset_read("desktop-pet", "frame/desktop-pet.widget.html"), wire.clone(), &now).await;
+        shared
+            .answer_asset_read(
+                &asset_read("cadre.desktop-pet", "frame/desktop-pet.widget.html"),
+                wire.clone(),
+                &now,
+            )
+            .await;
         let frames = wire.frames.lock().unwrap().clone();
         assert_eq!(frames.len(), 1, "{frames:?}");
-        assert_eq!((frames[0].0.seq, frames[0].0.r#final), (Some(0), Some(true)));
+        assert_eq!(
+            (frames[0].0.seq, frames[0].0.r#final),
+            (Some(0), Some(true))
+        );
         assert!(frames[0].1.is_empty());
         assert!(wire.events.lock().unwrap().is_empty());
     }
@@ -2677,12 +4065,623 @@ mod tests {
         let (_, roots) = fixture("asset-read-text");
         let shared = shared_for(roots);
         let wire = Arc::new(TextWire::default());
-        shared.answer_asset_read(&asset_read("desktop-pet", "icon.svg"), wire.clone(), &now).await;
+        shared
+            .answer_asset_read(
+                &asset_read("cadre.desktop-pet", "icon.svg"),
+                wire.clone(),
+                &now,
+            )
+            .await;
         let events = wire.events.lock().unwrap().clone();
-        let [DaemonEvent::SessionEvent(refusal)] = events.as_slice() else { panic!("{events:?}") };
-        assert_eq!((refusal.event.kind, refusal.request_id.as_deref()), (EventKind::Error, Some("a-1")));
-        assert!(message_of(&events[0]).contains("cannot carry"), "{}", message_of(&events[0]));
+        let [DaemonEvent::SessionEvent(refusal)] = events.as_slice() else {
+            panic!("{events:?}")
+        };
+        assert_eq!(
+            (refusal.event.kind, refusal.request_id.as_deref()),
+            (EventKind::Error, Some("a-1"))
+        );
+        assert!(
+            message_of(&events[0]).contains("cannot carry"),
+            "{}",
+            message_of(&events[0])
+        );
     }
+
+    // ------------------------------------------------------------------------------------------
+    // `machine.plugins.install` / `machine.plugins.uninstall`: the two commands, on both surfaces.
+    //
+    // The archives, the fake downloader and the `InstallDeps` factory come from `install`'s own
+    // tests: what an install *does* is proved there, and what is proved here is the plumbing --
+    // who may ask, what the asker is told, and what every other window hears.
+    // ------------------------------------------------------------------------------------------
+
+    use super::install::tests::{
+        hello_frame_tgz, hello_frame_version_tgz, hello_frame_with_node_service_tgz, install_deps,
+        scratch, FakeDownloader,
+    };
+    use crate::node_runtime::Downloader;
+
+    fn install_cmd(
+        source: cadre_protocol::generated::PluginInstallRequest,
+        request_id: &str,
+    ) -> ClientCommand {
+        ClientCommand::MachinePluginsInstallCmd(
+            cadre_protocol::generated::MachinePluginsInstallCmd {
+                r#type: cadre_protocol::generated::MachinePluginsInstallCmd::TYPE.to_string(),
+                machine_id: "m-1".to_string(),
+                request_id: request_id.to_string(),
+                source,
+            },
+        )
+    }
+
+    fn from_path(archive: &Path, request_id: &str) -> ClientCommand {
+        install_cmd(
+            cadre_protocol::generated::PluginInstallRequest::PluginInstallSourcePath(
+                cadre_protocol::generated::PluginInstallSourcePath {
+                    kind: cadre_protocol::generated::PluginInstallSourcePath::KIND.to_string(),
+                    path: archive.to_string_lossy().into_owned(),
+                },
+            ),
+            request_id,
+        )
+    }
+
+    fn from_url(url: &str, request_id: &str) -> ClientCommand {
+        install_cmd(
+            cadre_protocol::generated::PluginInstallRequest::PluginInstallSourceUrl(
+                cadre_protocol::generated::PluginInstallSourceUrl {
+                    kind: cadre_protocol::generated::PluginInstallSourceUrl::KIND.to_string(),
+                    url: url.to_string(),
+                },
+            ),
+            request_id,
+        )
+    }
+
+    fn uninstall_cmd(
+        plugin_id: Option<&str>,
+        directory: Option<&str>,
+        request_id: &str,
+    ) -> ClientCommand {
+        ClientCommand::MachinePluginsUninstallCmd(
+            cadre_protocol::generated::MachinePluginsUninstallCmd {
+                r#type: cadre_protocol::generated::MachinePluginsUninstallCmd::TYPE.to_string(),
+                machine_id: "m-1".to_string(),
+                plugin_id: plugin_id.map(str::to_string),
+                directory: directory.map(str::to_string),
+                request_id: request_id.to_string(),
+            },
+        )
+    }
+
+    fn roster_of(event: DaemonEvent) -> MachinePluginsResult {
+        match event {
+            DaemonEvent::MachinePluginsResult(result) => result,
+            other => panic!("expected a roster result, got {other:?}"),
+        }
+    }
+
+    /// One archive on disk, in a scratch directory of this case's own.
+    fn archive_for(case: &str, bytes: Vec<u8>) -> PathBuf {
+        let path = scratch(case).join("hello-frame-1.0.0.tgz");
+        std::fs::write(&path, bytes).expect("write the archive");
+        path
+    }
+
+    /// Deps that can install from a `path` and download nothing: the cases below hand over an
+    /// archive already on disk, which is the source the local socket's file picker produces.
+    fn deps_for(state: &Path) -> Arc<install::InstallDeps> {
+        Arc::new(install_deps(
+            FakeDownloader::new(Vec::new()) as Arc<dyn Downloader>,
+            state,
+            install::MAX_ARCHIVE_BYTES,
+        ))
+    }
+
+    /// A shared half whose broadcasts are recorded -- `manager.broadcast` is where the uncorrelated
+    /// copy of a roster write goes, so this is how the local socket's second copy is observed.
+    fn shared_and_broadcasts(
+        name: &str,
+    ) -> (
+        PathBuf,
+        Arc<PluginsShared>,
+        Arc<std::sync::Mutex<Vec<DaemonEvent>>>,
+    ) {
+        let (state, roots) = fixture(name);
+        let registry = Arc::new(crate::adapters::create_adapter_registry());
+        let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry));
+        let broadcasts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&broadcasts);
+        // The returned unsubscribe is a closure that has to be *called*; dropping it keeps the
+        // handler, which is what this wants for the length of a test.
+        let _unsubscribe = manager.on_event(move |event| seen.lock().unwrap().push(event));
+        let shared = Arc::new(PluginsShared::with_roots(roots, manager));
+        shared.set_install_deps(deps_for(&state));
+        (state, shared, broadcasts)
+    }
+
+    /// The local socket's install: the caller gets the roster the install produced, **and** every
+    /// other window gets an uncorrelated copy of the same snapshot.
+    ///
+    /// Only the reply carries the `requestId`. A broadcast that carried one would be filed by every
+    /// other window as the answer to a request it never made -- and by the correlator in the client
+    /// as a reply it can resolve, which is how one window's install would settle another's pending
+    /// promise.
+    #[tokio::test]
+    async fn a_local_install_replies_with_the_new_roster_and_broadcasts_an_uncorrelated_copy() {
+        let (state, shared, broadcasts) = shared_and_broadcasts("packages-local-install");
+        let archive = archive_for("answer-install", hello_frame_tgz());
+
+        let answered = shared
+            .answer_packages(true, &now, &from_path(&archive, "i-1"))
+            .await
+            .expect("answered");
+
+        assert!(answered.changed, "an install is a roster write");
+        let reply = roster_of(answered.event);
+        assert_eq!(
+            (reply.request_id.as_deref(), reply.machine_id.as_deref()),
+            (Some("i-1"), Some("m-1"))
+        );
+        assert!(
+            reply.plugins.iter().any(|p| p.manifest.id == "hello-frame"),
+            "the reply carries the new package"
+        );
+        assert_eq!(
+            reply.installing.as_deref(),
+            Some(&[][..]),
+            "and nothing is still in flight"
+        );
+        assert!(
+            is_enabled(&state, "hello-frame"),
+            "an installed plugin is switched on"
+        );
+        // The whole roster says *what this machine has*; `installed` says what this command did.
+        // Without it both clients had to work the second out of the first by difference.
+        assert_eq!(
+            reply.installed,
+            Some(PluginInstallOutcome {
+                plugin_id: "hello-frame".into(),
+                version: "1.0.0".into(),
+                replaced: None,
+            }),
+            "the reply names the package it installed"
+        );
+
+        let broadcast = broadcasts.lock().unwrap().clone();
+        let [copy] = broadcast.as_slice() else {
+            panic!("expected one uncorrelated broadcast, got {broadcast:?}")
+        };
+        let copy = roster_of(copy.clone());
+        assert_eq!(copy.request_id, None, "the broadcast is uncorrelated");
+        assert_eq!(
+            copy.revision, reply.revision,
+            "one write, one number -- both copies of one snapshot"
+        );
+        assert!(copy.plugins.iter().any(|p| p.manifest.id == "hello-frame"));
+        assert_eq!(
+            copy.installed, None,
+            "and it names no installed package: a window that did not ask has no request to attribute one to"
+        );
+    }
+
+    /// `installed` is on an install's reply and **nowhere else**: an upgrade names the version it
+    /// replaced, and a read and an uninstall -- which answer with this same message type -- carry
+    /// none. A client that read it off any snapshot would report another window's install, or an
+    /// uninstall, as a package it had just added.
+    #[tokio::test]
+    async fn only_an_installs_reply_names_a_package_and_an_upgrade_names_the_one_it_replaced() {
+        let (state, shared, _) = shared_and_broadcasts("packages-installed-field");
+        let first = archive_for("installed-field-v1", hello_frame_tgz());
+        let newer = archive_for("installed-field-v11", hello_frame_version_tgz("1.1.0"));
+
+        // A read, before anything: the same message type, and no installed package to name.
+        let read = roster_of(
+            shared
+                .answer_roster(false, &now, &read_roster("r-0"))
+                .expect("answered")
+                .event,
+        );
+        assert_eq!(read.installed, None, "a read installed nothing");
+
+        shared
+            .answer_packages(true, &now, &from_path(&first, "i-1"))
+            .await
+            .expect("answered");
+        let upgraded = shared
+            .answer_packages(true, &now, &from_path(&newer, "i-2"))
+            .await
+            .expect("answered");
+        assert_eq!(
+            roster_of(upgraded.event).installed,
+            Some(PluginInstallOutcome {
+                plugin_id: "hello-frame".into(),
+                version: "1.1.0".into(),
+                replaced: Some("1.0.0".into()),
+            }),
+            "an upgrade names both versions"
+        );
+
+        // A *reinstall* of the version already recorded: the case the client's difference and the
+        // CLI's `(version, installedAt, source)` key were both there to paper over. The id and the
+        // version are the same in both rosters, so nothing about the roster says what happened --
+        // and this field says it exactly.
+        let again = shared
+            .answer_packages(true, &now, &from_path(&newer, "i-3"))
+            .await
+            .expect("answered");
+        assert_eq!(
+            roster_of(again.event).installed,
+            Some(PluginInstallOutcome {
+                plugin_id: "hello-frame".into(),
+                version: "1.1.0".into(),
+                replaced: Some("1.1.0".into()),
+            })
+        );
+
+        let removed = shared
+            .answer_packages(true, &now, &uninstall_cmd(Some("hello-frame"), None, "u-1"))
+            .await
+            .expect("answered");
+        assert_eq!(
+            roster_of(removed.event).installed,
+            None,
+            "an uninstall installed nothing"
+        );
+        assert!(!crate::paths::read_installed_plugins(&state)
+            .plugins
+            .contains_key("hello-frame"));
+    }
+
+    /// **Every refusal is answered**, correlated, with the reason -- the rule [`answer`] states, for
+    /// the failure it exists to prevent: a caller with no reply waits out its own deadline instead of
+    /// learning why. And nothing is broadcast, because nothing changed.
+    #[tokio::test]
+    async fn a_local_install_that_cannot_be_done_is_answered_out_of_band_rather_than_dropped() {
+        let (_, shared, broadcasts) = shared_and_broadcasts("packages-local-refusal");
+        let absent = scratch("answer-install-absent").join("no-such-package.tgz");
+
+        let answered = shared
+            .answer_packages(true, &now, &from_path(&absent, "i-2"))
+            .await
+            .expect("answered");
+
+        assert!(!answered.changed);
+        let DaemonEvent::SessionEvent(refusal) = &answered.event else {
+            panic!("{:?}", answered.event)
+        };
+        assert_eq!(
+            (refusal.event.kind, refusal.request_id.as_deref()),
+            (EventKind::Error, Some("i-2"))
+        );
+        assert!(
+            message_of(&answered.event).contains("no-such-package"),
+            "{}",
+            message_of(&answered.event)
+        );
+
+        // An uninstall that names neither a plugin nor a directory is answered the same way: the wire
+        // admits the shape, so the daemon is the one that has to say no.
+        let neither = shared
+            .answer_packages(true, &now, &uninstall_cmd(None, None, "u-1"))
+            .await
+            .expect("answered");
+        let DaemonEvent::SessionEvent(refusal) = &neither.event else {
+            panic!("{:?}", neither.event)
+        };
+        assert_eq!(
+            (refusal.event.kind, refusal.request_id.as_deref()),
+            (EventKind::Error, Some("u-1"))
+        );
+        // ...and so is one that names both, which is a caller that cannot say what it meant.
+        let both = shared
+            .answer_packages(
+                true,
+                &now,
+                &uninstall_cmd(Some("hello-frame"), Some("hello-frame/1.0.0"), "u-2"),
+            )
+            .await
+            .expect("answered");
+        let DaemonEvent::SessionEvent(refusal) = &both.event else {
+            panic!("{:?}", both.event)
+        };
+        assert_eq!(
+            (refusal.event.kind, refusal.request_id.as_deref()),
+            (EventKind::Error, Some("u-2"))
+        );
+
+        assert!(
+            broadcasts.lock().unwrap().is_empty(),
+            "a refusal changes nothing and broadcasts nothing"
+        );
+    }
+
+    /// **Who may install.** The machine's owner may; a collaborator with a share may not, and is told
+    /// so rather than left waiting; a stranger with no role falls through to the inner host, exactly
+    /// as every other role-gated `machine.plugins.*` command does for them.
+    ///
+    /// An install runs code of the asker's choosing on this machine, with a service that is launched
+    /// with the daemon's own access. It is the most consequential write on this surface, so it takes
+    /// the strongest role the surface has.
+    #[tokio::test]
+    async fn over_a_relay_the_owner_installs_a_package_a_mate_is_refused_and_a_stranger_falls_through(
+    ) {
+        use cadre_forwarder::ForwarderHost as _;
+        let (state, roots) = fixture("relay-install");
+        let (host, inner, shared) = relay_host(roots, Vec::new());
+        shared.set_install_deps(deps_for(&state));
+        let archive = archive_for("relay-install", hello_frame_tgz());
+
+        let wire = Arc::new(RelayWire::default());
+        host.handle(from_path(&archive, "i-mate"), &wire.caller("mate"))
+            .await;
+        let answered = wire.settled().await;
+        let [refused] = answered.as_slice() else {
+            panic!("{answered:?}")
+        };
+        assert!(
+            message_of(refused).contains("owner"),
+            "{}",
+            message_of(refused)
+        );
+        assert!(
+            !shared.roster().packages.contains_key("hello-frame"),
+            "nothing was installed"
+        );
+        assert!(
+            inner.seen.lock().unwrap().is_empty(),
+            "a refusal is answered here, never passed through"
+        );
+
+        let wire = Arc::new(RelayWire::default());
+        host.handle(from_path(&archive, "i-nobody"), &wire.caller("nobody"))
+            .await;
+        assert!(wire.events().is_empty(), "a stranger is not answered here");
+        assert_eq!(
+            inner.seen.lock().unwrap().as_slice(),
+            ["machine.plugins.install"]
+        );
+
+        let wire = Arc::new(RelayWire::default());
+        host.handle(from_path(&archive, "i-owner"), &wire.caller("owner"))
+            .await;
+        let answered = wire.settled().await;
+        let [event] = answered.as_slice() else {
+            panic!("{answered:?}")
+        };
+        let reply = roster_of(event.clone());
+        assert_eq!(reply.request_id.as_deref(), Some("i-owner"));
+        assert!(reply.plugins.iter().any(|p| p.manifest.id == "hello-frame"));
+        assert!(is_enabled(&state, "hello-frame"));
+        assert_eq!(
+            inner.seen.lock().unwrap().len(),
+            1,
+            "only the stranger's command reached the inner host"
+        );
+    }
+
+    /// Uninstall over a relay, by the owner, **both ways the wire spells a target**: by id (the
+    /// installed package, record and files) and by directory (a version directory the index does not
+    /// account for, which is what the roster reports as broken). A collaborator may do neither.
+    #[tokio::test]
+    async fn over_a_relay_the_owner_uninstalls_by_id_and_by_directory_and_a_mate_may_not() {
+        use cadre_forwarder::ForwarderHost as _;
+        let (state, roots) = fixture("relay-uninstall");
+        let (host, inner, shared) = relay_host(roots, Vec::new());
+        shared.set_install_deps(deps_for(&state));
+        let archive = archive_for("relay-uninstall", hello_frame_tgz());
+        let install = |request_id: &'static str| {
+            let (host, archive) = (&host, archive.clone());
+            async move {
+                let wire = Arc::new(RelayWire::default());
+                host.handle(from_path(&archive, request_id), &wire.caller("owner"))
+                    .await;
+                roster_of(
+                    wire.settled()
+                        .await
+                        .into_iter()
+                        .next()
+                        .expect("an install answer"),
+                );
+            }
+        };
+        install("i-1").await;
+
+        // A collaborator may not remove it.
+        let wire = Arc::new(RelayWire::default());
+        host.handle(
+            uninstall_cmd(Some("hello-frame"), None, "u-mate"),
+            &wire.caller("mate"),
+        )
+        .await;
+        let answered = wire.settled().await;
+        let [refused] = answered.as_slice() else {
+            panic!("{answered:?}")
+        };
+        assert!(
+            message_of(refused).contains("owner"),
+            "{}",
+            message_of(refused)
+        );
+        assert!(
+            shared.roster().packages.contains_key("hello-frame"),
+            "and it is still installed"
+        );
+
+        // By id: the record, the files and the roster entry go.
+        let wire = Arc::new(RelayWire::default());
+        host.handle(
+            uninstall_cmd(Some("hello-frame"), None, "u-id"),
+            &wire.caller("owner"),
+        )
+        .await;
+        let reply = roster_of(
+            wire.settled()
+                .await
+                .into_iter()
+                .next()
+                .expect("an uninstall answer"),
+        );
+        assert_eq!(reply.request_id.as_deref(), Some("u-id"));
+        assert!(!reply.plugins.iter().any(|p| p.manifest.id == "hello-frame"));
+        assert!(!crate::paths::read_installed_plugins(&state)
+            .plugins
+            .contains_key("hello-frame"));
+        assert!(!crate::paths::plugins_dir(&state)
+            .join("hello-frame")
+            .exists());
+
+        // By directory: install again and drop only the record, which leaves exactly the orphan this
+        // target exists for -- a directory on disk that `installed.json` does not name.
+        install("i-2").await;
+        crate::paths::update_installed_plugins(&state, |index| {
+            index.plugins.remove("hello-frame").is_some()
+        })
+        .expect("drop the record");
+        assert_eq!(
+            shared
+                .roster()
+                .broken
+                .iter()
+                .map(|entry| entry.directory.clone())
+                .collect::<Vec<_>>(),
+            ["hello-frame/1.0.0"],
+            "the roster names it the way this command takes it"
+        );
+        let wire = Arc::new(RelayWire::default());
+        host.handle(
+            uninstall_cmd(None, Some("hello-frame/1.0.0"), "u-dir"),
+            &wire.caller("owner"),
+        )
+        .await;
+        let reply = roster_of(
+            wire.settled()
+                .await
+                .into_iter()
+                .next()
+                .expect("an uninstall answer"),
+        );
+        assert_eq!(reply.request_id.as_deref(), Some("u-dir"));
+        assert!(
+            reply.broken.as_deref().unwrap_or_default().is_empty(),
+            "{:?}",
+            reply.broken
+        );
+        // The version directory named, and only that: `Directory` removes one version, so the empty
+        // `<id>/` above it stays. `Id` is the target that takes the whole plugin, as the leg above did.
+        assert!(!crate::paths::plugin_package_dir(&state, "hello-frame", "1.0.0").exists());
+        assert!(
+            inner.seen.lock().unwrap().is_empty(),
+            "every one of these was answered here"
+        );
+    }
+
+    /// **What `installing` can honestly say, at both moments an install has.**
+    ///
+    /// Parked twice, deterministically, with no sleep: first inside its download (the test holds the
+    /// downloader's gate), then inside the router swap that follows its publish (the test's authorizer
+    /// factory blocks, and an install only builds a router while it still holds its id-keyed claim).
+    ///
+    /// While it downloads the list is **present and empty**, and that is not an oversight: a URL names
+    /// an archive, and nothing -- not the daemon, not the client -- knows which plugin is inside it
+    /// until its manifest has been read. Once the manifest is read the id is claimed, and *then* the
+    /// list names it. Asserting the id during the download would only be asserting a race.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_roster_read_during_an_install_names_the_ids_that_are_known_and_no_others() {
+        let (state, roots) = fixture("packages-installing");
+        let shared = shared_for(roots);
+        let gate = Arc::new(tokio::sync::Mutex::new(()));
+        let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
+        let downloader = FakeDownloader::gated(
+            hello_frame_with_node_service_tgz(),
+            Arc::clone(&gate),
+            started,
+        );
+        let mut deps = install_deps(
+            downloader as Arc<dyn Downloader>,
+            &state,
+            install::MAX_ARCHIVE_BYTES,
+        );
+        // The second park: the router swap's authorizer, which runs after the publish and before the
+        // id-keyed claim is released.
+        let (arrived, mut arrivals) = tokio::sync::mpsc::unbounded_channel();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let wait = std::sync::Mutex::new(wait);
+        let authorizer = Arc::clone(&deps.authorizer);
+        deps.authorizer = Arc::new(move || {
+            let _ = arrived.send(());
+            let _ = wait
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .recv();
+            authorizer()
+        });
+        shared.set_install_deps(Arc::new(deps));
+
+        let held = gate.lock().await;
+        let installing = tokio::spawn({
+            let shared = Arc::clone(&shared);
+            async move {
+                shared
+                    .answer_packages(true, &now, &from_url("https://h/p.tgz", "i-1"))
+                    .await
+            }
+        });
+        starts
+            .recv()
+            .await
+            .expect("the install reached the downloader");
+        let mid = roster_of(
+            shared
+                .answer_roster(false, &now, &read_roster("r-mid"))
+                .expect("answered")
+                .event,
+        );
+        assert_eq!(
+            mid.installing.as_deref(),
+            Some(&[][..]),
+            "a URL install has no id to name until its manifest is read"
+        );
+        assert!(
+            !mid.plugins.iter().any(|p| p.manifest.id == "hello-frame"),
+            "and nothing is in place yet"
+        );
+        drop(held);
+
+        arrivals
+            .recv()
+            .await
+            .expect("the install reached its router swap, past its manifest");
+        let known = roster_of(
+            shared
+                .answer_roster(false, &now, &read_roster("r-known"))
+                .expect("answered")
+                .event,
+        );
+        assert_eq!(
+            known.installing.as_deref(),
+            Some(&["hello-frame".to_string()][..]),
+            "an install past its manifest is reported by the id it claimed"
+        );
+        release.send(()).expect("release the install");
+
+        let answered = installing
+            .await
+            .expect("the install task")
+            .expect("answered");
+        let after = roster_of(answered.event);
+        assert_eq!(
+            after.installing.as_deref(),
+            Some(&[][..]),
+            "and nothing is in flight once it returned"
+        );
+        assert!(after.plugins.iter().any(|p| p.manifest.id == "hello-frame"));
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // `machine.plugins.asset.read`, continued: containment, the cap, and the relay's role rule.
+    // ------------------------------------------------------------------------------------------
 
     /// A package entry that is a symlink resolves wherever it points, and `readable_paths` only
     /// vouches for the lexical path. The read is contained after resolution: a frame document that
@@ -2697,17 +4696,41 @@ mod tests {
         let (state, roots) = fixture("asset-read-symlink");
         let secret = state.join("user.json");
         std::fs::write(&secret, b"{\"signing_key\":\"hunter2\"}").unwrap();
-        let frame = roots.bundled.clone().unwrap().join("desktop-pet").join("frame").join("desktop-pet.widget.html");
+        let frame = roots
+            .bundled
+            .clone()
+            .unwrap()
+            .join("cadre.desktop-pet")
+            .join("frame")
+            .join("desktop-pet.widget.html");
         std::fs::remove_file(&frame).unwrap();
         std::os::unix::fs::symlink(&secret, &frame).unwrap();
         let shared = shared_for(roots);
         let wire = Arc::new(BinaryWire::default());
-        shared.answer_asset_read(&asset_read("desktop-pet", "frame/desktop-pet.widget.html"), wire.clone(), &now).await;
-        assert!(wire.frames.lock().unwrap().is_empty(), "no byte of the target was served");
+        shared
+            .answer_asset_read(
+                &asset_read("cadre.desktop-pet", "frame/desktop-pet.widget.html"),
+                wire.clone(),
+                &now,
+            )
+            .await;
+        assert!(
+            wire.frames.lock().unwrap().is_empty(),
+            "no byte of the target was served"
+        );
         let events = wire.events.lock().unwrap().clone();
-        let [DaemonEvent::SessionEvent(refusal)] = events.as_slice() else { panic!("{events:?}") };
-        assert_eq!((refusal.event.kind, refusal.request_id.as_deref()), (EventKind::Error, Some("a-1")));
-        assert!(message_of(&events[0]).contains("outside the package"), "{}", message_of(&events[0]));
+        let [DaemonEvent::SessionEvent(refusal)] = events.as_slice() else {
+            panic!("{events:?}")
+        };
+        assert_eq!(
+            (refusal.event.kind, refusal.request_id.as_deref()),
+            (EventKind::Error, Some("a-1"))
+        );
+        assert!(
+            message_of(&events[0]).contains("outside the package"),
+            "{}",
+            message_of(&events[0])
+        );
     }
 
     /// Removes a fixture's whole directory when dropped -- on the way out of the test and on the
@@ -2728,7 +4751,13 @@ mod tests {
     async fn an_asset_over_the_cap_is_refused() {
         let (state, roots) = fixture("asset-read-cap");
         let _fixture = RemoveOnDrop(state.parent().expect("the fixture root").to_path_buf());
-        let frame = roots.bundled.clone().unwrap().join("desktop-pet").join("frame").join("desktop-pet.widget.html");
+        let frame = roots
+            .bundled
+            .clone()
+            .unwrap()
+            .join("cadre.desktop-pet")
+            .join("frame")
+            .join("desktop-pet.widget.html");
         // Sized by `set_len` rather than written, since nothing reads past the `stat`. Not free on
         // every filesystem -- NTFS allocates the length rather than leaving it sparse -- which is
         // why the guard above takes the whole fixture with it. Seven leaked copies were 455 MB.
@@ -2737,12 +4766,26 @@ mod tests {
         drop(file);
         let shared = shared_for(roots);
         let wire = Arc::new(BinaryWire::default());
-        shared.answer_asset_read(&asset_read("desktop-pet", "frame/desktop-pet.widget.html"), wire.clone(), &now).await;
+        shared
+            .answer_asset_read(
+                &asset_read("cadre.desktop-pet", "frame/desktop-pet.widget.html"),
+                wire.clone(),
+                &now,
+            )
+            .await;
         assert!(wire.frames.lock().unwrap().is_empty());
         let events = wire.events.lock().unwrap().clone();
-        let [DaemonEvent::SessionEvent(refusal)] = events.as_slice() else { panic!("{events:?}") };
-        assert_eq!((refusal.event.kind, refusal.request_id.as_deref()), (EventKind::Error, Some("a-1")));
-        assert_eq!(message_of(&events[0]), "Desktop Pet: frame/desktop-pet.widget.html is larger than a plugin asset may be");
+        let [DaemonEvent::SessionEvent(refusal)] = events.as_slice() else {
+            panic!("{events:?}")
+        };
+        assert_eq!(
+            (refusal.event.kind, refusal.request_id.as_deref()),
+            (EventKind::Error, Some("a-1"))
+        );
+        assert_eq!(
+            message_of(&events[0]),
+            "Desktop Pet: frame/desktop-pet.widget.html is larger than a plugin asset may be"
+        );
     }
 
     /// Over a relay **any role** reads an asset -- a collaborator's Store shows the same icons and
@@ -2755,7 +4798,11 @@ mod tests {
         let (_, roots) = fixture("relay-asset");
         let (host, inner, _) = relay_host(roots, Vec::new());
         let wire = Arc::new(RelayWire::default());
-        host.handle(ClientCommand::MachinePluginsAssetReadCmd(asset_read("desktop-pet", "icon.svg")), &wire.caller("mate")).await;
+        host.handle(
+            ClientCommand::MachinePluginsAssetReadCmd(asset_read("cadre.desktop-pet", "icon.svg")),
+            &wire.caller("mate"),
+        )
+        .await;
         let frames = wire.binary_settled().await;
         assert_eq!(frames.len(), 1, "{frames:?}");
         assert_eq!(frames[0].0.r#type, PLUGIN_ASSET_CHUNK);
@@ -2764,19 +4811,36 @@ mod tests {
         assert!(inner.seen.lock().unwrap().is_empty());
 
         // A read for another machine is refused by the machine fence, like every command here.
-        let mut elsewhere = asset_read("desktop-pet", "icon.svg");
+        let mut elsewhere = asset_read("cadre.desktop-pet", "icon.svg");
         elsewhere.machine_id = "m-other".to_string();
         let wire = Arc::new(RelayWire::default());
-        host.handle(ClientCommand::MachinePluginsAssetReadCmd(elsewhere), &wire.caller("mate")).await;
+        host.handle(
+            ClientCommand::MachinePluginsAssetReadCmd(elsewhere),
+            &wire.caller("mate"),
+        )
+        .await;
         let events = wire.events();
-        let [refused] = events.as_slice() else { panic!("{events:?}") };
-        assert!(message_of(refused).contains("addressed to machine m-other"), "{}", message_of(refused));
+        let [refused] = events.as_slice() else {
+            panic!("{events:?}")
+        };
+        assert!(
+            message_of(refused).contains("addressed to machine m-other"),
+            "{}",
+            message_of(refused)
+        );
         assert!(wire.frames.lock().unwrap().is_empty());
 
         let wire = Arc::new(RelayWire::default());
-        host.handle(ClientCommand::MachinePluginsAssetReadCmd(asset_read("desktop-pet", "icon.svg")), &wire.caller("nobody")).await;
+        host.handle(
+            ClientCommand::MachinePluginsAssetReadCmd(asset_read("cadre.desktop-pet", "icon.svg")),
+            &wire.caller("nobody"),
+        )
+        .await;
         assert!(wire.events().is_empty());
         assert!(wire.frames.lock().unwrap().is_empty());
-        assert_eq!(inner.seen.lock().unwrap().as_slice(), ["machine.plugins.asset.read"]);
+        assert_eq!(
+            inner.seen.lock().unwrap().as_slice(),
+            ["machine.plugins.asset.read"]
+        );
     }
 }

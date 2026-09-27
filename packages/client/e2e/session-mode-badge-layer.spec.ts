@@ -250,7 +250,7 @@ test("the panel follows its anchor when a second column takes half the pane", as
   await expect(panel(page)).toHaveCount(1);
   const panelId = await panel(page).evaluate((el) => el.id);
 
-  await page.keyboard.press("Control+\\");
+  await page.keyboard.press("ControlOrMeta+\\");
   // The previewer's group, which is what narrows the session's.
   await expect(page.locator(".editor-group-container")).toHaveCount(2, { timeout: 15_000 });
 

@@ -12,7 +12,7 @@ import { useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { UserCard } from "../UserCard.js";
-import { segmentMessage, type KnownUser, type MentionContext } from "./mentions.js";
+import { segmentMessage, type MentionContext } from "./mentions.js";
 import { LinkedPaths } from "./fileLinks.js";
 
 /**
@@ -85,7 +85,9 @@ function Mention({
          prose; only the vertical box needs correcting. */
       className={cn(
         "-my-0.5 rounded py-0.5 font-medium underline decoration-dotted underline-offset-2",
-        state === "linked" ? "text-inherit hover:decoration-solid" : "opacity-70 hover:opacity-100",
+        // Told apart by the dashed underline, not faded: opacity took the text (and its focus ring)
+        // to 2.9:1 inside a primary bubble.
+        state === "linked" ? "text-inherit hover:decoration-solid" : "text-inherit decoration-dashed",
       )}
     >
       {text}
@@ -112,11 +114,10 @@ export function MentionedText({
           // paths in it are linked here instead of by `remarkFilePaths`. Only the runs *between*
           // mentions are offered: a path cannot overlap a mention, whose span is fixed by the
           // protocol, and searching inside one would be a second claim on the same characters.
-          // eslint-disable-next-line react/no-array-index-key -- segments are positional by nature
+          // An index key: segments are positional by nature.
           <LinkedPaths key={index} text={segment.text} />
         ) : (
           <Mention
-            // eslint-disable-next-line react/no-array-index-key -- ditto
             key={index}
             text={segment.text}
             state={segment.resolution.state}

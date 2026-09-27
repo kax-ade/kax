@@ -80,6 +80,9 @@ pub(crate) struct Session {
     /// Which registration this is. A rollback compares epochs to tell "the conversation was rebound"
     /// from "the CLI exited"; see `lib.rs`.
     pub epoch: u64,
+    /// Hold queue delivery and new sends until Stop has settled or failed.
+    pub interrupting: bool,
+    pub activity: tokio::sync::watch::Sender<cadre_protocol::generated::SessionActivityState>,
     /// §3b's per-session state machine, and **the one production instance of it**.
     ///
     /// It lives here rather than in a driver for three reasons, in descending force. An adapter is
@@ -247,12 +250,19 @@ impl Session {
             session_id,
             agent,
             epoch,
+            interrupting: false,
+            activity: tokio::sync::watch::channel(
+                cadre_protocol::generated::SessionActivityState::Idle,
+            )
+            .0,
             lifecycle: Lifecycle::new(),
             seq: options.start_seq,
             buffer: VecDeque::new(),
             buffer_bytes: 0,
             buffer_limit: options.buffer_limit.unwrap_or(DEFAULT_BUFFER_LIMIT),
-            buffer_bytes_limit: options.buffer_bytes_limit.unwrap_or(DEFAULT_BUFFER_BYTES_LIMIT),
+            buffer_bytes_limit: options
+                .buffer_bytes_limit
+                .unwrap_or(DEFAULT_BUFFER_BYTES_LIMIT),
             pending_authors: Vec::new(),
             held: Vec::new(),
             pending: BTreeMap::new(),
@@ -302,7 +312,9 @@ impl Session {
             if entry.event.event.kind != EventKind::UserMessage {
                 continue;
             }
-            let Some(data) = entry.event.event.data.as_ref() else { continue };
+            let Some(data) = entry.event.event.data.as_ref() else {
+                continue;
+            };
             let seq = entry.event.seq;
 
             if let Some(user_id) = data.get("userId").and_then(Value::as_str) {
@@ -312,7 +324,9 @@ impl Session {
                 flushed_through = flushed_through.max(seq);
             }
             let mentions = data.get("mentions").and_then(Value::as_array);
-            let Some(mentions) = mentions.filter(|m| !m.is_empty()) else { continue };
+            let Some(mentions) = mentions.filter(|m| !m.is_empty()) else {
+                continue;
+            };
             let raw = data.get("text").and_then(Value::as_str).unwrap_or_default();
             held.push(HeldMessage {
                 seq,
@@ -357,11 +371,20 @@ impl Session {
             if entry.event.event.kind != EventKind::UserMessage {
                 continue;
             }
-            let Some(data) = entry.event.event.data.as_ref() else { continue };
-            let Some(mentions) = data.get("mentions").and_then(Value::as_array) else { continue };
+            let Some(data) = entry.event.event.data.as_ref() else {
+                continue;
+            };
+            let Some(mentions) = data.get("mentions").and_then(Value::as_array) else {
+                continue;
+            };
             for mention in mentions {
-                let Some(user_id) = mention.get("userId").and_then(Value::as_str) else { continue };
-                if last_spoke.get(user_id).is_some_and(|spoke| *spoke > entry.event.seq) {
+                let Some(user_id) = mention.get("userId").and_then(Value::as_str) else {
+                    continue;
+                };
+                if last_spoke
+                    .get(user_id)
+                    .is_some_and(|spoke| *spoke > entry.event.seq)
+                {
                     continue;
                 }
                 *pending.entry(user_id.to_string()).or_insert(0) += 1;
@@ -397,7 +420,10 @@ impl Session {
     /// One call returning both so a caller cannot drain the queue and forget to ask what was
     /// dropped — which would put the silence back exactly where this removed it.
     pub fn drain_held(&mut self) -> (Vec<HeldMessage>, usize) {
-        (std::mem::take(&mut self.held), std::mem::take(&mut self.held_omitted))
+        (
+            std::mem::take(&mut self.held),
+            std::mem::take(&mut self.held_omitted),
+        )
     }
 
     #[cfg(test)]
@@ -429,7 +455,11 @@ impl Session {
     ///
     /// The sender is skipped: mentioning yourself is a way of writing a note, not of asking yourself
     /// for help, and a badge you can never clear by replying (you just did) would be permanent.
-    pub fn bump_pending(&mut self, user_ids: impl IntoIterator<Item = String>, sender: &str) -> bool {
+    pub fn bump_pending(
+        &mut self,
+        user_ids: impl IntoIterator<Item = String>,
+        sender: &str,
+    ) -> bool {
         let mut changed = false;
         for user_id in user_ids {
             if user_id == sender {
@@ -578,7 +608,11 @@ impl Session {
     /// races the flush that would have delivered it, and the loser of that race asked for something
     /// that has already happened.
     pub fn remove_queued(&mut self, id: &str, user_id: &str) -> bool {
-        let Some(at) = self.queued.iter().position(|m| m.id == id && m.user_id == user_id) else {
+        let Some(at) = self
+            .queued
+            .iter()
+            .position(|m| m.id == id && m.user_id == user_id)
+        else {
             return false;
         };
         let removed = self.queued.remove(at);
@@ -663,13 +697,19 @@ impl Session {
             session_id: self.session_id.clone(),
             seq: self.seq,
             ts: now.to_string(),
-            event: SessionEventEvent { kind, data: Some(data.clone()) },
+            event: SessionEventEvent {
+                kind,
+                data: Some(data.clone()),
+            },
             request_id: None,
         };
         self.seq += 1;
         let bytes = approx_bytes(&data, self.buffer_bytes_limit);
         self.buffer_bytes += bytes;
-        self.buffer.push_back(Buffered { event: event.clone(), bytes });
+        self.buffer.push_back(Buffered {
+            event: event.clone(),
+            bytes,
+        });
         self.trim_buffer();
         event
     }
@@ -677,7 +717,8 @@ impl Session {
     /// Always keep the newest event, even if it alone exceeds the cap.
     fn trim_buffer(&mut self) {
         while self.buffer.len() > 1
-            && (self.buffer.len() > self.buffer_limit || self.buffer_bytes > self.buffer_bytes_limit)
+            && (self.buffer.len() > self.buffer_limit
+                || self.buffer_bytes > self.buffer_bytes_limit)
         {
             if let Some(dropped) = self.buffer.pop_front() {
                 self.buffer_bytes = self.buffer_bytes.saturating_sub(dropped.bytes);
@@ -749,8 +790,12 @@ impl Session {
         if kind != EventKind::UserMessage || self.pending_authors.is_empty() {
             return data;
         }
-        let Some(object) = data.as_object() else { return data };
-        let Some(text) = object.get("text").and_then(Value::as_str) else { return data };
+        let Some(object) = data.as_object() else {
+            return data;
+        };
+        let Some(text) = object.get("text").and_then(Value::as_str) else {
+            return data;
+        };
         if object.contains_key("userId") {
             return data;
         }
@@ -800,13 +845,18 @@ pub(crate) fn parse_ms(stamp: &str) -> Option<i64> {
 }
 
 pub(crate) fn approval_resolved_json(data: &ApprovalResolvedData) -> Value {
-    json!({
+    let mut out = json!({
         "requestId": data.request_id,
         "userId": data.user_id,
         "name": data.name,
         "decision": data.decision,
         "scope": data.scope,
-    })
+    });
+    // Only when set, so a relay-stamped decision reads exactly as it always has.
+    if let Some(origin) = data.origin {
+        out["origin"] = json!(origin);
+    }
+    out
 }
 
 pub(crate) fn permission_withdrawn_json(data: &PermissionWithdrawnData) -> Value {
@@ -847,7 +897,10 @@ fn carried_a_side_conversation(data: &Value) -> bool {
 }
 
 pub fn approx_bytes(value: &Value, over_budget: usize) -> usize {
-    let mut state = WalkState { nodes: 0, over: false };
+    let mut state = WalkState {
+        nodes: 0,
+        over: false,
+    };
     let total = walk(value, 0, &mut state);
     if state.over {
         over_budget

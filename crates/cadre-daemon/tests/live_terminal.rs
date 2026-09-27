@@ -38,8 +38,8 @@ use std::time::Duration;
 use cadre_adapter::pty::{ClaudePtyAdapter, ClaudePtyDeps};
 use cadre_adapter::types::AgentAdapter as _;
 use cadre_daemon::{
-    AdapterRegistry, AgentError, Deps, PtyChannel, PtyDataListener, PtySubscription, SessionManager,
-    SpawnOptions, StartedAgent,
+    AdapterRegistry, AgentError, Deps, PtyChannel, PtyDataListener, PtySubscription,
+    SessionManager, SpawnOptions, StartedAgent,
 };
 use cadre_protocol::generated::{
     ClientCommand, DaemonEvent, PtyAttach, PtyInput, SessionMode, SessionSpawn, SpawnArgs, Vendor,
@@ -130,7 +130,10 @@ struct BridgedSession(Box<dyn cadre_adapter::AgentSession>);
 #[async_trait::async_trait]
 impl cadre_daemon::AgentSession for BridgedSession {
     async fn send(&self, text: &str) -> Result<(), AgentError> {
-        self.0.send(text).await.map_err(|e| AgentError::new(e.to_string()))
+        self.0
+            .send(text)
+            .await
+            .map_err(|e| AgentError::new(e.to_string()))
     }
     async fn respond_permission(
         &self,
@@ -150,10 +153,15 @@ impl cadre_daemon::AgentSession for BridgedSession {
             .map_err(|e| AgentError::new(e.to_string()))
     }
     async fn stop(&self) -> Result<(), AgentError> {
-        self.0.stop().await.map_err(|e| AgentError::new(e.to_string()))
+        self.0
+            .stop()
+            .await
+            .map_err(|e| AgentError::new(e.to_string()))
     }
     fn pty(&self) -> Option<Arc<dyn PtyChannel>> {
-        self.0.pty().map(|c| Arc::new(BridgedPty(c)) as Arc<dyn PtyChannel>)
+        self.0
+            .pty()
+            .map(|c| Arc::new(BridgedPty(c)) as Arc<dyn PtyChannel>)
     }
 }
 
@@ -179,13 +187,19 @@ impl cadre_daemon::AgentAdapter for BridgedAdapter {
         adapted.model = opts.model;
         adapted.cols = opts.cols.and_then(|c| u16::try_from(c).ok());
         adapted.rows = opts.rows.and_then(|r| u16::try_from(r).ok());
-        let (session, events) =
-            self.0.start(adapted).await.map_err(|e| AgentError::new(e.to_string()))?;
+        let (session, events) = self
+            .0
+            .start(adapted)
+            .await
+            .map_err(|e| AgentError::new(e.to_string()))?;
         use futures::StreamExt as _;
-        let stream = events.into_stream().map(|event| {
-            Ok(cadre_daemon::NormalizedEvent::new(event.kind, event.data))
-        });
-        Ok(StartedAgent { session: Arc::new(BridgedSession(session)), events: Box::pin(stream) })
+        let stream = events
+            .into_stream()
+            .map(|event| Ok(cadre_daemon::NormalizedEvent::new(event.kind, event.data)));
+        Ok(StartedAgent {
+            session: Arc::new(BridgedSession(session)),
+            events: Box::pin(stream),
+        })
     }
 }
 
@@ -225,7 +239,11 @@ async fn live_terminal_bytes_cross_the_channel() {
             &quiet_ctx("spawner", Some(("u", "U"))),
         )
         .await;
-    let session_id = manager.list_sessions().first().cloned().expect("a spawned pty session");
+    let session_id = manager
+        .list_sessions()
+        .first()
+        .cloned()
+        .expect("a spawned pty session");
 
     // Let the TUI draw something before anybody attaches, so the snapshot below is a *screen*
     // rather than an empty ring — which is what makes it a test of the boundary scanner.
@@ -291,8 +309,18 @@ async fn live_terminal_bytes_cross_the_channel() {
     let before = sink.events().len();
     send(&manager, &session_id, &viewer, b"cadre-live-terminal-ok").await;
     let refusals: Vec<String> = sink.errors();
-    assert!(refusals.is_empty(), "a plain keystroke was refused: {refusals:?}");
-    if wait_for(&sink, before, "cadre-live-terminal-ok", Duration::from_secs(15)).await {
+    assert!(
+        refusals.is_empty(),
+        "a plain keystroke was refused: {refusals:?}"
+    );
+    if wait_for(
+        &sink,
+        before,
+        "cadre-live-terminal-ok",
+        Duration::from_secs(15),
+    )
+    .await
+    {
         eprintln!("[live] the keystroke echoed back through pty.output");
     } else {
         eprintln!("[live] no echo - the TUI is on a dialog that absorbs input; see the note above");
@@ -319,7 +347,12 @@ async fn live_terminal_bytes_cross_the_channel() {
 }
 
 /// `pty.input`, through every gate a real client goes through.
-async fn send(manager: &SessionManager, session_id: &str, ctx: &cadre_daemon::ReplyContext, bytes: &[u8]) {
+async fn send(
+    manager: &SessionManager,
+    session_id: &str,
+    ctx: &cadre_daemon::ReplyContext,
+    bytes: &[u8],
+) {
     manager
         .handle(
             ClientCommand::PtyInput(PtyInput {
@@ -339,7 +372,9 @@ fn encode(bytes: &[u8]) -> String {
 
 fn decode(data: &str) -> Vec<u8> {
     use base64::Engine as _;
-    base64::engine::general_purpose::STANDARD.decode(data).expect("valid base64")
+    base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .expect("valid base64")
 }
 
 async fn wait_for(sink: &Sink, from: usize, needle: &str, budget: Duration) -> bool {

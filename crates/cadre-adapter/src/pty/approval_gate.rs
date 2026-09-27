@@ -129,11 +129,17 @@ pub struct HookDecision {
 impl HookDecision {
     #[must_use]
     pub fn allow(reason: impl Into<String>) -> Self {
-        Self { allow: true, reason: reason.into() }
+        Self {
+            allow: true,
+            reason: reason.into(),
+        }
     }
     #[must_use]
     pub fn deny(reason: impl Into<String>) -> Self {
-        Self { allow: false, reason: reason.into() }
+        Self {
+            allow: false,
+            reason: reason.into(),
+        }
     }
 }
 
@@ -187,7 +193,10 @@ impl std::fmt::Debug for PtyApprovalGate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Hand-written because the token minter is a closure. What a reader of a log wants is the
         // port and how many sessions are armed, not the identity of a function.
-        let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         f.debug_struct("PtyApprovalGate")
             .field("port", &state.port)
             .field("registrations", &state.registrations.len())
@@ -230,12 +239,19 @@ impl PtyApprovalGate {
     /// The bound port, or 0 before the first registration. Test/diagnostic use.
     #[must_use]
     pub fn bound_port(&self) -> u16 {
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).port
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .port
     }
 
     #[must_use]
     pub fn registered(&self) -> usize {
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).registrations.len()
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .registrations
+            .len()
     }
 
     /// Mint this session's endpoint.
@@ -256,7 +272,10 @@ impl PtyApprovalGate {
             None => self.mint_token(),
         };
         {
-            let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.registrations.insert(
                 token.clone(),
                 Arc::new(Registration {
@@ -267,7 +286,10 @@ impl PtyApprovalGate {
             );
         }
         let mut env = BTreeMap::new();
-        env.insert(APPROVAL_URL_ENV.to_string(), format!("http://127.0.0.1:{port}{APPROVAL_PATH}"));
+        env.insert(
+            APPROVAL_URL_ENV.to_string(),
+            format!("http://127.0.0.1:{port}{APPROVAL_PATH}"),
+        );
         env.insert(APPROVAL_TOKEN_ENV.to_string(), token.clone());
         env.insert(APPROVAL_TIMEOUT_ENV.to_string(), timeout_ms.to_string());
         Ok(Registered { token, env })
@@ -280,7 +302,10 @@ impl PtyApprovalGate {
     /// shim's own deadline is 700 s of a blocked tool call rather than an immediate refusal.
     pub async fn unregister(&self, token: &str) {
         let empty = {
-            let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.registrations.remove(token);
             state.registrations.is_empty()
         };
@@ -305,7 +330,10 @@ impl PtyApprovalGate {
     /// never having had one.
     pub async fn stop(&self) {
         let shutdown = {
-            let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.registrations.clear();
             state.port = 0;
             state.shutdown.take()
@@ -360,7 +388,10 @@ impl PtyApprovalGate {
 
     async fn ensure_started(self: &Arc<Self>) -> std::io::Result<u16> {
         {
-            let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if state.shutdown.is_some() {
                 return Ok(state.port);
             }
@@ -370,7 +401,10 @@ impl PtyApprovalGate {
         let port = listener.local_addr()?.port();
         let (tx, rx) = tokio::sync::watch::channel(false);
         {
-            let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             // Another `register` raced us to a listener; keep theirs and drop ours.
             if state.shutdown.is_some() {
                 return Ok(state.port);
@@ -392,7 +426,9 @@ impl PtyApprovalGate {
         // which is what `server.maxConnections` does, rather than accepting and then refusing.
         let permits = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
         loop {
-            let Ok(permit) = Arc::clone(&permits).acquire_owned().await else { return };
+            let Ok(permit) = Arc::clone(&permits).acquire_owned().await else {
+                return;
+            };
             let accepted = tokio::select! {
                 result = listener.accept() => result,
                 _ = shutdown.changed() => return,
@@ -473,7 +509,8 @@ impl PtyApprovalGate {
             return Err(Refusal::new(413, "the hook payload is too large"));
         }
         let body = read_body(stream, &head.leftover, length).await?;
-        let payload: Value = serde_json::from_slice(&body).map_err(|_| Refusal::new(400, "not JSON"))?;
+        let payload: Value =
+            serde_json::from_slice(&body).map_err(|_| Refusal::new(400, "not JSON"))?;
         let hook = read_hook_payload(&payload)
             .ok_or_else(|| Refusal::new(400, "not a PreToolUse payload"))?;
 
@@ -508,7 +545,10 @@ impl PtyApprovalGate {
         if offered.is_empty() {
             return None;
         }
-        let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut found = None;
         for registration in state.registrations.values() {
             if registration.token.len() != offered.len() {
@@ -544,7 +584,10 @@ struct Refusal {
 
 impl Refusal {
     fn new(status: u16, message: &str) -> Self {
-        Self { status, message: message.to_string() }
+        Self {
+            status,
+            message: message.to_string(),
+        }
     }
 }
 
@@ -577,7 +620,10 @@ struct ParsedHead<'a> {
 impl ParsedHead<'_> {
     fn header(&self, name: &str) -> Option<&str> {
         let lower = name.to_ascii_lowercase();
-        self.headers.iter().find(|(k, _)| *k == lower).map(|(_, v)| *v)
+        self.headers
+            .iter()
+            .find(|(k, _)| *k == lower)
+            .map(|(_, v)| *v)
     }
 }
 
@@ -593,12 +639,18 @@ async fn read_head(stream: &mut tokio::net::TcpStream) -> Result<Head, Refusal> 
             .map_err(|_| Refusal::new(400, "the request headers did not arrive in time"))?
             .map_err(|_| Refusal::new(400, "the request could not be read"))?;
         if read == 0 {
-            return Err(Refusal::new(400, "the request ended before its headers did"));
+            return Err(Refusal::new(
+                400,
+                "the request ended before its headers did",
+            ));
         }
         raw.extend_from_slice(&buf[..read]);
         if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
             let text = String::from_utf8_lossy(&raw[..end]).into_owned();
-            return Ok(Head { text, leftover: raw[end + 4..].to_vec() });
+            return Ok(Head {
+                text,
+                leftover: raw[end + 4..].to_vec(),
+            });
         }
         if raw.len() > MAX_HEAD {
             return Err(Refusal::new(400, "the request headers are too large"));
@@ -608,7 +660,9 @@ async fn read_head(stream: &mut tokio::net::TcpStream) -> Result<Head, Refusal> 
 
 fn parse_head(head: &Head) -> Result<ParsedHead<'_>, Refusal> {
     let mut lines = head.text.split("\r\n");
-    let request_line = lines.next().ok_or_else(|| Refusal::new(400, "no request line"))?;
+    let request_line = lines
+        .next()
+        .ok_or_else(|| Refusal::new(400, "no request line"))?;
     let mut parts = request_line.split(' ');
     let method = parts.next().ok_or_else(|| Refusal::new(400, "no method"))?;
     let path = parts.next().ok_or_else(|| Refusal::new(400, "no path"))?;
@@ -618,7 +672,11 @@ fn parse_head(head: &Head) -> Result<ParsedHead<'_>, Refusal> {
             Some((name.trim().to_ascii_lowercase(), value.trim()))
         })
         .collect();
-    Ok(ParsedHead { method, path, headers })
+    Ok(ParsedHead {
+        method,
+        path,
+        headers,
+    })
 }
 
 async fn read_body(
@@ -672,9 +730,18 @@ pub fn read_hook_payload(payload: &Value) -> Option<HookRequest> {
     if payload.get("hook_event_name")? != &json!("PreToolUse") {
         return None;
     }
-    let request_id = payload.get("tool_use_id")?.as_str().filter(|s| !s.is_empty())?;
-    let tool = payload.get("tool_name")?.as_str().filter(|s| !s.is_empty())?;
-    let vendor_session_id = payload.get("session_id")?.as_str().filter(|s| !s.is_empty())?;
+    let request_id = payload
+        .get("tool_use_id")?
+        .as_str()
+        .filter(|s| !s.is_empty())?;
+    let tool = payload
+        .get("tool_name")?
+        .as_str()
+        .filter(|s| !s.is_empty())?;
+    let vendor_session_id = payload
+        .get("session_id")?
+        .as_str()
+        .filter(|s| !s.is_empty())?;
     Some(HookRequest {
         request_id: request_id.to_string(),
         tool: tool.to_string(),
@@ -707,7 +774,10 @@ mod tests {
         }
     }
 
-    fn fixed(expected: Option<&str>, decision: HookDecision) -> (Arc<Fixed>, Arc<Mutex<Vec<HookRequest>>>) {
+    fn fixed(
+        expected: Option<&str>,
+        decision: HookDecision,
+    ) -> (Arc<Fixed>, Arc<Mutex<Vec<HookRequest>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         (
             Arc::new(Fixed {
@@ -733,7 +803,9 @@ mod tests {
     /// The shim is blocking, so it runs on a blocking thread while the gate's runtime keeps going.
     /// This is the *real* shim against the *real* gate — no fake client on either side.
     async fn shim(env: ShimEnv, body: String) -> crate::pty::approval_hook::ShimOutcome {
-        tokio::task::spawn_blocking(move || ask_gate(&env, &body)).await.unwrap()
+        tokio::task::spawn_blocking(move || ask_gate(&env, &body))
+            .await
+            .unwrap()
     }
 
     #[tokio::test]
@@ -750,8 +822,14 @@ mod tests {
         let outcome = shim(env, payload("s-1", "Bash", "t-1")).await;
         assert_eq!(outcome.code, 0, "{}", outcome.text);
         let reply: Value = serde_json::from_str(&outcome.text).unwrap();
-        assert_eq!(reply["hookSpecificOutput"]["permissionDecision"], json!("allow"));
-        assert_eq!(reply["hookSpecificOutput"]["hookEventName"], json!("PreToolUse"));
+        assert_eq!(
+            reply["hookSpecificOutput"]["permissionDecision"],
+            json!("allow")
+        );
+        assert_eq!(
+            reply["hookSpecificOutput"]["hookEventName"],
+            json!("PreToolUse")
+        );
         assert_eq!(seen.lock().unwrap()[0].request_id, "t-1");
         gate.stop().await;
     }
@@ -771,8 +849,14 @@ mod tests {
         let outcome = shim(env, payload("anything", "Bash", "t-1")).await;
         assert_eq!(outcome.code, 0);
         let reply: Value = serde_json::from_str(&outcome.text).unwrap();
-        assert_eq!(reply["hookSpecificOutput"]["permissionDecision"], json!("deny"));
-        assert_eq!(reply["hookSpecificOutput"]["permissionDecisionReason"], json!("CADRE: no"));
+        assert_eq!(
+            reply["hookSpecificOutput"]["permissionDecision"],
+            json!("deny")
+        );
+        assert_eq!(
+            reply["hookSpecificOutput"]["permissionDecisionReason"],
+            json!("CADRE: no")
+        );
         gate.stop().await;
     }
 
@@ -792,7 +876,10 @@ mod tests {
         // A's token, B's session id.
         let outcome = shim(env, payload("s-b", "Bash", "t-1")).await;
         assert_eq!(outcome.code, 2, "{}", outcome.text);
-        assert!(seen_b.lock().unwrap().is_empty(), "B must never have been asked");
+        assert!(
+            seen_b.lock().unwrap().is_empty(),
+            "B must never have been asked"
+        );
         gate.stop().await;
     }
 
@@ -861,7 +948,9 @@ mod tests {
     /// need a client that can.
     async fn raw(port: u16, request: &str) -> String {
         use tokio::io::AsyncWriteExt as _;
-        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
         stream.write_all(request.as_bytes()).await.unwrap();
         stream.flush().await.unwrap();
         let mut out = Vec::new();
@@ -990,7 +1079,10 @@ mod tests {
         }
         let gate = Arc::new(PtyApprovalGate::new());
         let target = Arc::new(Blocking(tokio::sync::Semaphore::new(0)));
-        let registered = gate.register(Arc::clone(&target) as Arc<dyn ApprovalTarget>, 60_000).await.unwrap();
+        let registered = gate
+            .register(Arc::clone(&target) as Arc<dyn ApprovalTarget>, 60_000)
+            .await
+            .unwrap();
         let port = gate.bound_port();
         let body = payload("s-1", "Bash", "t");
         let request = format!(
@@ -1006,7 +1098,9 @@ mod tests {
         }
         // Wait for the gate to have registered all of them as in flight.
         for _ in 0..200 {
-            if target.0.available_permits() == 0 && gate.open.load(Ordering::SeqCst) >= MAX_INFLIGHT_PER_SESSION {
+            if target.0.available_permits() == 0
+                && gate.open.load(Ordering::SeqCst) >= MAX_INFLIGHT_PER_SESSION
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1032,7 +1126,8 @@ mod tests {
         // Not a randomness test — see `mint_token` for what this can and cannot claim. What is
         // asserted is the part a bug would break: length, and that the counter really varies.
         let gate = Arc::new(PtyApprovalGate::new());
-        let tokens: std::collections::HashSet<String> = (0..256).map(|_| gate.mint_token()).collect();
+        let tokens: std::collections::HashSet<String> =
+            (0..256).map(|_| gate.mint_token()).collect();
         assert_eq!(tokens.len(), 256, "minted tokens collided");
         assert!(tokens.iter().all(|t| t.len() == 64));
     }

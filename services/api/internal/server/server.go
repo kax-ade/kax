@@ -19,8 +19,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/observe"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 // DependencyStatus mirrors the relay's three-valued health vocabulary (health.ts).
@@ -49,6 +50,8 @@ type HealthReport struct {
 	// Status is "ok" when every configured dependency answered, "degraded" when one did not.
 	Status string                      `json:"status"`
 	Checks map[string]DependencyStatus `json:"checks"`
+	// redis is the carrier's PING alone, for Ready. Unexported, so the body is unchanged.
+	redis DependencyStatus
 }
 
 // Config is what the HTTP surface needs. Nothing else from the process is reachable from a
@@ -91,13 +94,16 @@ type RateLimit struct {
 	// Trust decides whether `X-Forwarded-For` may name the bucket. **Zero trusts nothing**, and
 	// that default is a security decision rather than an omission: see ratelimit.Trust.
 	Trust ratelimit.Trust
+	// Shared moves the counters to Redis so the limit holds across replicas. Zero counts per
+	// process. See internal/ratelimit/redis.go.
+	Shared ratelimit.Shared
 	// Now is a seam for tests. Nil reads the wall clock.
 	Now func() time.Time
 }
 
 // CredentialPaths are the routes behind the tighter bucket.
 //
-// # Why these four
+// # Why these
 //
 // Each one turns an anonymous request into either expensive work or a guess at a secret:
 //
@@ -127,6 +133,15 @@ var CredentialPaths = []string{
 	// work on an anonymous route, and it is the natural place to start if you are looking for
 	// solved challenges to farm. It costs a legitimate user one request per registration.
 	"/auth/altcha/challenge",
+	// Self-service account deletion (#747): it verifies the account password with argon2, so it
+	// is the same work, and the same guess at a secret, that `/auth/login` is. The limiter does not
+	// look at the method, so the DELETE is covered.
+	AccountDeletionPath,
+	// The address-reclaim pair (#880). The request mails a link, so an unbounded one fills a
+	// mailbox; the confirm runs argon2 once its token checks out. The request also has its own
+	// per-address cap (accounts.ReclaimPerAddressMax), since this bucket is per client.
+	"/auth/reclaim",
+	"/auth/reclaim/confirm",
 }
 
 // ExemptPaths are the paths no bucket applies to, and there is exactly one.
@@ -147,7 +162,36 @@ var CredentialPaths = []string{
 // correct. It reads no database and holds no cache, so an anonymous flood costs bandwidth
 // rather than work, which is the property `/.well-known/jwks.json` does *not* have a
 // stronger claim to and is why that one is still metered.
-var ExemptPaths = []string{"/health", "/version"}
+//
+// `/ready` is exempt for `/health`'s reason: a monitor that got a 429 would page someone about a
+// healthy process. It reads the same cached report, so it costs no more than `/health` does.
+var ExemptPaths = []string{"/health", ReadyPath, "/version"}
+
+// ReadyPath is the readiness route (#749).
+//
+// # Why a second route instead of changing /health
+//
+// `/health` answers 200 while Postgres is down on purpose -- a supervisor that restarted the
+// process for it would sever every connection over a fault a restart cannot fix (see health.go).
+// That leaves no status code a load balancer or an uptime monitor can act on, and "Postgres died
+// and nobody was paged" is exactly the failure the alpha cannot have. So readiness is its own
+// route: 503 while a dependency is down, for callers that *route or page* rather than restart.
+//
+// Migrations are not a separate check because they cannot be pending here: this process applies
+// them before it listens (cmd/cadre-api), so a process answering at all has already migrated.
+const ReadyPath = "/ready"
+
+// Ready is the readiness verdict over a health report: Postgres must not be down, and Redis must
+// answer a PING when one is configured. `disabled` is ready: a deployment with no Redis has chosen
+// not to run one, and that is reported by /health, not paged on by /ready.
+//
+// Deliberately *not* the `orgbus` check. That one is also down while the last publish failed, and
+// it stays down until the next publish lands -- on an idle deployment, indefinitely after Redis
+// recovered. /health keeps reporting it; readiness pages only on what is down now. Found by an
+// independent review.
+func Ready(report HealthReport) bool {
+	return report.Checks["postgres"] != StatusDown && report.redis != StatusDown
+}
 
 // DefaultJWKSMaxAge matches the relay's DEFAULT_JWKS_CACHE_MAX_AGE_MS (300s), so the
 // document does not advertise a freshness the consumer is not using anyway. The relay's
@@ -186,6 +230,18 @@ func New(config Config) http.Handler {
 		// is in packages/relay/src/health.ts and summarised at the top of health.go.
 		writeJSON(w, http.StatusOK, reporter.Report(r.Context()))
 	}))
+	mux.HandleFunc(ReadyPath, onlyGET(func(w http.ResponseWriter, r *http.Request) {
+		// Readiness, where /health is liveness: the *status code* answers "should traffic and
+		// monitors treat this process as serving?", so it is 503 while a dependency every
+		// request needs is down. The body is /health's, unchanged. See ReadyPath.
+		report := reporter.Report(r.Context())
+		status := http.StatusOK
+		if !Ready(report) {
+			status = http.StatusServiceUnavailable
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, status, report)
+	}))
 	mux.HandleFunc("/version", onlyGET(func(w http.ResponseWriter, _ *http.Request) {
 		// Constant, cheap and public. See version.go for why this is a separate endpoint
 		// from /health rather than a field added to it.
@@ -220,8 +276,9 @@ func New(config Config) http.Handler {
 		CredentialPaths: CredentialPaths,
 		Exempt:          ExemptPaths,
 		Trust:           config.RateLimit.Trust,
+		Shared:          config.RateLimit.Shared,
 		Now:             config.RateLimit.Now,
-	}).Wrap(mux)
+	}).Wrap(observe.Routes(mux))
 }
 
 // onlyGET answers anything but GET/HEAD with 405. Both routes are reads; a POST that

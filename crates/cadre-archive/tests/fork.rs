@@ -82,7 +82,12 @@ fn contents(
     }
 }
 
-fn grant(boxed: String, nonce: String, sender_public_key: String, key_id: f64) -> ArchiveUnwrapMaterial {
+fn grant(
+    boxed: String,
+    nonce: String,
+    sender_public_key: String,
+    key_id: f64,
+) -> ArchiveUnwrapMaterial {
     ArchiveUnwrapMaterial::ArchiveUnwrapGrant(ArchiveUnwrapGrant {
         boxed,
         nonce,
@@ -135,8 +140,20 @@ async fn opens_a_grant_and_concatenates_chunks_in_archive_order() {
     let bytes = download_and_decrypt(
         &contents(
             vec![
-                chunk(1.0, 0.0, sealed_second.nonce, 10.0, "https://archive.test/second"),
-                chunk(0.0, 0.0, sealed_first.nonce, 10.0, "https://archive.test/first"),
+                chunk(
+                    1.0,
+                    0.0,
+                    sealed_second.nonce,
+                    10.0,
+                    "https://archive.test/second",
+                ),
+                chunk(
+                    0.0,
+                    0.0,
+                    sealed_first.nonce,
+                    10.0,
+                    "https://archive.test/first",
+                ),
             ],
             vec![grant(wrap.ciphertext, wrap.nonce, sender.public_key, 0.0)],
             0.0,
@@ -147,7 +164,10 @@ async fn opens_a_grant_and_concatenates_chunks_in_archive_order() {
     .await
     .expect("decrypt");
 
-    assert_eq!(String::from_utf8(bytes).unwrap(), "{\"one\":1}\n{\"two\":2}\n");
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        "{\"one\":1}\n{\"two\":2}\n"
+    );
     assert_eq!(transport.request_count(), 2);
 }
 
@@ -226,7 +246,13 @@ async fn fails_cleanly_when_a_chunk_fetch_fails() {
 
     let err = download_and_decrypt(
         &contents(
-            vec![chunk(0.0, 0.0, "nonce".to_owned(), 1.0, "https://archive.test/down")],
+            vec![chunk(
+                0.0,
+                0.0,
+                "nonce".to_owned(),
+                1.0,
+                "https://archive.test/down",
+            )],
             vec![grant(wrap.ciphertext, wrap.nonce, sender.public_key, 0.0)],
             0.0,
         ),
@@ -319,7 +345,11 @@ fn golden_contents(
             ));
         }
     }
-    contents(chunks, unwraps, f64::from(fixture.epochs.last().unwrap().key_id))
+    contents(
+        chunks,
+        unwraps,
+        f64::from(fixture.epochs.last().unwrap().key_id),
+    )
 }
 
 /// **TS → Rust.** A two-epoch archive written by the TypeScript, read by this crate.
@@ -440,6 +470,7 @@ fn fork_event(vendor: ArchiveVendorSchema, cwd: Option<&str>) -> SessionForkEven
         workspace_id: "w-1".to_owned(),
         vendor,
         cwd: cwd.map(ToOwned::to_owned),
+        requested_by: Some("u-owner".to_owned()),
     }
 }
 
@@ -466,7 +497,13 @@ async fn restores_a_claude_fork_to_the_path_its_cli_will_find() {
     let projects_root = std::env::temp_dir().join(format!("cadre-fork-{}", std::process::id()));
     let client = Arc::new(StubForkClient {
         contents: contents(
-            vec![chunk(0.0, 0.0, sealed.nonce, 17.0, "https://archive.test/c0")],
+            vec![chunk(
+                0.0,
+                0.0,
+                sealed.nonce,
+                17.0,
+                "https://archive.test/c0",
+            )],
             vec![grant(wrap.ciphertext, wrap.nonce, sender.public_key, 0.0)],
             0.0,
         ),
@@ -644,7 +681,13 @@ async fn chunk_fetches_overlap_and_still_concatenate_in_order() {
         let url = format!("https://archive.test/c{index}");
         bodies.insert(url.clone(), b64_decode(&sealed.ciphertext).unwrap());
         order.insert(url.clone(), index);
-        entries.push(chunk(index as f64, 0.0, sealed.nonce, line.len() as f64, &url));
+        entries.push(chunk(
+            index as f64,
+            0.0,
+            sealed.nonce,
+            line.len() as f64,
+            &url,
+        ));
     }
     // Reversed, so passing the order assertion cannot be an accident of the input order.
     entries.reverse();

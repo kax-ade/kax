@@ -7,6 +7,11 @@ import { toAvatarPng } from "../../lib/avatar-image.js";
 import type { JoinedServer } from "../../store/context.js";
 import { Avatar } from "../Avatar.js";
 import { RegenerateRecoveryCode, type RegenerateRecoveryCodeProps } from "./RegenerateRecoveryCode.js";
+import { SecurityTier, type SecurityTierProps } from "./SecurityTier.js";
+import { DeviceApprovals, type DeviceApprovalsProps } from "./DeviceApprovals.js";
+import { ExportRecoveryKey, type ExportRecoveryKeyProps } from "./ExportRecoveryKey.js";
+import { DeleteAccount, type DeleteAccountProps } from "./DeleteAccount.js";
+import { Button } from "../ui/button.js";
 
 /**
  * Your account on each server you have joined: the picture people see you as, and recovery.
@@ -39,7 +44,22 @@ type RowState =
   | { kind: "provisioned-elsewhere" }
   /** Provisioned, a key is held here, and it is the *wrong* key -- see `expectedRecoveryPublicKey`. */
   | { kind: "key-mismatch" }
-  | { kind: "rotatable"; recoveryPublicKey: string | null };
+  /**
+   * `secure` is `undefined` when the relay did not report a tier, which is a relay predating root
+   * wraps. Carried as a third value rather than defaulted, because defaulting it either way would
+   * state a security property nobody asserted -- see `SecurityTier`'s `tierSummary`.
+   */
+  | {
+      kind: "rotatable";
+      recoveryPublicKey: string | null;
+      secure: boolean | undefined;
+      /**
+       * Device ids the relay says hold no wrap of the account root -- the machines waiting to be
+       * approved. Carried on this arm alone because approving means sealing the root, so it is only
+       * actionable where the root is held and is the right one.
+       */
+      devicesMissingWrap: string[];
+    };
 
 /**
  * The seams the tests and the screenshot scenarios drive, in one bag rather than five drilled props.
@@ -62,31 +82,67 @@ export type AccountSettingsProps = Pick<
    * owns whether the resize is correct; this seam owns whether its output is what leaves.
    */
   toAvatarPngImpl?: typeof toAvatarPng;
+  /** The two tier switches, injected for the same jsdom/argon2id reason as `rotateImpl`. */
+  secureImpl?: SecurityTierProps["secureImpl"];
+  normalImpl?: SecurityTierProps["normalImpl"];
+  /** The approval list and the approval itself — see `DeviceApprovals`. */
+  listImpl?: DeviceApprovalsProps["listImpl"];
+  approveImpl?: DeviceApprovalsProps["approveImpl"];
+  /** The recovery-key export and whether it is available here — see `ExportRecoveryKey`. */
+  exportKeyImpl?: ExportRecoveryKeyProps["exportImpl"];
+  exportKeyAvailable?: ExportRecoveryKeyProps["available"];
+  /** The account deletion request -- see `DeleteAccount`. */
+  deleteImpl?: DeleteAccountProps["deleteImpl"];
 };
 
 export function AccountSettings(injected: AccountSettingsProps = {}) {
   const servers = useSessionState((s) => s.servers);
+  /*
+    Held here rather than in the row, because a successful deletion removes the row: the one
+    sentence that says the account is gone has to outlive the thing it is about.
+  */
+  const [deletedFrom, setDeletedFrom] = useState<string>();
+  const notice = deletedFrom === undefined ? null : (
+    <p className="text-sm" role="status">
+      Your account on {deletedFrom} was deleted.
+    </p>
+  );
+  const onDeleted = useCallback((server: JoinedServer) => setDeletedFrom(hostLabel(server.relayUrl)), []);
 
   if (servers.length === 0) {
     return (
-      <p className="text-sm text-muted-foreground">
-        No servers joined. Recovery is set up when you sign in to a relay.
-      </p>
+      <div className="flex flex-col gap-2">
+        {notice}
+        <p className="text-sm text-muted-foreground">
+          No servers joined. Recovery is set up when you sign in to a relay.
+        </p>
+      </div>
     );
   }
 
   return (
     <div className="flex flex-col gap-4 text-sm">
+      {notice}
       {servers.map((server) => (
-        <ServerRow key={server.serverId} server={server} injected={injected} />
+        <ServerRow key={server.serverId} server={server} injected={injected} onDeleted={onDeleted} />
       ))}
     </div>
   );
 }
 
-function ServerRow({ server, injected }: { server: JoinedServer; injected: AccountSettingsProps }) {
+function ServerRow({
+  server,
+  injected,
+  onDeleted,
+}: {
+  server: JoinedServer;
+  injected: AccountSettingsProps;
+  onDeleted: (server: JoinedServer) => void;
+}) {
   const [state, setState] = useState<RowState>({ kind: "loading" });
   const holdsUsk = Boolean(server.usk ?? server.recoverySecretKey);
+  // From *this membership's* own context, never the active one — see `AvatarControl`'s note.
+  const token = useSessionState((s) => s.contexts.get(server.serverId)?.identity?.accessToken);
   const { fetchImpl, statusImpl = getRecoveryStatus } = injected;
 
   useEffect(() => {
@@ -110,7 +166,12 @@ function ServerRow({ server, injected }: { server: JoinedServer; injected: Accou
           setState({ kind: "key-mismatch" });
           return;
         }
-        setState({ kind: "rotatable", recoveryPublicKey: status.recoveryPublicKey });
+        setState({
+          kind: "rotatable",
+          recoveryPublicKey: status.recoveryPublicKey,
+          secure: status.secure,
+          devicesMissingWrap: status.devicesMissingWrap ?? [],
+        });
       } catch (err) {
         if (cancelled) return;
         // A relay that cannot be reached is reported as such rather than as "not set up", which would
@@ -129,12 +190,34 @@ function ServerRow({ server, injected }: { server: JoinedServer; injected: Accou
         <div className="text-xs text-muted-foreground">as {server.displayName}</div>
       </div>
       <AvatarControl server={server} injected={injected} />
-      <RowBody state={state} server={server} injected={injected} />
+      <RowBody state={state} server={server} token={token} injected={injected} />
+      {/*
+        Outside RowBody on purpose: deleting the account does not depend on the recovery state, and
+        a relay whose status cannot be checked must still let a person leave it.
+      */}
+      <DeleteAccount
+        server={server}
+        token={token}
+        fetchImpl={fetchImpl}
+        deleteImpl={injected.deleteImpl}
+        onDeleted={onDeleted}
+      />
     </div>
   );
 }
 
-function RowBody({ state, server, injected }: { state: RowState; server: JoinedServer; injected: AccountSettingsProps }) {
+function RowBody({
+  state,
+  server,
+  token,
+  injected,
+}: {
+  state: RowState;
+  server: JoinedServer;
+  /** This membership's own bearer token — see `AvatarControl`, which reads it the same way. */
+  token: string | undefined;
+  injected: AccountSettingsProps;
+}) {
   switch (state.kind) {
     case "loading":
       return <p className="text-xs text-muted-foreground">Recovery code: checking...</p>;
@@ -142,7 +225,7 @@ function RowBody({ state, server, injected }: { state: RowState; server: JoinedS
       return (
         <div className="grid gap-1">
           <p className="text-xs text-muted-foreground">Recovery code: could not be checked</p>
-          <p className="text-xs text-destructive">{state.detail}</p>
+          <p role="alert" className="text-xs text-destructive">{state.detail}</p>
         </div>
       );
     case "unprovisioned":
@@ -175,12 +258,56 @@ function RowBody({ state, server, injected }: { state: RowState; server: JoinedS
       );
     case "rotatable":
       return (
-        <div className="grid gap-2">
-          <p className="text-xs text-muted-foreground">Recovery code: configured</p>
-          <RegenerateRecoveryCode
+        <div className="grid gap-3">
+          <div className="grid gap-2">
+            <p className="text-xs text-muted-foreground">Recovery code: configured</p>
+            <RegenerateRecoveryCode
+              server={server}
+              expectedRecoveryPublicKey={state.recoveryPublicKey ?? undefined}
+              {...injected}
+            />
+            {/*
+              In this arm only, like every control beside it, and for the sharpest version of their
+              reason: exporting a key that is missing or is the wrong one would hand the user a file
+              that recovers nothing, and they would find out on the one day they needed it. The CLI
+              refuses a mismatched key too (`recovery_key_of`), but a button whose only outcome is
+              that refusal should not be offered.
+            */}
+            <ExportRecoveryKey
+              server={server}
+              exportImpl={injected.exportKeyImpl}
+              available={injected.exportKeyAvailable}
+              now={injected.now}
+            />
+          </div>
+          {/*
+            Only in this arm, and that is a real constraint rather than tidiness: both directions of
+            a tier switch have to seal the root under a new passphrase, so a device that does not
+            hold the root -- or holds the wrong one -- has nothing to seal. Offering the buttons in
+            the other arms would produce a control whose only outcome is a refusal.
+          */}
+          <SecurityTier
             server={server}
+            secure={state.secure}
             expectedRecoveryPublicKey={state.recoveryPublicKey ?? undefined}
-            {...injected}
+            fetchImpl={injected.fetchImpl}
+            secureImpl={injected.secureImpl}
+            normalImpl={injected.normalImpl}
+          />
+          {/*
+            In this arm for the same reason, and one more: approving a machine seals *this account's*
+            root to it, so a device holding the wrong key would produce a wrap that opens nothing --
+            which is exactly the successful-looking failure `key-mismatch` exists to catch. The
+            approver has to be a device that holds the right root, and this is the only arm that is.
+          */}
+          <DeviceApprovals
+            server={server}
+            token={token}
+            devicesMissingWrap={state.devicesMissingWrap}
+            selfDeviceId={server.deviceId}
+            fetchImpl={injected.fetchImpl}
+            listImpl={injected.listImpl}
+            approveImpl={injected.approveImpl}
           />
         </div>
       );
@@ -282,6 +409,9 @@ function AvatarControl({ server, injected }: { server: JoinedServer; injected: A
           <input
             ref={picker}
             type="file"
+            // Out of the tab order: the visible Button below is the picker, and this one was an
+            // invisible stop just before it.
+            tabIndex={-1}
             className="sr-only"
             // The declared list is a hint to the file dialog, not a check: the server sniffs the
             // leading bytes, and `toAvatarPng` re-encodes anything the browser can decode. Both of
@@ -299,23 +429,23 @@ function AvatarControl({ server, injected }: { server: JoinedServer; injected: A
               });
             }}
           />
-          <button
+          <Button
             type="button"
             disabled={token === undefined || busy}
-            className="rounded border border-border px-2 py-0.5 text-xs disabled:opacity-50"
+            size="xs" variant="outline"
             onClick={() => picker.current?.click()}
           >
             {url === undefined ? "Upload a picture" : "Replace"}
-          </button>
+          </Button>
           {url === undefined ? null : (
-            <button
+            <Button
               type="button"
               disabled={busy}
-              className="rounded px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
+              size="xs" variant="ghost" className="text-muted-foreground hover:text-foreground"
               onClick={() => void run((bearer) => deleteAvatar(server.relayUrl, bearer, fetchImpl))}
             >
               Remove
-            </button>
+            </Button>
           )}
         </div>
         {error === undefined ? (
@@ -325,7 +455,7 @@ function AvatarControl({ server, injected }: { server: JoinedServer; injected: A
               : "Shown to everyone who shares a session with you."}
           </p>
         ) : (
-          <p className="text-xs text-destructive">{error}</p>
+          <p role="alert" className="text-xs text-destructive">{error}</p>
         )}
       </div>
     </div>

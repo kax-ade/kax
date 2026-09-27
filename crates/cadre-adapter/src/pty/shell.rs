@@ -107,7 +107,13 @@ pub fn shell_child_env(
     let fold = platform == Platform::Windows;
     let allowed: std::collections::BTreeSet<String> = SHELL_ENV_ALLOWLIST
         .iter()
-        .map(|name| if fold { name.to_lowercase() } else { (*name).to_string() })
+        .map(|name| {
+            if fold {
+                name.to_lowercase()
+            } else {
+                (*name).to_string()
+            }
+        })
         .collect();
     // Collected by the name the allowlist matched **on**, not by the spelling the source used —
     // issue #148's S8. Keying the output by the source spelling is what `shellChildEnv` did, and it
@@ -122,7 +128,11 @@ pub fn shell_child_env(
     let mut chosen: std::collections::BTreeMap<String, (&String, &String)> =
         std::collections::BTreeMap::new();
     for (name, value) in source {
-        let key = if fold { name.to_lowercase() } else { name.clone() };
+        let key = if fold {
+            name.to_lowercase()
+        } else {
+            name.clone()
+        };
         if !allowed.contains(&key) {
             continue;
         }
@@ -145,9 +155,14 @@ pub fn default_shell_for(
     env: &std::collections::BTreeMap<String, String>,
 ) -> String {
     if platform == Platform::Windows {
-        return env.get("ComSpec").cloned().unwrap_or_else(|| "cmd.exe".to_string());
+        return env
+            .get("ComSpec")
+            .cloned()
+            .unwrap_or_else(|| "cmd.exe".to_string());
     }
-    env.get("SHELL").cloned().unwrap_or_else(|| "/bin/sh".to_string())
+    env.get("SHELL")
+        .cloned()
+        .unwrap_or_else(|| "/bin/sh".to_string())
 }
 
 /// Is this process running with administrative privileges?
@@ -176,8 +191,7 @@ pub fn default_shell_for(
 /// Two locations rather than one, so a single re-ACLed directory does not silence the probe. Both
 /// are administrators-only in a default install: `System32\config` holds the registry hives, and
 /// `System32\LogFiles\WMI` is writable only by SYSTEM and Administrators.
-const WIN32_ADMIN_ONLY: [&[&str]; 2] =
-    [&["System32", "config"], &["System32", "LogFiles", "WMI"]];
+const WIN32_ADMIN_ONLY: [&[&str]; 2] = [&["System32", "config"], &["System32", "LogFiles", "WMI"]];
 
 #[must_use]
 pub fn is_elevated(
@@ -331,7 +345,13 @@ fn pgid_of(pid: u32) -> Option<u32> {
     if !out.status.success() {
         return None;
     }
-    String::from_utf8_lossy(&out.stdout).trim().lines().next()?.trim().parse().ok()
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .lines()
+        .next()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 #[cfg(windows)]
@@ -340,7 +360,11 @@ fn pgid_of(_pid: u32) -> Option<u32> {
 }
 
 pub fn kill_process_tree(pid: u32, force: bool) {
-    let target = if cfg!(windows) { windows_kill_target(pid) } else { kill_target(pid, pgid_of(pid)) };
+    let target = if cfg!(windows) {
+        windows_kill_target(pid)
+    } else {
+        kill_target(pid, pgid_of(pid))
+    };
     let signal_group = match target {
         KillTarget::Nothing => return,
         KillTarget::Group => true,
@@ -357,7 +381,11 @@ pub fn kill_process_tree(pid: u32, force: bool) {
         let mut c = std::process::Command::new("kill");
         c.arg(if force { "-KILL" } else { "-TERM" });
         // The negative pid names the group - **only when this pid leads one.** See `kill_target`.
-        c.arg(if signal_group { format!("-{pid}") } else { pid.to_string() });
+        c.arg(if signal_group {
+            format!("-{pid}")
+        } else {
+            pid.to_string()
+        });
         c
     };
     // Output discarded, status ignored: "the group is already gone" is the outcome asked for, and a
@@ -447,7 +475,10 @@ impl ShellHandle {
 pub fn spawn_shell(options: &SpawnShellOptions) -> Result<ShellHandle, std::io::Error> {
     let platform = Platform::host();
     let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
-    let shell = options.shell.clone().unwrap_or_else(|| default_shell_for(platform, &env));
+    let shell = options
+        .shell
+        .clone()
+        .unwrap_or_else(|| default_shell_for(platform, &env));
     let child_env = options
         .env
         .clone()
@@ -470,7 +501,12 @@ pub fn spawn_shell(options: &SpawnShellOptions) -> Result<ShellHandle, std::io::
         on_reader_end: None,
     })?;
     let pid = pty.channel().pid();
-    Ok(ShellHandle { pty, shell, pid, closed: std::sync::atomic::AtomicBool::new(false) })
+    Ok(ShellHandle {
+        pty,
+        shell,
+        pid,
+        closed: std::sync::atomic::AtomicBool::new(false),
+    })
 }
 
 #[cfg(test)]
@@ -478,7 +514,10 @@ mod tests {
     use super::*;
 
     fn env_of(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
     }
 
     /// **The boundary that took out three CI runners.**
@@ -504,8 +543,16 @@ mod tests {
     #[test]
     fn the_two_pids_that_mean_everything_are_refused_outright() {
         for pgid in [None, Some(0), Some(1), Some(4242)] {
-            assert_eq!(kill_target(0, pgid), KillTarget::Nothing, "pid 0 with pgid {pgid:?}");
-            assert_eq!(kill_target(1, pgid), KillTarget::Nothing, "pid 1 with pgid {pgid:?}");
+            assert_eq!(
+                kill_target(0, pgid),
+                KillTarget::Nothing,
+                "pid 0 with pgid {pgid:?}"
+            );
+            assert_eq!(
+                kill_target(1, pgid),
+                KillTarget::Nothing,
+                "pid 1 with pgid {pgid:?}"
+            );
         }
     }
 
@@ -519,8 +566,11 @@ mod tests {
         let group = pgid_of(me).expect("ps reports a process group for a live pid");
         assert!(group > 0, "a real pgid is positive, got {group}");
         // And the decision is coherent with it either way: leader -> Group, otherwise ProcessOnly.
-        let expected =
-            if group == me { KillTarget::Group } else { KillTarget::ProcessOnly };
+        let expected = if group == me {
+            KillTarget::Group
+        } else {
+            KillTarget::ProcessOnly
+        };
         assert_eq!(kill_target(me, Some(group)), expected);
     }
 
@@ -573,8 +623,11 @@ mod tests {
 
         // On POSIX they are *different variables*, and folding would admit a name nobody put on the
         // allowlist.
-        let posix =
-            shell_child_env(&env_of(&[("Path", "/evil")]), Platform::Posix, "xterm-256color");
+        let posix = shell_child_env(
+            &env_of(&[("Path", "/evil")]),
+            Platform::Posix,
+            "xterm-256color",
+        );
         assert!(!posix.contains_key("Path"));
         assert!(!posix.contains_key("PATH"));
     }
@@ -598,7 +651,10 @@ mod tests {
             Platform::Windows,
             "xterm-256color",
         );
-        assert!(out.contains_key("SystemRoot"), "error 87 is a guaranteed spawn failure");
+        assert!(
+            out.contains_key("SystemRoot"),
+            "error 87 is a guaranteed spawn failure"
+        );
     }
 
     #[test]
@@ -607,8 +663,14 @@ mod tests {
             default_shell_for(Platform::Windows, &env_of(&[("ComSpec", r"C:\W\cmd.exe")])),
             r"C:\W\cmd.exe"
         );
-        assert_eq!(default_shell_for(Platform::Windows, &env_of(&[])), "cmd.exe");
-        assert_eq!(default_shell_for(Platform::Posix, &env_of(&[("SHELL", "/bin/zsh")])), "/bin/zsh");
+        assert_eq!(
+            default_shell_for(Platform::Windows, &env_of(&[])),
+            "cmd.exe"
+        );
+        assert_eq!(
+            default_shell_for(Platform::Posix, &env_of(&[("SHELL", "/bin/zsh")])),
+            "/bin/zsh"
+        );
         assert_eq!(default_shell_for(Platform::Posix, &env_of(&[])), "/bin/sh");
     }
 

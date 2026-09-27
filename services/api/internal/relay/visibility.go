@@ -239,6 +239,10 @@ type VisibilitySweep struct {
 func (w *VisibilityWatcher) Sweep(ctx context.Context) VisibilitySweep {
 	w.sweepMu.Lock()
 	defer w.sweepMu.Unlock()
+	// Timed from inside the lock: the metric is the sweep's database cost, not how long a caller
+	// waited behind a concurrent Sweep.
+	started := time.Now()
+	defer func() { metricVisibilitySweep.Observe(time.Since(started).Seconds()) }()
 
 	byUser := w.server.hub.connectionsByUser()
 	sweep := VisibilitySweep{Users: len(byUser)}
@@ -362,6 +366,22 @@ func (s *Server) resyncVisibility(ctx context.Context, userID string, conns []*C
 			left += connLeft
 			joined += connJoined
 		}
+	}
+	// The attachment rooms, which no layer above owns. See recheckAttachments. Skipped when a layer
+	// already failed: the database is not answering, the rooms are kept either way, and asking again
+	// would only hold this user's stripe for another budget.
+	if failed == nil {
+		attachmentsLeft, err := s.recheckAttachments(ctx, userID, conns)
+		left += attachmentsLeft
+		if err != nil {
+			failed = err
+		}
+	}
+	if left > 0 {
+		// Something this user held is no longer granted. When that was learnt here rather than from
+		// an org event -- a lost bus message, caught by the sweep -- this is the only signal a
+		// machine's cached recipient verdicts get before their TTL.
+		s.entitlementsMayHaveNarrowed(userID)
 	}
 	return left, joined, failed
 }

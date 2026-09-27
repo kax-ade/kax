@@ -14,7 +14,7 @@ use std::time::Duration;
 use cadre_protocol::generated::{
     ClientCommand, ClientHello, DaemonEvent, DaemonInfoCmd, DaemonInfoResult,
 };
-use cadre_transport::{PROTOCOL_VERSION, TransportClient, TransportClientOptions};
+use cadre_transport::{TransportClient, TransportClientOptions, PROTOCOL_VERSION};
 
 use crate::errors::{DaemonErrorKind, PortConflict};
 
@@ -35,18 +35,26 @@ pub async fn tcp_accepting(host: &str, port: u16, timeout_ms: u64) -> bool {
         return false;
     }
     // The literal, bracket-free, is what `TcpStream` wants; `to_socket_addrs` resolves a name.
-    let target = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
+    let target = if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
     matches!(
-        tokio::time::timeout(Duration::from_millis(timeout_ms), tokio::net::TcpStream::connect(target)).await,
+        tokio::time::timeout(
+            Duration::from_millis(timeout_ms),
+            tokio::net::TcpStream::connect(target)
+        )
+        .await,
         Ok(Ok(_))
     )
 }
 
 /// P2: ask the daemon to identify itself.
 ///
-/// Answered before authentication by design (§12.3), so the `token` is optional here too — it is
-/// passed when known so the connection is not dropped by a daemon that requires one for anything
-/// further.
+/// Answered before authentication by design (§12.3), so the `token` is optional here too. When it
+/// is known it is presented first, so the connection is authenticated; when it is not, the probe
+/// sends `daemon.info` alone, because a hello without the token is refused outright.
 ///
 /// **The probe deliberately does not declare `protocolVersion` in its hello.** A versioned hello is
 /// gated, and a gated hello against an incompatible daemon is closed before `daemon.info` can
@@ -75,7 +83,9 @@ pub async fn request_daemon_info(
 ) -> Option<DaemonInfoResult> {
     let client = TransportClient::new(
         url.to_string(),
-        TransportClientOptions { connect_timeout_ms: timeout_ms },
+        TransportClientOptions {
+            connect_timeout_ms: timeout_ms,
+        },
     );
     let (tx, rx) = tokio::sync::oneshot::channel();
     let tx = Arc::new(Mutex::new(Some(tx)));
@@ -88,13 +98,19 @@ pub async fn request_daemon_info(
     }));
     let answered = tokio::time::timeout(Duration::from_millis(timeout_ms), async {
         client.connect().await.ok()?;
-        client.send(&ClientCommand::ClientHello(ClientHello {
-            name: "cadre-probe".into(),
-            protocol_version: None,
-            token: token.map(str::to_string),
-            r#type: ClientHello::TYPE.to_string(),
-            user_id: "cadre-probe".into(),
-        }));
+        // Without a token, no hello at all: a token-less hello to a daemon that requires one is a
+        // wrong token, which ends the connection before `daemon.info` is answered — and would make
+        // a healthy daemon read as a port conflict. `daemon.info` alone is answered before
+        // authentication (#868 keeps exactly one).
+        if let Some(token) = token {
+            client.send(&ClientCommand::ClientHello(ClientHello {
+                name: "cadre-probe".into(),
+                protocol_version: None,
+                token: Some(token.to_string()),
+                r#type: ClientHello::TYPE.to_string(),
+                user_id: "cadre-probe".into(),
+            }));
+        }
         client.send(&ClientCommand::DaemonInfoCmd(DaemonInfoCmd {
             r#type: DaemonInfoCmd::TYPE.to_string(),
         }));
@@ -105,6 +121,31 @@ pub async fn request_daemon_info(
     .flatten();
     client.close().await;
     answered
+}
+
+/// The loopback token for `url`, when `url` is **this machine's** daemon as `daemon.lock` records it.
+///
+/// Every verb that dials the local daemon directly needs this now that the token is required by
+/// default (#746). It is handed out only for `ws://127.0.0.1:<the lock's port>` — the one address the
+/// daemon binds. Anything else is not provably the daemon that minted the token, and sending it
+/// there would give this user's capability to whatever is listening:
+///
+/// - another host or port, obviously;
+/// - **`localhost` and `[::1]`, deliberately.** The daemon binds IPv4 only, so `[::1]:<port>` is a
+///   different socket that another local user may hold, and `localhost` may resolve to it first.
+///   A `--url ws://localhost:7878` therefore dials without the token and is refused — the loud
+///   failure, rather than a quiet leak.
+#[must_use]
+pub fn loopback_token_for(state_dir: &std::path::Path, url: &str) -> Option<String> {
+    if !url.to_ascii_lowercase().starts_with("ws://") {
+        return None;
+    }
+    let (host, port) = parse_daemon_url(url).ok()?;
+    if host != "127.0.0.1" {
+        return None;
+    }
+    let record = cadred::lock::read_lock_record(state_dir)?;
+    (record.port == port && record.port != 0 && !record.token.is_empty()).then_some(record.token)
 }
 
 /// `ws://127.0.0.1:7878` → `("127.0.0.1", 7878)`.
@@ -122,7 +163,9 @@ pub fn parse_daemon_url(url: &str) -> Result<(String, u16), String> {
     let invalid = || format!("invalid daemon url: {url}");
     let after_scheme = url.split_once("://").ok_or_else(invalid)?.1;
     let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
-    let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
     if authority.is_empty() {
         return Err(invalid());
     }
@@ -200,7 +243,13 @@ pub async fn probe_daemon(options: &ProbeOptions) -> Result<ProbeResult, String>
     let url = options.url.clone().unwrap_or_else(default_daemon_url);
     let (host, port) = parse_daemon_url(&url)?;
 
-    if !tcp_accepting(&host, port, options.tcp_timeout_ms.unwrap_or(TCP_PROBE_TIMEOUT_MS)).await {
+    if !tcp_accepting(
+        &host,
+        port,
+        options.tcp_timeout_ms.unwrap_or(TCP_PROBE_TIMEOUT_MS),
+    )
+    .await
+    {
         return Ok(ProbeResult::Stopped { url });
     }
 
@@ -212,7 +261,11 @@ pub async fn probe_daemon(options: &ProbeOptions) -> Result<ProbeResult, String>
     .await;
 
     let Some(info) = info else {
-        let conflict = if options.resolve_conflict { resolve_port_owner(port).await } else { None };
+        let conflict = if options.resolve_conflict {
+            resolve_port_owner(port).await
+        } else {
+            None
+        };
         let owner = conflict.as_ref().map_or_else(
             || "another process".to_string(),
             |c| format!("pid {} ({})", c.pid, c.process_name),
@@ -226,8 +279,10 @@ pub async fn probe_daemon(options: &ProbeOptions) -> Result<ProbeResult, String>
         });
     };
 
-    let expected =
-        options.expected_protocol_version.clone().unwrap_or_else(|| PROTOCOL_VERSION.to_string());
+    let expected = options
+        .expected_protocol_version
+        .clone()
+        .unwrap_or_else(|| PROTOCOL_VERSION.to_string());
     let skew = (info.protocol_version != expected).then(|| Skew {
         compatible: cadre_transport::is_protocol_compatible(&expected, &info.protocol_version),
         actual: info.protocol_version.clone(),
@@ -253,7 +308,11 @@ const PORT_OWNER_TIMEOUT_MS: u64 = 8_000;
 /// daemon" was already established by P2 failing. No PowerShell, no `lsof`, or a permission
 /// refusal: report the conflict without the offender.
 pub async fn resolve_port_owner(port: u16) -> Option<PortConflict> {
-    let output = if cfg!(windows) { windows_port_owner(port).await } else { unix_port_owner(port).await };
+    let output = if cfg!(windows) {
+        windows_port_owner(port).await
+    } else {
+        unix_port_owner(port).await
+    };
     output
 }
 
@@ -272,7 +331,10 @@ async fn run_diagnostic(program: &str, args: &[String]) -> Option<String> {
     .await
     .ok()?
     .ok()?;
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 async fn windows_port_owner(port: u16) -> Option<PortConflict> {
@@ -287,19 +349,37 @@ async fn windows_port_owner(port: u16) -> Option<PortConflict> {
     .join(" ");
     let stdout = run_diagnostic(
         "powershell.exe",
-        &["-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), script],
+        &[
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-Command".into(),
+            script,
+        ],
     )
     .await?;
     let mut fields = stdout.trim().split('\t');
     let pid: i64 = fields.next()?.trim().parse().ok()?;
-    let name = fields.next().map(str::trim).filter(|n| !n.is_empty()).unwrap_or("unknown");
-    Some(PortConflict { pid, process_name: name.to_string(), port })
+    let name = fields
+        .next()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or("unknown");
+    Some(PortConflict {
+        pid,
+        process_name: name.to_string(),
+        port,
+    })
 }
 
 async fn unix_port_owner(port: u16) -> Option<PortConflict> {
     let stdout = run_diagnostic(
         "lsof",
-        &["-nP".into(), format!("-iTCP:{port}"), "-sTCP:LISTEN".into(), "-Fpc".into()],
+        &[
+            "-nP".into(),
+            format!("-iTCP:{port}"),
+            "-sTCP:LISTEN".into(),
+            "-Fpc".into(),
+        ],
     )
     .await?;
     // `-F` output is one field per line, prefixed by its tag: `p<pid>`, `c<command>`.
@@ -327,24 +407,87 @@ async fn unix_port_owner(port: u16) -> Option<PortConflict> {
 mod tests {
     use super::*;
 
+    /// #746: the token goes to the daemon that minted it and to nothing else a `--url` can name.
+    #[test]
+    fn the_loopback_token_is_only_read_out_for_the_locked_daemons_own_url() {
+        let dir = std::env::temp_dir().join(format!("cadre-probe-token-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        assert_eq!(
+            loopback_token_for(&dir, "ws://127.0.0.1:7878"),
+            None,
+            "no lock, no token"
+        );
+        std::fs::write(
+            cadred::paths::lock_path(&dir),
+            r#"{"schema":1,"pid":1,"port":7878,"nonce":"n","startedAt":"t","startedBy":"foreground","token":"tok"}"#,
+        )
+        .expect("lock");
+        for url in ["ws://127.0.0.1:7878", "WS://127.0.0.1:7878/"] {
+            assert_eq!(
+                loopback_token_for(&dir, url).as_deref(),
+                Some("tok"),
+                "{url}"
+            );
+        }
+        // `localhost` and `[::1]` are refused on purpose: the daemon binds IPv4 only, so the IPv6
+        // loopback port is a different socket someone else can hold.
+        for url in [
+            "ws://127.0.0.1:7879",
+            "ws://10.0.0.2:7878",
+            "wss://127.0.0.1:7878",
+            "ws://relay.example:7878",
+            "ws://localhost:7878",
+            "ws://[::1]:7878",
+        ] {
+            assert_eq!(
+                loopback_token_for(&dir, url),
+                None,
+                "{url} was handed the token"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_loopback_url_parses_into_host_and_port() {
-        assert_eq!(parse_daemon_url("ws://127.0.0.1:7878").expect("parse"), ("127.0.0.1".into(), 7878));
-        assert_eq!(parse_daemon_url("ws://localhost").expect("parse"), ("localhost".into(), DEFAULT_DAEMON_PORT));
-        assert_eq!(parse_daemon_url("wss://relay.example/ws").expect("parse"), ("relay.example".into(), DEFAULT_DAEMON_PORT));
+        assert_eq!(
+            parse_daemon_url("ws://127.0.0.1:7878").expect("parse"),
+            ("127.0.0.1".into(), 7878)
+        );
+        assert_eq!(
+            parse_daemon_url("ws://localhost").expect("parse"),
+            ("localhost".into(), DEFAULT_DAEMON_PORT)
+        );
+        assert_eq!(
+            parse_daemon_url("wss://relay.example/ws").expect("parse"),
+            ("relay.example".into(), DEFAULT_DAEMON_PORT)
+        );
     }
 
     #[test]
     fn an_ipv6_literal_loses_its_brackets_because_a_tcp_connect_must_not_see_them() {
-        assert_eq!(parse_daemon_url("ws://[::1]:7878").expect("parse"), ("::1".into(), 7878));
-        assert_eq!(parse_daemon_url("ws://[::1]").expect("parse"), ("::1".into(), DEFAULT_DAEMON_PORT));
+        assert_eq!(
+            parse_daemon_url("ws://[::1]:7878").expect("parse"),
+            ("::1".into(), 7878)
+        );
+        assert_eq!(
+            parse_daemon_url("ws://[::1]").expect("parse"),
+            ("::1".into(), DEFAULT_DAEMON_PORT)
+        );
     }
 
     #[test]
     fn a_url_that_cannot_be_read_is_refused_rather_than_probed() {
         // Refusing is the point: a misread URL that "parses" would send the probe somewhere else
         // and report `stopped` for a daemon that is running.
-        for bad in ["", "127.0.0.1:7878", "ws://", "ws://host:notaport", "ws://:7878"] {
+        for bad in [
+            "",
+            "127.0.0.1:7878",
+            "ws://",
+            "ws://host:notaport",
+            "ws://:7878",
+        ] {
             assert!(parse_daemon_url(bad).is_err(), "{bad} should not parse");
         }
     }
@@ -382,7 +525,9 @@ mod tests {
         // The §7.7 case, and the reason P2 exists: accepting TCP is not evidence of a daemon.
         // `resolve_conflict` stays off so the assertion is about the classification rather than
         // about whether this machine has PowerShell or lsof.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let deaf = tokio::spawn(async move {
             // Hold every connection open and say nothing.

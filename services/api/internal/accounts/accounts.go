@@ -5,13 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/cuid"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/identity"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/lifecycle"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/cuid"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/identity"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
 )
 
 /*
@@ -67,41 +68,224 @@ type LoginUser struct {
 	EmailVerifiedAt sql.NullTime
 }
 
+// NormalizeEmail is the one spelling an address is stored and compared under (#880): lower case.
+//
+// The addresses this service accepts are ASCII (validEmail is zod's pattern), so ASCII lower-casing
+// is the whole of it. Local parts are case-sensitive in principle and case-insensitive in every
+// mail system that matters, and treating `CEO@x` and `ceo@x` as two accounts was a look-alike
+// vector rather than a feature.
+func NormalizeEmail(address string) string { return strings.ToLower(address) }
+
+// EmailCaseInsensitiveKey is the unique index migration 00019 adds over `lower(email)`.
+const EmailCaseInsensitiveKey = "User_email_lower_key"
+
+// byEmailOrder matches an address case-insensitively, preferring an exact match. Two rows can only
+// match together for accounts migration 00019 found sharing an address up to case and left alone;
+// the caller then refuses to choose unless one of them is spelled exactly as asked.
+const byEmailOrder = ` ORDER BY ("email" = $1) DESC, "id" LIMIT 2`
+
 // UserForLogin reads one user by email address, password hash included.
 //
-// Case-sensitive, matching the relay: `User_email_key` is a plain unique index, so the relay's
-// own lookup is case-sensitive. Lower-casing here would let `cadre-api` log somebody in through
-// an address the relay does not recognise.
+// Case-insensitive since #880: addresses are stored lower-cased (NormalizeEmail) and compared the
+// same way. Of a pre-00019 pair that differs only in case, an exact spelling still finds its own
+// account; any other spelling finds neither, rather than one of them.
 //
 // No row lock: nothing about a login mutates the user row, and locking it would make two
 // concurrent logins of one account serialise behind an argon2 verification.
 func (s *Session) UserForLogin(ctx context.Context, email string) (LoginUser, error) {
-	var user LoginUser
-	err := s.tx.QueryRowContext(ctx,
-		`SELECT "id", "displayName", "passwordHash", "emailVerifiedAt"
-		   FROM public."User" WHERE "email" = $1`, email,
-	).Scan(&user.ID, &user.DisplayName, &user.PasswordHash, &user.EmailVerifiedAt)
-	if errors.Is(err, sql.ErrNoRows) {
+	rows, err := s.tx.QueryContext(ctx,
+		`SELECT "id", "displayName", "passwordHash", "emailVerifiedAt", "email" = $1
+		   FROM public."User" WHERE lower("email") = lower($1)`+byEmailOrder, email)
+	if err != nil {
+		return LoginUser{}, fmt.Errorf("accounts: reading a user by email: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var found []LoginUser
+	var exact []bool
+	for rows.Next() {
+		var user LoginUser
+		var isExact bool
+		if err := rows.Scan(&user.ID, &user.DisplayName, &user.PasswordHash, &user.EmailVerifiedAt, &isExact); err != nil {
+			return LoginUser{}, fmt.Errorf("accounts: reading a user by email: %w", err)
+		}
+		found, exact = append(found, user), append(exact, isExact)
+	}
+	if err := rows.Err(); err != nil {
+		return LoginUser{}, fmt.Errorf("accounts: reading a user by email: %w", err)
+	}
+	if len(found) == 0 || (len(found) > 1 && !exact[0]) {
 		// The address is not quoted into the error: it is personal data and this string may
 		// reach a log.
 		return LoginUser{}, fmt.Errorf("%w: no user with that email", ErrNotFound)
 	}
-	if err != nil {
-		return LoginUser{}, fmt.Errorf("accounts: reading a user by email: %w", err)
-	}
-	return user, nil
+	return found[0], nil
 }
 
-// EmailRegistered is `findUserByEmail(...) !== null`, which is the 409 on `POST /auth/register`.
+// EmailRegistered is whether any account holds this address, compared case-insensitively (#880).
 func (s *Session) EmailRegistered(ctx context.Context, email string) (bool, error) {
 	var one int
 	err := s.tx.QueryRowContext(ctx,
-		`SELECT 1 FROM public."User" WHERE "email" = $1`, email).Scan(&one)
+		`SELECT 1 FROM public."User" WHERE lower("email") = lower($1) LIMIT 1`, email).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("accounts: checking whether an email is registered: %w", err)
+	}
+	return true, nil
+}
+
+// unverifiedExpired is "this unconfirmed sign-up can be let go", for a `User` aliased `u`, with the
+// TTL in seconds at $ttl and the current instant (UTC) at $now. All four conditions, because each
+// one alone is wrong somewhere:
+//
+//   - unconfirmed, and past the TTL by `createdAt` -- on the database's clock and in its own zone,
+//     since `createdAt` is a zone-less column its default writes in the session zone;
+//   - no confirmation link still redeemable, compared exactly as ConsumeEmailVerification compares
+//     one. This is the authoritative bound: a link that can still be followed is never cut short,
+//     even where a daylight-saving change makes 24 local hours 23 elapsed ones;
+//   - no recovery key and no root wrap. Those cascade on delete, so the savepoint in
+//     deleteUnverifiedUser would not catch them; an account that can sign in could hold them, one
+//     that never could should not, and if it somehow does it is kept;
+//   - named by no table that holds an account id without a foreign key (ownsNothingUnreferenced):
+//     the savepoint cannot catch those either.
+func unverifiedExpired(ttl, now int) string {
+	return fmt.Sprintf(`u."emailVerifiedAt" IS NULL AND u."recoveryPublicKey" IS NULL
+	   AND u."createdAt" <= LOCALTIMESTAMP - make_interval(secs => $%d)
+	   AND NOT EXISTS (SELECT 1 FROM public."EmailVerification" v
+	                    WHERE v."userId" = u."id" AND v."consumedAt" IS NULL AND v."expiresAt" > $%d)
+	   AND NOT EXISTS (SELECT 1 FROM public."UserRootWrap" w WHERE w."userId" = u."id")
+	   AND `+ownsNothingUnreferenced, ttl, now)
+}
+
+// ReleaseExpiredUnverified deletes the account holding this address if it never confirmed it and
+// its confirmation has expired, so the address can be registered again (#880). It reports whether
+// it released one.
+//
+// # Why only once expired, and never a pending one
+//
+// Until now an unverified sign-up held its address forever: nothing resent, reclaimed or expired
+// it, so anybody could register somebody else's address and keep its owner out. Releasing it once
+// its link has expired bounds that to the verification TTL.
+//
+// Releasing a *pending* one would be worse, not better. An attacker's registration replacing the
+// owner's pending one mails the owner a link at the very moment they are waiting for one -- and
+// following it would confirm the attacker's account, password and all. So a pending registration
+// keeps its address until its link expires, exactly as long as it could have been confirmed.
+//
+// # "Owns nothing" is the database's call
+//
+// The delete runs under a savepoint, and the tables that can hold something of an account's
+// reference `User` with ON DELETE RESTRICT. An unverified account cannot sign in, so it should own
+// nothing; if it does -- an operator added it to a workspace, say -- the delete fails, is rolled
+// back to the savepoint, and the address stays taken. That holds for RESTRICT tables added later
+// too. The two that cascade instead, the recovery key and root wraps, are excluded by
+// unverifiedExpired.
+func (s *Session) ReleaseExpiredUnverified(ctx context.Context, email string, now time.Time) (bool, error) {
+	// Found unlocked, then locked in lockAccountForDeletion's order and re-checked, which is what
+	// keeps this from deadlocking against a reclaim or a confirmation of the same account.
+	rows, err := s.tx.QueryContext(ctx,
+		`SELECT u."id" FROM public."User" u WHERE lower(u."email") = lower($1) LIMIT 2`, email)
+	if err != nil {
+		return false, fmt.Errorf("accounts: reading the holder of an address: %w", err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return false, fmt.Errorf("accounts: reading the holder of an address: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Close(); err != nil {
+		return false, fmt.Errorf("accounts: reading the holder of an address: %w", err)
+	}
+	// Exactly one holder. Two is a pre-00019 case pair, which is an operator's to resolve.
+	if len(ids) != 1 {
+		return false, nil
+	}
+	return s.DeleteExpiredUnverified(ctx, ids[0], now)
+}
+
+// DeleteExpiredUnverified is the sweep's half of ReleaseExpiredUnverified: it deletes one account
+// if -- re-checked under a row lock -- it is still unconfirmed and expired and owns nothing.
+func (s *Session) DeleteExpiredUnverified(ctx context.Context, userID string, now time.Time) (bool, error) {
+	expired, found, err := s.lockAccountForDeletion(ctx, userID, unverifiedExpired(2, 3),
+		EmailVerificationTTL.Seconds(), now.UTC())
+	if err != nil || !found || !expired {
+		return false, err
+	}
+	return s.deleteUnverifiedUser(ctx, userID)
+}
+
+// UnverifiedCursor is where a sweep pass has got to, so a run of accounts that cannot be deleted
+// is stepped past rather than re-read on every pass. The zero value starts at the beginning.
+type UnverifiedCursor struct {
+	CreatedAt time.Time
+	ID        string
+}
+
+// ExpiredUnverifiedUserIDs lists up to limit accounts whose confirmation expired unused, after the
+// cursor in (createdAt, id) order, and returns the cursor to continue from.
+func (s *Session) ExpiredUnverifiedUserIDs(ctx context.Context, after UnverifiedCursor, now time.Time, limit int) ([]string, UnverifiedCursor, error) {
+	rows, err := s.tx.QueryContext(ctx,
+		`SELECT u."id", u."createdAt" FROM public."User" u
+		  WHERE u."email" IS NOT NULL AND `+unverifiedExpired(1, 2)+`
+		    AND (u."createdAt", u."id") > ($3, $4)
+		  ORDER BY u."createdAt", u."id" LIMIT $5`,
+		EmailVerificationTTL.Seconds(), now.UTC(), after.CreatedAt, after.ID, limit)
+	if err != nil {
+		return nil, after, fmt.Errorf("accounts: listing expired unverified accounts: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	next := after
+	for rows.Next() {
+		if err := rows.Scan(&next.ID, &next.CreatedAt); err != nil {
+			return nil, after, fmt.Errorf("accounts: listing expired unverified accounts: %w", err)
+		}
+		ids = append(ids, next.ID)
+	}
+	return ids, next, rows.Err()
+}
+
+// deleteUnverifiedUser removes an account and its confirmation tokens under a savepoint, and
+// reports false -- with the transaction still usable -- when a RESTRICT foreign key refuses it.
+func (s *Session) deleteUnverifiedUser(ctx context.Context, userID string) (bool, error) {
+	return s.deleteUser(ctx, userID, expiryCredentials)
+}
+
+// deleteUser is deleteUnverifiedUser with `also` -- statements over the account id at $1 -- run
+// first, inside the same savepoint.
+func (s *Session) deleteUser(ctx context.Context, userID string, also []string) (bool, error) {
+	if _, err := s.tx.ExecContext(ctx, `SAVEPOINT release_unverified`); err != nil {
+		return false, fmt.Errorf("accounts: releasing an unverified account: %w", err)
+	}
+	var err error
+	for _, statement := range also {
+		if _, err = s.tx.ExecContext(ctx, statement, userID); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		_, err = s.tx.ExecContext(ctx, `DELETE FROM public."EmailVerification" WHERE "userId" = $1`, userID)
+	}
+	if err == nil {
+		_, err = s.tx.ExecContext(ctx, `DELETE FROM public."User" WHERE "id" = $1`, userID)
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+		if _, rollbackErr := s.tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT release_unverified`); rollbackErr != nil {
+			return false, fmt.Errorf("accounts: keeping an unverified account that owns something: %w", rollbackErr)
+		}
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("accounts: releasing an unverified account: %w", err)
+	}
+	if _, err := s.tx.ExecContext(ctx, `RELEASE SAVEPOINT release_unverified`); err != nil {
+		return false, fmt.Errorf("accounts: releasing an unverified account: %w", err)
 	}
 	return true, nil
 }
@@ -134,8 +318,8 @@ func (s *Session) CreateUser(ctx context.Context, user NewUser) (string, error) 
 	if _, err := s.tx.ExecContext(ctx,
 		`INSERT INTO public."User" ("id", "email", "passwordHash", "displayName", "isAdmin", "emailVerifiedAt")
 		 VALUES ($1, $2, $3, $4, false, $5)`,
-		id, user.Email, user.PasswordHash, user.DisplayName, verifiedAt); err != nil {
-		if isUniqueViolation(err, "User_email_key") {
+		id, NormalizeEmail(user.Email), user.PasswordHash, user.DisplayName, verifiedAt); err != nil {
+		if isUniqueViolation(err, "User_email_key") || isUniqueViolation(err, EmailCaseInsensitiveKey) {
 			return "", fmt.Errorf("%w", ErrEmailTaken)
 		}
 		return "", fmt.Errorf("accounts: creating a user: %w", err)
@@ -226,9 +410,36 @@ func (s *Session) CreateDevice(ctx context.Context, device NewDevice) (identity.
 		return identity.Device{}, ErrPublicKeyInUse
 	}
 	if err != nil {
+		if isUniqueViolation(err, PrincipalKeyDisjointConstraint) {
+			return identity.Device{}, ErrPublicKeyIsMachine
+		}
 		return identity.Device{}, fmt.Errorf("accounts: creating a device: %w", err)
 	}
 	return created, nil
+}
+
+// PrincipalKeyDisjointConstraint is the name migration 00017's trigger raises its 23505 under when
+// a key would be both a device's and a machine's (#871).
+const PrincipalKeyDisjointConstraint = "principal_public_key_disjoint"
+
+// ErrPublicKeyIsMachine reports that a device key is already enrolled as a machine (#871). Unlike
+// ErrPublicKeyInUse the transaction is aborted -- the trigger raised -- so the caller can only
+// answer; there is no winner to re-read.
+var ErrPublicKeyIsMachine = errors.New("accounts: that public key is enrolled as a machine")
+
+// MachineHoldsKey reports whether a machine is enrolled with this public key (#871), so a device
+// route can refuse the key with a clean 409 before the trigger has to.
+func (s *Session) MachineHoldsKey(ctx context.Context, publicKey string) (bool, error) {
+	var one int
+	err := s.tx.QueryRowContext(ctx,
+		`SELECT 1 FROM public."Machine" WHERE "publicKey" = $1`, publicKey).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("accounts: looking a key up among machines: %w", err)
+	}
+	return true, nil
 }
 
 // ErrPublicKeyInUse reports that `Device_publicKey_key` refused the insert.
@@ -299,6 +510,142 @@ func (s *Session) RevokeDevice(ctx context.Context, deviceID string, at time.Tim
 		`UPDATE public."Device" SET "revokedAt" = $2 WHERE "id" = $1`,
 		deviceID, at.UTC()); err != nil {
 		return fmt.Errorf("accounts: revoking a device: %w", err)
+	}
+	return nil
+}
+
+// LockAccountForRevocation takes the account row **FOR NO KEY UPDATE**, and a device revocation
+// takes it before anything else (#869). Refresh takes the same row FOR SHARE first (LockAccountForRefresh),
+// so the two serialise on one lock taken in one order:
+//
+//   - A refresh in flight when the revocation starts holds the share lock, so the revocation waits
+//     for it to commit -- and then its UPDATE sees the successor token the refresh inserted. Without
+//     this, a READ COMMITTED UPDATE that started before the refresh committed skips that successor
+//     and it survives the revocation, which a thief redeeming in a loop could win on purpose.
+//   - Without a common first lock the two paths took token and device rows in opposite orders and
+//     could deadlock, rolling the revocation back.
+//
+// NO KEY UPDATE rather than UPDATE, because FOR UPDATE also conflicts with the FOR KEY SHARE that
+// every insert referencing the user takes for its foreign key. A device-flow poll holds the device
+// row and then inserts a refresh token, so FOR UPDATE here would deadlock against it; NO KEY UPDATE
+// still conflicts with refresh's FOR SHARE, which is the serialisation this exists for.
+//
+// A missing account is ErrNotFound; the caller's token verified a moment ago, so that is a
+// concurrent deletion.
+func (s *Session) LockAccountForRevocation(ctx context.Context, userID string) error {
+	return s.lockAccount(ctx, userID, "FOR NO KEY UPDATE")
+}
+
+// LockAccountForRefresh is LockAccountForRevocation's shared half. Concurrent refreshes of one
+// account do not block each other; they only wait for a revocation.
+func (s *Session) LockAccountForRefresh(ctx context.Context, userID string) error {
+	return s.lockAccount(ctx, userID, "FOR SHARE")
+}
+
+func (s *Session) lockAccount(ctx context.Context, userID, mode string) error {
+	var one int
+	err := s.tx.QueryRowContext(ctx,
+		`SELECT 1 FROM public."User" WHERE "id" = $1 `+mode, userID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: no such account", ErrNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("accounts: locking an account: %w", err)
+	}
+	return nil
+}
+
+// PeekRefreshToken reads a refresh token **without** a lock, so refresh can refuse a dead token
+// and take the account lock before the token's (see LockAccountForRevocation). Only what cannot
+// change back is decided from it: a token's owner never changes, and a revoked or expired token
+// never becomes live again. Everything else is re-read under RefreshTokenByHash's lock.
+func (s *Session) PeekRefreshToken(ctx context.Context, tokenHash string) (RefreshToken, error) {
+	var token RefreshToken
+	err := s.tx.QueryRowContext(ctx,
+		`SELECT "userId", "deviceId", "expiresAt", "revokedAt"
+		   FROM public."RefreshToken" WHERE "tokenHash" = $1`, tokenHash,
+	).Scan(&token.UserID, &token.DeviceID, &token.ExpiresAt, &token.RevokedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RefreshToken{}, fmt.Errorf("%w: no refresh token with that hash", ErrNotFound)
+	}
+	if err != nil {
+		return RefreshToken{}, fmt.Errorf("accounts: reading a refresh token: %w", err)
+	}
+	return token, nil
+}
+
+// RevokeDeviceCredentials is the half of a device revocation that makes it mean something (#869).
+//
+// In the revoking transaction, after LockAccountForRevocation, OwnDevice (the authorization) and
+// RevokeDevice:
+//
+//   - **Every live refresh token bound to the device** is revoked, so it cannot be rotated into a
+//     successor. The device flow binds its tokens, so this is the device's own sign-in.
+//   - **Every live unbound refresh token of the account** is revoked too. A password login binds
+//     no device, so the refresh token a stolen laptop holds from its sign-in is one of these, and
+//     revoking the device would otherwise leave it rotating forever. No client redeems a refresh
+//     token today -- the desktop and the CLI re-authenticate with their device key -- so this costs
+//     the account's other sign-ins nothing but a token they never use.
+//   - **The device's authorization epoch is bumped**, so every access token minted for it (they
+//     carry `did` and `dze`) is refused at the next request, and the relay's revocation watcher
+//     drops its live sockets.
+func (s *Session) RevokeDeviceCredentials(ctx context.Context, store *lifecycle.Store, userID, deviceID string, at time.Time) error {
+	if _, err := s.tx.ExecContext(ctx,
+		`UPDATE public."RefreshToken" SET "revokedAt" = $3
+		  WHERE "revokedAt" IS NULL
+		    AND ("deviceId" = $2 OR ("userId" = $1 AND "deviceId" IS NULL))`,
+		userID, deviceID, at.UTC()); err != nil {
+		return fmt.Errorf("accounts: revoking a device's refresh tokens: %w", err)
+	}
+	if _, err := store.BumpEpoch(ctx, s.tx,
+		lifecycle.Subject{Kind: lifecycle.KindDevice, ID: deviceID},
+		lifecycle.ReasonDeviceRevoked, lifecycle.Detail{ActorUserID: userID}); err != nil {
+		return fmt.Errorf("accounts: revoking a device's tokens: %w", err)
+	}
+	return nil
+}
+
+// DeviceLive reports whether a device exists and is not revoked, taking a **share lock** on its
+// row (#869). For a refresh token bound to a device: the lock orders this read against a
+// concurrent revocation, which locks the row FOR UPDATE, so either the revocation committed first
+// and this sees it, or it waits for this transaction and its epoch bump then lands above the token
+// being minted.
+func (s *Session) DeviceLive(ctx context.Context, deviceID string) (bool, error) {
+	var revokedAt sql.NullTime
+	err := s.tx.QueryRowContext(ctx,
+		`SELECT "revokedAt" FROM public."Device" WHERE "id" = $1 FOR SHARE`, deviceID).Scan(&revokedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("accounts: reading a device: %w", err)
+	}
+	return !revokedAt.Valid, nil
+}
+
+// SetDeviceCert stores the account root's signature over a device key.
+//
+// Callers must have taken OwnDevice first -- that is the authorization, and this performs none, in
+// the same division RevokeDevice documents. Ownership is what makes this safe to expose: the
+// signature is over a *device* key, and only the account that owns that device has any business
+// asserting whose it is.
+//
+// # Nothing here validates the certificate, and that is not an oversight
+//
+// The signing key is the user's root, whose secret half this service never receives, so it could
+// not verify one if it wanted to -- and a partial check (is it JSON, does it name this device)
+// would be worse than none: it would read as validation to every caller while proving nothing
+// about the signature, which is the only part that matters. The bytes are stored verbatim for the
+// reason migration 00014 gives: a verifier has to hash exactly what the issuer hashed.
+//
+// Unconditional on any existing value. Re-certifying is ordinary -- a root reset, or a second
+// device re-issuing one that was lost -- and refusing a replacement would leave a device stuck
+// with a certificate naming a root the account no longer uses.
+func (s *Session) SetDeviceCert(ctx context.Context, deviceID, cert, sig string) error {
+	if _, err := s.tx.ExecContext(ctx,
+		`UPDATE public."Device" SET "cert" = $2, "certSig" = $3 WHERE "id" = $1`,
+		deviceID, cert, sig); err != nil {
+		return fmt.Errorf("accounts: storing a device certificate: %w", err)
 	}
 	return nil
 }
@@ -639,6 +986,13 @@ func (s *Session) ConsumeDeviceAuthRequest(ctx context.Context, id string, now t
 // and this package has no other reason to know it.
 func (s *Session) CurrentEpoch(ctx context.Context, store *lifecycle.Store, subject lifecycle.Subject) (int64, error) {
 	return store.CurrentEpoch(ctx, s.tx, subject)
+}
+
+// Suspended reports whether the account is suspended (#747), read on the write transaction the
+// mint happens in, for CurrentEpoch's reason: a suspension committing between a separate read and
+// the mint would let one token through.
+func (s *Session) Suspended(ctx context.Context, store *lifecycle.Store, userID string) (bool, error) {
+	return store.Suspended(ctx, s.tx, lifecycle.KindUser, userID)
 }
 
 // isUniqueViolation reports whether an error is SQLSTATE 23505 on a named constraint.

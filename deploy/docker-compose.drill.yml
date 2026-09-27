@@ -1,0 +1,75 @@
+# Drill override: the dev stack with **no published host ports**, for the backup -> mutate
+# -> restore drill in `.github/workflows/deploy-drill.yml` (issue #744).
+#
+#   docker compose -p cadre-drill-<run> --env-file <env> \
+#     -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.drill.yml up -d --wait
+#
+# The drill runs on the persistent self-hosted fleet, where a fixed host port is claimed from
+# every later job on that machine, and a runner that dies mid-job runs no cleanup to give it
+# back (see `scripts/check-workflow-machine-scope.mjs` for #330's measurement of exactly that).
+# backup.sh and restore.sh reach every service through `docker compose exec` and through
+# helper containers attached to volumes, never through a host port, so the drill loses
+# nothing by publishing none.
+#
+# `!reset` and not an empty list: compose *appends* sequences across files, so `ports: []`
+# would leave the base file's `127.0.0.1:15433:5432` and the dev file's loopback ports in
+# place. Same reason `docker-compose.tunnel.yml` uses `!override`.
+#
+# caddy, web and coturn used to be left out - the dev override puts all three behind
+# profiles - so the drill never booted the gateway, never checked those two healthchecks, and
+# never took a backup containing caddy's certificate volume. Since #748 it runs them too:
+# `profiles: !reset []` undoes the dev override's profiles, so the drill's `up --wait` waits
+# on their healthchecks, and restore.sh's caddy path runs for real.
+#
+# coturn needs one more change to be safe on a shared machine: the base file gives it
+# `network_mode: host`, which would bind 3478 and the relay port range on the runner itself.
+# `!reset null` puts it back on the project network, where its listener and its healthcheck
+# (a STUN binding to 127.0.0.1) are the same and nothing reaches the host.
+#
+# ## MinIO is off, as it is by default
+#
+# `minio/minio` was removed from Docker Hub (404 on the repository itself, not just the tag)
+# and Quay no longer serves the pinned tag anonymously. The first real drill (run
+# 36047057951) died on `pull access denied for minio/minio, repository does not exist`.
+#
+# Since #782 that no longer takes anything else down. `minio` is behind the `minio` profile
+# in docker-compose.yml, and cadre-relay's edge to it is required only when CADRE_MINIO=true.
+# So the drill runs the base file's own default, with archive storage off and all three S3_*
+# unset. It used to need a hand-copied `depends_on: !override` here to get the relay started
+# without minio. That override is gone, so the drill now proves the default stack starts
+# without an object store, not a drill-only variant of it. `deploy/archive-guard.test.sh`
+# (run by the drill before `up`) pins the switch's refusals.
+#
+# That drills the Postgres half end to end (the writer guard against real containers, dump ->
+# post-backup write -> restore) and deliberately does **not** drill the object-store half.
+# deploy/README.md says so. `ports: !reset []` on minio only matters if someone enables the
+# profile.
+
+services:
+  postgres:
+    ports: !reset []
+  minio:
+    ports: !reset []
+  cadre-api:
+    ports: !reset []
+  cadre-relay:
+    ports: !reset []
+  caddy:
+    profiles: !reset []
+    ports: !reset []
+  web:
+    profiles: !reset []
+  coturn:
+    profiles: !reset []
+    network_mode: !reset null
+
+  # The off-host store for backup-offsite.sh / backup-fetch.sh (#748): an S3 endpoint on the
+  # project network, standing in for R2/B2/AWS. Not the stack's own minio - that image cannot
+  # be pulled (above), and a backup store that is the object store it backs up would prove
+  # less anyway. `rclone serve s3` is small, speaks SigV4 and multipart, and serves path-style,
+  # which is what aws-cli uses against a custom endpoint. Drill-only: it exists in no other
+  # compose file. Its data is a tmpfs, so teardown leaves nothing behind.
+  offsite-s3:
+    image: rclone/rclone:1.75.1
+    command: ["serve", "s3", "--auth-key", "cadre-drill-offsite,cadre-drill-offsite-secret", "--addr", ":8080", "/data"]
+    tmpfs: ["/data"]

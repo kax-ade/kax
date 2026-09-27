@@ -124,19 +124,23 @@ impl MirrorManager<TestTail> for RecordingManager {
                 size,
                 modified_ms,
             )
-            .map(|record| match (&record.session_id, &record.resume_id, &record.cwd) {
-                (Some(session_id), Some(resume_id), Some(cwd)) => {
-                    CachedLocate::Located(MirrorLocation {
-                        vendor,
-                        session_id: session_id.clone(),
-                        resume_id: resume_id.clone(),
-                        cwd: cwd.clone(),
-                        parent_session_id: record.parent_session_id.clone(),
-                        parent_tool_call_id: record.parent_tool_call_id.clone(),
-                    })
-                }
-                _ => CachedLocate::Refused,
-            })
+            .map(
+                |record| match (&record.session_id, &record.resume_id, &record.cwd) {
+                    (Some(session_id), Some(resume_id), Some(cwd)) => {
+                        CachedLocate::Located(MirrorLocation {
+                            vendor,
+                            session_id: session_id.clone(),
+                            resume_id: resume_id.clone(),
+                            cwd: cwd.clone(),
+                            parent_session_id: record.parent_session_id.clone(),
+                            parent_tool_call_id: record.parent_tool_call_id.clone(),
+                            spawn_source: None,
+                            spawn_source_detail: None,
+                        })
+                    }
+                    _ => CachedLocate::Refused,
+                },
+            )
     }
 
     async fn remember_entry(
@@ -150,19 +154,24 @@ impl MirrorManager<TestTail> for RecordingManager {
         // Deliberately **not** pushed onto `calls`: that log is asserted on as an exact sequence by
         // a dozen older cases, and a cache write is not a manager action they are about. The cache is
         // observed through `cached_paths` instead.
-        self.entries.lock().unwrap().insert(crate::mirror_entry::MirrorEntryRecord {
-            path: path.display().to_string(),
-            vendor: crate::mirror_entry::vendor_key(vendor).to_string(),
-            session_id: located.map(|l| l.session_id.clone()),
-            resume_id: located.map(|l| l.resume_id.clone()),
-            cwd: located.map(|l| l.cwd.clone()),
-            size,
-            modified_ms,
-            updated_at: format!("2026-08-30T00:00:00.{modified_ms:03}Z"),
-            parent_session_id: located.and_then(|l| l.parent_session_id.clone()),
-            parent_tool_call_id: located.and_then(|l| l.parent_tool_call_id.clone()),
-            rules: Some(crate::mirror_entry::LOCATE_RULES),
-        });
+        self.entries
+            .lock()
+            .unwrap()
+            .insert(crate::mirror_entry::MirrorEntryRecord {
+                path: path.display().to_string(),
+                vendor: crate::mirror_entry::vendor_key(vendor).to_string(),
+                session_id: located.map(|l| l.session_id.clone()),
+                resume_id: located.map(|l| l.resume_id.clone()),
+                cwd: located.map(|l| l.cwd.clone()),
+                size,
+                modified_ms,
+                updated_at: format!("2026-08-30T00:00:00.{modified_ms:03}Z"),
+                parent_session_id: located.and_then(|l| l.parent_session_id.clone()),
+                parent_tool_call_id: located.and_then(|l| l.parent_tool_call_id.clone()),
+                rules: Some(crate::mirror_entry::LOCATE_RULES),
+                spawn_source: None,
+                spawn_source_detail: None,
+            });
     }
 
     fn cached_paths(&self) -> Vec<String> {
@@ -239,6 +248,8 @@ impl MirrorLocator for TestLocator {
             cwd,
             parent_session_id: None,
             parent_tool_call_id: None,
+            spawn_source: None,
+            spawn_source_detail: None,
         })
     }
 }
@@ -277,10 +288,123 @@ impl MirrorAdapter<TestTail> for CountingAdapter {
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────────────────────
 
-fn claude_source(
-    roots: &[&Path],
-    adapter: Arc<CountingAdapter>,
-) -> MirrorSource<TestTail> {
+#[tokio::test]
+async fn provider_probes_are_excluded_from_cold_and_cached_discovery() {
+    for vendor in [Vendor::Claude, Vendor::Codex] {
+        for cached in [false, true] {
+            let root = TempDir::new("cadre-probe-mirror-test");
+            let cwd = std::env::temp_dir()
+                .join("cadre-probe-Ab12Cd")
+                .display()
+                .to_string();
+            let path = root.path().join("probe.jsonl");
+            let value = match vendor {
+                Vendor::Claude => serde_json::json!({"cwd": cwd}),
+                _ => serde_json::json!({"payload": {"id": "probe", "cwd": cwd}}),
+            };
+            std::fs::write(&path, value.to_string()).unwrap();
+            let ordinary_path = root.path().join("ordinary.jsonl");
+            let ordinary = match vendor {
+                Vendor::Claude => serde_json::json!({"cwd": "/workspace/cadre-probe-Ab12Cd"}),
+                _ => {
+                    serde_json::json!({"payload": {"id": "ordinary", "cwd": "/workspace/cadre-probe-Ab12Cd"}})
+                }
+            };
+            std::fs::write(&ordinary_path, ordinary.to_string()).unwrap();
+            let f = build(
+                |adapter| {
+                    vec![match vendor {
+                        Vendor::Claude => claude_source(&[root.path()], adapter),
+                        _ => codex_source(&[root.path()], adapter),
+                    }]
+                },
+                Some("relay-binding"),
+                MirrorTuning::default(),
+                None,
+            );
+            if cached {
+                let stat = std::fs::metadata(&path).unwrap();
+                let modified_ms = stat
+                    .modified()
+                    .unwrap()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis() as i64;
+                f.manager
+                    .remember_entry(
+                        &path,
+                        vendor,
+                        stat.len(),
+                        modified_ms,
+                        Some(&MirrorLocation {
+                            vendor,
+                            session_id: "probe".into(),
+                            resume_id: "probe".into(),
+                            cwd,
+                            parent_session_id: None,
+                            parent_tool_call_id: None,
+                            spawn_source: None,
+                            spawn_source_detail: None,
+                        }),
+                    )
+                    .await;
+            }
+            f.discovery.adopt_recent(64).await;
+            f.discovery.scan_paths([path.clone()]).await;
+            assert_eq!(
+                f.manager.registered_ids(),
+                vec!["ordinary"],
+                "{vendor:?}, cached={cached}"
+            );
+            let stat = std::fs::metadata(&path).unwrap();
+            let modified_ms = stat
+                .modified()
+                .unwrap()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as i64;
+            assert!(
+                matches!(
+                    f.manager
+                        .cached_entry(&path, vendor, stat.len(), modified_ms),
+                    Some(CachedLocate::Located(_))
+                ),
+                "filtering must not erase located metadata"
+            );
+            assert_eq!(f.adapter.starts.load(Ordering::SeqCst), 0);
+        }
+    }
+}
+
+#[test]
+fn provider_probes_match_only_scratch_directories_and_accept_temp_root_aliases() {
+    let temp = std::env::temp_dir();
+    assert!(is_provider_probe_cwd(
+        &temp.join("cadre-probe-Ab12Cd").display().to_string()
+    ));
+    assert!(is_provider_probe_cwd(
+        &temp
+            .canonicalize()
+            .unwrap()
+            .join("cadre-probe-Ab12Cd")
+            .display()
+            .to_string()
+    ));
+    for path in [
+        temp.join("cadre-probe-my-project"),
+        temp.join("cadre-probe-"),
+        temp.join("cadre-probe-Ab12Cd/src"),
+        temp.join("projects/cadre-probe-Ab12Cd"),
+        PathBuf::from("/workspace/cadre-probe-Ab12Cd"),
+    ] {
+        assert!(
+            !is_provider_probe_cwd(&path.display().to_string()),
+            "{path:?}"
+        );
+    }
+}
+
+fn claude_source(roots: &[&Path], adapter: Arc<CountingAdapter>) -> MirrorSource<TestTail> {
     MirrorSource {
         vendor: Vendor::Claude,
         roots: roots.iter().map(|r| r.to_path_buf()).collect(),
@@ -454,7 +578,12 @@ fn build_with_manager_tuned(
 #[tokio::test]
 async fn a_conversation_is_listed_first_and_titled_second() {
     let root = TempDir::new("cadre-disc");
-    write_titled_transcript(&root, "one", "/home/me/proj", "Replace SSH key on remote host");
+    write_titled_transcript(
+        &root,
+        "one",
+        "/home/me/proj",
+        "Replace SSH key on remote host",
+    );
     write_titled_transcript(&root, "two", "/home/me/proj", "Migrate Perforce server");
     let f = build(
         |adapter| vec![claude_source(&[root.path()], adapter)],
@@ -469,9 +598,15 @@ async fn a_conversation_is_listed_first_and_titled_second() {
     let titles: Vec<&String> = calls.iter().filter(|c| c.starts_with("title:")).collect();
     assert_eq!(created.len(), 2, "{calls:?}");
     assert_eq!(titles.len(), 2, "{calls:?}");
-    let last_created = calls.iter().rposition(|c| c.starts_with("created:")).unwrap();
+    let last_created = calls
+        .iter()
+        .rposition(|c| c.starts_with("created:"))
+        .unwrap();
     let first_title = calls.iter().position(|c| c.starts_with("title:")).unwrap();
-    assert!(last_created < first_title, "every row is listed before any is titled: {calls:?}");
+    assert!(
+        last_created < first_title,
+        "every row is listed before any is titled: {calls:?}"
+    );
     assert!(
         calls.contains(&"title:one:Replace SSH key on remote host".to_string()),
         "{calls:?}"
@@ -486,7 +621,12 @@ async fn a_conversation_is_listed_first_and_titled_second() {
 #[tokio::test]
 async fn the_boot_pass_lists_without_reading_a_single_transcript_body() {
     let root = TempDir::new("cadre-disc");
-    write_titled_transcript(&root, "one", "/home/me/proj", "Replace SSH key on remote host");
+    write_titled_transcript(
+        &root,
+        "one",
+        "/home/me/proj",
+        "Replace SSH key on remote host",
+    );
     let locate = claude_locator();
     let probe = Arc::clone(&locate);
     // The path rather than the `TempDir`: `build` drops the closure, so moving the guard in would
@@ -501,7 +641,11 @@ async fn the_boot_pass_lists_without_reading_a_single_transcript_body() {
 
     f.discovery.adopt_recent(64).await;
 
-    assert_eq!(f.manager.registered_ids(), vec!["one".to_string()], "the row is listed");
+    assert_eq!(
+        f.manager.registered_ids(),
+        vec!["one".to_string()],
+        "the row is listed"
+    );
     assert_eq!(
         probe.title_calls.load(Ordering::SeqCst),
         0,
@@ -537,7 +681,11 @@ async fn a_machine_smaller_than_the_boot_slice_is_still_titled() {
 
     let titled = await_call(&f.manager, "title:one:Audit the key grants").await;
     f.discovery.stop();
-    assert!(titled, "the hydrate never titled the one conversation there was: {:?}", f.manager.calls());
+    assert!(
+        titled,
+        "the hydrate never titled the one conversation there was: {:?}",
+        f.manager.calls()
+    );
 }
 
 /// **new** — issue #436. A title is derived once, and again only when the transcript grows.
@@ -564,13 +712,23 @@ async fn a_title_is_derived_once_until_the_transcript_grows() {
 
     f.discovery.scan_once().await;
     f.discovery.scan_once().await;
-    assert_eq!(probe.title_calls.load(Ordering::SeqCst), 1, "an unchanged file is not re-read");
+    assert_eq!(
+        probe.title_calls.load(Ordering::SeqCst),
+        1,
+        "an unchanged file is not re-read"
+    );
 
     append(&path, r#"{"title":"Replace SSH key on remote host"}"#);
     f.discovery.scan_once().await;
-    assert_eq!(probe.title_calls.load(Ordering::SeqCst), 2, "growth re-derives");
+    assert_eq!(
+        probe.title_calls.load(Ordering::SeqCst),
+        2,
+        "growth re-derives"
+    );
     assert!(
-        f.manager.calls().contains(&"title:one:Replace SSH key on remote host".to_string()),
+        f.manager
+            .calls()
+            .contains(&"title:one:Replace SSH key on remote host".to_string()),
         "{:?}",
         f.manager.calls()
     );
@@ -628,7 +786,11 @@ async fn an_unreadable_root_retires_nothing() {
         None,
     );
     f.discovery.scan_once().await;
-    assert_eq!(f.manager.registered.lock().unwrap().len(), 1, "adopted first");
+    assert_eq!(
+        f.manager.registered.lock().unwrap().len(),
+        1,
+        "adopted first"
+    );
 
     std::fs::remove_dir_all(root.path()).expect("take the whole root away");
     f.discovery.scan_once().await;
@@ -655,7 +817,11 @@ async fn a_mirror_whose_transcript_is_deleted_is_retired() {
         None,
     );
     f.discovery.scan_once().await;
-    assert_eq!(f.manager.registered.lock().unwrap().len(), 2, "both adopted first");
+    assert_eq!(
+        f.manager.registered.lock().unwrap().len(),
+        2,
+        "both adopted first"
+    );
 
     std::fs::remove_file(&doomed).expect("delete the transcript");
     f.discovery.scan_once().await;
@@ -675,7 +841,10 @@ async fn a_mirror_whose_transcript_is_deleted_is_retired() {
     f.discovery.scan_once().await;
     let after = f.manager.calls.lock().unwrap().clone();
     assert_eq!(
-        after.iter().filter(|call| *call == "dropped:gone-1").count(),
+        after
+            .iter()
+            .filter(|call| *call == "dropped:gone-1")
+            .count(),
         1,
         "dropped once, not once per sweep: {after:?}"
     );
@@ -714,7 +883,9 @@ async fn tags_discovered_mirrors_to_the_configured_binding() {
     );
     f.discovery.scan_once().await;
     assert_eq!(
-        f.manager.registered.lock().unwrap()[0].binding_id.as_deref(),
+        f.manager.registered.lock().unwrap()[0]
+            .binding_id
+            .as_deref(),
         Some("b1")
     );
 }
@@ -778,7 +949,10 @@ async fn a_transcript_older_than_a_day_is_still_adopted() {
     f.discovery.scan_once().await;
     let registered = f.manager.registered.lock().unwrap();
     assert_eq!(
-        registered.iter().map(|m| m.session_id.clone()).collect::<Vec<_>>(),
+        registered
+            .iter()
+            .map(|m| m.session_id.clone())
+            .collect::<Vec<_>>(),
         vec!["old-1".to_string()],
         "a two-day-old transcript was not adopted: the freshness window is back"
     );
@@ -843,7 +1017,10 @@ async fn more_transcripts_than_the_old_listed_cap_are_all_listed() {
     f.discovery.scan_once().await;
     assert_eq!(f.manager.registered.lock().unwrap().len(), 201);
     assert!(
-        !f.manager.calls().iter().any(|call| call.starts_with("drop")),
+        !f.manager
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("drop")),
         "something was evicted to make room: {:?}",
         f.manager.calls()
     );
@@ -875,22 +1052,34 @@ async fn reports_a_verdict_for_a_transcript_with_no_title_to_derive() {
     f.discovery.derive_titles().await;
 
     assert!(
-        f.manager.calls().contains(&"untitled:nameless-1".to_string()),
+        f.manager
+            .calls()
+            .contains(&"untitled:nameless-1".to_string()),
         "the derivation found nothing and said nothing, so the row waits for ever: {:?}",
         f.manager.calls()
     );
     assert!(
-        !f.manager.calls().iter().any(|c| c.starts_with("title:nameless-1")),
+        !f.manager
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("title:nameless-1")),
         "a title was invented for a transcript that has none: {:?}",
         f.manager.calls()
     );
 
     // It grows, is re-read, and still has nothing to be called. The verdict is not repeated.
-    append(&path, r#"{"type":"user","cwd":"/x","sessionId":"nameless-1"}"#);
+    append(
+        &path,
+        r#"{"type":"user","cwd":"/x","sessionId":"nameless-1"}"#,
+    );
     f.discovery.scan_once().await;
     f.discovery.derive_titles().await;
     assert_eq!(
-        f.manager.calls().iter().filter(|c| c.as_str() == "untitled:nameless-1").count(),
+        f.manager
+            .calls()
+            .iter()
+            .filter(|c| c.as_str() == "untitled:nameless-1")
+            .count(),
         1,
         "the verdict was repeated on growth: {:?}",
         f.manager.calls()
@@ -923,30 +1112,51 @@ async fn rebuilds_a_tailer_that_stopped_reading_a_growing_transcript() {
     assert_eq!(f.manager.registered_ids(), vec!["stalled-1".to_string()]);
 
     // A tailer exists and claims to have read the opening line, and never moves again.
-    f.manager.offsets.lock().unwrap().insert("stalled-1".to_string(), 10);
+    f.manager
+        .offsets
+        .lock()
+        .unwrap()
+        .insert("stalled-1".to_string(), 10);
 
     // The first growth is the one that learns the offset; there is nothing to compare it against
     // yet, so it cannot be a strike.
-    append(&path, r#"{"type":"user","cwd":"/x","sessionId":"stalled-1"}"#);
+    append(
+        &path,
+        r#"{"type":"user","cwd":"/x","sessionId":"stalled-1"}"#,
+    );
     f.discovery.scan_once().await;
     assert!(
-        !f.manager.calls().iter().any(|c| c.starts_with("remirrored:")),
+        !f.manager
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("remirrored:")),
         "rebuilt on the first observation, with no previous offset to call it frozen against"
     );
 
     // Strike one.
-    append(&path, r#"{"type":"user","cwd":"/x","sessionId":"stalled-1"}"#);
+    append(
+        &path,
+        r#"{"type":"user","cwd":"/x","sessionId":"stalled-1"}"#,
+    );
     f.discovery.scan_once().await;
     assert!(
-        !f.manager.calls().iter().any(|c| c.starts_with("remirrored:")),
+        !f.manager
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("remirrored:")),
         "rebuilt on one strike; a single sweep can land mid-read of a large append"
     );
 
     // Strike two.
-    append(&path, r#"{"type":"user","cwd":"/x","sessionId":"stalled-1"}"#);
+    append(
+        &path,
+        r#"{"type":"user","cwd":"/x","sessionId":"stalled-1"}"#,
+    );
     f.discovery.scan_once().await;
     assert!(
-        f.manager.calls().contains(&"remirrored:stalled-1".to_string()),
+        f.manager
+            .calls()
+            .contains(&"remirrored:stalled-1".to_string()),
         "the tailer was left stopped on a transcript that grew three times: {:?}",
         f.manager.calls()
     );
@@ -971,13 +1181,23 @@ async fn leaves_a_tailer_that_is_keeping_up_alone() {
     f.discovery.scan_once().await;
 
     for round in 0..4 {
-        append(&path, r#"{"type":"user","cwd":"/x","sessionId":"healthy-1"}"#);
+        append(
+            &path,
+            r#"{"type":"user","cwd":"/x","sessionId":"healthy-1"}"#,
+        );
         // Reading along with the file, as a tailer that is working does.
         let read_to = std::fs::metadata(&path).unwrap().len();
-        f.manager.offsets.lock().unwrap().insert("healthy-1".to_string(), read_to);
+        f.manager
+            .offsets
+            .lock()
+            .unwrap()
+            .insert("healthy-1".to_string(), read_to);
         f.discovery.scan_once().await;
         assert!(
-            !f.manager.calls().iter().any(|c| c.starts_with("remirrored:")),
+            !f.manager
+                .calls()
+                .iter()
+                .any(|c| c.starts_with("remirrored:")),
             "round {round}: rebuilt a tailer that was keeping up: {:?}",
             f.manager.calls()
         );
@@ -987,11 +1207,17 @@ async fn leaves_a_tailer_that_is_keeping_up_alone() {
     // design, which is the state most mirrors on a real machine are in.
     f.manager.offsets.lock().unwrap().remove("healthy-1");
     for _ in 0..3 {
-        append(&path, r#"{"type":"user","cwd":"/x","sessionId":"healthy-1"}"#);
+        append(
+            &path,
+            r#"{"type":"user","cwd":"/x","sessionId":"healthy-1"}"#,
+        );
         f.discovery.scan_once().await;
     }
     assert!(
-        !f.manager.calls().iter().any(|c| c.starts_with("remirrored:")),
+        !f.manager
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("remirrored:")),
         "rebuilt a mirror that has no tailer to rebuild: {:?}",
         f.manager.calls()
     );
@@ -1047,7 +1273,11 @@ async fn dates_a_mirror_from_its_transcript_mtime_and_advances_it_as_the_file_gr
     // `a_touch_that_adds_no_content_does_not_re_date_a_conversation`, and this assertion used to
     // claim the opposite.
     let half_a_minute_ago = seconds_ago(30);
-    std::fs::write(&path, "{\"type\":\"user\",\"cwd\":\"/x\",\"sessionId\":\"mtime-1\"}\n").unwrap();
+    std::fs::write(
+        &path,
+        "{\"type\":\"user\",\"cwd\":\"/x\",\"sessionId\":\"mtime-1\"}\n",
+    )
+    .unwrap();
     set_mtime(&path, half_a_minute_ago);
     f.discovery.scan_once().await;
     assert!(
@@ -1298,7 +1528,11 @@ async fn a_claimed_id_is_exempt_even_on_a_transcript_the_old_window_would_have_h
         MirrorTuning::default(),
         Some(fixed_clock(now)),
     );
-    f.manager.claimed.lock().unwrap().insert("owned-old-1".into());
+    f.manager
+        .claimed
+        .lock()
+        .unwrap()
+        .insert("owned-old-1".into());
     f.discovery.scan_once().await;
     assert_eq!(
         f.manager.registered_ids(),
@@ -1329,7 +1563,10 @@ async fn flips_an_ended_mirror_back_to_running_when_its_file_grows_again() {
     f.discovery.scan_once().await; // adopt
     *clock.lock().unwrap() = 2000;
     f.discovery.check_idle(); // -> ended
-    append(&path, r#"{"type":"user","cwd":"/x","sessionId":"regrow-1"}"#);
+    append(
+        &path,
+        r#"{"type":"user","cwd":"/x","sessionId":"regrow-1"}"#,
+    );
     *clock.lock().unwrap() = 2500;
     f.discovery.scan_once().await; // growth -> running
 
@@ -1532,11 +1769,7 @@ async fn a_watcher_flush_defers_to_a_sweep_in_flight() {
         None,
     );
     let _sweep = ScanGuard::acquire(&f.discovery.scanning).expect("pretend a sweep is running");
-    f.discovery
-        .pending
-        .lock()
-        .unwrap()
-        .insert(path.clone());
+    f.discovery.pending.lock().unwrap().insert(path.clone());
     assert!(
         !f.discovery.flush_pending().await,
         "the flush claimed to have run while a sweep held the guard"
@@ -1656,7 +1889,9 @@ async fn a_real_recursive_watch_names_the_file_that_changed() {
         "notify handed back a relative path, which the port does not join a root onto"
     );
     assert!(
-        named.iter().all(|p| p.extension().is_some_and(|e| e == "jsonl")),
+        named
+            .iter()
+            .all(|p| p.extension().is_some_and(|e| e == "jsonl")),
         "the .jsonl filter let something else through: {named:?}"
     );
     eprintln!(
@@ -1751,7 +1986,11 @@ async fn adopting_one_path_twice_concurrently_registers_it_once() {
     let source = &f.discovery.opts.sources[0];
     let size = std::fs::metadata(&path).unwrap().len();
     let now = 1000;
-    let info = StatInfo { size, modified_ms: now, created_ms: None };
+    let info = StatInfo {
+        size,
+        modified_ms: now,
+        created_ms: None,
+    };
     tokio::join!(
         f.discovery.adopt(source, &path, &info, now),
         f.discovery.adopt(source, &path, &info, now),
@@ -1949,7 +2188,7 @@ async fn a_refused_path_is_not_relocated_until_its_mtime_moves() {
     let root = TempDir::new("cadre-disc");
     let path = root.write(
         Path::new("refused.jsonl"),
-        "{\"isSidechain\":true,\"cwd\":\"/home/me/proj\"}\n".to_string(),
+        "{\"isSidechain\":true,\"cwd\":\"/home/me/proj\"}\n",
     );
     let locate = Arc::new(RefusingLocator::default());
     let counted = Arc::clone(&locate);
@@ -1970,11 +2209,19 @@ async fn a_refused_path_is_not_relocated_until_its_mtime_moves() {
 
     f.discovery.scan_once().await;
     f.discovery.scan_once().await;
-    assert_eq!(locate.calls.load(Ordering::SeqCst), 1, "re-located an unchanged refusal");
+    assert_eq!(
+        locate.calls.load(Ordering::SeqCst),
+        1,
+        "re-located an unchanged refusal"
+    );
 
     set_mtime(&path, 2_000_000_000_000);
     f.discovery.scan_once().await;
-    assert_eq!(locate.calls.load(Ordering::SeqCst), 2, "a changed file must be reconsidered");
+    assert_eq!(
+        locate.calls.load(Ordering::SeqCst),
+        2,
+        "a changed file must be reconsidered"
+    );
 }
 
 /// The memo is bounded by what a sweep sees, unlike `claimed_paths`.
@@ -2006,7 +2253,11 @@ async fn a_full_sweep_forgets_a_refusal_for_a_path_it_no_longer_sees() {
     f.discovery.scan_once().await; // the sweep no longer sees it: the entry is pruned
     root.write(Path::new("refused.jsonl"), body);
     f.discovery.scan_once().await;
-    assert_eq!(locate.calls.load(Ordering::SeqCst), 2, "a re-created path must be reconsidered");
+    assert_eq!(
+        locate.calls.load(Ordering::SeqCst),
+        2,
+        "a re-created path must be reconsidered"
+    );
 }
 
 /// A half-written first line parses to nothing, so `locate` refuses it. If the rest of that line
@@ -2015,7 +2266,7 @@ async fn a_full_sweep_forgets_a_refusal_for_a_path_it_no_longer_sees() {
 #[tokio::test]
 async fn a_refused_path_that_grew_without_its_mtime_moving_is_reconsidered() {
     let root = TempDir::new("cadre-disc");
-    let path = root.write(Path::new("growing.jsonl"), "{\"cwd\":\"/home/me/pr".to_string());
+    let path = root.write(Path::new("growing.jsonl"), "{\"cwd\":\"/home/me/pr");
     let pinned = 1_700_000_000_000;
     set_mtime(&path, pinned);
     let locate = Arc::new(RefusingLocator::default());
@@ -2076,15 +2327,25 @@ async fn the_tracked_index_reports_each_transcripts_own_vendor_and_the_un_listed
         None,
         // One listed slot for two transcripts, so exactly one of them is un-listed — which is the
         // case that must still be searchable.
-        MirrorTuning { max_listed_mirrors: Some(1), ..MirrorTuning::default() },
+        MirrorTuning {
+            max_listed_mirrors: Some(1),
+            ..MirrorTuning::default()
+        },
         Some(Arc::new(move || *read.lock().unwrap())),
     );
     f.discovery.scan_once().await;
 
     let tracked = f.discovery.tracked_transcripts();
-    assert_eq!(tracked.len(), 2, "both transcripts are searchable: {tracked:?}");
+    assert_eq!(
+        tracked.len(),
+        2,
+        "both transcripts are searchable: {tracked:?}"
+    );
     let vendor_of = |session_id: &str| {
-        tracked.iter().find(|t| t.session_id == session_id).map(|t| t.vendor)
+        tracked
+            .iter()
+            .find(|t| t.session_id == session_id)
+            .map(|t| t.vendor)
     };
     assert_eq!(vendor_of("aaa-1"), Some(Vendor::Claude));
     assert_eq!(vendor_of("bbb-1"), Some(Vendor::Codex));
@@ -2137,7 +2398,10 @@ async fn a_sharded_stat_preserves_order_and_drops_what_it_cannot_stat() {
     for (path, info) in &stated {
         let expected = std::fs::metadata(path).expect("temp file").len();
         assert_eq!(info.size, expected, "wrong size for {}", path.display());
-        assert!(info.modified_ms > 0, "mtime orders the sweep, so it must be real");
+        assert!(
+            info.modified_ms > 0,
+            "mtime orders the sweep, so it must be real"
+        );
     }
 }
 
@@ -2154,7 +2418,10 @@ async fn a_batch_below_the_shard_floor_stats_to_the_same_answer() {
     let stated = stat_all(paths.clone()).await;
 
     assert_eq!(
-        stated.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>(),
+        stated
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect::<Vec<_>>(),
         paths,
         "the sequential branch reports the same paths in the same order"
     );
@@ -2210,7 +2477,9 @@ async fn still_binds_a_conversation_inside_a_registered_folder() {
     f.discovery.scan_once().await;
 
     assert_eq!(
-        f.manager.registered.lock().unwrap()[0].binding_id.as_deref(),
+        f.manager.registered.lock().unwrap()[0]
+            .binding_id
+            .as_deref(),
         Some("b1")
     );
 }
@@ -2232,7 +2501,9 @@ async fn publishes_everything_when_no_scope_is_supplied() {
     f.discovery.scan_once().await;
 
     assert_eq!(
-        f.manager.registered.lock().unwrap()[0].binding_id.as_deref(),
+        f.manager.registered.lock().unwrap()[0]
+            .binding_id
+            .as_deref(),
         Some("b1")
     );
 }
@@ -2252,8 +2523,18 @@ async fn publishes_everything_when_no_scope_is_supplied() {
 #[tokio::test]
 async fn titles_and_remembers_a_conversation_outside_every_registered_folder() {
     let root = TempDir::new("cadre-scope-title");
-    write_titled_transcript(&root, "cadre-1", "/home/me/cadre", "Repair the relay handshake");
-    write_titled_transcript(&root, "blender-1", "/home/me/blender", "Rig the character arm");
+    write_titled_transcript(
+        &root,
+        "cadre-1",
+        "/home/me/cadre",
+        "Repair the relay handshake",
+    );
+    write_titled_transcript(
+        &root,
+        "blender-1",
+        "/home/me/blender",
+        "Rig the character arm",
+    );
     let f = build_scoped(
         |adapter| vec![claude_source(&[root.path()], adapter)],
         Some("b1"),
@@ -2265,13 +2546,29 @@ async fn titles_and_remembers_a_conversation_outside_every_registered_folder() {
 
     let calls = f.manager.calls();
     let titled: Vec<&String> = calls.iter().filter(|c| c.starts_with("title:")).collect();
-    assert_eq!(titled.len(), 2, "both are named for the person at the keyboard: {calls:?}");
-    assert!(calls.contains(&"title:blender-1:Rig the character arm".to_string()), "{calls:?}");
-
-    let remembered: Vec<&String> = calls.iter().filter(|c| c.starts_with("remembered:")).collect();
-    assert_eq!(remembered.len(), 2, "and both are kept for the next boot: {calls:?}");
+    assert_eq!(
+        titled.len(),
+        2,
+        "both are named for the person at the keyboard: {calls:?}"
+    );
     assert!(
-        remembered.iter().any(|c| c.starts_with("remembered:blender-1:Rig the character arm:")),
+        calls.contains(&"title:blender-1:Rig the character arm".to_string()),
+        "{calls:?}"
+    );
+
+    let remembered: Vec<&String> = calls
+        .iter()
+        .filter(|c| c.starts_with("remembered:"))
+        .collect();
+    assert_eq!(
+        remembered.len(),
+        2,
+        "and both are kept for the next boot: {calls:?}"
+    );
+    assert!(
+        remembered
+            .iter()
+            .any(|c| c.starts_with("remembered:blender-1:Rig the character arm:")),
         "the unregistered folder's title is stored too: {calls:?}"
     );
     // The cwd still travels with the row. It is provenance now rather than a scope test, but a row
@@ -2286,7 +2583,12 @@ async fn titles_and_remembers_a_conversation_outside_every_registered_folder() {
 #[tokio::test]
 async fn remembers_every_title_when_no_scope_is_supplied() {
     let root = TempDir::new("cadre-scope-title-none");
-    write_titled_transcript(&root, "anywhere-1", "/home/me/elsewhere", "Something else entirely");
+    write_titled_transcript(
+        &root,
+        "anywhere-1",
+        "/home/me/elsewhere",
+        "Something else entirely",
+    );
     let f = build_scoped(
         |adapter| vec![claude_source(&[root.path()], adapter)],
         Some("b1"),
@@ -2298,7 +2600,10 @@ async fn remembers_every_title_when_no_scope_is_supplied() {
 
     let calls = f.manager.calls();
     assert_eq!(
-        calls.iter().filter(|c| c.starts_with("remembered:")).count(),
+        calls
+            .iter()
+            .filter(|c| c.starts_with("remembered:"))
+            .count(),
         1,
         "{calls:?}"
     );
@@ -2315,7 +2620,12 @@ async fn remembers_every_title_when_no_scope_is_supplied() {
 async fn remembers_a_title_the_scope_refuses_whether_or_not_the_daemon_publishes() {
     for (label, binding) in [("local-only", None), ("bound", Some("b1"))] {
         let root = TempDir::new("cadre-scope-title-binding");
-        write_titled_transcript(&root, "blender-1", "/home/me/blender", "Rig the character arm");
+        write_titled_transcript(
+            &root,
+            "blender-1",
+            "/home/me/blender",
+            "Rig the character arm",
+        );
         let f = build_scoped(
             |adapter| vec![claude_source(&[root.path()], adapter)],
             binding,
@@ -2328,7 +2638,10 @@ async fn remembers_a_title_the_scope_refuses_whether_or_not_the_daemon_publishes
 
         let calls = f.manager.calls();
         assert_eq!(
-            calls.iter().filter(|c| c.starts_with("remembered:")).count(),
+            calls
+                .iter()
+                .filter(|c| c.starts_with("remembered:"))
+                .count(),
             1,
             "the {label} daemon did not remember a refused folder's title: {calls:?}"
         );
@@ -2345,10 +2658,21 @@ async fn remembers_a_title_the_scope_refuses_whether_or_not_the_daemon_publishes
 #[tokio::test]
 async fn a_derived_title_is_memoised_and_not_read_again() {
     let root = TempDir::new("cadre-scope-title-memo");
-    write_titled_transcript(&root, "blender-1", "/home/me/blender", "Rig the character arm");
+    write_titled_transcript(
+        &root,
+        "blender-1",
+        "/home/me/blender",
+        "Rig the character arm",
+    );
     let locate = claude_locator();
     let f = build_scoped(
-        |adapter| vec![claude_source_with(&[root.path()], adapter, Arc::clone(&locate))],
+        |adapter| {
+            vec![claude_source_with(
+                &[root.path()],
+                adapter,
+                Arc::clone(&locate),
+            )]
+        },
         Some("b1"),
         MirrorTuning::default(),
         None,
@@ -2388,7 +2712,10 @@ async fn a_panicking_stat_shard_loses_its_own_slice_and_no_other() {
         .collect();
 
     /// One shard's worth of work, and a delay so the *second* surviving shard finishes first.
-    fn shard(paths: Vec<PathBuf>, delay_ms: u64) -> tokio::task::JoinHandle<Vec<(PathBuf, StatInfo)>> {
+    fn shard(
+        paths: Vec<PathBuf>,
+        delay_ms: u64,
+    ) -> tokio::task::JoinHandle<Vec<(PathBuf, StatInfo)>> {
         tokio::task::spawn_blocking(move || {
             std::thread::sleep(std::time::Duration::from_millis(delay_ms));
             paths
@@ -2443,17 +2770,37 @@ async fn a_warm_index_adopts_without_reading_a_transcript() {
 
     let cold_locate = claude_locator();
     let cold = build_with_manager(
-        |adapter| vec![claude_source_with(&[root.path()], adapter, Arc::clone(&cold_locate))],
+        |adapter| {
+            vec![claude_source_with(
+                &[root.path()],
+                adapter,
+                Arc::clone(&cold_locate),
+            )]
+        },
         Arc::clone(&manager),
     );
     cold.scan_once().await;
-    assert_eq!(manager.registered_ids().len(), 2, "the cold boot adopted both");
-    assert_eq!(cold_locate.locate_calls.load(Ordering::SeqCst), 2, "and paid a read for each");
+    assert_eq!(
+        manager.registered_ids().len(),
+        2,
+        "the cold boot adopted both"
+    );
+    assert_eq!(
+        cold_locate.locate_calls.load(Ordering::SeqCst),
+        2,
+        "and paid a read for each"
+    );
 
     // A second daemon: new discovery, new in-memory `tracked`, the same remembered answers.
     let warm_locate = claude_locator();
     let warm = build_with_manager(
-        |adapter| vec![claude_source_with(&[root.path()], adapter, Arc::clone(&warm_locate))],
+        |adapter| {
+            vec![claude_source_with(
+                &[root.path()],
+                adapter,
+                Arc::clone(&warm_locate),
+            )]
+        },
         Arc::clone(&manager),
     );
     warm.scan_once().await;
@@ -2487,7 +2834,13 @@ async fn a_changed_transcript_is_re_read_and_its_neighbour_is_not() {
 
     let warm_locate = claude_locator();
     let warm = build_with_manager(
-        |adapter| vec![claude_source_with(&[root.path()], adapter, Arc::clone(&warm_locate))],
+        |adapter| {
+            vec![claude_source_with(
+                &[root.path()],
+                adapter,
+                Arc::clone(&warm_locate),
+            )]
+        },
         Arc::clone(&manager),
     );
     warm.scan_once().await;
@@ -2515,16 +2868,32 @@ async fn a_remembered_refusal_is_not_read_again() {
 
     let cold_locate = claude_locator();
     let cold = build_with_manager(
-        |adapter| vec![claude_source_with(&[root.path()], adapter, Arc::clone(&cold_locate))],
+        |adapter| {
+            vec![claude_source_with(
+                &[root.path()],
+                adapter,
+                Arc::clone(&cold_locate),
+            )]
+        },
         Arc::clone(&manager),
     );
     cold.scan_once().await;
-    assert_eq!(cold_locate.locate_calls.load(Ordering::SeqCst), 1, "refused, having read it");
+    assert_eq!(
+        cold_locate.locate_calls.load(Ordering::SeqCst),
+        1,
+        "refused, having read it"
+    );
     assert!(manager.registered_ids().is_empty(), "and adopted nothing");
 
     let warm_locate = claude_locator();
     let warm = build_with_manager(
-        |adapter| vec![claude_source_with(&[root.path()], adapter, Arc::clone(&warm_locate))],
+        |adapter| {
+            vec![claude_source_with(
+                &[root.path()],
+                adapter,
+                Arc::clone(&warm_locate),
+            )]
+        },
         Arc::clone(&manager),
     );
     warm.scan_once().await;
@@ -2534,7 +2903,10 @@ async fn a_remembered_refusal_is_not_read_again() {
         0,
         "the refusal was re-derived instead of remembered"
     );
-    assert!(manager.registered_ids().is_empty(), "and it is still refused");
+    assert!(
+        manager.registered_ids().is_empty(),
+        "and it is still refused"
+    );
 }
 
 /// **The boot slice is spent only on transcripts it has to read**, so a warm roster arrives whole.
@@ -2552,14 +2924,21 @@ async fn the_boot_slice_is_spent_only_on_transcripts_it_has_to_read() {
     write_transcript(&root, "b", "/home/me/cadre");
     write_transcript(&root, "c", "/home/me/cadre");
     let manager = Arc::new(RecordingManager::default());
-    let tuning = MirrorTuning { initial_adopt: 1, ..MirrorTuning::default() };
+    let tuning = MirrorTuning {
+        initial_adopt: 1,
+        ..MirrorTuning::default()
+    };
 
     let cold = build_with_manager_tuned(
         |adapter| vec![claude_source(&[root.path()], adapter)],
         Arc::clone(&manager),
         tuning,
     );
-    assert_eq!(cold.adopt_recent(1).await, Some(2), "the cold slice deferred the other two");
+    assert_eq!(
+        cold.adopt_recent(1).await,
+        Some(2),
+        "the cold slice deferred the other two"
+    );
     assert_eq!(manager.registered_ids().len(), 1, "and adopted its one");
     // The hydrate task behind the boot, which is what fills the cache for the next start.
     cold.scan_once().await;
@@ -2600,7 +2979,11 @@ async fn a_deleted_transcript_loses_its_remembered_answer() {
     discovery.scan_once().await;
 
     let remaining = manager.cached_paths();
-    assert_eq!(remaining.len(), 1, "the deleted transcript's row went with it: {remaining:?}");
+    assert_eq!(
+        remaining.len(),
+        1,
+        "the deleted transcript's row went with it: {remaining:?}"
+    );
     assert!(remaining[0].ends_with("kept.jsonl"), "{remaining:?}");
 }
 

@@ -1,3 +1,4 @@
+import { openPluginEditor } from "./_plugin-menu.js";
 import { mkdirSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./_fixtures.js";
@@ -9,28 +10,35 @@ test.beforeAll(() => {
 });
 
 /**
- * A Store scenario that lists packages draws each one's artwork as a `blob:` image minted from the
- * bytes `readPluginAsset` reads (`components/pluginIcon.tsx`), a tick or two after first paint; a
- * capture taken before that shows the Lucide fallback glyph and not what a reader sees. The remote
- * scenario lists nothing, so it has nothing to wait for.
+ * Wait for every plugin's artwork to stop changing.
+ *
+ * A roster entry draws from one of three sources (`components/pluginIcon.tsx`): the glyph its
+ * manifest names, which is art this build already ships and paints immediately; the package's own
+ * icon file, a `blob:` image minted a tick or two after first paint from bytes `readPluginAsset`
+ * fetches; or a fallback for the contribution kind. Only the middle one arrives late, so that is the
+ * only one worth waiting for -- and it is `data-cadre-icon="pending"` until it resolves either way.
+ *
+ * Waiting for a `blob:` image instead would hang on every scenario whose packages name a glyph,
+ * which is most of them: the bundled roster sets no `iconFile` at all.
  */
-async function settlePluginIcons(page: Page, id: string): Promise<void> {
-  if (!id.startsWith("plugin-store-") || id === "plugin-store-remote-unavailable") return;
-  await page.locator('img[data-testid="plugin-icon-image"][src^="blob:"]').first().waitFor();
+async function settlePluginIcons(page: Page): Promise<void> {
+  await expect(page.locator('[data-cadre-icon="pending"]')).toHaveCount(0);
 }
 
 for (const id of SCENARIO_IDS) {
   test(`captures ${id}`, async ({ page }) => {
     await gotoScenario(page, id);
-    await settlePluginIcons(page, id);
+    await settlePluginIcons(page);
+    // The notices arrive as their own chunk after the scenario's click; photograph the text, not "Loading...".
+    if (id === "settings-about-notices") await page.getByLabel("third-party notices").waitFor();
     await page.screenshot({ path: `screenshots/${id}.png`, fullPage: false });
     if (id === "plugin-sidebar-standalone") {
-      await page.getByRole("region", { name: "Plugins", exact: true }).getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
+      await openPluginEditor(page, "2D Asset Studio");
       await page.locator('iframe[title="2D Asset Studio"]').contentFrame().getByLabel("Pixel canvas", { exact: true }).waitFor();
       await page.screenshot({ path: `screenshots/${id}-opened.png`, fullPage: false });
     }
     if (id === "buddy-godot-play-project") {
-      await page.getByRole("region", { name: "Plugins", exact: true }).getByRole("button", { name: "Open Godot Play", exact: true }).click();
+      await openPluginEditor(page, "Godot Play");
       await page.locator('iframe[title="Godot Play"]').contentFrame().getByRole("button", { name: "▶ 运行", exact: true }).waitFor();
       await page.screenshot({ path: `screenshots/${id}-opened.png`, fullPage: false });
     }
@@ -45,7 +53,7 @@ for (const mode of ['light', 'dark']) for (const width of [1920, 800]) {
   test(`captures 2d-studio-${mode}-${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 1000 });
     await gotoScenario(page, 'plugin-sidebar-standalone', { query: { mode } });
-    await page.getByRole('region', { name: 'Plugins', exact: true }).getByRole('button', { name: 'Open 2D Asset Studio', exact: true }).click();
+    await openPluginEditor(page, "2D Asset Studio");
     const view = page.locator('iframe[title="2D Asset Studio"]').contentFrame();
     await view.getByLabel('Pixel canvas', { exact: true }).waitFor();
     await page.screenshot({ path: `screenshots/2d-studio-${mode}-${width}.png` });
@@ -60,7 +68,7 @@ for (const mode of ["light", "dark"]) {
   test(`captures plugin-tab-waiting-${mode}`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await gotoScenario(page, "plugin-sidebar-standalone", { query: { mode } });
-    await page.getByRole("region", { name: "Plugins", exact: true }).getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
+    await openPluginEditor(page, "2D Asset Studio");
     await expect(page.locator('[data-cadre-plugin-pane] iframe[title="2D Asset Studio"]')).toBeVisible();
     await page.evaluate(() => window.__cadreWorkbench!.setMachineOnline(false));
     await expect(page.locator('[data-cadre-plugin-placeholder="waiting"]')).toBeVisible();
@@ -81,7 +89,7 @@ for (const mode of ["light", "dark"]) for (const width of [1280, 720]) {
   test(`captures plugin-polish-${mode}-${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 1100 });
     await gotoScenario(page, "plugin-store-installed", { query: { mode } });
-    await settlePluginIcons(page, "plugin-store-installed");
+    await settlePluginIcons(page);
     await page.screenshot({ path: `screenshots/plugin-polish-${mode}-${width}.png` });
   });
 }

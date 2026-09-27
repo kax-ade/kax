@@ -25,10 +25,8 @@ fn collect_jsonl(root: &std::path::Path, out: &mut Vec<PathBuf>) {
         let path = entry.path();
         match entry.file_type() {
             Ok(kind) if kind.is_dir() => collect_jsonl(&path, out),
-            Ok(kind) if kind.is_file() => {
-                if path.extension().is_some_and(|ext| ext == "jsonl") {
-                    out.push(path);
-                }
+            Ok(kind) if kind.is_file() && path.extension().is_some_and(|ext| ext == "jsonl") => {
+                out.push(path);
             }
             _ => {}
         }
@@ -59,8 +57,12 @@ fn corpus() -> Vec<(Vendor, Vec<PathBuf>)> {
 
 async fn locate_one(vendor: Vendor, path: &std::path::Path) -> bool {
     match vendor {
-        Vendor::Claude => cadre_adapter::claude_tail::locate_claude(path).await.is_some(),
-        Vendor::Codex => cadre_adapter::codex_tail::locate_codex(path).await.is_some(),
+        Vendor::Claude => cadre_adapter::claude_tail::locate_claude(path)
+            .await
+            .is_some(),
+        Vendor::Codex => cadre_adapter::codex_tail::locate_codex(path)
+            .await
+            .is_some(),
         Vendor::Gemini => false,
     }
 }

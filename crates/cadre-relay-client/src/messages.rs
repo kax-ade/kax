@@ -213,10 +213,18 @@ mod tests {
     fn ready_decodes_the_two_principal_kinds() {
         let user: Ready =
             serde_json::from_str(r#"{"principal":{"kind":"user","id":"u-1"}}"#).expect("user");
-        assert_eq!(user.principal, Principal { kind: PrincipalKind::User, id: "u-1".into() });
-        let machine: Ready =
-            serde_json::from_str(r#"{"principal":{"kind":"machine","id":"m-1"}}"#).expect("machine");
+        assert_eq!(
+            user.principal,
+            Principal {
+                kind: PrincipalKind::User,
+                id: "u-1".into()
+            }
+        );
+        let machine: Ready = serde_json::from_str(r#"{"principal":{"kind":"machine","id":"m-1"}}"#)
+            .expect("machine");
         assert_eq!(machine.principal.kind, PrincipalKind::Machine);
-        assert!(serde_json::from_str::<Ready>(r#"{"principal":{"kind":"org","id":"o-1"}}"#).is_err());
+        assert!(
+            serde_json::from_str::<Ready>(r#"{"principal":{"kind":"org","id":"o-1"}}"#).is_err()
+        );
     }
 }

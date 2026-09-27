@@ -1,4 +1,3 @@
-import { beforeAll, afterAll } from "vitest";
 
 // jsdom in Node requires --localstorage-file flag at runtime to enable localStorage.
 // As a workaround for vitest, we provide a minimal localStorage implementation.
@@ -74,9 +73,17 @@ if (typeof Element !== "undefined") {
  * Expressed in terms of `arrayBuffer` above it, so there is one place that knows how to read a Blob.
  */
 if (typeof Blob !== "undefined" && !Blob.prototype.stream) {
-  Blob.prototype.stream = function stream(this: Blob): ReadableStream<Uint8Array> {
+  /*
+   * `Uint8Array<ArrayBuffer>`, not bare `Uint8Array`. TypeScript made the view generic over its
+   * buffer, so the unparameterised form means `Uint8Array<ArrayBufferLike>` -- which admits a
+   * `SharedArrayBuffer` and is therefore wider than the `Blob.stream` this is standing in for.
+   * Assigning the wider signature over the narrower one is the error, and naming the buffer is the
+   * whole fix: `blob.arrayBuffer()` resolves to an `ArrayBuffer`, so the value already matches.
+   */
+  Blob.prototype.stream = function stream(this: Blob): ReadableStream<Uint8Array<ArrayBuffer>> {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- `start` below is a method with a `this` of its own
     const blob = this;
-    return new ReadableStream<Uint8Array>({
+    return new ReadableStream<Uint8Array<ArrayBuffer>>({
       async start(controller) {
         controller.enqueue(new Uint8Array(await blob.arrayBuffer()));
         controller.close();

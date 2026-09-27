@@ -169,7 +169,7 @@ export function RelayOnlySwitch({ id }: { id: string }) {
       <p
         role="status"
         aria-label={tr("connection.relayOnlySwitch.statusAria")}
-        className={`text-[11px] ${status.divergent ? "text-warn" : "text-muted-foreground"}`}
+        className={`text-xs ${status.divergent ? "text-warn" : "text-muted-foreground"}`}
       >
         {status.message}
         {status.needsReconnect ? (

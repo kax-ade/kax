@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/db"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/dbtest"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
 )
 
 func testContext(t *testing.T) context.Context {
@@ -351,11 +351,13 @@ func TestRepositoryExposesNoWriteMethods(t *testing.T) {
 
 	readMethods := map[string]bool{
 		"UserKey":              true,
+		"RootWraps":            true,
 		"WrapForDevice":        true,
 		"WrappedDeviceIDs":     true,
 		"SharesByUser":         true,
 		"OrgSharesByWorkspace": true,
 		"WorkspaceRole":        true,
+		"SecureTierChosen":     true,
 	}
 	forbiddenPrefixes := []string{
 		"Insert", "Create", "Update", "Delete", "Upsert", "Save", "Set", "Write",

@@ -113,7 +113,9 @@ async fn names_the_executable_behind_the_pid_when_the_os_will_say() {
         }),
     );
     probes.refresh().await;
-    let occupant = probes.occupant_of(Vendor::Claude, "sess-a").expect("occupied");
+    let occupant = probes
+        .occupant_of(Vendor::Claude, "sess-a")
+        .expect("occupied");
     assert_eq!(occupant.process_name.as_deref(), Some("claude.exe"));
 }
 
@@ -152,7 +154,9 @@ async fn skips_an_entry_that_will_not_parse_without_discarding_the_rest() {
     ]);
     let probes = ClaudeLiveness::with_dir(dir.path(), probe(FakeProcess::default()));
     probes.refresh().await;
-    let occupant = probes.occupant_of(Vendor::Claude, "sess-a").expect("occupant");
+    let occupant = probes
+        .occupant_of(Vendor::Claude, "sess-a")
+        .expect("occupant");
     assert_eq!(occupant.kind, SessionOccupantKind::Process);
     assert_eq!(occupant.pid, Some(1234));
 }
@@ -388,10 +392,17 @@ mod stop {
             }),
         );
         let refusal = probes
-            .stop(Vendor::Claude, "sess-a", &process_occupant(1234, Some("THEN")))
+            .stop(
+                Vendor::Claude,
+                "sess-a",
+                &process_occupant(1234, Some("THEN")),
+            )
             .await
             .expect("a refusal");
-        assert!(refusal.contains("no longer the process CADRE saw"), "{refusal}");
+        assert!(
+            refusal.contains("no longer the process CADRE saw"),
+            "{refusal}"
+        );
         assert!(
             stopped.lock().unwrap().is_empty(),
             "it signalled a process it had just decided was the wrong one"
@@ -569,10 +580,8 @@ mod codex {
     #[tokio::test]
     async fn keeps_an_ambiguous_or_empty_holder_answer_unnamed() {
         let dir = locks(&["two.lock", "none.lock"]);
-        let probes = CodexLiveness::with_dir(
-            dir.path(),
-            holders(&[("two", &[1, 2]), ("none", &[])]),
-        );
+        let probes =
+            CodexLiveness::with_dir(dir.path(), holders(&[("two", &[1, 2]), ("none", &[])]));
         probes.refresh().await;
         for thread in ["two", "none"] {
             let occupant = probes.occupant_of(Vendor::Codex, thread).expect("occupant");
@@ -641,7 +650,10 @@ mod codex {
             })),
         });
         probes.refresh().await;
-        assert_eq!(probes.stop(Vendor::Codex, "thread-a", &named(4242)).await, None);
+        assert_eq!(
+            probes.stop(Vendor::Codex, "thread-a", &named(4242)).await,
+            None
+        );
         assert_eq!(*asked.lock().unwrap(), vec![4242]);
     }
 
@@ -700,14 +712,19 @@ mod codex {
             }),
         );
         probes.refresh().await;
-        let occupant = probes.occupant_of(Vendor::Codex, "thread-a").expect("occupant");
+        let occupant = probes
+            .occupant_of(Vendor::Codex, "thread-a")
+            .expect("occupant");
         assert_eq!(occupant.pid, Some(4242));
 
         // Between the snapshot and the click: A released, B taken, same pid.
         std::fs::remove_file(dir.join("thread-a.lock")).unwrap();
         dir.write("thread-b.lock", "");
 
-        assert_eq!(probes.stop(Vendor::Codex, "thread-a", &occupant).await, None);
+        assert_eq!(
+            probes.stop(Vendor::Codex, "thread-a", &occupant).await,
+            None
+        );
         assert!(
             stopped.lock().unwrap().is_empty(),
             "it signalled a process that no longer holds the conversation it was asked about"
@@ -741,7 +758,9 @@ mod codex {
             }),
         );
         probes.refresh().await;
-        let occupant = probes.occupant_of(Vendor::Codex, "thread-a").expect("occupant");
+        let occupant = probes
+            .occupant_of(Vendor::Codex, "thread-a")
+            .expect("occupant");
 
         std::fs::remove_dir_all(dir.path()).unwrap();
 
@@ -771,7 +790,10 @@ mod codex {
                 ..FakeProcess::default()
             }),
         );
-        assert_eq!(probes.stop(Vendor::Codex, "thread-a", &named(4242)).await, None);
+        assert_eq!(
+            probes.stop(Vendor::Codex, "thread-a", &named(4242)).await,
+            None
+        );
         assert!(stopped.lock().unwrap().is_empty());
     }
 

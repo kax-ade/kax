@@ -6,14 +6,19 @@ import { AppearanceSettings } from "./settings/AppearanceSettings.js";
 import { EngineSettings } from "./settings/EngineSettings.js";
 import { KeybindingsSettings } from "./settings/KeybindingsSettings.js";
 import { AccountSettings } from "./settings/AccountSettings.js";
+import { ExperimentsSettings } from "./settings/ExperimentsSettings.js";
 import { AboutSettings } from "./settings/AboutSettings.js";
 import { MachineSectionBody } from "./machine/MachineSectionBody.js";
-import { DAEMON_SECTIONS, PROVIDER_VENDORS, VENDOR_LABELS, type MachineSettingsSection } from "./machine/sections.js";
+import { DAEMON_SECTIONS, EXPERIMENTAL_VENDORS, PROVIDER_VENDORS, VENDOR_LABELS, type MachineSettingsSection } from "./machine/sections.js";
+import { ExperimentalBadge } from "./ExperimentalBadge.js";
 import { Button } from "./ui/button.js";
 import { useT, type MessageKey } from "../i18n/index.js";
 import { useSessionState } from "../react/context.js";
 import { LOCAL_CONTEXT_ID } from "../store/store.js";
 import { useLocalMachineId } from "../store/localMachine.js";
+import { EYEBROW } from "./ui/typography.js";
+import { NAV_ROW, navRowState } from "./ui/nav.js";
+import { X } from "lucide-react";
 
 /**
  * Which page of app settings a caller asks for.
@@ -31,7 +36,7 @@ import { useLocalMachineId } from "../store/localMachine.js";
  * See {@link normalizeSection}.
  */
 export type SettingsSection =
-  | "engine" | "machine" | "appearance" | "keybindings" | "account" | "about"
+  | "engine" | "machine" | "appearance" | "keybindings" | "account" | "experiments" | "about"
   | "connection" | "node" | "providers";
 
 /** The pages that really exist. The aliases are not among them. */
@@ -66,6 +71,7 @@ const SECTIONS = [
   { id: "appearance", labelKey: "settings.modal.appearance" },
   { id: "keybindings", labelKey: "settings.modal.keybindings" },
   { id: "account", labelKey: "settings.modal.account" },
+  { id: "experiments", labelKey: "settings.modal.experiments" },
   { id: "about", labelKey: "settings.modal.about" },
 ] as const satisfies readonly { id: SettingsPage; labelKey: MessageKey }[];
 
@@ -75,17 +81,13 @@ const LABELS: Record<Exclude<SettingsPage, "machine">, MessageKey> = {
   appearance: "settings.modal.appearance",
   keybindings: "settings.modal.keybindings",
   account: "settings.modal.account",
+  experiments: "settings.modal.experiments",
   about: "settings.modal.about",
 };
 
 /** A rail row, in the dialog's own chrome: `bg-accent` selected, `hover:bg-accent` otherwise. */
-const ROW = "w-full rounded-md py-1 pr-2 text-left text-xs";
 const row = (here: boolean, indent: "none" | "group" | "nested") =>
-  cn(
-    ROW,
-    indent === "none" ? "px-2" : indent === "group" ? "pl-5" : "pl-8",
-    here ? "bg-accent font-medium" : "hover:bg-accent",
-  );
+  cn(NAV_ROW, indent === "none" ? "px-2" : indent === "group" ? "pl-5" : "pl-8", navRowState(here));
 
 export function SettingsModal({
   open,
@@ -193,7 +195,7 @@ export function SettingsModal({
           */}
           <div
             id="settings-this-machine-group"
-            className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground"
+            className={`${EYEBROW} px-2 py-1`}
           >
             {t("settings.modal.thisMachine")}
           </div>
@@ -211,7 +213,7 @@ export function SettingsModal({
                 <div key={s.id} className="pt-1">
                   <div
                     id="settings-providers-group"
-                    className="pl-5 pr-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground"
+                    className={`${EYEBROW} pl-5 pr-2 py-1`}
                   >
                     {t(s.labelKey)}
                   </div>
@@ -223,10 +225,12 @@ export function SettingsModal({
                           key={candidate}
                           type="button"
                           aria-current={here ? "page" : undefined}
-                          className={row(here, "nested")}
+                          className={cn(row(here, "nested"), "flex items-center gap-1.5")}
                           onClick={() => openMachine("providers", candidate)}
                         >
                           {VENDOR_LABELS[candidate]}
+                          {/* The space is for the accessible name ("Gemini Experimental"); flex drops it visually. */}
+                          {EXPERIMENTAL_VENDORS.has(candidate) ? <>{" "}<ExperimentalBadge /></> : null}
                         </button>
                       );
                     })}
@@ -273,7 +277,7 @@ export function SettingsModal({
                 the same. */}
             <span className="min-w-0 truncate text-sm font-medium">{crumb}</span>
             <Button variant="ghost" size="icon" aria-label={t("settings.modal.closeAria")} onClick={onClose}>
-              <span aria-hidden>&times;</span>
+              <X aria-hidden />
             </Button>
           </div>
           <div className="scrollbar-monaco flex-1 overflow-y-auto p-4">
@@ -298,6 +302,7 @@ export function SettingsModal({
             {page === "appearance" ? <AppearanceSettings /> : null}
             {page === "keybindings" ? <KeybindingsSettings /> : null}
             {page === "account" ? <AccountSettings /> : null}
+            {page === "experiments" ? <ExperimentsSettings /> : null}
             {page === "about" ? <AboutSettings /> : null}
           </div>
         </div>

@@ -6,6 +6,7 @@ import { toolRunSlot } from "../../store/roundMemory.js";
 import { useRoundState } from "./Round.js";
 import { useAnchoredToggle } from "./useAnchoredToggle.js";
 import { useRoundExpansion } from "./useRoundExpansion.js";
+import { FOCUS_RING_ROW } from "../ui/focus.js";
 
 /**
  * How many tool names a run's header will print before it gives up and says "…".
@@ -153,7 +154,7 @@ export function ToolRun({
           {...(open ? { "aria-controls": bodyId } : {})}
           ref={anchor.ref}
           onClick={() => anchor.hold(toggle)}
-          className="flex w-full items-start gap-1.5 text-left hover:opacity-80"
+          className={`flex w-full items-start gap-1.5 rounded-sm text-left hover:bg-accent/60 ${FOCUS_RING_ROW}`}
         >
           {/* The dot is the run's status, drawn the way `TranscriptToolCall` draws a call's, and
               `aria-hidden` for the same reason: colour alone is the cue a reader who cannot see it
@@ -167,13 +168,17 @@ export function ToolRun({
               failed ? "bg-destructive" : "bg-muted-foreground/60",
             )}
           />
+          {/* Only the tool names truncate. The failure words sit outside that span, so a narrow pane
+              cuts the names first and never leaves the red dot as the only sign of a failure. */}
           <span className="min-w-0 truncate text-foreground">
             {tr("session.round.toolRun", { tools: label })}
             <span className={cn(failed ? "text-destructive" : "text-muted-foreground")}>
               {` · ${tr("session.round.toolCalls", { count })}`}
-              {failed ? ` · ${tr("session.round.someFailed")}` : ""}
             </span>
           </span>
+          {failed ? (
+            <span className="shrink-0 text-destructive">{`· ${tr("session.round.someFailed")}`}</span>
+          ) : null}
           <span aria-hidden className="shrink-0 opacity-60">
             {expanded ? "▾" : "▸"}
           </span>

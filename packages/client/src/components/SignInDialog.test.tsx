@@ -1,12 +1,12 @@
 import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { generateSigningKeyPair } from "@cadre/crypto";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import type { EnrolmentDeps } from "../relay/enrolment.js";
 import { SignInDialog } from "./SignInDialog.js";
-import type { Credentials } from "./signin/CredentialsStep.js";
 
 /**
  * These cover the two orderings that are the difference between a working server and a
@@ -362,6 +362,13 @@ describe("SignInDialog relay choice", () => {
 });
 
 describe("SignInDialog", () => {
+  /*
+   * Each case starts with no joined servers. A server an earlier case persisted is a root this device
+   * "already holds", and enrolment refuses to mint over one (#882), so without this the cases would
+   * depend on their order.
+   */
+  beforeEach(() => localStorage.clear());
+
   it("saves the server before showing the one-time recovery code", async () => {
     /*
      * The relay has already committed the provisioning by the time this screen appears. If the
@@ -387,10 +394,17 @@ describe("SignInDialog", () => {
      * recovery code from someone who has lost nothing, and "Continue without recovery" would
      * then persist an server with the USK dropped.
      */
+    /*
+     * A **real** keypair, not the string "USK". `enrolDevice` discards a carried-over root that
+     * does not match the account's `recoveryPublicKey`, so a placeholder describes a state
+     * production cannot reach -- and this test would then exercise the dead-end branch while
+     * claiming to cover the holding-a-root one.
+     */
+    const account = generateSigningKeyPair();
     const deps = enrolmentDeps({
       getRecoveryStatus: vi.fn(async () => ({
         provisioned: true,
-        recoveryPublicKey: "RPK",
+        recoveryPublicKey: account.publicKey,
         devicesMissingWrap: [],
       })),
     });
@@ -402,8 +416,8 @@ describe("SignInDialog", () => {
       publicKey: "old-pub",
       secretKey: "old-sec",
       displayName: "Ada",
-      usk: "USK",
-      recoverySecretKey: "RSK",
+      usk: account.secretKey,
+      recoverySecretKey: account.secretKey,
     });
     const controller = { switchContext: vi.fn(async () => {}) } as unknown as Controller;
     const onSignedIn = vi.fn();
@@ -423,7 +437,10 @@ describe("SignInDialog", () => {
     // Straight through: no recovery-code prompt, because this device already has what it needs.
     await waitFor(() => expect(onSignedIn).toHaveBeenCalled());
     expect(screen.queryByText(/Recover this device/i)).toBeNull();
-    expect(onSignedIn.mock.calls[0][0]).toMatchObject({ usk: "USK", recoverySecretKey: "RSK" });
+    expect(onSignedIn.mock.calls[0][0]).toMatchObject({
+      usk: account.secretKey,
+      recoverySecretKey: account.secretKey,
+    });
   });
 
   it("saves the material but does not sign in when the dialog is dismissed mid-enrolment", async () => {

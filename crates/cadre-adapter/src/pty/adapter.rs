@@ -37,6 +37,7 @@
 //! `respond_permission` had nothing to answer. A `PreToolUse` hook restores exactly that
 //! interception point — same `tool_use_id`, blocking, honoured against `bypassPermissions`.
 
+use cadre_protocol::lifecycle::InterruptOutcome;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -50,9 +51,7 @@ use super::approval_hook::{
     approval_hook_settings, ApprovalHookSettings, DEFAULT_APPROVAL_DEADLINE_MS,
     DEFAULT_HOOK_TIMEOUT_S, DEFAULT_SHIM_DEADLINE_MS, MIN_DEADLINE_MARGIN_MS,
 };
-use super::process::{
-    spawn_pty, PtyExit, PtyHandle, ReaderEnd, ReaderEndSink, SpawnPtyOptions,
-};
+use super::process::{spawn_pty, PtyExit, PtyHandle, ReaderEnd, ReaderEndSink, SpawnPtyOptions};
 use super::session_approvals::SessionApprovals;
 use crate::availability::AdapterAvailability;
 use crate::claude::executable::resolve_claude_executable;
@@ -93,10 +92,17 @@ pub const DEFAULT_PTY_ROWS: u16 = 24;
 /// false here — a daemon-owned interactive CLI is not a subprocess turn of another session — and
 /// overriding the consequence would also override a user who set the force flag off deliberately.
 ///
+/// `CLAUDE_CODE_ENTRYPOINT` joined it with evidence (#977): every shell a Claude Code session opens
+/// exports it (`cli` from the terminal UI, `sdk-cli` under `claude -p`), the CLI stamps it on every
+/// transcript record as `entrypoint`, and discovery reads that to tell a person's session from an
+/// agent's. Inherited, a CADRE-wrapped interactive CLI started by a daemon that an agent launched
+/// would write `sdk-cli` — and after a restart be hidden as an agent's run. Removed, the TUI writes
+/// its own `cli`, which is the truth.
+///
 /// Deliberately *not* stripped: `CLAUDE_CODE_SESSION_ID`, which names the launching session. It is
 /// equally untrue for the child, but nothing observed depends on it, and a list of "variables that
 /// look wrong" is a list that grows without evidence.
-pub const STRIPPED_CHILD_ENV: &[&str] = &["CLAUDE_CODE_CHILD_SESSION"];
+pub const STRIPPED_CHILD_ENV: &[&str] = &["CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT"];
 
 /// The child's environment: the daemon's, minus the markers above, plus the binding's overrides.
 #[must_use]
@@ -112,7 +118,10 @@ pub fn pty_child_env(
     // whatever case the environment happened to use, so an exact-match removal would leave
     // `Claude_Code_Child_Session` in place — and the child would read it back under the canonical
     // name and disable its transcript anyway.
-    let stripped: Vec<String> = STRIPPED_CHILD_ENV.iter().map(|n| n.to_lowercase()).collect();
+    let stripped: Vec<String> = STRIPPED_CHILD_ENV
+        .iter()
+        .map(|n| n.to_lowercase())
+        .collect();
     env.retain(|name, _| !stripped.contains(&name.to_lowercase()));
     env
 }
@@ -133,7 +142,10 @@ pub fn pty_child_env(
 /// suppressing this very hook: it is reserved upstream, where a refusal can be reported to the
 /// caller, rather than silently removed here where it cannot.
 #[must_use]
-pub fn claude_pty_argv(opts: &SpawnOptions, settings: Option<&ApprovalHookSettings>) -> Vec<String> {
+pub fn claude_pty_argv(
+    opts: &SpawnOptions,
+    settings: Option<&ApprovalHookSettings>,
+) -> Vec<String> {
     let mut argv = Vec::new();
     // Resume wins: a rebind carries both the original `sessionId` (from the spawn that created the
     // conversation) and the `resume` the daemon adds, and passing `--session-id` for a session that
@@ -384,7 +396,10 @@ impl Default for ClaudePtyAdapter {
 impl ClaudePtyAdapter {
     #[must_use]
     pub fn new(deps: ClaudePtyDeps) -> Self {
-        Self { deps, gate: Arc::new(PtyApprovalGate::new()) }
+        Self {
+            deps,
+            gate: Arc::new(PtyApprovalGate::new()),
+        }
     }
 
     /// Share one gate between adapters — a listener per session is a port per session and a
@@ -410,8 +425,14 @@ impl ClaudePtyAdapter {
     async fn arm(
         &self,
         opts: &SpawnOptions,
-    ) -> Result<(Arc<SessionApprovals>, ApprovalHookSettings, super::approval_gate::Registered), AdapterError>
-    {
+    ) -> Result<
+        (
+            Arc<SessionApprovals>,
+            ApprovalHookSettings,
+            super::approval_gate::Registered,
+        ),
+        AdapterError,
+    > {
         let deadline_ms = self.deps.approval_deadline_ms;
         let shim_ms = self.deps.shim_deadline_ms;
         let hook_ms = self.deps.hook_timeout_seconds * 1000;
@@ -447,12 +468,17 @@ impl ClaudePtyAdapter {
         )
         .map_err(AdapterError::BadRequest)?;
 
-        let vendor_session =
-            opts.arg_str("sessionId").or_else(|| opts.arg_str("resume")).map(str::to_string);
+        let vendor_session = opts
+            .arg_str("sessionId")
+            .or_else(|| opts.arg_str("resume"))
+            .map(str::to_string);
         let approvals = Arc::new(SessionApprovals::new(vendor_session, deadline_ms));
         let registered = self
             .gate
-            .register(Arc::clone(&approvals) as Arc<dyn super::approval_gate::ApprovalTarget>, shim_ms)
+            .register(
+                Arc::clone(&approvals) as Arc<dyn super::approval_gate::ApprovalTarget>,
+                shim_ms,
+            )
             .await?;
         Ok((approvals, settings, registered))
     }
@@ -475,7 +501,10 @@ impl AgentAdapter for ClaudePtyAdapter {
     /// claim is now true. It is false for a session spawned with `approvals: "off"`, but a
     /// *capability* describes the adapter rather than one binding, and this adapter can.
     fn capabilities(&self) -> AdapterCapabilities {
-        AdapterCapabilities { interactive_approvals: true, mode: Some(SessionMode::Pty) }
+        AdapterCapabilities {
+            interactive_approvals: true,
+            mode: Some(SessionMode::Pty),
+        }
     }
 
     /// The `claude` probe, shared with the SDK adapter: a terminal binding runs the same
@@ -483,6 +512,13 @@ impl AgentAdapter for ClaudePtyAdapter {
     /// reason it stops advertising `claude/sdk`.
     fn probe(&self) -> Option<AdapterAvailability> {
         Some(crate::claude::claude_availability(SpawnVia::PortablePty).check())
+    }
+
+    /// The same executable under the PTY spawn method's own probe — which can resolve differently
+    /// from the SDK adapter's, and that is the whole reason `claude_availability` is keyed on the
+    /// method: an npm-installed Claude Code on Windows is launchable by one and not the other.
+    fn executable(&self) -> Option<Result<String, String>> {
+        Some(crate::claude::claude_availability(SpawnVia::PortablePty).resolved())
     }
 
     async fn start(
@@ -507,10 +543,7 @@ impl AgentAdapter for ClaudePtyAdapter {
             Some(self.arm(&opts).await?)
         };
 
-        let mut env = pty_child_env(
-            &std::env::vars().collect(),
-            &opts.env,
-        );
+        let mut env = pty_child_env(&std::env::vars().collect(), &opts.env);
         if let Some((_, _, registered)) = &gated {
             env.extend(registered.env.clone());
         }
@@ -702,7 +735,12 @@ async fn report_reader_end(
     pid: u32,
     end: &ReaderEnd,
 ) {
-    if exit_explains_reader_end(tokio::time::timeout(grace, handle.wait()).await.ok().as_ref()) {
+    if exit_explains_reader_end(
+        tokio::time::timeout(grace, handle.wait())
+            .await
+            .ok()
+            .as_ref(),
+    ) {
         // The child exited, which is what closed the slave, which is what ended the read. The
         // `exited` event carries this end already and is the authoritative statement about it.
         return;
@@ -933,7 +971,10 @@ impl PtySession {
         // it" has to be one step against a check expiring in the same instant. With three separate
         // atomics each move is atomic and the sequence is not, which admits a retraction published
         // before the warning it retracts. (Raised by an independent review.)
-        let _verdict = self.verdict.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _verdict = self
+            .verdict
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.observations.fetch_add(produced, Ordering::SeqCst);
         if !self.warned_silent.swap(false, Ordering::SeqCst) {
             return;
@@ -985,10 +1026,15 @@ impl PtySession {
         // about a live terminal would say it had produced nothing.
         self.bytes_since_send.store(0, Ordering::SeqCst);
         let counter = Arc::clone(&self.bytes_since_send);
-        let sub = self.channel.on_data(Box::new(move |chunk| {
+        // `on_live_data`: a counter is not a viewer, and must not take the start-up output the
+        // terminal holds for the daemon's bridge if a send lands before the bridge is installed.
+        let sub = self.channel.on_live_data(Box::new(move |chunk| {
             counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
         }));
-        *self.byte_sub.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sub);
+        *self
+            .byte_sub
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sub);
         let session = Arc::clone(self);
         tokio::spawn(async move {
             tokio::time::sleep(session.transcript_silence).await;
@@ -998,7 +1044,10 @@ impl PtySession {
             // on its behalf, leaving the next warning blind to a live terminal. (Raised by an
             // independent review.)
             let bytes = session.bytes_since_send.load(Ordering::SeqCst);
-            *session.byte_sub.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            *session
+                .byte_sub
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             session.report_silence(before, bytes);
             session.silence_armed.store(false, Ordering::SeqCst);
         });
@@ -1009,7 +1058,10 @@ impl PtySession {
     /// Taken under the verdict lock so that the comparison, the flag and the emission are one step
     /// against a transcript line arriving in the same instant — see [`PtySession::verdict`].
     fn report_silence(&self, before: u64, bytes: u64) {
-        let _verdict = self.verdict.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _verdict = self
+            .verdict
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.stopped.load(Ordering::SeqCst)
             || self.observations.load(Ordering::SeqCst) != before
             // **`requires_action`, computed locally.** The reducer's state is the daemon's and is
@@ -1047,7 +1099,10 @@ impl PtySession {
     /// anyone's control.
     async fn disarm(&self) {
         self.stopped.store(true, Ordering::SeqCst);
-        *self.byte_sub.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .byte_sub
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         // Refuse, rather than leave the shim holding a socket until its own deadline. The CLI whose
         // tool call this was is the process that just died, so the refusal reaches nobody — but a
         // hook from a CLI that somehow outlived us reaches a closed door immediately instead of in
@@ -1226,7 +1281,9 @@ impl AgentSession for SessionHandle {
                     .to_string(),
             ));
         };
-        approvals.respond(request_id, allow, by).map_err(AdapterError::BadRequest)
+        approvals
+            .respond(request_id, allow, by)
+            .map_err(AdapterError::BadRequest)
     }
 
     /// §4.2's explicit interrupt: for a TUI that is Ctrl-C, not an API call.
@@ -1234,13 +1291,13 @@ impl AgentSession for SessionHandle {
     /// Reported for the reason [`PtyChannel::write`] now answers at all: this returns a `Result`, so
     /// a Ctrl-C that never reached the terminal has somewhere to be said, and a rebind that believes
     /// it interrupted a turn it did not is a worse lie than a failed interrupt.
-    async fn interrupt(&self) -> Result<(), AdapterError> {
+    async fn interrupt(&self) -> Result<InterruptOutcome, AdapterError> {
         if !self.0.channel.write(&[0x03]) {
             return Err(AdapterError::BadRequest(
                 "this terminal did not accept the interrupt".to_string(),
             ));
         }
-        Ok(())
+        Ok(InterruptOutcome::Confirmed)
     }
 
     async fn stop(&self) -> Result<(), AdapterError> {
@@ -1298,7 +1355,10 @@ mod tests {
         // Resume wins over a `sessionId` that is also present: a rebind carries both, and passing
         // `--session-id` for a session that already exists makes the CLI refuse rather than
         // continue.
-        let rebind = claude_pty_argv(&opts_with(json!({ "sessionId": "s-1", "resume": "s-1" })), None);
+        let rebind = claude_pty_argv(
+            &opts_with(json!({ "sessionId": "s-1", "resume": "s-1" })),
+            None,
+        );
         assert_eq!(rebind, vec!["--resume", "s-1"]);
         assert!(!rebind.contains(&"--session-id".to_string()));
     }
@@ -1311,14 +1371,25 @@ mod tests {
         let mut opts = opts_with(json!({ "sessionId": "s-1" }));
         opts.mcp_servers.insert(
             "weather".into(),
-            serde_json::from_value(json!({ "command": "npx", "args": ["-y", "weather-mcp"] })).unwrap(),
+            serde_json::from_value(json!({ "command": "npx", "args": ["-y", "weather-mcp"] }))
+                .unwrap(),
         );
         let argv = claude_pty_argv(&opts, None);
-        let at = argv.iter().position(|a| a == "--mcp-config").unwrap_or_else(|| panic!("{argv:?}"));
+        let at = argv
+            .iter()
+            .position(|a| a == "--mcp-config")
+            .unwrap_or_else(|| panic!("{argv:?}"));
         let config: serde_json::Value = serde_json::from_str(&argv[at + 1]).unwrap();
-        assert_eq!(config["mcpServers"]["weather"]["command"], json!("npx"), "{config}");
+        assert_eq!(
+            config["mcpServers"]["weather"]["command"],
+            json!("npx"),
+            "{config}"
+        );
         assert_eq!(config["mcpServers"].as_object().unwrap().len(), 1);
-        assert!(!argv.contains(&"--strict-mcp-config".to_string()), "additive, as the CLI is: {argv:?}");
+        assert!(
+            !argv.contains(&"--strict-mcp-config".to_string()),
+            "additive, as the CLI is: {argv:?}"
+        );
 
         let bare = claude_pty_argv(&opts_with(json!({ "sessionId": "s-1" })), None);
         assert!(!bare.contains(&"--mcp-config".to_string()), "{bare:?}");
@@ -1328,8 +1399,10 @@ mod tests {
     fn a_rebind_never_forks_unless_asked() {
         let plain = claude_pty_argv(&opts_with(json!({ "resume": "s-1" })), None);
         assert!(!plain.contains(&"--fork-session".to_string()));
-        let forked =
-            claude_pty_argv(&opts_with(json!({ "resume": "s-1", "forkSession": true })), None);
+        let forked = claude_pty_argv(
+            &opts_with(json!({ "resume": "s-1", "forkSession": true })),
+            None,
+        );
         assert!(forked.contains(&"--fork-session".to_string()));
     }
 
@@ -1350,7 +1423,10 @@ mod tests {
             .collect();
         assert_eq!(positions.len(), 2, "{argv:?}");
         assert!(positions[1] > positions[0]);
-        assert!(argv.last().unwrap().contains("PreToolUse"), "CADRE's must be last");
+        assert!(
+            argv.last().unwrap().contains("PreToolUse"),
+            "CADRE's must be last"
+        );
     }
 
     #[test]
@@ -1358,7 +1434,10 @@ mod tests {
         // Nothing is filtered here, deliberately: `--bare` is refused *upstream*, where the refusal
         // can be reported to the caller, rather than silently dropped here where it cannot. An
         // adapter that quietly removed arguments would make the process disagree with the request.
-        let argv = claude_pty_argv(&opts_with(json!({ "cliArgs": ["--bare", "--verbose"] })), None);
+        let argv = claude_pty_argv(
+            &opts_with(json!({ "cliArgs": ["--bare", "--verbose"] })),
+            None,
+        );
         assert_eq!(argv, vec!["--bare", "--verbose"]);
         // …and the protocol crate is where it is refused, which is asserted so the pair cannot
         // drift into "neither layer stops it".
@@ -1377,19 +1456,44 @@ mod tests {
         .into_iter()
         .collect();
         let env = pty_child_env(&base, &std::collections::BTreeMap::new());
-        assert!(!env.keys().any(|k| k.eq_ignore_ascii_case("CLAUDE_CODE_CHILD_SESSION")));
+        assert!(!env
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case("CLAUDE_CODE_CHILD_SESSION")));
         assert_eq!(env.get("PATH").map(String::as_str), Some("/usr/bin"));
+    }
+
+    /// #977: an inherited entrypoint would make CADRE's own interactive session read as whatever
+    /// launched the daemon - `sdk-cli`, and hidden as an agent's run - so the child writes its own.
+    #[test]
+    fn an_inherited_entrypoint_is_not_handed_to_the_interactive_cli() {
+        let base: std::collections::BTreeMap<String, String> = [
+            ("PATH".to_string(), "/usr/bin".to_string()),
+            ("CLAUDE_CODE_ENTRYPOINT".to_string(), "sdk-cli".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        let env = pty_child_env(&base, &std::collections::BTreeMap::new());
+        assert!(!env
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case("CLAUDE_CODE_ENTRYPOINT")));
     }
 
     #[test]
     fn binding_overrides_are_merged_over_the_daemons_environment_not_instead_of_it() {
         let base: std::collections::BTreeMap<String, String> =
-            [("PATH".to_string(), "/usr/bin".to_string())].into_iter().collect();
+            [("PATH".to_string(), "/usr/bin".to_string())]
+                .into_iter()
+                .collect();
         let overrides: std::collections::BTreeMap<String, String> =
-            [("ANTHROPIC_BASE_URL".to_string(), "http://x".to_string())].into_iter().collect();
+            [("ANTHROPIC_BASE_URL".to_string(), "http://x".to_string())]
+                .into_iter()
+                .collect();
         let env = pty_child_env(&base, &overrides);
         assert_eq!(env.get("PATH").map(String::as_str), Some("/usr/bin"));
-        assert_eq!(env.get("ANTHROPIC_BASE_URL").map(String::as_str), Some("http://x"));
+        assert_eq!(
+            env.get("ANTHROPIC_BASE_URL").map(String::as_str),
+            Some("http://x")
+        );
     }
 
     #[tokio::test]
@@ -1410,7 +1514,11 @@ mod tests {
         let message = err.to_string();
         assert!(message.contains("must be ordered"), "{message}");
         assert!(message.contains("bypassPermissions"), "{message}");
-        assert_eq!(adapter.gate().registered(), 0, "nothing may be armed for a refused spawn");
+        assert_eq!(
+            adapter.gate().registered(),
+            0,
+            "nothing may be armed for a refused spawn"
+        );
     }
 
     #[tokio::test]
@@ -1441,7 +1549,11 @@ mod tests {
         opts.args.insert("sessionId".into(), json!("s-1"));
         assert!(adapter.start(opts).await.is_err());
         assert_eq!(adapter.gate().registered(), 0);
-        assert_eq!(adapter.gate().bound_port(), 0, "the listener must have closed too");
+        assert_eq!(
+            adapter.gate().bound_port(),
+            0,
+            "the listener must have closed too"
+        );
     }
 
     #[tokio::test]
@@ -1486,8 +1598,10 @@ mod tests {
         fn open() -> (Arc<Self>, Arc<AtomicU64>, Arc<Mutex<Vec<u8>>>) {
             let budget = Arc::new(AtomicU64::new(u64::MAX));
             let typed = Arc::new(Mutex::new(Vec::new()));
-            let channel =
-                Arc::new(Self { budget: Arc::clone(&budget), typed: Arc::clone(&typed) });
+            let channel = Arc::new(Self {
+                budget: Arc::clone(&budget),
+                typed: Arc::clone(&typed),
+            });
             (channel, budget, typed)
         }
     }
@@ -1590,7 +1704,10 @@ mod tests {
         let (session, _events, _on_reader_end) = session_over(channel);
 
         // The control: while the channel accepts, the message is typed and submitted.
-        session.send("hello").await.expect("a channel that accepts must deliver");
+        session
+            .send("hello")
+            .await
+            .expect("a channel that accepts must deliver");
         assert_eq!(
             String::from_utf8_lossy(&typed.lock().expect("typed").clone()),
             "hello\r",
@@ -1615,7 +1732,10 @@ mod tests {
         // channel that recovers is writable again. This is what keeps the fix a report rather than
         // a second `stopped` flag.
         budget.store(u64::MAX, Ordering::SeqCst);
-        session.send("again").await.expect("a recovered channel must deliver");
+        session
+            .send("again")
+            .await
+            .expect("a recovered channel must deliver");
     }
 
     /// A terminal that took the text and then refused the Return is a **third** state, and the
@@ -1649,9 +1769,15 @@ mod tests {
     async fn an_interrupt_the_terminal_refuses_is_reported() {
         let (channel, budget, _typed) = RefusingChannel::open();
         let (session, _events, _on_reader_end) = session_over(channel);
-        session.interrupt().await.expect("an accepting terminal takes the interrupt");
+        session
+            .interrupt()
+            .await
+            .expect("an accepting terminal takes the interrupt");
         budget.store(0, Ordering::SeqCst);
-        session.interrupt().await.expect_err("a refused interrupt must not be reported as done");
+        session
+            .interrupt()
+            .await
+            .expect_err("a refused interrupt must not be reported as done");
     }
 
     /// **Issue #222.** A terminal whose reader has died takes no more messages.
@@ -1665,7 +1791,10 @@ mod tests {
     async fn a_dead_reader_refuses_the_next_send_rather_than_typing_into_a_terminal_nobody_reads() {
         let (channel, _budget, typed) = RefusingChannel::open();
         let (session, _events, on_reader_end) = session_over(channel);
-        session.send("while it was alive").await.expect("a live terminal takes a message");
+        session
+            .send("while it was alive")
+            .await
+            .expect("a live terminal takes a message");
 
         // Exactly what the reader thread does on its way out.
         on_reader_end.report(ReaderEnd::Eof);
@@ -1690,13 +1819,15 @@ mod tests {
     fn pty_that(lives: bool) -> PtyHandle {
         let (file, args) = match (cfg!(windows), lives) {
             (true, true) => ("cmd.exe".to_string(), Vec::new()),
-            (true, false) => {
-                ("cmd.exe".to_string(), vec!["/c".to_string(), "exit".to_string()])
-            }
+            (true, false) => (
+                "cmd.exe".to_string(),
+                vec!["/c".to_string(), "exit".to_string()],
+            ),
             (false, true) => ("/bin/sh".to_string(), vec!["-i".to_string()]),
-            (false, false) => {
-                ("/bin/sh".to_string(), vec!["-c".to_string(), "exit 0".to_string()])
-            }
+            (false, false) => (
+                "/bin/sh".to_string(),
+                vec!["-c".to_string(), "exit 0".to_string()],
+            ),
         };
         spawn_pty(&SpawnPtyOptions {
             file,
@@ -1727,20 +1858,34 @@ mod tests {
         )
         .await;
         handle.kill();
-        let event = events.try_recv().expect("a reader that died under a live child must be said");
+        let event = events
+            .try_recv()
+            .expect("a reader that died under a live child must be said");
         assert_eq!(event.kind, EventKind::Status);
         assert_eq!(event.data["terminal"], json!(false));
-        let reason = event.data["reason"].as_str().unwrap_or_default().to_string();
-        assert!(reason.contains("os error 5"), "the reason must carry the read's own error: {reason}");
+        let reason = event.data["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            reason.contains("os error 5"),
+            "the reason must carry the read's own error: {reason}"
+        );
         assert!(reason.contains("4242"), "and the pid it is about: {reason}");
-        assert!(reason.contains("refused"), "and what it means for a sender: {reason}");
+        assert!(
+            reason.contains("refused"),
+            "and what it means for a sender: {reason}"
+        );
         // What a timeout proves is that no exit was *observed*, not that the process is alive, and the
         // wording is held to that. (Raised by an independent review.)
         assert!(
             reason.contains("reported no exit"),
             "the reason must state the observation rather than infer liveness from it: {reason}"
         );
-        assert!(events.try_recv().is_none(), "one report, not a stream of them");
+        assert!(
+            events.try_recv().is_none(),
+            "one report, not a stream of them"
+        );
     }
 
     /// **Issue #222, found by review.** Only a status that is genuinely the child's explains a reader
@@ -1761,12 +1906,18 @@ mod tests {
             exit_explains_reader_end(Some(&PtyExit::child(0))),
             "a child that really exited is what ends a read"
         );
-        assert!(exit_explains_reader_end(Some(&PtyExit::child(1))), "including a crash");
+        assert!(
+            exit_explains_reader_end(Some(&PtyExit::child(1))),
+            "including a crash"
+        );
         assert!(
             !exit_explains_reader_end(Some(&PtyExit::unknown("waiting on the child failed"))),
             "a code CADRE invented explains nothing; the two failures together are the point"
         );
-        assert!(!exit_explains_reader_end(None), "no exit at all explains nothing either");
+        assert!(
+            !exit_explains_reader_end(None),
+            "no exit at all explains nothing either"
+        );
     }
 
     /// **Issue #222, found by review.** A session whose reader died is still killable.
@@ -1780,7 +1931,10 @@ mod tests {
         let (channel, _budget, _typed) = RefusingChannel::open();
         let (session, _events, on_reader_end) = session_over_handle(channel, pty_that(true));
         on_reader_end.report(ReaderEnd::Eof);
-        assert!(session.0.stopped.load(Ordering::SeqCst), "the reader's death set `stopped`");
+        assert!(
+            session.0.stopped.load(Ordering::SeqCst),
+            "the reader's death set `stopped`"
+        );
 
         session.stop().await.expect("stop must not refuse");
         // The child was alive when `stop` ran, so this resolving at all is the assertion: without the
@@ -1804,8 +1958,14 @@ mod tests {
             .expect("the child must exit");
         assert!(!exit.is_synthetic(), "a reaped child's code is its own");
         let (sink, mut events) = queue::channel();
-        report_reader_end(&sink, &handle, Duration::from_secs(5), handle.channel().pid(), &ReaderEnd::Eof)
-            .await;
+        report_reader_end(
+            &sink,
+            &handle,
+            Duration::from_secs(5),
+            handle.channel().pid(),
+            &ReaderEnd::Eof,
+        )
+        .await;
         assert!(
             events.try_recv().is_none(),
             "the exit explains this end, and a warning on every healthy session is how a reader \
@@ -1835,7 +1995,9 @@ mod tests {
         let order = session.0.writes.lock().await;
         let mut cancelled = Box::pin(session.send("never typed"));
         assert!(
-            tokio::time::timeout(Duration::from_millis(50), &mut cancelled).await.is_err(),
+            tokio::time::timeout(Duration::from_millis(50), &mut cancelled)
+                .await
+                .is_err(),
             "the write lock is held, so this send must still be in flight"
         );
         assert_eq!(
@@ -1854,7 +2016,10 @@ mod tests {
         drop(order);
 
         // And the session still works, which is the consequence the count stands for.
-        session.send("typed").await.expect("a session with its slots back must still accept");
+        session
+            .send("typed")
+            .await
+            .expect("a session with its slots back must still accept");
         assert_eq!(
             String::from_utf8_lossy(&typed.lock().expect("typed").clone()),
             "typed\r",
@@ -1868,16 +2033,24 @@ mod tests {
         let (channel, _budget, _typed) = RefusingChannel::open();
         let (session, _events, _on_reader_end) = session_over(channel);
         let queued = Arc::clone(&session.0.queued);
-        let admitted: Vec<_> =
-            (0..MAX_QUEUED_SENDS).map(|_| QueuedSend::admit(&queued).expect("under the bound")).collect();
+        let admitted: Vec<_> = (0..MAX_QUEUED_SENDS)
+            .map(|_| QueuedSend::admit(&queued).expect("under the bound"))
+            .collect();
         assert_eq!(queued.load(Ordering::SeqCst), MAX_QUEUED_SENDS as u64);
         assert!(QueuedSend::admit(&queued).is_none(), "the bound is a bound");
         // Refused *by the same accounting* the public path uses, so the message a caller sees is the
         // queue-full one rather than a write failure.
-        let refused = session.send("seventeenth").await.expect_err("a full queue refuses");
+        let refused = session
+            .send("seventeenth")
+            .await
+            .expect_err("a full queue refuses");
         assert!(refused.to_string().contains("already waiting"), "{refused}");
         drop(admitted);
-        assert_eq!(queued.load(Ordering::SeqCst), 0, "releasing every slot empties the queue");
+        assert_eq!(
+            queued.load(Ordering::SeqCst),
+            0,
+            "releasing every slot empties the queue"
+        );
     }
 
     /// **Issue #222.** A code CADRE invented is marked as such in the one event a client reads to
@@ -1886,15 +2059,26 @@ mod tests {
     fn an_exit_status_cadre_had_to_invent_says_so_where_a_client_will_see_it() {
         let real = exited_status(&PtyExit::child(1));
         assert_eq!(real, json!({ "phase": "exited", "exitCode": 1 }));
-        assert!(real.get("exitCodeSynthetic").is_none(), "a real exit claims nothing extra");
+        assert!(
+            real.get("exitCodeSynthetic").is_none(),
+            "a real exit claims nothing extra"
+        );
 
-        let lost = exited_status(&PtyExit::unknown("waiting on this terminal's child failed (EINTR)"));
+        let lost = exited_status(&PtyExit::unknown(
+            "waiting on this terminal's child failed (EINTR)",
+        ));
         // The shape `cadre-cli`'s wrapper matches on is unchanged: a session CADRE lost track of has
         // still ended, and the wrapper must still end with it.
         assert_eq!(lost["phase"], json!("exited"));
         assert_eq!(lost["exitCode"], json!(1));
         assert_eq!(lost["exitCodeSynthetic"], json!(true));
-        assert!(lost["reason"].as_str().unwrap_or_default().contains("EINTR"), "{lost}");
+        assert!(
+            lost["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("EINTR"),
+            "{lost}"
+        );
     }
 
     /* ------------------------------------------- the transcript-silence watchdog */
@@ -1919,7 +2103,9 @@ mod tests {
 
     impl std::fmt::Debug for WatchedChannel {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.debug_struct("WatchedChannel").field("live", &self.live).finish()
+            f.debug_struct("WatchedChannel")
+                .field("live", &self.live)
+                .finish()
         }
     }
 
@@ -1976,9 +2162,15 @@ mod tests {
         approvals: Option<Arc<SessionApprovals>>,
     ) -> (Arc<PtySession>, Events) {
         let (file, args) = if cfg!(windows) {
-            ("cmd.exe".to_string(), vec!["/c".to_string(), "exit".to_string()])
+            (
+                "cmd.exe".to_string(),
+                vec!["/c".to_string(), "exit".to_string()],
+            )
         } else {
-            ("/bin/sh".to_string(), vec!["-c".to_string(), "exit 0".to_string()])
+            (
+                "/bin/sh".to_string(),
+                vec!["-c".to_string(), "exit 0".to_string()],
+            )
         };
         let handle = spawn_pty(&SpawnPtyOptions {
             file,
@@ -2021,9 +2213,27 @@ mod tests {
         (session, events)
     }
 
-    /// Wait out one silence deadline with room for the timer task to run.
-    async fn past_the_deadline() {
-        tokio::time::sleep(Duration::from_millis(60)).await;
+    /// Wait until the silence window this test just armed has **closed**, i.e. its verdict is in.
+    ///
+    /// This used to be a fixed 60ms sleep past the 10ms deadline, and that raced on a loaded hosted
+    /// Windows runner, where timers tick at ~15.6ms (nightly Windows job, #754). A late window
+    /// broke the test two ways: the read found an empty queue, and the *next* `arm_silence_check`
+    /// was silently dropped, because arming is a no-op while a window is still open.
+    ///
+    /// The window's task clears `silence_armed` right after `report_silence`, with no `.await`
+    /// between them on this current-thread runtime. So "no longer armed" means the verdict,
+    /// warning or silence, is already in the queue. That makes a negative assertion meaningful as
+    /// well: it now proves the check ran and stayed quiet, not that it had not run yet. Call it only
+    /// after an arm, since the flag is also false before the first one.
+    async fn window_closes(session: &PtySession) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while session.silence_armed.load(Ordering::SeqCst) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the silence window never closed; the watchdog task did not run"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     /// The complaint the watchdog makes, or `None` if it stayed quiet.
@@ -2056,19 +2266,24 @@ mod tests {
         // Turn one: the transcript answers, so nothing is said.
         session.arm_silence_check();
         session.note_observations(1);
-        past_the_deadline().await;
-        assert_eq!(warning(&mut events), None, "a channel that answered must not be reported");
+        window_closes(&session).await;
+        assert_eq!(
+            warning(&mut events),
+            None,
+            "a channel that answered must not be reported"
+        );
 
         // Turn two: it does not.
         session.arm_silence_check();
-        past_the_deadline().await;
-        let first = warning(&mut events).expect("a transcript that stopped mid-session is reported");
+        window_closes(&session).await;
+        let first =
+            warning(&mut events).expect("a transcript that stopped mid-session is reported");
         assert!(first.contains("no transcript lines"), "{first}");
 
         // It recovers, is retracted, and goes quiet a third time — which is reported again.
         session.note_observations(1);
         session.arm_silence_check();
-        past_the_deadline().await;
+        window_closes(&session).await;
         assert!(
             warning(&mut events).is_some(),
             "a recovered-then-silent channel must be reportable more than once"
@@ -2085,15 +2300,19 @@ mod tests {
         // tail loop passes is `events.len()` and a test that invents the number would pass even if
         // that wiring reported a raw line as an event. (Raised by an independent review.)
         let line = r#"{"type":"summary","summary":"nothing a chat view can draw"}"#;
-        let produced = normalize_claude_transcript_line(line, &TranscriptNormalizeOptions::raw(false));
-        assert!(produced.is_empty(), "the fixture must really normalize to nothing: {produced:?}");
+        let produced =
+            normalize_claude_transcript_line(line, &TranscriptNormalizeOptions::raw(false));
+        assert!(
+            produced.is_empty(),
+            "the fixture must really normalize to nothing: {produced:?}"
+        );
 
         let (channel, _live) = WatchedChannel::open();
         let (session, mut events) = watched_session(channel, None);
 
         session.arm_silence_check();
         session.note_observations(produced.len() as u64);
-        past_the_deadline().await;
+        window_closes(&session).await;
 
         let reason = warning(&mut events).expect("an unnormalizable transcript is still empty");
         assert!(reason.contains("no transcript lines"), "{reason}");
@@ -2126,7 +2345,7 @@ mod tests {
         let _ = warning(&mut events);
 
         session.arm_silence_check();
-        past_the_deadline().await;
+        window_closes(&session).await;
         assert_eq!(
             warning(&mut events),
             None,
@@ -2144,19 +2363,28 @@ mod tests {
     #[tokio::test]
     async fn the_byte_counter_is_read_for_the_check_that_is_running_not_the_first_one() {
         let (channel, live) = WatchedChannel::open();
-        let (session, mut events) = watched_session(Arc::clone(&channel) as Arc<dyn PtyChannel>, None);
+        let (session, mut events) =
+            watched_session(Arc::clone(&channel) as Arc<dyn PtyChannel>, None);
 
         // A first turn that answered: whatever it subscribed must not still be live afterwards.
         session.arm_silence_check();
         session.note_observations(1);
-        past_the_deadline().await;
-        assert_eq!(live.load(Ordering::SeqCst), 0, "a finished check leaves no listener behind");
+        window_closes(&session).await;
+        assert_eq!(
+            live.load(Ordering::SeqCst),
+            0,
+            "a finished check leaves no listener behind"
+        );
 
         // A second turn, with the terminal visibly alive and the transcript not.
         session.arm_silence_check();
-        assert_eq!(live.load(Ordering::SeqCst), 1, "the check subscribes for its own window");
+        assert_eq!(
+            live.load(Ordering::SeqCst),
+            1,
+            "the check subscribes for its own window"
+        );
         channel.produce(b"\x1b[2Kredrawing");
-        past_the_deadline().await;
+        window_closes(&session).await;
 
         let reason = warning(&mut events).expect("the transcript is silent");
         assert!(

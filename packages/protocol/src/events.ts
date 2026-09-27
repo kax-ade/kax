@@ -232,6 +232,41 @@ function withDerivedState(value: unknown): unknown {
   };
 }
 
+/**
+ * What started a session: the program a person (or a script) used to begin the conversation.
+ *
+ * Derived from the vendor's own transcript metadata, never guessed from the path:
+ *
+ * | value | Claude Code (`entrypoint`) | Codex (`session_meta`) |
+ * |---|---|---|
+ * | `cadre` | `sdk-rs` — CADRE's own SDK host | `originator: "cadre"` |
+ * | `claude-cli` | `cli` — the interactive terminal UI | — |
+ * | `claude-desktop` | `claude-desktop`, `claude-vscode`, … — an app or IDE host | — |
+ * | `claude-sdk` | `sdk-cli` (`claude -p`, stream-json hosts), `sdk-ts`, `sdk-py` | — |
+ * | `codex-cli` | — | `source: "cli"` (the TUI) |
+ * | `codex-desktop` | — | `source: "vscode"` (app-server: the desktop app and IDEs) |
+ * | `codex-exec` | — | `source: "exec"` / `"mcp"` (`codex exec`, Codex as an MCP server) |
+ * | `other` | a value not listed above | a value not listed above |
+ *
+ * No metadata at all is **no field**, not `other`: `other` says "it said something this daemon does
+ * not recognise" and carries the word in `spawnSourceDetail`. (Not spelled `unknown`, because the
+ * generated Rust reserves that name for the open enum's own catch-all arm.)
+ *
+ * A session CADRE itself started is `cadre` from the moment it is spawned. Open, because vendors add
+ * entry points faster than this list grows, and a newer daemon's answer is still worth rendering.
+ */
+export const SessionSpawnSource = openEnum([
+  "cadre",
+  "claude-cli",
+  "claude-desktop",
+  "claude-sdk",
+  "codex-cli",
+  "codex-desktop",
+  "codex-exec",
+  "other",
+]);
+export type SessionSpawnSource = z.infer<typeof SessionSpawnSource>;
+
 export const SessionSummary = z.preprocess(withDerivedState, z.object({
   sessionId: SessionId,
   machineId: MachineId,
@@ -293,6 +328,20 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
    * which is exactly how it behaved.
    */
   titlePending: z.boolean().optional(),
+  /**
+   * The root of the **main working tree** of the git repository `cwd` is in, as the daemon resolved
+   * it — what a client groups a session by instead of the raw `cwd`.
+   *
+   * A session in a *linked* worktree (`<repo>/.claude/worktrees/x`, or any `git worktree add`
+   * location, including one outside the repository directory) names the repository it was cut from,
+   * not the worktree: grouping by `cwd` split one repository into one folder per worktree (#914).
+   * Resolved from git's own records (`.git` file → `gitdir:` → `commondir`), never from the shape of
+   * the path, which is why only the daemon can answer it — a browser tab has no filesystem.
+   *
+   * Absent when `cwd` is in no git working tree (or a daemon older than the field); a client falls
+   * back to `cwd`.
+   */
+  repoRoot: z.string().min(1).optional(),
   projectId: ProjectId.optional(),
   worktreeId: WorktreeId.optional(),
   status: SessionStatus,
@@ -420,6 +469,27 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
    * Codex has no such record; its `spawn_agent` output names the child and that suffices.
    */
   parentToolCallId: z.string().min(1).optional(),
+  /**
+   * What started this session — see {@link SessionSpawnSource}. Absent from a daemon older than the
+   * field, and from any row it could not classify; a client renders nothing rather than a guess.
+   */
+  spawnSource: SessionSpawnSource.optional(),
+  /**
+   * The raw vendor value {@link spawnSource} was derived from (`sdk-cli`, `codex_exec`, …), for the
+   * reader who wants the exact word. Informational only: nothing may branch on it.
+   */
+  spawnSourceDetail: z.string().min(1).max(128).optional(),
+  /**
+   * **Started by a script or an agent rather than a person at a prompt** — `claude -p`, an Agent SDK
+   * job, `codex exec`. The daemon decides it from {@link spawnSource}, and never for a session CADRE
+   * started or one somebody took over — the take-over is remembered, so that holds after a restart.
+   *
+   * A client hides these by default (behind a setting) so a machine running agent reviews all day
+   * does not bury the conversations people had. Absent means **not** automated — the same rule as
+   * `done`, and for the same reason: there is no harmful default, and a session nobody could
+   * classify is shown rather than hidden. Omitted rather than sent as `false`.
+   */
+  automated: z.boolean().optional(),
 }));
 export type SessionSummary = z.infer<typeof SessionSummary>;
 
@@ -608,12 +678,25 @@ export const UserMessageData = z.object({
 });
 export type UserMessageData = z.infer<typeof UserMessageData>;
 
+/**
+ * How far the recorded identity can be trusted (#893).
+ *
+ * `local` means the decider connected over the daemon's own transport, where the identity is
+ * whatever that connection's `client.hello` claimed: nothing on this machine checks it. `name` stays
+ * the claimed name, and a renderer shows it as "<name> (local, unverified)". Absent means the relay
+ * stamped the identity, or the daemon itself decided (a stored rule, a contact channel).
+ */
+export const AttributionOrigin = z.enum(["local"]);
+export type AttributionOrigin = z.infer<typeof AttributionOrigin>;
+
 export const ApprovalResolvedData = z.object({
   requestId: RequestId,
   userId: UserId,
   name: DisplayName,
   decision: z.enum(["allow", "deny"]),
   scope: z.enum(["once", "session"]),
+  /** See {@link AttributionOrigin}. */
+  origin: AttributionOrigin.optional(),
 });
 export type ApprovalResolvedData = z.infer<typeof ApprovalResolvedData>;
 
@@ -802,6 +885,8 @@ export const QuestionAnsweredData = z.object({
   /** May be shorter than the ask's `questions`: a partial answer is accepted (see the design §4). */
   answers: z.array(AnsweredQuestion),
   notes: z.string().optional(),
+  /** See {@link AttributionOrigin}. */
+  origin: AttributionOrigin.optional(),
 });
 export type QuestionAnsweredData = z.infer<typeof QuestionAnsweredData>;
 
@@ -1520,6 +1605,25 @@ export const DaemonBindingInfo = z.object({
   relayUrl: z.string().min(1),
   machineId: MachineId,
   workspaceId: z.string().min(1).optional(),
+  /**
+   * Keys this binding's uplink refused to seal to, one sentence each (issue #924): a device the
+   * relay lists that the account root did not certify, or an account whose root no longer matches
+   * the one this machine pinned. The current state rather than a history, and never key material --
+   * an id and a reason are the whole of each line.
+   *
+   * On `daemon.info`, which only the local owner is answered, because what it reports is a relay
+   * that may be misbehaving -- the one channel that must not be the messenger. Absent or empty when
+   * there is nothing to say, and from a daemon that predates it.
+   */
+  trustAlerts: z.array(z.string()).optional(),
+  /**
+   * Why this binding's uplink cannot currently refresh its owner and share list from the relay,
+   * one sentence, while the most recent attempt failed. The uplink stays connected and keeps
+   * sealing to the grantee set it last read, so a share revoked meanwhile keeps its access until
+   * this clears -- worth telling the owner rather than only logging. Absent when the refresh is
+   * working, and from a daemon that predates it.
+   */
+  relayRefreshError: z.string().min(1).optional(),
 });
 export type DaemonBindingInfoMsg = z.infer<typeof DaemonBindingInfo>;
 

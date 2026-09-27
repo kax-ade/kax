@@ -10,6 +10,9 @@ export const spawn = {
     addFolder: "添加文件夹…",
     providerAria: "供应商",
     providerPlaceholder: "供应商",
+    vendorTesting: "测试中…",
+    vendorUnusable: "在这台机器上不可用",
+    configureProviders: "配置供应商…",
     modelAria: "模型",
     modelPlaceholder: "模型",
     worktreeAria: "运行位置",
@@ -50,9 +53,7 @@ export const spawn = {
     noPtyAdapter:
       "这台机器可以运行 {{vendor}}，但无法在终端中运行：它的守护进程没有公布任何 {{vendor}} 终端适配器——通常是因为 <mono>node-pty</mono> 在那里加载失败。别的机器可能仍然提供终端。",
     terminalGated:
-      "终端（pty）绑定在 CADRE 预览版中已被关闭，因此这个会话只能以对话方式运行。"
-      + "终端适配器是被保留而非删除的——之所以按下不发，是因为它的审批闸门可能失效放行——"
-      + "所以这是产品决策，而不是这个会话出了问题，运行同一版本的其他机器也不会有区别。",
+      "此版本不提供终端（pty）绑定，因此这个会话以对话方式运行。运行同一版本的所有机器都是如此。",
     costsAria: "终端模式的代价",
     costBothViews: "对话和终端从一开始就都可用，在两者之间切换不需要任何代价——同一个代理进程同时驱动两者。",
     costChatLag:
@@ -60,7 +61,7 @@ export const spawn = {
     costApprovalDeadline:
       "会写入、执行命令或访问网络的工具调用会在这里等待“允许 / 拒绝”，最长十分钟。无人应答即视为拒绝，因此无人看管的会话会停下来，而不是继续运行。",
     costApprovalSettings: "审批设置来自命令行工具自己的配置，而不是来自 CADRE。",
-    chatOnly: "这里是逐字流式的对话，带“允许 / 拒绝”提示，但没有终端。之后再加终端会重启代理。",
+    chatOnly: "这里是逐字流式的对话，带“允许 / 拒绝”提示，但没有终端。",
   },
 
   vendorCli: {
@@ -104,6 +105,8 @@ export const spawn = {
     keystrokes: "您的按键未发送",
     terminalSwitch: "您切换到终端的操作未发送",
     stop: "您的停止请求未发送",
+    mcpRefresh: "您的 MCP 刷新未发送",
+    restart: "您的重启未发送",
     modelSwitch: "您的模型切换未发送",
     permissionMode: "您的授权设置未发送",
     decision: "您的“{{decision}}”决定未发送",

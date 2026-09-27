@@ -98,7 +98,7 @@ function LogTail({ lines }: { lines: string[] }): ReactElement {
     // tail longer than the box scrolls without ever ending on a half-clipped line.
     <pre
       aria-label={tr("connection.daemonControls.logTailAria")}
-      className="mt-2 max-h-[152px] overflow-auto whitespace-pre-wrap break-all rounded-md bg-accent px-3 py-2 font-mono text-[11px] leading-4 text-muted-foreground"
+      className="mt-2 max-h-[152px] overflow-auto whitespace-pre-wrap break-all rounded-md bg-accent px-3 py-2 font-mono text-xs leading-4 text-muted-foreground"
     >
       {lines.join("\n")}
     </pre>
@@ -109,7 +109,7 @@ function FailureDetails({ error, lines }: { error: NonNullable<DaemonStatus["err
   const tr = useT();
   return (
     <div aria-label={tr("connection.daemonControls.failureAria")} className="w-full">
-      <p className="text-sm text-foreground">{error.message}</p>
+      <p className="break-words text-sm text-destructive">{error.message}</p>
       {error.hint !== undefined && error.hint.length > 0 ? (
         <p className="mt-1 text-xs text-muted-foreground">{error.hint}</p>
       ) : null}
@@ -184,7 +184,7 @@ export function DaemonActions({ onOpenSettings }: { onOpenSettings?: () => void 
         <Note label={tr("connection.daemonControls.skewAria")} tone="warning">{skewNote(skew)}</Note>
       ) : null}
       {daemon.actionError !== null ? (
-        <Note label={tr("connection.daemonControls.actionErrorAria")} tone="warning">{daemon.actionError}</Note>
+        <p role="alert" aria-label={tr("connection.daemonControls.actionErrorAria")} className="w-full text-xs text-destructive">{daemon.actionError}</p>
       ) : null}
     </>
   );
@@ -291,7 +291,7 @@ function MirrorSwitch({ daemon }: { daemon: LocalDaemonControls }): ReactElement
       <p
         role="status"
         aria-label={tr("connection.daemonControls.mirrorStatusAria")}
-        className={`text-[11px] ${status.pending ? "text-warn" : "text-muted-foreground"}`}
+        className={`text-xs ${status.pending ? "text-warn" : "text-muted-foreground"}`}
       >
         {status.message}
       </p>
@@ -384,14 +384,14 @@ export function LocalDaemonSettings({
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-medium text-muted-foreground">{tr("connection.daemonControls.sectionTitle")}</span>
         {daemon.paths?.isDev === true ? (
-          <span className="font-mono text-[10px] text-muted-foreground">{tr("connection.daemonControls.devEngine")}</span>
+          <span className="font-mono text-2xs text-muted-foreground">{tr("connection.daemonControls.devEngine")}</span>
         ) : null}
       </div>
 
       <span aria-label={tr("connection.daemonControls.stateAria")} className="font-mono text-xs text-foreground">{stateLine(status)}</span>
 
       {info !== undefined ? (
-        <span aria-label={tr("connection.daemonControls.versionsAria")} className="text-[11px] text-muted-foreground">
+        <span aria-label={tr("connection.daemonControls.versionsAria")} className="text-2xs text-muted-foreground">
           {versionsLine(info)}
         </span>
       ) : null}
@@ -411,7 +411,7 @@ export function LocalDaemonSettings({
       ) : null}
       {failure !== undefined ? <FailureDetails error={failure} lines={daemon.logLines ?? failure.logTail ?? null} /> : null}
       {daemon.actionError !== null ? (
-        <Note label={tr("connection.daemonControls.actionErrorAria")} tone="warning">{daemon.actionError}</Note>
+        <p role="alert" aria-label={tr("connection.daemonControls.actionErrorAria")} className="w-full text-xs text-destructive">{daemon.actionError}</p>
       ) : null}
 
       {/* Directly above the button row, because "restart it to apply" is only a useful sentence

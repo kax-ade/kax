@@ -10,9 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/schema"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/schema"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/secrets"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 // Configuration for `cmd/cadre-relay`, resolved from the environment once at startup.
@@ -188,6 +189,16 @@ const (
 	// in the deployment on Caddy's container address. deploy/docker-compose.yml already sets it.
 	EnvTrustProxy = "TRUST_PROXY"
 
+	// The connection cap on the WebSocket ingress (sockets.go, #747): unauthenticated sockets per
+	// client address, all sockets per client address, and all sockets on this node. Each defaults
+	// (DefaultMaxPendingSocketsPerClient and friends) and has no "unlimited".
+	EnvMaxPendingSocketsPerIP = "CADRE_RELAY_MAX_PENDING_SOCKETS_PER_IP"
+	EnvMaxSocketsPerIP        = "CADRE_RELAY_MAX_SOCKETS_PER_IP"
+	EnvMaxSockets             = "CADRE_RELAY_MAX_SOCKETS"
+
+	// EnvMaxRunningSessionsPerMachine is the soft quota on one machine's running sessions (#747).
+	EnvMaxRunningSessionsPerMachine = "CADRE_RELAY_MAX_RUNNING_SESSIONS_PER_MACHINE"
+
 	DefaultAddr            = "127.0.0.1:8790"
 	DefaultUserAudience    = "cadre-relay"
 	DefaultMachineAudience = "cadre-relay-uplink"
@@ -272,6 +283,10 @@ type ServiceConfig struct {
 	// trusting nothing**, which is the TypeScript relay's default and the safe direction in both
 	// topologies -- see ratelimit.Trust.
 	TrustProxy ratelimit.Trust
+	// Sockets is the connection cap on the WebSocket ingress, every field already defaulted.
+	Sockets SocketLimits
+	// MaxRunningSessionsPerMachine is the running-session quota, already defaulted.
+	MaxRunningSessionsPerMachine int
 	// Ice is what `GET /ice-servers` publishes. The zero value is a supported deployment -- an
 	// empty server list, which a client reads as "host candidates only" -- so nothing here is
 	// required. `TurnSecret` is a credential: never logged, never quoted into an error, the same
@@ -442,6 +457,52 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 
 	ice := loadIceConfig(read, fail)
 
+	// Placeholder and weak secrets are refused here rather than trusted to the operator (#748):
+	// `deploy/.env.example` ships a value for each of these, and a stack brought up from an
+	// unedited copy used to run on them without a word. internal/secrets says what counts as
+	// weak, why loopback DSNs are exempt, and why no message quotes a value.
+	for _, problem := range []string{
+		secrets.CheckPostgresPassword(EnvDatabaseURL, databaseURL, secrets.MinPassword),
+		secrets.CheckURLPassword(EnvRedisURL, redisURL, secrets.MinPassword),
+		secrets.Check(EnvS3Secret, read(EnvS3Secret), secrets.MinPassword),
+		secrets.Check(EnvTurnSecret, ice.TurnSecret, secrets.MinHMAC),
+	} {
+		if problem != "" {
+			fail("%s", problem)
+		}
+	}
+	if epochURL != databaseURL {
+		if problem := secrets.CheckPostgresPassword(EnvEpochURL, epochURL, secrets.MinPassword); problem != "" {
+			fail("%s", problem)
+		}
+	}
+
+	// Read as stated (zero = unset), checked only where *both* halves of a pair were stated, then
+	// defaulted: an unset inner bound is clamped to an explicit outer one by WithDefaults, so
+	// tightening only the node ceiling works rather than failing on a default nobody chose.
+	stated := SocketLimits{
+		PendingPerClient: readPositiveInt(read, fail, EnvMaxPendingSocketsPerIP),
+		PerClient:        readPositiveInt(read, fail, EnvMaxSocketsPerIP),
+		Total:            readPositiveInt(read, fail, EnvMaxSockets),
+	}
+	if stated.PendingPerClient > 0 && stated.PerClient > 0 && stated.PendingPerClient > stated.PerClient {
+		fail("%s=%d exceeds %s=%d: a client's unauthenticated sockets are a subset of all its sockets",
+			EnvMaxPendingSocketsPerIP, stated.PendingPerClient, EnvMaxSocketsPerIP, stated.PerClient)
+	}
+	if stated.PerClient > 0 && stated.Total > 0 && stated.PerClient > stated.Total {
+		fail("%s=%d exceeds %s=%d: one address cannot hold more sockets than the node admits",
+			EnvMaxSocketsPerIP, stated.PerClient, EnvMaxSockets, stated.Total)
+	}
+	if stated.PendingPerClient > 0 && stated.PerClient == 0 && stated.Total > 0 && stated.PendingPerClient > stated.Total {
+		fail("%s=%d exceeds %s=%d: one address cannot hold more sockets than the node admits",
+			EnvMaxPendingSocketsPerIP, stated.PendingPerClient, EnvMaxSockets, stated.Total)
+	}
+	sockets := stated.WithDefaults()
+	maxRunningSessions := readPositiveInt(read, fail, EnvMaxRunningSessionsPerMachine)
+	if maxRunningSessions == 0 {
+		maxRunningSessions = DefaultMaxRunningSessionsPerMachine
+	}
+
 	if len(problems) > 0 {
 		return nil, &ConfigError{Problems: problems}
 	}
@@ -457,6 +518,7 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 		ArchiveGCInterval:     gcInterval,
 		ArchiveUnconfirmedTTL: unconfirmedTTL,
 		RateLimit:             rateLimit, TrustProxy: trustProxy,
+		Sockets: sockets, MaxRunningSessionsPerMachine: maxRunningSessions,
 		Ice: ice,
 	}, nil
 }
@@ -690,4 +752,21 @@ func validateJWKSURL(raw string, allowPlaintext bool, fail func(string, ...any))
 		"JWKS endpoint is the trust anchor for every token this relay accepts, so over "+
 		"plaintext anyone on the path substitutes the signing key and no other check here "+
 		"would notice", EnvJWKSURL, EnvAllowPlaintextJWKS)
+}
+
+// readPositiveInt reads one bound -- a connection cap or a quota: a positive integer, or 0 when
+// unset (the caller's "take the default"). Zero and negative values are refused rather than read as "unlimited", for
+// ratelimit.ParsePolicy's reason.
+func readPositiveInt(read func(string) string, fail func(string, ...any), name string) int {
+	raw := read(name)
+	if raw == "" {
+		return 0
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil || parsed <= 0 {
+		fail("%s=%q is not a positive integer (a connection cap or a quota). There is deliberately no way to disable this bound: "+
+			"one that a digit can switch off gets switched off during an incident and stays off", name, raw)
+		return 0
+	}
+	return parsed
 }

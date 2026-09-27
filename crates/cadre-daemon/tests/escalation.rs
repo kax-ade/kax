@@ -10,7 +10,7 @@ mod common;
 
 use std::sync::Arc;
 
-use cadre_daemon::testing::{FakeAdapter, FakeAdapterOptions, ManualTimers, seq_ids};
+use cadre_daemon::testing::{seq_ids, FakeAdapter, FakeAdapterOptions, ManualTimers};
 use cadre_daemon::{
     AdapterRegistry, ApprovalContext, ChannelDecision, ContactChannel, Decision, Deps,
     InMemoryContactChannel, NormalizedEvent, SessionManager,
@@ -65,10 +65,16 @@ async fn fixture(
     let sink = out.clone();
     std::mem::forget(manager.on_event(move |event| sink.push(event)));
     for _ in session_ids {
-        manager.handle(spawn_command(), &quiet_ctx("c-a", Some(("u-a", "Alice")))).await;
+        manager
+            .handle(spawn_command(), &quiet_ctx("c-a", Some(("u-a", "Alice"))))
+            .await;
     }
     settle().await;
-    Fixture { manager, out, timers }
+    Fixture {
+        manager,
+        out,
+        timers,
+    }
 }
 
 async fn settle() {
@@ -130,7 +136,10 @@ async fn cancels_escalation_when_an_in_app_decision_resolves_the_request_first()
     let channel = Arc::new(InMemoryContactChannel::new());
     let f = fixture(Some(channel.clone()), &["s-1"]).await;
     f.manager
-        .handle(decide("s-1", PermissionDecisionDecision::Allow), &quiet_ctx("c-a", Some(("u-a", "Alice"))))
+        .handle(
+            decide("s-1", PermissionDecisionDecision::Allow),
+            &quiet_ctx("c-a", Some(("u-a", "Alice"))),
+        )
         .await;
     settle().await;
     f.timers.fire();
@@ -145,7 +154,11 @@ async fn never_escalates_when_no_channel_is_configured() {
     f.timers.fire();
     settle().await;
     assert!(resolved(&f.out).is_empty());
-    assert_eq!(f.timers.armed(), 0, "no escalation timer is armed without a channel");
+    assert_eq!(
+        f.timers.armed(),
+        0,
+        "no escalation timer is armed without a channel"
+    );
 }
 
 #[tokio::test]
@@ -166,7 +179,11 @@ async fn escalates_both_sessions_when_two_of_them_raise_the_same_request_id() {
     let f = fixture(Some(channel.clone()), &["s-1", "s-2"]).await;
     f.timers.fire();
     settle().await;
-    let mut sessions: Vec<String> = channel.requests().into_iter().map(|r| r.session_id).collect();
+    let mut sessions: Vec<String> = channel
+        .requests()
+        .into_iter()
+        .map(|r| r.session_id)
+        .collect();
     sessions.sort();
     assert_eq!(sessions, vec!["s-1".to_string(), "s-2".to_string()]);
 }
@@ -176,13 +193,24 @@ async fn resolving_one_session_leaves_the_others_identically_named_escalation_ar
     let channel = Arc::new(InMemoryContactChannel::new());
     let f = fixture(Some(channel.clone()), &["s-1", "s-2"]).await;
     f.manager
-        .handle(decide("s-1", PermissionDecisionDecision::Allow), &quiet_ctx("c-a", Some(("u-a", "Alice"))))
+        .handle(
+            decide("s-1", PermissionDecisionDecision::Allow),
+            &quiet_ctx("c-a", Some(("u-a", "Alice"))),
+        )
         .await;
     settle().await;
     f.timers.fire();
     settle().await;
-    let sessions: Vec<String> = channel.requests().into_iter().map(|r| r.session_id).collect();
-    assert_eq!(sessions, vec!["s-2".to_string()], "only s-1's timer was cancelled");
+    let sessions: Vec<String> = channel
+        .requests()
+        .into_iter()
+        .map(|r| r.session_id)
+        .collect();
+    assert_eq!(
+        sessions,
+        vec!["s-2".to_string()],
+        "only s-1's timer was cancelled"
+    );
 }
 
 #[tokio::test]
@@ -211,7 +239,10 @@ async fn recalls_a_prompt_that_already_went_out_when_someone_decides_in_app() {
     assert!(channel.was_requested("r-1"));
 
     f.manager
-        .handle(decide("s-1", PermissionDecisionDecision::Deny), &quiet_ctx("c-a", Some(("u-a", "Alice"))))
+        .handle(
+            decide("s-1", PermissionDecisionDecision::Deny),
+            &quiet_ctx("c-a", Some(("u-a", "Alice"))),
+        )
         .await;
     settle().await;
     assert!(channel.canceled().contains(&"r-1".to_string()));
@@ -220,7 +251,16 @@ async fn recalls_a_prompt_that_already_went_out_when_someone_decides_in_app() {
     settle().await;
     let events = resolved(&f.out);
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].event.data.clone().unwrap().get("decision").unwrap(), "deny");
+    assert_eq!(
+        events[0]
+            .event
+            .data
+            .clone()
+            .unwrap()
+            .get("decision")
+            .unwrap(),
+        "deny"
+    );
 }
 
 #[tokio::test]
@@ -230,7 +270,10 @@ async fn cancels_only_the_deciding_sessions_prompt_when_two_share_a_request_id()
     f.timers.fire();
     settle().await;
     f.manager
-        .handle(decide("s-1", PermissionDecisionDecision::Deny), &quiet_ctx("c-a", Some(("u-a", "Alice"))))
+        .handle(
+            decide("s-1", PermissionDecisionDecision::Deny),
+            &quiet_ctx("c-a", Some(("u-a", "Alice"))),
+        )
         .await;
     settle().await;
     // s-2's prompt was NOT recalled with s-1's: an answer to it still lands. Cancelling by bare
@@ -258,11 +301,16 @@ impl ContactChannel for ExplodingChannel {
 
 #[tokio::test]
 async fn survives_a_channel_that_refuses_to_answer() {
-    let channel = Arc::new(ExplodingChannel { asked: std::sync::Mutex::new(Vec::new()) });
+    let channel = Arc::new(ExplodingChannel {
+        asked: std::sync::Mutex::new(Vec::new()),
+    });
     let f = fixture(Some(channel.clone()), &["s-1"]).await;
     f.timers.fire();
     settle().await;
-    assert_eq!(channel.asked.lock().unwrap().clone(), vec!["r-1".to_string()]);
+    assert_eq!(
+        channel.asked.lock().unwrap().clone(),
+        vec!["r-1".to_string()]
+    );
     assert!(resolved(&f.out).is_empty());
 }
 

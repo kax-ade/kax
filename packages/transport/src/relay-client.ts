@@ -9,6 +9,7 @@ import {
 import { base64Decode, fromBinaryEnvelope, toBinaryEnvelope } from "./binary-frame.js";
 import { decodeDaemonFrame } from "./frame.js";
 import type { BinaryFrameMessage } from "./host.js";
+import { RelayCredentialRefusedError, type RelayCredentialRefusal } from "./credential-refusal.js";
 import { createRelayWsSocket, type RelaySocket, type RelaySocketFactory } from "./relay-ws-socket.js";
 import type { SessionTransport, TransportCloseInfo, TransportInfo } from "./session-transport.js";
 import {
@@ -113,6 +114,91 @@ export interface RelayTransportClientOptions {
    * worse than the boundary it documents.
    */
   pinnedMachinePublicKey?: string;
+  /**
+   * Trust-on-first-use pins for machines this client has no out-of-band key for (issue #876).
+   *
+   * Without {@link pinnedMachinePublicKey} the client used to believe whatever `senderPublicKey`
+   * the relay served, on every grant, forever. With a store, the first grant that actually opens
+   * pins its sender for this machine, and every later grant must come from that key. A machine's
+   * key never changes under the same id -- enrolment refuses a key that is already enrolled, and a
+   * re-enrolled host is a new machine -- so a different sender is a substitution, not a rotation.
+   *
+   * An explicit {@link pinnedMachinePublicKey} wins over the store and is never written to it.
+   */
+  machineKeyPins?: MachineKeyPinStore;
+  /**
+   * Told, once per offending key, when a grant this client *could* open comes from a key other than
+   * the pinned one: a relay substituting its own keypair, or a pin that is wrong. The grant is
+   * refused either way; this is the seam that lets the app say so rather than fall silent.
+   */
+  onMachineKeyChanged?: (change: MachineKeyChange) => void;
+}
+
+/** Where {@link RelayTransportClientOptions.machineKeyPins} keeps what it has trusted. */
+export interface MachineKeyPinStore {
+  /** The key first trusted for this machine, if any. */
+  get(machineId: string): string | undefined;
+  /**
+   * Trust `publicKey` for this machine unless a key is already trusted, and answer the key that is
+   * trusted now -- the one just stored, or the one that was already there. One step, so two tabs
+   * or processes establishing a pin at once agree on a single winner: a caller whose key lost is
+   * refused rather than installing it.
+   */
+  trust(machineId: string, publicKey: string): string;
+}
+
+/** See {@link RelayTransportClientOptions.onMachineKeyChanged}. */
+export interface MachineKeyChange {
+  machineId: string;
+  /** The key this client trusts for the machine. */
+  pinned: string;
+  /** The key the refused grant claims to come from. */
+  offered: string;
+}
+
+/**
+ * Prove possession of a keypair to the relay (#871): a challenge issued for the key, signed with its
+ * secret half. Sent as `proof` when a device key is bound to an account, so no account can register
+ * a key it does not hold. The relay consumes the challenge, so a proof is single-use.
+ */
+export async function relayKeyProof(
+  relayUrl: string, publicKey: string, secretKey: string, fetchImpl: typeof fetch = fetch,
+): Promise<{ challengeId: string; signature: string }> {
+  const challengeRes = await fetchImpl(`${relayUrl}/auth/challenge`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ publicKey }),
+  });
+  if (!challengeRes.ok) throw new Error(`relay challenge failed: ${challengeRes.status}`);
+  const { challengeId, nonce } = (await challengeRes.json()) as { challengeId: string; nonce: string };
+  return { challengeId, signature: signDetached(nonce, secretKey) };
+}
+
+export { RelayCredentialRefusedError, type RelayCredentialRefusal };
+
+/** The relay's own `error` strings for the two refusals (`services/api/internal/server`). */
+const REFUSALS: Record<string, RelayCredentialRefusal> = {
+  "device revoked": "device-revoked",
+  "account suspended": "account-suspended",
+};
+
+/**
+ * What a failed `/auth/verify` should throw. A 403 naming a refusal becomes a
+ * {@link RelayCredentialRefusedError}; anything else keeps the message it always had, so a caller
+ * matching on `relay auth failed: <status>` sees no change.
+ *
+ * Shared by {@link relayAuthenticate} and the GUI registry's own copy of the handshake, so the two
+ * cannot come to disagree about which answers are terminal.
+ */
+export async function relayVerifyFailure(res: Response, relayUrl: string): Promise<Error> {
+  if (res.status === 403) {
+    const body: unknown = await res.json().catch(() => undefined);
+    const error = body !== null && typeof body === "object" ? (body as { error?: unknown }).error : undefined;
+    // Own keys only: a lookup on the literal would also find `constructor` or `toString` on the
+    // prototype, and turn any 403 that happened to say so into a terminal refusal.
+    const reason = typeof error === "string" && Object.hasOwn(REFUSALS, error) ? REFUSALS[error] : undefined;
+    if (reason) return new RelayCredentialRefusedError(reason, relayUrl);
+  }
+  return new Error(`relay auth failed: ${res.status}`);
 }
 
 /** Authenticate a user keypair against the 0a relay REST surface. Exported for the GUI registry client. */
@@ -129,7 +215,7 @@ export async function relayAuthenticate(
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ challengeId, signature: signDetached(nonce, secretKey) }),
   });
-  if (!verifyRes.ok) throw new Error(`relay auth failed: ${verifyRes.status}`);
+  if (!verifyRes.ok) throw await relayVerifyFailure(verifyRes, relayUrl);
   return ((await verifyRes.json()) as { token: string }).token;
 }
 
@@ -138,12 +224,42 @@ export class RelayTransportClient implements SessionTransport {
   private token = "";
   private machineKey?: string;
   private readonly sessionKeys = new Map<string, string>();
+  /**
+   * The key each scope held before its latest grant replaced it, kept to open inbound frames only
+   * (issue #870). A revocation makes the machine rotate every scope key and re-seal it to the
+   * grantees that remain; a reply that was already queued on a data channel under the old key can
+   * then arrive after the new grant, and replacing the key outright would drop it. Nothing is ever
+   * sealed under a previous key.
+   */
+  private previousMachineKey?: string;
+  private readonly previousSessionKeys = new Map<string, string>();
+  /**
+   * Scopes whose frame opened under neither the current nor the previous key and have already
+   * had their one re-fetch. Cleared when a *different* key arrives for the scope, so a stream this
+   * client cannot open costs one REST fetch per key change rather than one per frame.
+   */
+  private readonly unopenableRefetched = new Set<string>();
+  /**
+   * Orders pushed grants against REST fetches (issue #870). A fetch already in flight when a rotated
+   * grant was pushed can return the rows as they stood before it, and applying them would put the
+   * old key back -- the one a revoked user holds -- with the new one demoted to the fallback, where
+   * it keeps inbound frames opening and so hides the rollback. Each scope records the tick of its
+   * last push, and a fetch that began before it skips that scope.
+   *
+   * A fetch overtaken by *another fetch* needs no ordering, which client-side request order could
+   * not give anyway: a fetched key equal to the one the scope's current key replaced is a rollback
+   * and is ignored (see acceptGrant). Keys are random, so a genuinely newer grant never carries it.
+   */
+  private grantClock = 0;
+  /** Offered keys already reported to {@link RelayTransportClientOptions.onMachineKeyChanged}. */
+  private readonly reportedKeyChanges = new Set<string>();
+  private readonly appliedAt = new Map<string, number>();
   private readonly handlers = new Set<(event: DaemonEventMsg) => void>();
   private readonly binaryHandlers = new Set<(frame: BinaryFrameMessage) => void>();
   private readonly closeHandlers = new Set<(info: TransportCloseInfo) => void>();
   private closeAnnounced = false;
   private readonly joinedSessions = new Set<string>();
-  private refetching = false;
+  private refetching?: Promise<boolean>;
   /**
    * The refusal already said out loud, so it is said once rather than once per dropped frame.
    *
@@ -287,7 +403,9 @@ export class RelayTransportClient implements SessionTransport {
 
     await new Promise<void>((resolve, reject) => {
       socket.once("connect", () => resolve());
-      socket.once("connect_error", (err: Error) => reject(new Error(`relay connect failed: ${err.message}`)));
+      // A refusal keeps its type, so a caller can say "revoked" rather than "connect failed".
+      socket.once("connect_error", (err: Error) =>
+        reject(err instanceof RelayCredentialRefusedError ? err : new Error(`relay connect failed: ${err.message}`)));
     });
 
     const joined = await new Promise<{ ok: boolean }>((resolve) =>
@@ -298,7 +416,9 @@ export class RelayTransportClient implements SessionTransport {
     socket.on("frame", (raw: unknown) => this.onFrame(raw));
     socket.on("key.grant", (raw: unknown) => {
       const parsed = KeyGrant.safeParse((raw as { grant?: unknown })?.grant);
-      if (parsed.success) this.acceptGrant(parsed.data);
+      if (parsed.success && this.acceptGrant(parsed.data)) {
+        this.appliedAt.set(scopeOf(parsed.data), ++this.grantClock);
+      }
     });
 
     await this.fetchGrants();
@@ -666,8 +786,24 @@ export class RelayTransportClient implements SessionTransport {
       void this.refetchOnce();
       return; // dropped - the daemon's grant may still be in flight
     }
-    const plain = secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, key);
-    if (plain === null) return;
+    const sealed = { nonce: frame.nonce, ciphertext: frame.ciphertext };
+    const previous = frame.scope === "machine" ? this.previousMachineKey : this.previousSessionKeys.get(frame.sessionId ?? "");
+    const plain = secretboxOpen(sealed, key) ?? (previous === undefined ? null : secretboxOpen(sealed, previous));
+    if (plain === null) {
+      // A key that does not open the frame is most likely a key the machine has rotated since the
+      // grant this client holds (issue #870: every revocation rotates). Re-fetched once per scope
+      // per key change; this frame is lost, the next one is not.
+      const scope = `${frame.scope}:${frame.sessionId ?? ""}`;
+      if (!this.unopenableRefetched.has(scope)) {
+        this.unopenableRefetched.add(scope);
+        // A fetch that failed recovered nothing, so the scope may ask again on its next frame; one
+        // that succeeded keeps the mark until a *different* key arrives (see acceptGrant).
+        void this.refetchOnce().then((ok) => {
+          if (!ok) this.unopenableRefetched.delete(scope);
+        });
+      }
+      return;
+    }
     const event = decodeDaemonFrame(plain);
     if (!event) return;
     if (event.type === "binary.frame") {
@@ -695,31 +831,60 @@ export class RelayTransportClient implements SessionTransport {
     for (const handler of this.handlers) handler(event);
   }
 
-  private acceptGrant(grant: KeyGrant): void {
-    const pinned = this.options.pinnedMachinePublicKey;
-    if (pinned !== undefined && grant.senderPublicKey !== pinned) {
-      // Loud, not silent. Every other drop in this file is an ordinary race — a grant still in
-      // flight, a frame that arrived before its key. This one is not recoverable by retrying and
-      // means either a misconfigured pin or a relay attempting to interpose, and a session that
-      // simply never renders with no line anywhere is indistinguishable from a bug in the transport.
-      const log = this.options.log ?? ((line: string) => console.error(line));
-      log(
-        `[cadre:relay] refused a ${grant.scope} key grant for machine=${grant.machineId}` +
-        `${grant.sessionId ? ` session=${grant.sessionId}` : ""}: it is sealed by a key this client has ` +
-        `not pinned. Either the pinned machine key is stale (re-pair) or the relay substituted its own.`,
-      );
-      return;
-    }
+  /**
+   * Returns whether a key was installed from this grant. `fetched` marks a row from a REST fetch,
+   * which may be stale: one carrying exactly the key its scope's current key replaced is a rollback
+   * and is ignored (issue #870).
+   */
+  private acceptGrant(grant: KeyGrant, fetched = false): boolean {
+    // Another machine's grant, or one for somebody else: never this client's to open, pin or
+    // install. `key.grant` is pushed to the grantee's user room, which every one of their machine
+    // transports shares, so this is the ordinary case for a fan-out rather than a hostile one --
+    // and without it one machine's key would be pinned, and its session keys filed, under another.
+    if (grant.machineId !== this.options.machineId || grant.granteeUserId !== this.options.identity.userId) return false;
+    const explicit = this.options.pinnedMachinePublicKey;
+    const pinned = explicit ?? this.options.machineKeyPins?.get(this.options.machineId);
     const senderCurve = convertPublicKey(grant.senderPublicKey);
-    if (!senderCurve) return;
-    const key = boxOpen(
+    const key = senderCurve === null ? null : boxOpen(
       { ciphertext: grant.boxedKey, nonce: grant.nonce },
       senderCurve, convertSecretKey(this.options.identity.secretKey),
     );
-    if (!key) return;
-    if (grant.scope === "machine") this.machineKey = key;
-    else if (grant.sessionId) this.sessionKeys.set(grant.sessionId, key);
-    else return;
+    if (pinned !== undefined && grant.senderPublicKey !== pinned) {
+      // A row that does not open was never addressed to this identity -- the fork dialog's own
+      // deposit, sealed *to* the machine, or another device's box (#180) -- and is dropped as
+      // quietly as any other. One that opens is a key sealed to us by somebody other than the
+      // machine we trust: a substitution, or a wrong pin. Not recoverable by retrying, so loud.
+      if (key !== null) this.reportPinMismatch(grant, pinned);
+      return false;
+    }
+    if (key === null) return false;
+    // Trust on first use (issue #876): the first sender whose grant opens is the machine's key --
+    // unless another tab or process established a different one first, which then wins.
+    if (pinned === undefined && this.options.machineKeyPins !== undefined) {
+      const trusted = this.options.machineKeyPins.trust(this.options.machineId, grant.senderPublicKey);
+      if (trusted !== grant.senderPublicKey) {
+        this.reportPinMismatch(grant, trusted);
+        return false;
+      }
+    }
+    if (fetched) {
+      const previous = grant.scope === "machine" ? this.previousMachineKey : this.previousSessionKeys.get(grant.sessionId ?? "");
+      if (previous !== undefined && key === previous) return false;
+    }
+    if (grant.scope === "machine") {
+      if (this.machineKey !== undefined && this.machineKey !== key) {
+        this.previousMachineKey = this.machineKey;
+        this.unopenableRefetched.delete("machine:");
+      }
+      this.machineKey = key;
+    } else if (grant.sessionId) {
+      const held = this.sessionKeys.get(grant.sessionId);
+      if (held !== undefined && held !== key) {
+        this.previousSessionKeys.set(grant.sessionId, held);
+        this.unopenableRefetched.delete(`session:${grant.sessionId}`);
+      }
+      this.sessionKeys.set(grant.sessionId, key);
+    } else return false;
     // Held a key: whatever was said about not having one is no longer true. Announced from here
     // rather than from the fetch so that a grant pushed over the socket counts too - it is the
     // other way a refusal ends, and the commonest one, since sharing a machine deposits a grant
@@ -732,12 +897,26 @@ export class RelayTransportClient implements SessionTransport {
      * goes on being dropped, and the notice saying so is still true. Announcing on any grant took
      * it down anyway.
      */
-    if (!this.machineKey) return;
+    if (!this.machineKey) return true;
     this.keyAccessRefusal = undefined;
     this.keyAccessDenied = false;
-    if (this.keyAccessAnnounced) return;
+    if (this.keyAccessAnnounced) return true;
     this.keyAccessAnnounced = true;
     this.options.onKeyAccessRestored?.(this.options.machineId);
+    return true;
+  }
+
+  /** A grant from a key other than the pinned one: logged every time, announced once per key. */
+  private reportPinMismatch(grant: KeyGrant, pinned: string): void {
+    const log = this.options.log ?? ((line: string) => console.error(line));
+    log(
+      `[cadre:relay] refused a ${grant.scope} key grant for machine=${grant.machineId}` +
+      `${grant.sessionId ? ` session=${grant.sessionId}` : ""}: it is sealed by a key this client has ` +
+      `not pinned. Either the pinned machine key is wrong or the relay substituted its own.`,
+    );
+    if (this.reportedKeyChanges.has(grant.senderPublicKey)) return;
+    this.reportedKeyChanges.add(grant.senderPublicKey);
+    this.options.onMachineKeyChanged?.({ machineId: grant.machineId, pinned, offered: grant.senderPublicKey });
   }
 
   /**
@@ -772,12 +951,14 @@ export class RelayTransportClient implements SessionTransport {
     this.options.onKeyAccessFailure?.(failure);
   }
 
-  private async fetchGrants(): Promise<void> {
+  /** Resolves `true` when the relay answered with a readable list, whatever it contained. */
+  private async fetchGrants(): Promise<boolean> {
     const fetchImpl = this.options.fetchImpl ?? fetch;
     const machineId = this.options.machineId;
     // Claimed on entry, so every later `reportKeyAccessFailure` from this call can be recognised as
     // this call's. See {@link keyFetchGeneration}.
     const generation = ++this.keyFetchGeneration;
+    const started = ++this.grantClock;
     /*
      * A throw still escapes, as it always has: `connect` awaits this call, so a relay that cannot
      * be reached at all keeps failing the connection outright rather than leaving a live-looking
@@ -805,7 +986,7 @@ export class RelayTransportClient implements SessionTransport {
         reason: `the relay refused the key grants (${res.status})`,
         permanent: res.status === 401 || res.status === 403,
       }, generation);
-      return;
+      return false;
     }
     let grants: unknown[];
     try {
@@ -817,7 +998,7 @@ export class RelayTransportClient implements SessionTransport {
       this.reportKeyAccessFailure({
         machineId, status: res.status, reason: `the key grants could not be read: ${reason}`, permanent: false,
       });
-      return;
+      return false;
     }
     if (!Array.isArray(grants)) {
       // Iterating a non-array threw *below* the parse guard, and every caller but `connect` voids
@@ -825,11 +1006,14 @@ export class RelayTransportClient implements SessionTransport {
       this.reportKeyAccessFailure({
         machineId, status: res.status, reason: "the key grants were not a list", permanent: false,
       });
-      return;
+      return false;
     }
     for (const raw of grants) {
       const parsed = KeyGrant.safeParse(raw);
-      if (parsed.success) this.acceptGrant(parsed.data);
+      if (!parsed.success) continue;
+      // A push for this scope landed after this fetch began: the push is newer. See appliedAt.
+      if ((this.appliedAt.get(scopeOf(parsed.data)) ?? 0) > started) continue;
+      this.acceptGrant(parsed.data, true);
     }
     /*
      * A 200 is not the same thing as a key.
@@ -850,20 +1034,32 @@ export class RelayTransportClient implements SessionTransport {
         permanent: false,
       });
     }
+    return true;
   }
 
-  private async refetchOnce(): Promise<void> {
-    if (this.refetching) return;
-    this.refetching = true;
+  private async refetchOnce(): Promise<boolean> {
+    // An overlapping miss shares the fetch already in flight, and its answer.
+    if (this.refetching) return this.refetching;
+    this.refetching = this.refetchNow();
+    return this.refetching;
+  }
+
+  private async refetchNow(): Promise<boolean> {
     try {
-      await this.fetchGrants();
+      return await this.fetchGrants();
     } catch {
       // Swallowed *here only*: every caller of this one `void`s it, so a rethrow becomes an
       // unhandled rejection rather than anything a user or a caller can act on. It has already been
       // reported by `fetchGrants`, and the next miss tries again.
+      return false;
     } finally {
       // allow another refetch after this one settles (one-shot per miss burst)
-      this.refetching = false;
+      this.refetching = undefined;
     }
   }
+}
+
+/** A grant's scope as the push/fetch ordering keys it: the scope, and the session for a session key. */
+function scopeOf(grant: KeyGrant): string {
+  return `${grant.scope}:${grant.sessionId ?? ""}`;
 }

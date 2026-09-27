@@ -28,6 +28,19 @@ func SetUserRecoveryKey(t *testing.T, dsn, userID, recoveryPublicKey, recoveryCo
 		"set the recovery key", userID, nullable(recoveryPublicKey), nullable(recoveryCodeWrap))
 }
 
+// SeedUserRootWrap inserts one row of `public."UserRootWrap"` directly.
+//
+// Deliberately *not* paired to `User."recoveryCodeWrap"`, unlike `Session.UpsertRootWrap`: the
+// divergence between the table and the legacy column is exactly what the read-through's tie-break
+// is about, and a fixture that kept them in step could not express it.
+func SeedUserRootWrap(t *testing.T, dsn, userID, kind, wrap string) {
+	t.Helper()
+	execFixture(t, dsn,
+		`INSERT INTO public."UserRootWrap" ("userId", kind, wrap) VALUES ($1, $2, $3)
+		 ON CONFLICT ("userId", kind) DO UPDATE SET wrap = EXCLUDED.wrap`,
+		"seed a root wrap", userID, kind, wrap)
+}
+
 // SeedUserRecoveryWrap inserts one device wrap.
 func SeedUserRecoveryWrap(t *testing.T, dsn, userID, deviceID, boxed, nonce, senderPublicKey string) {
 	t.Helper()

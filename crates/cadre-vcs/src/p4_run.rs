@@ -102,9 +102,9 @@ impl P4Runner for RealP4Runner {
             // Taken (not borrowed) so the pipe is dropped — and therefore closed — before the
             // wait below. `p4 client -i` reads the spec to EOF; leaving the handle open here is
             // a deadlock, not a slow test.
-            let mut stdin = child.stdin.take().ok_or_else(|| VcsError::Message(
-                "p4 stdin was not piped despite input being supplied".to_string(),
-            ))?;
+            let mut stdin = child.stdin.take().ok_or_else(|| {
+                VcsError::Message("p4 stdin was not piped despite input being supplied".to_string())
+            })?;
             stdin
                 .write_all(input.as_bytes())
                 .await

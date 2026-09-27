@@ -11,6 +11,9 @@
 # can be. Two containers racing `goose up` on one database is a lock contention problem with no
 # upside, so only one of them has the migrations.
 
+# Same major.minor as the `toolchain` line in services/api/go.mod, which is the version of record.
+# The upstream `golang:` image sets GOTOOLCHAIN=local, so the build cannot read that line and uses
+# whichever 1.26 patch the image currently is (#736).
 FROM golang:1.26-alpine AS build
 WORKDIR /src
 

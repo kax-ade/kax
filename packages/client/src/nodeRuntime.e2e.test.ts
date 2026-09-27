@@ -8,7 +8,7 @@
  * has to find it and say so, and a written path has to round-trip through the daemon's config.
  */
 import { describe, it, expect, afterEach } from "vitest";
-import { DAEMON_TEST_TIMEOUT_MS, startDaemon, type RunningDaemon } from "./test-support/rust-daemon.js";
+import { DAEMON_TEST_TIMEOUT_MS, startDaemon, type RunningDaemon, loopbackTokenOf } from "./test-support/rust-daemon.js";
 import { createEngine } from "./engine/engine.js";
 import { createSessionStore } from "./store/store.js";
 import { createController } from "./store/controller.js";
@@ -29,7 +29,7 @@ describe("the Node runtime through a real daemon", () => {
     const store = createSessionStore();
     store.getState().setDaemonUrl(daemon.url);
     engine = createEngine();
-    const controller = createController(store, engine);
+    const controller = createController(store, engine, { loopbackToken: loopbackTokenOf });
     await controller.connect();
     // The daemon's own id, adopted by the local row when `daemon.info.result` lands on connect.
     const machineId = selectLocalMachineId(store.getState()) ?? "local";

@@ -1,12 +1,12 @@
-import { PluginSidebar } from "./PluginSidebar.js";
+import { GearZeroSyncNotice } from "./GearZeroSyncNotice.js";
+import { RelayOfflineBar } from "./RelayOfflineBar.js";
 import { PluginAgentTargetDialog } from "./PluginAgentTargetDialog.js";
 import { PluginTargetDialog } from "./PluginTargetDialog.js";
-import { PLUGIN_EDITOR_TYPE_ID } from "../workbench/pluginPane.js";
 import { useCallback, useEffect, useRef } from "react";
 import { WorkspaceRail } from "./WorkspaceRail.js";
-import { ProjectSwitcher } from "./ProjectSwitcher.js";
+import { MachineSwitcher } from "./MachineSwitcher.js";
 import { WorkspaceNav } from "./WorkspaceNav.js";
-import { WorkspacePageHost } from "./workspacePages/WorkspacePageHost.js";
+import { pageUnderneathOf, WorkspacePageHost } from "./workspacePages/WorkspacePageHost.js";
 import { SettingsModal, type SettingsSection } from "./SettingsModal.js";
 import { WorkbenchPart } from "./WorkbenchPart.js";
 import { RelayAuthRequired } from "./RelayAuthRequired.js";
@@ -16,6 +16,7 @@ import { AppUpdateNotice } from "./AppUpdateNotice.js";
 import { DaemonStoppedNotice } from "./DaemonStoppedNotice.js";
 import { DaemonUpdateNotice } from "./DaemonUpdateNotice.js";
 import { StaleEngineNotice } from "./StaleEngineNotice.js";
+import { KeyTrustNotice } from "./KeyTrustNotice.js";
 import { DaemonActions } from "./DaemonControls.js";
 import { EngineStarting } from "./EngineStarting.js";
 import { useLocalDaemonControls } from "../daemon/context.js";
@@ -25,7 +26,8 @@ import { useKeybindings } from "../hooks/useKeybindings.js";
 import { useRememberedSession } from "../hooks/useRememberedSession.js";
 import { usePlatform } from "../platform/context.js";
 import { useController, useSessionState, useStoreApi } from "../react/context.js";
-import { createRelayRegistry, MACHINE_LIST_UNAVAILABLE, onMachineRosterStale } from "../relay/registry.js";
+import { createRelayRegistry, onMachineRosterStale } from "../relay/registry.js";
+import { clearRegistryProblems, reportRegistryFailure } from "../relay/credentialRefusal.js";
 import { selectActiveServer, selectActiveRelayUrl, selectRequiresRelayAuth } from "../store/context.js";
 import { PortalOutlet } from "../workbench/portals.js";
 import { activeSessionEditor, draftPaneMachineId } from "../workbench/draftPane.js";
@@ -34,9 +36,11 @@ import {
   initSessionPanes,
   openSessionEditor,
   refreshSessionLabels,
+  sessionEditorOpen,
   refreshSessionTitleBars,
   setSessionLabelSource,
 } from "../workbench/panes.js";
+import { keepsHomeAway } from "../workbench/homeEditors.js";
 import { openSubagentEditor } from "../workbench/subagentPane.js";
 import { setShellLabelSource } from "../workbench/shellPane.js";
 import { attachBuddyLayout } from "../workbench/buddyLayout.workbench.js";
@@ -44,7 +48,7 @@ import { BUDDY_DEGRADED, BUDDY_REFERENCE_CAP, type BuddyLayoutHandle } from "../
 import { useWorkbenchStarted } from "../workbench/useWorkbenchStarted.js";
 import { WorkbenchProblems } from "../workbench/WorkbenchProblems.js";
 import { PluginWidgetLayer } from "./PluginWidgetLayer.js";
-import { clearWorkbenchProblem, reportWorkbenchProblem } from "../workbench/problems.js";
+import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { watchWorkbenchTheme } from "../workbench/theme.js";
 import { watchSessionLabels } from "./sessionLabels.js";
 import { useState } from "react";
@@ -85,6 +89,8 @@ export function AppShell() {
   const server = useSessionState(selectActiveServer);
   const setMachines = useSessionState((s) => s.setMachines);
   const applyRegistryEvent = useSessionState((s) => s.applyRegistryEvent);
+  const setRelayReachability = useSessionState((s) => s.setRelayReachability);
+  const setDaemonBindings = useSessionState((s) => s.setDaemonBindings);
   const connection = useSessionState((s) => s.connection);
   const connectionError = useSessionState((s) => s.connectionError);
   const daemonUrl = useSessionState((s) => s.daemonUrl);
@@ -174,7 +180,17 @@ export function AppShell() {
    * `WorkbenchPart`) the sidebar and editor parts themselves. See `useWorkbenchStarted`.
    */
   const workbenchStarted = useWorkbenchStarted();
-  useKeybindings(keybindings);
+  /*
+    Whether the close chord has a chat to close (#975), read synchronously at the keystroke. Not a
+    draft: CADRE's handler leaves an unsent chat alone, since closing one discards what was typed.
+    VS Code's own Ctrl/Cmd+W still closes a draft's tab from outside a text field, exactly as it did
+    before #975 - that is the stock close-tab gesture, not something this chord adds.
+  */
+  const chatEditorActive = useCallback(() => {
+    const s = store.getState();
+    return s.sessionEditorActive === true && s.activeDraftMachineId === undefined && s.activeSessionId !== undefined;
+  }, [store]);
+  useKeybindings(keybindings, chatEditorActive);
   /*
     Puts the reader back in the chat the newly-entered workspace's project was last left on, once
     that workspace's roster has landed. Mounted here rather than beside the chat list because it is
@@ -200,14 +216,15 @@ export function AppShell() {
   }, [daemonNeedsSettings, openSettings, settingsOpen]);
 
   /**
-   * The local workspace's home page, opened by a **condition** rather than by a control (design
+   * The workspace's home page, opened by a **condition** rather than by a control (design
    * 2026-09-06 §4.1).
    *
-   * Three clauses, each load-bearing:
+   * Two clauses, each load-bearing. **Both kinds of workspace** since #944: the empty editor became
+   * a start page in a shared workspace too. Which page is drawn is `WorkspacePageHost`'s decision,
+   * by the context's kind. The local one is about the box the reader is sitting at (D9), and a
+   * shared one gets only workspace-wide actions, so neither offers a button that is not the
+   * reader's to press.
    *
-   * - **local context only** (D9). Every step the page carries is about the box the reader is
-   *   sitting at; on a relay workspace the machine may be somebody else's and none of the buttons
-   *   would be theirs to press. A relay workspace keeps the empty editor it has.
    * - **no session open, and no draft either.** This *is* the empty editor for a local workspace, so
    *   it belongs exactly where the watermark was — but a **new chat is not a session**: `+` opens a
    *   draft tab under a synthetic id and leaves `activeSessionId` alone, so a condition that read
@@ -226,7 +243,7 @@ export function AppShell() {
   const workspaceRoute = useWorkspaceRoute();
   const activeDraftMachineId = useSessionState((s) => s.activeDraftMachineId);
   const activeContextId = useSessionState((s) => s.active.contextId);
-  const [projectPluginEditors, setProjectPluginEditors] = useState<{ contextId: string; open: boolean }>();
+  const [pluginEditors, setPluginEditors] = useState<{ contextId: string; open: boolean }>();
   useEffect(() => {
     if (!workbenchStarted) return;
     let cancelled = false;
@@ -234,9 +251,14 @@ export function AppShell() {
     void import("@codingame/monaco-vscode-api").then(async ({ getService, IEditorService }) => {
       const editors = await getService(IEditorService);
       if (cancelled) return;
-      const refresh = () => setProjectPluginEditors({ contextId: activeContextId, open: editors.editors.some((editor) =>
-        editor.typeId === PLUGIN_EDITOR_TYPE_ID && "workspacePath" in editor && editor.workspacePath !== undefined
-        && "contextId" in editor && editor.contextId === activeContextId) });
+      // Any editor that is content keeps home away, not only a plugin tab (#944): see `keepsHomeAway`.
+      const refresh = () => setPluginEditors({
+        contextId: activeContextId,
+        open: editors.editors.some((editor) => keepsHomeAway(
+          { typeId: editor.typeId, ...("contextId" in editor ? { contextId: editor.contextId } : {}) },
+          activeContextId,
+        )),
+      });
       subscription = editors.onDidEditorsChange(refresh);
       refresh();
     }).catch((error: unknown) => { if (!cancelled) reportWorkbenchProblem("Could not inspect plugin tabs", error); });
@@ -244,8 +266,8 @@ export function AppShell() {
   }, [activeContextId, workbenchStarted]);
   useEffect(() => {
     // Inspect this connection before deciding it is empty; a previous connection's snapshot is stale.
-    if (workbenchStarted && projectPluginEditors?.contextId !== activeContextId) return;
-    if (activeContextKind !== "local" || activeId !== undefined || activeDraftMachineId !== undefined || projectPluginEditors?.open) {
+    if (workbenchStarted && pluginEditors?.contextId !== activeContextId) return;
+    if (activeContextKind === undefined || activeId !== undefined || activeDraftMachineId !== undefined || pluginEditors?.open) {
       // A draft that has just been opened has to take the page away, not merely fail to open it:
       // the reader pressed `+` while home was on screen, which is the ordinary route in.
       if (workspaceRoute?.page === "home") closeWorkspacePage();
@@ -253,17 +275,21 @@ export function AppShell() {
     }
     if (workspaceRoute !== undefined && workspaceRoute.page !== "home") return;
     openLocalHome();
-  }, [activeContextId, activeContextKind, activeDraftMachineId, activeId, projectPluginEditors, workbenchStarted, workspaceRoute]);
+  }, [activeContextId, activeContextKind, activeDraftMachineId, activeId, pluginEditors, workbenchStarted, workspaceRoute]);
+  // What dismissing a page reveals, so the page's `<` names where it really goes. See
+  // `pageUnderneathOf` for the order the facts are read in.
+  const sessionEditorActive = useSessionState((s) => s.sessionEditorActive);
+  const pageUnderneath = pageUnderneathOf({
+    sessionOpen: activeId !== undefined,
+    draftOpen: activeDraftMachineId !== undefined,
+    editorOpen: pluginEditors?.contextId === activeContextId && pluginEditors.open,
+    sessionEditorActive,
+  });
 
   /*
-    And it goes away when the workspace stops being local -- joining a relay, or switching to one.
-    Without this the home page would sit over a relay workspace describing a machine that workspace
-    has nothing to do with, and its own opening condition could never take it away again.
+    Switching between a local and a shared workspace keeps home open: the page it draws follows the
+    context (#944), so the local machine's page is never left over a shared workspace.
   */
-  useEffect(() => {
-    if (activeContextKind === "local") return;
-    if (workspaceRoute?.page === "home") closeWorkspacePage();
-  }, [activeContextKind, workspaceRoute]);
 
   // Tab titles. The pane module must not import the store, so the store is pushed
   // to it instead - once, and refreshed only when a rename or a first user message
@@ -336,7 +362,20 @@ export function AppShell() {
       .then((api) => {
         if (cancelled) return;
         disposable = api.onDidChangeActiveSession((sessionId) => {
-          if (!sessionId) return;
+          /*
+            No session editor is active: the reader is on a plugin tab, Settings, the Plugin Store or
+            Members. The active project is *derived* from the focused tab, so there is now no active
+            project, and the sidebar clears it.
+
+            `activeSessionId` is deliberately left where it was. It is what reopens the chat when the
+            plugin tab closes, and the early return this branch replaced is why the two facts had to
+            become separate fields -- see `SessionState.sessionEditorActive`.
+          */
+          if (!sessionId) {
+            store.getState().setSessionEditorActive(false);
+            return;
+          }
+          store.getState().setSessionEditorActive(true);
           /*
             A draft tab is not a session and `Controller.openSession` refuses it, so before this
             branch existed activating one moved nothing: the sidebar went on highlighting whichever
@@ -354,10 +393,38 @@ export function AppShell() {
           controller.openSession(sessionId);
         });
         closed = api.onDidCloseSession((sessionId) => {
-          // Only drafts. A closed session tab leaves the session alone by design - that is what
-          // makes a tab a view of it rather than the thing itself.
+          // A closed session tab leaves the session alone by design - that is what makes a tab a
+          // view of it rather than the thing itself. It is never stopped, ended or deleted here.
           const draftMachineId = draftPaneMachineId(sessionId);
-          if (draftMachineId === undefined) return;
+          if (draftMachineId === undefined) {
+            /*
+              **But the chat on screen is deselected with it (#975).** Before this, closing the
+              session's tab left `activeSessionId` behind: the sidebar went on highlighting the row,
+              the start page could not come back (its condition is "no session open"), and the
+              editor area sat blank with nothing to take the reader anywhere.
+
+              Only the *selected* session, and only when no draft is taking its place. Buddy mode
+              closes the outgoing session's tab when another conversation or a new chat arrives: by
+              then `activeSessionId` already names the newcomer, or `activeDraftMachineId` is set and
+              the draft-close branch below relies on the old id to put the chat back. An input is
+              disposed only once no group still shows it, so a session open in a split that loses one
+              of its two tabs is still selected.
+
+              `deselectSession` forgets it in every remembered slot too, so neither the remembered-
+              session hook nor a reload reopens what the reader just closed. If another session tab takes focus next, the
+              active-editor mirror above selects it again.
+            */
+            const s = store.getState();
+            if (
+              s.activeSessionId === sessionId
+              && s.activeDraftMachineId === undefined
+              // A copy in another group (a restored split) still shows it: still selected.
+              && !sessionEditorOpen(sessionId)
+            ) {
+              s.deselectSession(sessionId);
+            }
+            return;
+          }
           store.getState().closeDraft(draftMachineId);
           /*
             Closing the new chat puts you back on the chat you were on. Not politeness: buddy mode's
@@ -501,6 +568,18 @@ export function AppShell() {
       // on the floor and every picker looks like a relay with no machines.
       onMachines: (machines) => setMachines(machines, server.serverId),
       onRegistryEvent: (event) => applyRegistryEvent(event, server.serverId),
+      // Under the server id like the two above, and for the same reason: this registry's answers
+      // belong to the membership it was built for, not to whichever context happens to be active
+      // when a socket event lands.
+      onReachability: (state) => setRelayReachability(state, server.serverId),
+      // Revoked or suspended while the live socket was down: told the same way as at start, and
+      // nothing is left armed to ask again.
+      onRefused: (error) => {
+        if (cancelledStart) return;
+        if (retryTimer !== undefined) clearTimeout(retryTimer);
+        retryTimer = undefined;
+        reportRegistryFailure(error, server, attempt);
+      },
     });
     /*
      * Reported, not swallowed. `.catch(() => undefined)` meant a relay that refused the handshake or
@@ -510,19 +589,52 @@ export function AppShell() {
      * same start again, and success clears the notice.
      */
     let cancelledStart = false;
+    /**
+     * Come back to a `start` that failed, on a widening schedule.
+     *
+     * **Without this a boot with an unreachable relay never recovers.** `start` only opens the event
+     * socket on its success path, so four failed attempts leave no socket — and the socket's own
+     * redial is what the rest of the design leans on for "it comes back by itself". The end state
+     * was a client that stayed offline until somebody found a button, which is precisely the
+     * experience the offline mode exists to improve. Raised by an independent review.
+     *
+     * Doubling from four seconds to a minute, and a ceiling rather than an attempt limit for
+     * `MultiMachineTransport`'s reason: a relay that is down because somebody is restarting it
+     * should be picked up without anyone pressing anything, and one attempt a minute is not a loop.
+     */
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryDelay = 4_000;
     const attempt = (): void => {
       // Guarded at the top, not only in the handlers. The Retry button lives on inside the problem
       // entry, so it can be pressed after this effect was cleaned up - a switch to another relay, or
       // the window closing - and starting *this* registry then would authenticate and open a socket
       // for a context nobody is looking at, writing its roster under the old server id.
       if (cancelledStart) return;
+      if (retryTimer !== undefined) {
+        clearTimeout(retryTimer);
+        retryTimer = undefined;
+      }
       registry
         .start()
-        .then(() => {
-          if (!cancelledStart) clearWorkbenchProblem(MACHINE_LIST_UNAVAILABLE);
+        .then((outcome) => {
+          /*
+            **Only the start that actually did it may report success.** A superseded loop resolves
+            too - it abandons at its next checkpoint rather than throwing - and treating that as
+            success cleared the outage notice and reset the backoff on behalf of a loop that gave
+            up, while the surviving start was still failing. Two of these race routinely now that a
+            timer sits beside the Retry button. Raised by a second review.
+          */
+          if (cancelledStart || outcome === "superseded") return;
+          clearRegistryProblems();
+          retryDelay = 4_000;
         })
         .catch((error: unknown) => {
-          if (!cancelledStart) reportWorkbenchProblem(MACHINE_LIST_UNAVAILABLE, error, { retry: attempt });
+          if (cancelledStart) return;
+          // A revoked device or a suspended account is said as such, and not retried: the relay
+          // answered, and asking it again every minute cannot change its answer (#203 §F).
+          if (reportRegistryFailure(error, server, attempt) === "final") return;
+          retryTimer = setTimeout(attempt, retryDelay);
+          retryDelay = Math.min(60_000, retryDelay * 2);
         });
     };
     attempt();
@@ -540,21 +652,61 @@ export function AppShell() {
     const offStale = onMachineRosterStale(() => {
       if (cancelledStart) return;
       void registry.refresh().then(
-        () => { if (!cancelledStart) clearWorkbenchProblem(MACHINE_LIST_UNAVAILABLE); },
+        () => {
+          if (cancelledStart) return;
+          clearRegistryProblems();
+          /*
+            And the armed retry goes with it. A refresh that got through has a live socket behind it
+            (`refreshRoster` opens one when there is none), and letting the timer fire afterwards
+            would run `start` — which tears that socket down and re-authenticates, for nothing. The
+            reachable path is: boot offline (timer armed), press the offline bar's Retry, succeed,
+            then lose the socket seconds later. Raised by a second review.
+          */
+          if (retryTimer !== undefined) {
+            clearTimeout(retryTimer);
+            retryTimer = undefined;
+          }
+          retryDelay = 4_000;
+        },
         (error: unknown) => {
-          if (!cancelledStart) reportWorkbenchProblem(MACHINE_LIST_UNAVAILABLE, error, { retry: attempt });
+          // A device revoked mid-session is refused here first, and is told the same way - and a
+          // retry an earlier failed start armed goes with it, or it would ask again anyway.
+          if (cancelledStart) return;
+          if (reportRegistryFailure(error, server, attempt) === "final" && retryTimer !== undefined) {
+            clearTimeout(retryTimer);
+            retryTimer = undefined;
+          }
         },
       );
     });
     return () => {
       offStale();
       cancelledStart = true;
+      // The pending retry goes with the effect. `cancelledStart` already makes it a no-op, but an
+      // armed timer over a relay the user has left is a minute of an event loop nobody wants.
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
       // The notice goes with the registry it belonged to: its Retry is now inert, and a dead button
       // over a relay the user has already left is worse than no notice at all.
-      clearWorkbenchProblem(MACHINE_LIST_UNAVAILABLE);
+      clearRegistryProblems();
       registry.stop();
     };
-  }, [server, setMachines, applyRegistryEvent]);
+  }, [server, setMachines, applyRegistryEvent, setRelayReachability]);
+
+  /*
+    The daemon's own `(relayUrl, machineId)` bindings, mirrored into the store.
+
+    The probe is a hook and the fan-out reconciler is not a component, so the value has to cross into
+    store state for the offline bypass to read it (`selectBoundLocalMachineId`). Value-compared inside
+    `setDaemonBindings`, because the probe repolls every 10s and the reconciler runs on every store
+    update - an identical roster of bindings would otherwise schedule a reconcile pass on a timer.
+
+    There is no probe in a browser tab, so `bindings` is `undefined` there and the bypass is
+    desktop-only by construction rather than by a target check.
+  */
+  const daemonBindings = localDaemon.status?.info?.bindings;
+  useEffect(() => {
+    setDaemonBindings(daemonBindings);
+  }, [daemonBindings, setDaemonBindings]);
 
   return (
     // `data-layout-mode` is what the buddy column colours in `styles.css` hang off. An attribute
@@ -562,6 +714,13 @@ export function AppShell() {
     // time, and a stylesheet that reads it cannot get into the state where two modes' rules both
     // apply. Written on the shell root so the workbench, which mounts below it, is in scope.
     <div className="flex h-full min-h-0 flex-col bg-background text-foreground" data-layout-mode={layoutMode}>
+      <GearZeroSyncNotice />
+      {/*
+        Above the workbench and outside it, because it explains the state of everything below: the
+        sidebar's cached rows, the greyed relay controls, and the read-only conversations all point
+        back at this one sentence.
+      */}
+      <RelayOfflineBar />
       {/*
         §3's panel gaps: 6px between the three columns and 6px around them, with the app
         background showing through. The radius is on `.cadre-part-host` (styles.css) and
@@ -592,7 +751,7 @@ export function AppShell() {
           6px gap and the radius doing the rest.
         */}
         <div className="surface-pop flex w-72 shrink-0 flex-col overflow-hidden rounded-lg bg-card text-sm">
-          <ProjectSwitcher />
+          <MachineSwitcher />
           {/*
             Under the workspace title, above everything that lists conversations.
 
@@ -603,13 +762,15 @@ export function AppShell() {
             Members are somewhere you go rather than a mode that covers the app.
           */}
           <WorkspaceNav />
-          <PluginSidebar />
           <PluginAgentTargetDialog />
           <PluginTargetDialog />
           {/* Beside `SpawnFailureNotice` because it is there for the same reason: the failures
               with no surface are the ones nobody diagnoses. This one (#451) is an engine older
               than the app, which otherwise presents as a feature that does not exist. */}
           <StaleEngineNotice />
+          {/* #924: a device this machine refused to seal keys to. Local status only, so the relay
+              it may be reporting on is not the messenger. */}
+          <KeyTrustNotice />
           {/* The two halves of an update, in the order they occur: the app half is offered first
               and costs nothing, and clearing it is what produces the daemon half. Both sit here
               rather than in Settings for `StaleEngineNotice`'s reason — the reader who needs them
@@ -640,7 +801,7 @@ export function AppShell() {
           <WorkbenchPart name="editor" ariaLabel="editor" className="h-full w-full" />
           {/* Before the two notices below, deliberately: a settings page you cannot use because
               the relay is unreachable must not cover the notice that says so. */}
-          <WorkspacePageHost onOpenSettings={openSettings} />
+          <WorkspacePageHost onOpenSettings={openSettings} underneath={pageUnderneath} />
           {showRelayAuthRequired ? (
             <div className="absolute inset-0 z-10 bg-background/95">
               <RelayAuthRequired relayUrl={activeRelayUrl} />

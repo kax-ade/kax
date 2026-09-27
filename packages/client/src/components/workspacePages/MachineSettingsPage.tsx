@@ -1,10 +1,13 @@
 import { useState } from "react";
 import type { Vendor } from "@cadre/protocol";
-import { useT, type MessageKey } from "../../i18n/index.js";
+import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { MachineSectionBody } from "../machine/MachineSectionBody.js";
-import { MACHINE_SECTIONS, PROVIDER_VENDORS, VENDOR_LABELS, type MachineSettingsSection } from "../machine/sections.js";
+import { EXPERIMENTAL_VENDORS, MACHINE_SECTIONS, PROVIDER_VENDORS, VENDOR_LABELS, type MachineSettingsSection } from "../machine/sections.js";
+import { ExperimentalBadge } from "../ExperimentalBadge.js";
 import type { MachineSettingsRoute } from "./route.js";
+import { EYEBROW } from "../ui/typography.js";
+import { NAV_ROW, navRowState } from "../ui/nav.js";
 
 /**
  * The rail's entries live in `machine/sections.ts`, shared with App Settings › This machine (design
@@ -116,7 +119,7 @@ export function MachineSettingsPage({
             <div key={s.id} className="pt-1">
               <div
                 id="machine-settings-providers-group"
-                className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground"
+                className={`${EYEBROW} px-2 py-1`}
               >
                 {t(s.labelKey)}
               </div>
@@ -136,8 +139,9 @@ export function MachineSettingsPage({
                       // rows at `w-44` in a full-width page leave the rail well short of scrolling,
                       // so the structure can be spatial rather than a disclosure.
                       className={cn(
-                        "w-full rounded-md py-1 pl-5 pr-2 text-left text-xs",
-                        here ? "bg-background font-medium" : "hover:bg-background/60",
+                        NAV_ROW,
+                        "flex items-center gap-1.5 pl-5",
+                        navRowState(here),
                       )}
                       onClick={() => {
                         setSection("providers");
@@ -145,6 +149,8 @@ export function MachineSettingsPage({
                       }}
                     >
                       {VENDOR_LABELS[candidate]}
+                      {/* The space is for the accessible name ("Gemini Experimental"); flex drops it visually. */}
+                      {EXPERIMENTAL_VENDORS.has(candidate) ? <>{" "}<ExperimentalBadge /></> : null}
                     </button>
                   );
                 })}
@@ -157,10 +163,7 @@ export function MachineSettingsPage({
               aria-current={s.id === current.id ? "page" : undefined}
               // `bg-background` for the selected row, like `SettingsModal`: this column is
               // itself `bg-accent`, so accent on accent would make the selection invisible.
-              className={cn(
-                "w-full rounded-md px-2 py-1 text-left text-xs",
-                s.id === current.id ? "bg-background font-medium" : "hover:bg-background/60",
-              )}
+              className={cn(NAV_ROW, "px-2", navRowState(s.id === current.id))}
               onClick={() => setSection(s.id)}
             >
               {t(s.labelKey)}

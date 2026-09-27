@@ -57,7 +57,7 @@ describe("pluginFrameEntry", () => {
 
 describe("bundledPluginManifest", () => {
   it("answers for the seven packages this build ships and nothing else", () => {
-    for (const id of ["asset-studio", "desktop-pet", "ui-studio", "3d-previewer", "godot-play", "zero-theme", "gear-zero-sync"]) {
+    for (const id of ["cadre.asset-studio", "cadre.desktop-pet", "cadre.ui-studio", "cadre.3d-previewer", "cadre.godot-play", "cadre.zero-theme", "cadre.gear-zero-sync"]) {
       expect(bundledPluginManifest(id)?.id, id).toBe(id);
     }
     expect(bundledPluginManifest("aseprite")).toBeUndefined();
@@ -65,7 +65,7 @@ describe("bundledPluginManifest", () => {
   });
 
   it("names a frame/ document for every editor and widget it ships", () => {
-    for (const id of ["asset-studio", "desktop-pet", "ui-studio", "3d-previewer", "godot-play", "gear-zero-sync"]) {
+    for (const id of ["cadre.asset-studio", "cadre.desktop-pet", "cadre.ui-studio", "cadre.3d-previewer", "cadre.godot-play", "cadre.gear-zero-sync"]) {
       const manifest = bundledPluginManifest(id)!;
       const frames = manifest.contributions.filter((c) => c.kind === "editor" || c.kind === "widget");
       expect(frames.length, id).toBeGreaterThan(0);
@@ -123,7 +123,7 @@ describe("bundled plugin registries agree", () => {
   it("every declared icon names a glyph and a tone the client draws", () => {
     for (const manifest of bundledPluginManifests()) {
       if (!manifest.icon) continue;
-      expect(["canvas", "volume", "interface", "play", "companion", "theme"], `${manifest.id}: glyph`).toContain(manifest.icon.glyph);
+      expect(["canvas", "volume", "interface", "play", "companion", "theme", "sync", "help", "library"], `${manifest.id}: glyph`).toContain(manifest.icon.glyph);
       expect(["violet", "emerald", "sky", "rose", "amber", "slate"], `${manifest.id}: tone`).toContain(manifest.icon.tone);
     }
   });
@@ -134,8 +134,7 @@ describe("bundled plugin registries agree", () => {
       from art this build ships, so its `icon.svg` is never *needed* by the app -- but the file is
       what proves a stranger's package can have artwork at all: the daemon reports the file it found
       (`MachinePluginState.iconFile`) and `PluginIcon` renders those bytes for a manifest with no
-      glyph. Deleting the six files would leave that path with nothing exercising it here.
-      gear-zero-sync has neither, deliberately, and draws its first contribution's kind.
+      glyph. Deleting those files would leave that path with nothing exercising it here.
     */
     for (const dir of manifestDirs) {
       const manifest = JSON.parse(readFileSync(resolve(PLUGINS_DIR, dir, "manifest.json"), "utf8")) as { icon?: unknown };

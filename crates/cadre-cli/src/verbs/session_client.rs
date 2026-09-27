@@ -18,14 +18,11 @@
 //! writes `buffered`, and two locks would let a `spawned` event land between them and lose the
 //! line into a buffer nobody flushes again.
 //!
-//! # `awaitingPromptAnswer` and `awaitingRequestId` are one field here
+//! # Approval prompts are a FIFO
 //!
-//! The TypeScript holds a closure *and* the id it answers. The closure only ever calls
-//! `respond(requestId, …)`, and every site that clears one clears the other, so the pair carries
-//! exactly one bit of information more than the id alone does — and that bit is `is_some()`.
-//! Collapsing them is a simplification of the *representation*, not of the behaviour: the
-//! withdrawal branch still compares ids before taking the prompt back, which is the whole point of
-//! the second variable (`session-client.ts:31-39`).
+//! Vendors can request several approvals concurrently. Keep each id with its rendered prompt,
+//! display only the front, and advance after a decision or withdrawal. Replacing one parked id
+//! loses the older requests and can forward approval answers as ordinary agent input.
 //!
 //! # Schema looseness this preserves
 //!
@@ -59,6 +56,7 @@
 //! 3. **A spawn that produces no session is an error**, by refusal, by deadline, or by the input
 //!    ending. It used to be `Ok(())`, which is how a terminal exited 0 having delivered nothing.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -67,11 +65,13 @@ use cadre_protocol::generated::{
     PermissionDecisionDecision, PermissionDecisionScope, SessionAttach, SessionInput,
     SessionLifecycleChange, SessionSpawn, SpawnArgs, TurnAcquire, TurnRelease, Vendor,
 };
-use cadre_transport::session_transport::SessionTransport;
+use cadre_transport::session_transport::{SessionTransport, TransportCloseInfo, TransportMode};
 use cadre_transport::ClientError;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use super::session_format::{field, format_event, or_chain, or_else, or_empty, strictly_equals};
+use super::session_format::{
+    approval_text, field, format_event, or_chain, or_else, or_empty, strictly_equals,
+};
 
 /// How long a `--machine` spawn waits for its session before giving up (issue #181).
 ///
@@ -125,13 +125,26 @@ pub enum RunSessionError {
     /// variants apart even where `Display` cannot, and filing an attach's failure under `Spawn` puts
     /// a wrong answer in front of whoever matches on it next. (Raised by an independent review.)
     Attach(String),
+    /// The connection went away **on its own** after it opened — the daemon hung up (a refused
+    /// loopback token closes the socket without a word), or the relay ended it for good. Issue
+    /// #799: before this the run never listened for a close, so a daemon that refused the token
+    /// left `cadre spawn` waiting forever on a socket that could no longer answer.
+    ///
+    /// `info` is what the transport reported; `message` is the whole sentence for the user,
+    /// rendered once where the transport's mode (and so the right hint) is known.
+    Closed {
+        info: TransportCloseInfo,
+        message: String,
+    },
 }
 
 impl std::fmt::Display for RunSessionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Transport(err) => write!(f, "{err}"),
-            Self::Spawn(message) | Self::Attach(message) => write!(f, "{message}"),
+            Self::Spawn(message) | Self::Attach(message) | Self::Closed { message, .. } => {
+                write!(f, "{message}")
+            }
         }
     }
 }
@@ -140,7 +153,7 @@ impl std::error::Error for RunSessionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Transport(err) => Some(err),
-            Self::Spawn(_) | Self::Attach(_) => None,
+            Self::Spawn(_) | Self::Attach(_) | Self::Closed { .. } => None,
         }
     }
 }
@@ -177,6 +190,9 @@ pub struct RunSessionOptions {
     pub permissions: PermissionPolicy,
     pub user_id: String,
     pub name: String,
+    /// The loopback capability token for `client.hello` (#746). `Some` only for a direct dial of
+    /// this machine's daemon; a relay transport has its identity stamped by the relay.
+    pub token: Option<String>,
     pub lock: bool,
     pub stdout: LineSink,
     pub stderr: LineSink,
@@ -190,8 +206,11 @@ struct State {
     session_id: Option<String>,
     counter: u64,
     buffered: Vec<String>,
-    /// The request the parked `y/N` answers. See the module docs for why this is one field.
-    awaiting: Option<String>,
+    /// Pending (request id, rendered prompt) pairs; `y/N` always answers the displayed front.
+    awaiting: VecDeque<(String, String)>,
+    /// An external retirement can leave an already typed `y` in stdin. Require the next id,
+    /// including when the replacement request arrives after an interval with an empty queue.
+    approval_changed: bool,
     turn_acquired: bool,
     /// A refusal the daemon stamped with **this run's** spawn `requestId`, before any session
     /// existed. Read by [`drive`]'s loop, which ends the run with it.
@@ -207,6 +226,10 @@ struct State {
     /// `created` that names someone else's request is positively not ours, so it must not fall
     /// through to the heuristic". (Raised by an independent review.)
     daemon_correlates: bool,
+    /// Set when the transport reported that the connection went away on its own (#799). Once set,
+    /// nothing this run sends can arrive and nothing it waits for can come, so every wait below
+    /// treats it as an answer.
+    closed: Option<TransportCloseInfo>,
 }
 
 /// Everything both tasks share.
@@ -228,7 +251,12 @@ struct Session {
     /// Whether adopting a session must be followed by a `session.attach` — see
     /// [`SessionTransport::session_events_require_attach`] and issue #181.
     attach_on_adopt: bool,
-    /// Woken when the run has an answer it cannot wait for: a correlated spawn refusal.
+    /// Whether this run's `client.hello` carried a loopback token. Read only by the sentence a
+    /// silent close ends with, because the likely cause differs: no token means this CLI found no
+    /// `daemon.lock` for the URL it dialled, a token means the lock belongs to some other daemon.
+    token_sent: bool,
+    /// Woken when the run has an answer it cannot wait for: a correlated spawn refusal, or the
+    /// connection closing under it.
     failed: tokio::sync::Notify,
     /// Woken when the spawn has an answer of *either* kind — the session was adopted, or it was
     /// refused. Separate from [`Self::failed`] rather than folded into it, because the two are read
@@ -265,7 +293,9 @@ impl Session {
         if !self.lock || state.turn_acquired {
             return;
         }
-        let Some(session_id) = Self::ready(state) else { return };
+        let Some(session_id) = Self::ready(state) else {
+            return;
+        };
         self.client.send(&ClientCommand::TurnAcquire(TurnAcquire {
             session_id,
             r#type: TurnAcquire::TYPE.to_string(),
@@ -275,7 +305,9 @@ impl Session {
 
     /// `sendInput` — `clientMsgId` is `${userId}-${counter++}`, per run, from zero.
     fn send_input(&self, state: &mut State, text: &str) {
-        let Some(session_id) = Self::ready(state) else { return };
+        let Some(session_id) = Self::ready(state) else {
+            return;
+        };
         let client_msg_id = format!("{}-{}", self.user_id, state.counter);
         state.counter += 1;
         self.client.send(&ClientCommand::SessionInput(SessionInput {
@@ -313,17 +345,18 @@ impl Session {
         }
         state.session_id = Some(session_id.to_string());
         if self.attach_on_adopt {
-            self.client.send(&ClientCommand::SessionAttach(SessionAttach {
-                // **Zero, not `last_seq + 1`.** Nothing seq-numbered has reached this run yet: the
-                // only event it has seen is the lifecycle, which carries no `seq` and is not in the
-                // session's replay buffer at all (`Session::buffered` holds `session.event`s). So
-                // zero is the one value that neither skips the session's opening events nor
-                // re-delivers anything already rendered — and it is what `cadre attach` sends for
-                // the same reason.
-                from_seq: 0,
-                session_id: session_id.to_string(),
-                r#type: SessionAttach::TYPE.to_string(),
-            }));
+            self.client
+                .send(&ClientCommand::SessionAttach(SessionAttach {
+                    // **Zero, not `last_seq + 1`.** Nothing seq-numbered has reached this run yet: the
+                    // only event it has seen is the lifecycle, which carries no `seq` and is not in the
+                    // session's replay buffer at all (`Session::buffered` holds `session.event`s). So
+                    // zero is the one value that neither skips the session's opening events nor
+                    // re-delivers anything already rendered — and it is what `cadre attach` sends for
+                    // the same reason.
+                    from_seq: 0,
+                    session_id: session_id.to_string(),
+                    r#type: SessionAttach::TYPE.to_string(),
+                }));
         }
         self.acquire_turn(&mut state);
         // `for (const line of buffered) sendInput(line); buffered.length = 0;`
@@ -337,18 +370,82 @@ impl Session {
         self.settled.notify_one();
     }
 
+    /// The transport's connection went away on its own. First report wins; both waits are woken,
+    /// because the run may be in the input loop (`failed`) or past a closed pipe (`settled`).
+    fn on_closed(&self, info: &TransportCloseInfo) {
+        {
+            let mut state = self.state.lock().expect("session state");
+            if state.closed.is_some() {
+                return;
+            }
+            state.closed = Some(info.clone());
+        }
+        self.failed.notify_one();
+        self.settled.notify_one();
+    }
+
+    /// The error a closed connection ends the run with. `None` while the connection is up.
+    fn closed_error(&self) -> Option<RunSessionError> {
+        let state = self.state.lock().expect("session state");
+        let info = state.closed.clone()?;
+        let adopted = Self::ready(&state).is_some();
+        let unsent = if adopted { 0 } else { state.buffered.len() };
+        drop(state);
+        // The token hint only for the close that looks like a refusal: a direct connection, closed
+        // with no status before anything was adopted. A session that was running proves the token
+        // was accepted, and a close that carries a code has said something else.
+        let refusal_shaped = self.client.transport_info().mode == TransportMode::Direct
+            && !adopted
+            && matches!(info.code, None | Some(1005));
+        let hint = refusal_shaped.then_some(if self.token_sent {
+            TokenHint::Refused
+        } else {
+            TokenHint::NoneFound
+        });
+        Some(closed_error(info, hint, unsent))
+    }
+
     /// `respond` — always `scope: "once"`. A CLI answering for a session it may share must not
     /// widen a decision to every later call.
     fn respond(&self, state: &State, request_id: &str, decision: PermissionDecisionDecision) {
-        let Some(session_id) = Self::ready(state) else { return };
-        self.client.send(&ClientCommand::PermissionDecision(PermissionDecision {
-            decision,
-            request_id: request_id.to_string(),
-            scope: PermissionDecisionScope::Once,
-            session_id,
-            r#type: PermissionDecision::TYPE.to_string(),
-            user_id: self.user_id.clone(),
-        }));
+        let Some(session_id) = Self::ready(state) else {
+            return;
+        };
+        self.client
+            .send(&ClientCommand::PermissionDecision(PermissionDecision {
+                decision,
+                request_id: request_id.to_string(),
+                scope: PermissionDecisionScope::Once,
+                session_id,
+                r#type: PermissionDecision::TYPE.to_string(),
+                user_id: self.user_id.clone(),
+            }));
+    }
+
+    /// Called under the same lock that changes the front, before stdin can answer it.
+    fn show_permission(&self, state: &State) {
+        if let Some((id, prompt)) = state.awaiting.front() {
+            let answer = if state.approval_changed {
+                format!(
+                    "y {}",
+                    approval_text(&serde_json::to_string(id).expect("string JSON"))
+                )
+            } else {
+                "y".to_string()
+            };
+            (self.stderr)(&format!("{prompt} — approve? [{answer}/N]"));
+        }
+    }
+
+    fn retire_permission(state: &mut State, request_id: &str) -> bool {
+        if let Some(index) = state.awaiting.iter().position(|(id, _)| id == request_id) {
+            state.awaiting.remove(index);
+            if index == 0 {
+                state.approval_changed = true;
+                return true;
+            }
+        }
+        false
     }
 
     /// The `onEvent` body, verbatim in order.
@@ -383,7 +480,9 @@ impl Session {
             }
             return;
         }
-        let DaemonEvent::SessionEvent(session_event) = event else { return };
+        let DaemonEvent::SessionEvent(session_event) = event else {
+            return;
+        };
         let kind = session_event.event.kind;
         let d = session_event.event.data.as_ref();
 
@@ -401,6 +500,19 @@ impl Session {
             }
             return;
         }
+        match Self::ready(&self.state.lock().expect("session state")) {
+            Some(id) if id != session_event.session_id => return,
+            None if matches!(
+                kind,
+                EventKind::PermissionRequest
+                    | EventKind::PermissionWithdrawn
+                    | EventKind::ApprovalResolved
+            ) =>
+            {
+                return
+            }
+            _ => {}
+        }
         if kind == EventKind::PermissionRequest {
             let request_id = or_empty(field(d, "requestId"));
             match self.permissions {
@@ -413,52 +525,61 @@ impl Session {
                     self.respond(&state, &request_id, PermissionDecisionDecision::Deny);
                 }
                 PermissionPolicy::Prompt => {
-                    // Parked **before** the prompt is printed, and the order is the whole point.
-                    //
-                    // Node cannot get this wrong: its event callback runs to completion before the
-                    // input loop resumes, so "print" and "record" are one step whatever their
-                    // order. Here the reader is a concurrent task, and printing first opens a
-                    // window in which the user can already see `approve? [y/N]`, type `y`, and have
-                    // the input loop find nothing awaiting an answer -- sending it to the agent as
-                    // ordinary input while the permission stays parked forever.
-                    self.state.lock().expect("session state").awaiting = Some(request_id);
-                    (self.stderr)(&format!("{} — approve? [y/N]", format_event(session_event)));
+                    let mut state = self.state.lock().expect("session state");
+                    if !state.awaiting.iter().any(|(id, _)| id == &request_id) {
+                        let prompt = format_event(session_event);
+                        state.awaiting.push_back((request_id, prompt));
+                        if state.awaiting.len() == 1 {
+                            self.show_permission(&state);
+                        }
+                    }
                 }
             }
             return;
         }
         if kind == EventKind::PermissionWithdrawn {
             let request_id = or_empty(field(d, "requestId"));
-            // Cleared before it is announced, for the reason the prompt above is recorded before it
-            // is printed: between the two, a concurrently typed `y` would be answered against a
-            // request the daemon has already withdrawn.
-            {
-                let mut state = self.state.lock().expect("session state");
-                if state.awaiting.as_deref() == Some(request_id.as_str()) {
-                    state.awaiting = None;
-                }
-            }
+            let mut state = self.state.lock().expect("session state");
+            let changed = Self::retire_permission(&mut state, &request_id);
             // Said out loud, because the alternative is a prompt that silently stops meaning
             // anything: a user who has been staring at `? Bash — approve? [y/N]` for ten minutes
             // needs to be told the question was taken away, not left to discover it by answering.
             (self.stderr)(&format!(
-                "↩ {request_id} withdrawn: {}",
-                or_else(field(d, "reason"), "it can no longer be answered")
+                "↩ {} withdrawn: {}",
+                approval_text(&request_id),
+                approval_text(&or_else(field(d, "reason"), "it can no longer be answered"))
             ));
+            if changed {
+                self.show_permission(&state);
+            }
             return;
         }
         if kind == EventKind::ApprovalResolved {
+            let mut state = self.state.lock().expect("session state");
+            let changed = Self::retire_permission(&mut state, &or_empty(field(d, "requestId")));
             // Somebody else's decision is news; this run's own is not.
-            if strictly_equals(field(d, "userId"), &self.user_id) {
+            if !changed && strictly_equals(field(d, "userId"), &self.user_id) {
                 return;
             }
-            let verb =
-                if strictly_equals(field(d, "decision"), "allow") { "approved" } else { "denied" };
+            let verb = if strictly_equals(field(d, "decision"), "allow") {
+                "approved"
+            } else {
+                "denied"
+            };
+            // A local decider's name is only what its connection claimed (#893).
+            let suffix = if strictly_equals(field(d, "origin"), "local") {
+                " (local, unverified)"
+            } else {
+                ""
+            };
             (self.stdout)(&format!(
-                "{} {verb} {}",
-                or_chain(field(d, "name"), field(d, "userId"), "?"),
-                or_empty(field(d, "requestId"))
+                "{}{suffix} {verb} {}",
+                approval_text(&or_chain(field(d, "name"), field(d, "userId"), "?")),
+                approval_text(&or_empty(field(d, "requestId")))
             ));
+            if changed {
+                self.show_permission(&state);
+            }
             return;
         }
         if kind == EventKind::Error {
@@ -494,10 +615,12 @@ impl Session {
 ///
 /// # Errors
 ///
-/// Only [`SessionTransport::connect`] can fail. The TypeScript's `runSession` rejects with
-/// whatever `connect()` threw and `cli.ts` prints it as `error: <message>`; the cleanup in the
-/// `finally` runs either way, which is what the "unsubscribes even when connect() rejects" test
-/// pins.
+/// [`RunSessionError::Transport`] when [`SessionTransport::connect`] fails — the TypeScript's
+/// `runSession` rejects with whatever `connect()` threw and `cli.ts` prints it as
+/// `error: <message>`. [`RunSessionError::Spawn`] / [`RunSessionError::Attach`] when the spawn or
+/// attach produced no session, and [`RunSessionError::Closed`] when the connection went away under
+/// the run (#799). The cleanup in the `finally` runs on every path, which is what the "unsubscribes
+/// even when connect() rejects" test pins.
 pub async fn run_session(options: RunSessionOptions) -> Result<(), RunSessionError> {
     let RunSessionOptions {
         client,
@@ -505,6 +628,7 @@ pub async fn run_session(options: RunSessionOptions) -> Result<(), RunSessionErr
         permissions,
         user_id,
         name,
+        token,
         lock,
         stdout,
         stderr,
@@ -522,6 +646,7 @@ pub async fn run_session(options: RunSessionOptions) -> Result<(), RunSessionErr
         lock,
         spawning,
         spawn_request_id: spawning.then(mint_request_id),
+        token_sent: token.is_some(),
         failed: tokio::sync::Notify::new(),
         settled: tokio::sync::Notify::new(),
         stdout,
@@ -538,8 +663,19 @@ pub async fn run_session(options: RunSessionOptions) -> Result<(), RunSessionErr
     let handler = Arc::clone(&session);
     let subscription =
         client.on_event(Arc::new(move |event: &DaemonEvent| handler.on_event(event)));
+    // Registered before `connect()`, as `run_wrapper` does: a daemon that hangs up straight after
+    // the upgrade — which is how it refuses a loopback token — is the case that must end the run
+    // rather than leave it waiting (#799). A close this run asks for (`client.close()` below) is
+    // never reported, so the ordinary end of a run does not trip it.
+    let closes = Arc::clone(&session);
+    let close_subscription = client.on_close(Arc::new(move |info: &TransportCloseInfo| {
+        closes.on_closed(info)
+    }));
 
-    let outcome = drive(&session, &client, &start, &user_id, &name, &mut input).await;
+    let outcome = drive(
+        &session, &client, &start, &user_id, &name, token, &mut input,
+    )
+    .await;
 
     // The `finally`, in its order: release the lease, unsubscribe, close.
     {
@@ -554,6 +690,7 @@ pub async fn run_session(options: RunSessionOptions) -> Result<(), RunSessionErr
         }
     }
     drop(subscription);
+    drop(close_subscription);
     client.close().await;
     outcome
 }
@@ -565,18 +702,25 @@ async fn drive(
     start: &RunSessionStart,
     user_id: &str,
     name: &str,
+    token: Option<String>,
     input: &mut UnboundedReceiver<String>,
 ) -> Result<(), RunSessionError> {
     client.connect().await?;
     client.send(&ClientCommand::ClientHello(ClientHello {
         name: name.to_string(),
         protocol_version: None,
-        token: None,
+        token,
         r#type: ClientHello::TYPE.to_string(),
         user_id: user_id.to_string(),
     }));
     match start {
-        RunSessionStart::Spawn { vendor, cwd, adapter_id, model, endpoint } => {
+        RunSessionStart::Spawn {
+            vendor,
+            cwd,
+            adapter_id,
+            model,
+            endpoint,
+        } => {
             // The conditional spreads of `session-client.ts:135-139`. `skip_serializing_if` on
             // every optional field is what makes an absent one *absent* rather than an explicit
             // `null`, which is a different message on the wire.
@@ -618,6 +762,9 @@ async fn drive(
             // immediately, so the loopback path does not wait at all.
             let deadline = tokio::time::Instant::now() + ATTACH_KEY_DEADLINE;
             while !client.session_scope_ready(session_id) {
+                if let Some(err) = session.closed_error() {
+                    return Err(err);
+                }
                 if tokio::time::Instant::now() >= deadline {
                     return Err(RunSessionError::Attach(format!(
                         "session {session_id} is in the relay's registry, but no key for it \
@@ -657,16 +804,19 @@ async fn drive(
         // survive its future being dropped when another `select!` arm wins, and tokio's does — but
         // the cost of not relying on that is one uncontended lock per line, and the cost of being
         // wrong is a terminal that waits forever with its own refusal already printed above it.
-        if session.state.lock().expect("session state").spawn_refusal.is_some() {
-            break;
+        {
+            let state = session.state.lock().expect("session state");
+            if state.spawn_refusal.is_some() || state.closed.is_some() {
+                break;
+            }
         }
         let line = tokio::select! {
             line = input.recv() => match line {
                 Some(line) => line,
                 None => break,
             },
-            // A refusal the daemon stamped with this run's spawn id. There is nothing left to wait
-            // for: no session was created and none will be.
+            // A refusal the daemon stamped with this run's spawn id, or the connection closing
+            // under this run. Either way there is nothing left to wait for.
             () = session.failed.notified() => break,
             () = &mut deadline, if session.attach_on_adopt && !session.adopted() => {
                 // **Asked again after waking**, because the guard above was evaluated before this
@@ -684,15 +834,38 @@ async fn drive(
         // The lock is taken once per line and released before the next `await`, which is the
         // closest Rust gets to the TypeScript's "nothing else runs until I yield".
         let mut state = session.state.lock().expect("session state");
-        if let Some(request_id) = state.awaiting.take() {
+        let approval_id = line
+            .trim()
+            .split_once(char::is_whitespace)
+            .filter(|(answer, _)| is_yes(answer))
+            .and_then(|(_, id)| serde_json::from_str::<String>(id.trim()).ok());
+        if let Some((request_id, _)) = state.awaiting.front() {
+            let explicit_yes = approval_id.as_ref() == Some(request_id);
+            if state.approval_changed
+                && !explicit_yes
+                && !matches!(line.trim().to_ascii_lowercase().as_str(), "" | "n" | "no")
+            {
+                (session.stderr)("The previous approval ended elsewhere. Include the displayed request id to approve this command.");
+                session.show_permission(&state);
+                continue;
+            }
+            let (request_id, _) = state.awaiting.pop_front().expect("pending approval");
             // `/^y(es)?$/i.test(line.trim())` — anchored, case-insensitive, and `yes` or `y` only.
             // `.trim()` is JavaScript's, which strips whitespace at both ends.
-            let decision = if is_yes(&line) {
+            let decision = if is_yes(&line) || explicit_yes {
                 PermissionDecisionDecision::Allow
             } else {
                 PermissionDecisionDecision::Deny
             };
             session.respond(&state, &request_id, decision);
+            if explicit_yes {
+                state.approval_changed = false;
+            }
+            session.show_permission(&state);
+            continue;
+        }
+        if state.approval_changed && (is_yes(&line) || approval_id.is_some()) {
+            (session.stderr)("That approval has ended; there is no pending command to approve.");
             continue;
         }
         if Session::ready(&state).is_none() {
@@ -720,7 +893,9 @@ async fn drive(
     if session.spawning {
         let unresolved = {
             let state = session.state.lock().expect("session state");
-            Session::ready(&state).is_none() && state.spawn_refusal.is_none()
+            Session::ready(&state).is_none()
+                && state.spawn_refusal.is_none()
+                && state.closed.is_none()
         };
         if unresolved {
             // A permit `notify_one` stored before this future existed is still consumed by it, so an
@@ -729,8 +904,9 @@ async fn drive(
             // `timeout_at`, against the instant computed before the loop: whatever the loop already
             // spent waiting is spent, and this is the remainder of the same minute rather than a new
             // one.
-            let timed_out =
-                tokio::time::timeout_at(spawn_deadline_at, session.settled.notified()).await.is_err();
+            let timed_out = tokio::time::timeout_at(spawn_deadline_at, session.settled.notified())
+                .await
+                .is_err();
             // **The deadline's own sentence**, not the generic one. Reaching here having waited the
             // whole window is the failure the in-loop arm exists to explain, and only the arm could
             // explain it while a terminal stayed open — a pipe waited the same minute and was then
@@ -755,6 +931,22 @@ async fn drive(
     // `Ok(())` whatever the answer, so `echo hi | cadre spawn --machine other` exited 0 having put
     // the line in a buffer nothing ever flushed. A spawn that adopted nothing delivered nothing,
     // and that is a failure however the run ended.
+    //
+    // A refusal outranks a close: a daemon that said why and then hung up has already given the
+    // better sentence. Anything else that saw the connection close ends in failure (#799) — an
+    // attach or an adopted session included, because a run whose connection died mid-session did
+    // not end the way its user asked it to.
+    let refused = session
+        .state
+        .lock()
+        .expect("session state")
+        .spawn_refusal
+        .is_some();
+    if !refused {
+        if let Some(err) = session.closed_error() {
+            return Err(err);
+        }
+    }
     let state = session.state.lock().expect("session state");
     if !session.spawning || Session::ready(&state).is_some() {
         return Ok(());
@@ -773,6 +965,64 @@ async fn drive(
             }
         ),
     }))
+}
+
+/// Which likely cause a silent direct close is annotated with. See [`closed_error`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TokenHint {
+    /// No token went out: this CLI found no `daemon.lock` token for the URL it dialled.
+    NoneFound,
+    /// A token went out and the daemon hung up anyway: the lock is some other daemon's.
+    Refused,
+}
+
+/// The transport's own words for a close nobody explained (`cadre-transport`'s pump). Replaced
+/// rather than quoted, because "connection closed: the daemon connection closed" says it twice.
+const GENERIC_DAEMON_CLOSE: &str = "the daemon connection closed";
+
+/// The sentence a run ends with when its connection closed under it (#799).
+///
+/// Says the close code and reason when the transport has them, because those are what tell a
+/// protocol refusal from a daemon exit. A close shaped like a loopback-token refusal — the daemon
+/// refuses a `client.hello` it does not recognise by closing without a status — also gets the
+/// likeliest cause named, which is the CLI reading a different state directory than the daemon it
+/// dialled, or dialling it by an address the lock does not record.
+fn closed_error(
+    info: TransportCloseInfo,
+    hint: Option<TokenHint>,
+    unsent: usize,
+) -> RunSessionError {
+    let reason = info.reason.as_deref().filter(|reason| !reason.is_empty());
+    let what = match reason {
+        None => "the connection closed".to_string(),
+        Some(GENERIC_DAEMON_CLOSE) => "the daemon closed the connection".to_string(),
+        Some(reason) => format!("connection closed: {reason}"),
+    };
+    let code = info
+        .code
+        .map(|code| format!(" (close code {code})"))
+        .unwrap_or_default();
+    let hint = match hint {
+        None => "",
+        Some(TokenHint::NoneFound) => {
+            ". It closes a connection that presents no loopback token, and this CLI found none: it \
+             reads the token from `daemon.lock` in its state directory (CADRE_CONFIG_DIR, else \
+             ~/.cadre), and only for the lock's own `ws://127.0.0.1:<port>` URL — check that the \
+             daemon was started with the same state directory and that --url matches it"
+        }
+        Some(TokenHint::Refused) => {
+            ". It closes a connection whose loopback token it does not recognise: the `daemon.lock` \
+             this CLI read belongs to a different daemon — check that CADRE_CONFIG_DIR (else \
+             ~/.cadre) is the state directory of the daemon at this URL"
+        }
+    };
+    let discarded = match unsent {
+        0 => String::new(),
+        1 => " (1 line was not delivered)".to_string(),
+        many => format!(" ({many} lines were not delivered)"),
+    };
+    let message = format!("{what}{code}{hint}{discarded}");
+    RunSessionError::Closed { info, message }
 }
 
 /// What a spawn is told when nothing ever answered it.
@@ -828,7 +1078,7 @@ mod tests {
         SessionEvent, SessionEventEvent, SessionLifecycle, Turn, Viewer,
     };
     use cadre_transport::host::{EventHandler, Subscription};
-    use cadre_transport::session_transport::BoxFuture;
+    use cadre_transport::session_transport::{BoxFuture, CloseHandler};
     use serde_json::{json, Value};
     use tokio::sync::mpsc;
 
@@ -850,19 +1100,41 @@ mod tests {
         /// predates the attach wait is unaffected. A `Mutex` rather than a plain `bool` so a test can
         /// let the key arrive mid-run, which is the case the poll exists for.
         no_session_key: Mutex<bool>,
+        /// `on_close` subscribers. Keyed for the same reason as [`Self::handlers`].
+        close_handlers: Arc<Mutex<Vec<(u64, CloseHandler)>>>,
     }
 
     impl FakeTransport {
+        /// The connection going away on its own — the daemon hanging up, as it does on a refused
+        /// loopback token (#799).
+        fn hang_up(&self, code: Option<u16>, reason: &str) {
+            let info = TransportCloseInfo {
+                code,
+                reason: Some(reason.to_string()),
+            };
+            let handlers = self.close_handlers.lock().expect("close handlers").clone();
+            for (_, handler) in handlers {
+                handler(&info);
+            }
+        }
+
         /// A transport that behaves like the relay: a session's events reach this client only once
         /// it has attached.
         fn relay() -> Self {
-            Self { room_scoped: true, ..Self::default() }
+            Self {
+                room_scoped: true,
+                ..Self::default()
+            }
         }
 
         /// A relay holding no key for the session — what a session its machine has stopped serving
         /// looks like: the grant was never published and never will be.
         fn relay_without_the_session_key() -> Self {
-            Self { room_scoped: true, no_session_key: Mutex::new(true), ..Self::default() }
+            Self {
+                room_scoped: true,
+                no_session_key: Mutex::new(true),
+                ..Self::default()
+            }
         }
 
         /// The grant arriving, as `accept_grant` would deliver it.
@@ -877,7 +1149,10 @@ mod tests {
         /// Every command of one type, in send order — `find` answers only the first, which cannot
         /// tell "attached once" from "attached, then attached again".
         fn all(&self, r#type: &str) -> Vec<Value> {
-            self.sent().into_iter().filter(|c| c["type"] == json!(r#type)).collect()
+            self.sent()
+                .into_iter()
+                .filter(|c| c["type"] == json!(r#type))
+                .collect()
         }
 
         /// The types sent, in order. What an ordering assertion is made against.
@@ -930,7 +1205,10 @@ mod tests {
             self.handlers.lock().expect("handlers").push((id, handler));
             let handlers = Arc::clone(&self.handlers);
             Subscription::new(move || {
-                handlers.lock().expect("handlers").retain(|(found, _)| *found != id);
+                handlers
+                    .lock()
+                    .expect("handlers")
+                    .retain(|(found, _)| *found != id);
             })
         }
 
@@ -938,6 +1216,36 @@ mod tests {
             Box::pin(async move {
                 *self.closed.lock().expect("closed") = true;
             })
+        }
+
+        fn on_close(&self, handler: CloseHandler) -> Subscription {
+            let mut next = self.next_handler.lock().expect("next handler");
+            let id = *next;
+            *next += 1;
+            self.close_handlers
+                .lock()
+                .expect("close handlers")
+                .push((id, handler));
+            let handlers = Arc::clone(&self.close_handlers);
+            Subscription::new(move || {
+                handlers
+                    .lock()
+                    .expect("close handlers")
+                    .retain(|(found, _)| *found != id);
+            })
+        }
+
+        /// Reported truthfully, because the close sentence (#799) reads it: a relay close must not
+        /// be answered with "check your loopback token".
+        fn transport_info(&self) -> cadre_transport::session_transport::TransportInfo {
+            cadre_transport::session_transport::TransportInfo {
+                mode: if self.room_scoped {
+                    TransportMode::Relay
+                } else {
+                    TransportMode::Direct
+                },
+                relay_only: false,
+            }
         }
 
         fn session_events_require_attach(&self) -> bool {
@@ -955,7 +1263,10 @@ mod tests {
 
     fn session_event(session_id: &str, kind: EventKind, data: Value) -> DaemonEvent {
         DaemonEvent::SessionEvent(SessionEvent {
-            event: SessionEventEvent { data: Some(data), kind },
+            event: SessionEventEvent {
+                data: Some(data),
+                kind,
+            },
             request_id: None,
             seq: 0,
             session_id: session_id.to_string(),
@@ -994,6 +1305,7 @@ mod tests {
 
     fn summary(session_id: &str) -> cadre_protocol::generated::SessionSummary {
         cadre_protocol::generated::SessionSummary {
+            repo_root: None,
             permission_mode: None,
             conversation_id: None,
             cwd: ".".to_string(),
@@ -1019,6 +1331,9 @@ mod tests {
             tracked: None,
             vendor: Vendor::Claude,
             worktree_id: None,
+            automated: None,
+            spawn_source: None,
+            spawn_source_detail: None,
         }
     }
 
@@ -1037,12 +1352,11 @@ mod tests {
     fn turn(holder: Option<(&str, &str)>) -> DaemonEvent {
         DaemonEvent::Turn(Turn {
             expires_at: holder.map(|_| "2026-01-01T00:00:00.000Z".to_string()),
-            holder: holder
-                .map(|(user_id, name)| Viewer {
-                    name: name.into(),
-                    user_id: user_id.into(),
-                    avatar: None,
-                }),
+            holder: holder.map(|(user_id, name)| Viewer {
+                name: name.into(),
+                user_id: user_id.into(),
+                avatar: None,
+            }),
             session_id: "s-1".to_string(),
             taken_from: None,
             r#type: Turn::TYPE.to_string(),
@@ -1069,7 +1383,11 @@ mod tests {
         }
 
         fn line(&self, text: &str) {
-            self.input.as_ref().expect("input").send(text.to_string()).expect("send");
+            self.input
+                .as_ref()
+                .expect("input")
+                .send(text.to_string())
+                .expect("send");
         }
 
         /// `input.close(); await done;`
@@ -1081,13 +1399,19 @@ mod tests {
         /// The same, for the one case where the run is expected to reject.
         async fn end_with_error(&mut self) -> RunSessionError {
             self.input = None;
-            (&mut self.run).await.expect("join").expect_err("the run must reject")
+            (&mut self.run)
+                .await
+                .expect("join")
+                .expect_err("the run must reject")
         }
 
         /// Wait for a run that ends itself — a spawn refusal or a deadline — with the input stream
         /// still open, which is what a real terminal looks like.
         async fn await_error(&mut self) -> RunSessionError {
-            (&mut self.run).await.expect("join").expect_err("the run must reject")
+            (&mut self.run)
+                .await
+                .expect("join")
+                .expect_err("the run must reject")
         }
     }
 
@@ -1110,6 +1434,7 @@ mod tests {
                 permissions,
                 user_id: "u".to_string(),
                 name: "cli".to_string(),
+                token: Some("t-0746".to_string()),
                 lock,
                 stdout: Arc::new(move |line: &str| {
                     out_sink.lock().expect("out").push(line.to_string());
@@ -1121,7 +1446,12 @@ mod tests {
             })
             .await
         });
-        Harness { input: Some(tx), out, errs, run }
+        Harness {
+            input: Some(tx),
+            out,
+            errs,
+            run,
+        }
     }
 
     fn spawn_start() -> RunSessionStart {
@@ -1139,6 +1469,228 @@ mod tests {
     /// wait rather than a scheduling artefact.
     async fn flush() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    /// Issue #799: a daemon that hangs up before the spawn is answered — how it refuses a loopback
+    /// token — ends the run with the close, rather than leaving a terminal that waits forever. The
+    /// input stream stays **open**, which is what an interactive `cadre spawn` looks like and the
+    /// case that used to hang.
+    #[tokio::test]
+    async fn a_daemon_that_hangs_up_before_the_spawn_is_answered_ends_the_run() {
+        let client = Arc::new(FakeTransport::default());
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
+        flush().await;
+        harness.line("hello");
+        flush().await;
+        client.hang_up(Some(4001), "go away");
+        let err = tokio::time::timeout(Duration::from_secs(5), harness.await_error())
+            .await
+            .expect("the run must end promptly once the connection closed");
+        let RunSessionError::Closed { info, message } = &err else {
+            panic!("expected a close, got {err:?}");
+        };
+        assert_eq!(info.code, Some(4001));
+        assert!(
+            message.contains("go away") && message.contains("close code 4001"),
+            "{message}"
+        );
+        // A close that carries a status has said why; the token guess would be noise beside it.
+        assert!(!message.contains("state directory"), "{message}");
+        assert!(message.contains("1 line was not delivered"), "{message}");
+    }
+
+    /// The close a refused token produces — no status, before anything was adopted — names the
+    /// likely cause, and which one depends on whether this run sent a token at all.
+    #[tokio::test]
+    async fn a_silent_close_before_adoption_names_the_token_cause_it_can_see() {
+        // The harness sends a token, so the lock it came from is the suspect.
+        let client = Arc::new(FakeTransport::default());
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
+        flush().await;
+        client.hang_up(None, "the daemon connection closed");
+        let message = harness.await_error().await.to_string();
+        assert!(
+            message.starts_with("the daemon closed the connection"),
+            "{message}"
+        );
+        assert!(
+            message.contains("belongs to a different daemon"),
+            "{message}"
+        );
+
+        // No token at all: the CLI found no lock for this URL.
+        let client = Arc::new(FakeTransport::default());
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let transport = Arc::clone(&client);
+        let run = tokio::spawn(async move {
+            run_session(RunSessionOptions {
+                client: transport,
+                start: spawn_start(),
+                permissions: PermissionPolicy::Allow,
+                user_id: "u".to_string(),
+                name: "cli".to_string(),
+                token: None,
+                lock: false,
+                stdout: Arc::new(|_: &str| {}),
+                stderr: Arc::new(|_: &str| {}),
+                input: rx,
+            })
+            .await
+        });
+        flush().await;
+        client.hang_up(None, "the daemon connection closed");
+        let message = tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .expect("prompt")
+            .expect("join")
+            .expect_err("a close is a failure")
+            .to_string();
+        assert!(
+            message.contains("found none") && message.contains("state directory"),
+            "{message}"
+        );
+    }
+
+    /// A refusal the daemon stamped with this run's spawn, followed by the socket closing: the
+    /// daemon's own sentence wins, because it says why and the close only says that it happened.
+    #[tokio::test]
+    async fn a_refusal_outranks_the_close_that_follows_it() {
+        let client = Arc::new(FakeTransport::default());
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
+        flush().await;
+        let request_id = spawn_request_id(&client);
+        client.emit(&spawn_refusal(
+            Some(&request_id),
+            "no adapter for vendor claude (id fake)",
+        ));
+        client.hang_up(None, "the daemon connection closed");
+        let err = tokio::time::timeout(Duration::from_secs(5), harness.await_error())
+            .await
+            .expect("prompt");
+        assert!(
+            matches!(&err, RunSessionError::Spawn(message) if message.contains("no adapter")),
+            "{err:?}"
+        );
+    }
+
+    /// A relay spawn still waiting for its session ends on a terminal relay close, inside its
+    /// minute-long deadline, and is not told to check a loopback token it never used.
+    #[tokio::test]
+    async fn a_relay_spawn_ends_on_a_terminal_close_without_the_token_hint() {
+        let client = Arc::new(FakeTransport::relay());
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
+        flush().await;
+        client.hang_up(None, "the relay closed this connection");
+        let err = tokio::time::timeout(Duration::from_secs(5), harness.await_error())
+            .await
+            .expect("well inside the spawn deadline");
+        let message = err.to_string();
+        assert!(matches!(err, RunSessionError::Closed { .. }), "{message}");
+        assert!(
+            message.contains("the relay closed this connection"),
+            "{message}"
+        );
+        assert!(!message.contains("state directory"), "{message}");
+    }
+
+    /// The same close, with stdin already at EOF (`echo hi | cadre spawn`): the post-loop wait for
+    /// the spawn's answer must wake on it rather than sit out its whole deadline.
+    #[tokio::test]
+    async fn a_close_after_stdin_ended_does_not_wait_out_the_spawn_deadline() {
+        let client = Arc::new(FakeTransport::default());
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
+        flush().await;
+        harness.input = None;
+        flush().await;
+        client.hang_up(None, "the daemon connection closed");
+        let err = tokio::time::timeout(Duration::from_secs(5), harness.await_error())
+            .await
+            .expect("the run must end promptly once the connection closed");
+        assert!(matches!(err, RunSessionError::Closed { .. }), "{err:?}");
+        assert!(
+            !err.to_string().contains("close code"),
+            "no code was given: {err}"
+        );
+    }
+
+    /// A close mid-session ends an attach too, including one still waiting for its session key.
+    #[tokio::test]
+    async fn a_close_ends_an_attach_that_is_waiting_for_its_key() {
+        let client = Arc::new(FakeTransport::relay_without_the_session_key());
+        let mut harness = start(
+            Arc::clone(&client),
+            RunSessionStart::Attach {
+                session_id: "s-1".to_string(),
+            },
+            PermissionPolicy::Allow,
+            false,
+        );
+        flush().await;
+        client.hang_up(None, "the relay closed this connection");
+        let err = tokio::time::timeout(Duration::from_secs(5), harness.await_error())
+            .await
+            .expect("well inside the ten-second key deadline");
+        assert!(matches!(err, RunSessionError::Closed { .. }), "{err:?}");
+        let message = err.to_string();
+        assert!(
+            message.contains("the relay closed this connection"),
+            "{message}"
+        );
+        // Not a direct connection, so the loopback-token hint would be a wrong answer.
+        assert!(!message.contains("state directory"), "{message}");
+    }
+
+    /// A session already running when the daemon goes away is a failure too: the run did not end
+    /// the way its user asked it to, and exiting 0 would say it had.
+    #[tokio::test]
+    async fn a_close_mid_session_ends_the_run_as_a_failure() {
+        let client = Arc::new(FakeTransport::default());
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
+        flush().await;
+        client.emit(&spawned("s-1"));
+        flush().await;
+        client.hang_up(None, "the daemon connection closed");
+        let err = tokio::time::timeout(Duration::from_secs(5), harness.await_error())
+            .await
+            .expect("the run must end promptly once the connection closed");
+        assert!(matches!(err, RunSessionError::Closed { .. }), "{err:?}");
+        // A running session proves the token was accepted; the daemon went away for another
+        // reason, and pointing at the state directory would send the user the wrong way.
+        assert!(!err.to_string().contains("state directory"), "{err}");
+        assert!(
+            *client.closed.lock().expect("closed"),
+            "the finally still closes the transport"
+        );
     }
 
     /// `session-client.test.ts`: "sends spawn, captures sessionId, renders text, routes input".
@@ -1170,10 +1722,15 @@ mod tests {
         let mut spawn = client.sent()[1].clone();
         let request_id = spawn["requestId"].take();
         assert!(
-            request_id.as_str().is_some_and(|id| id.starts_with("spawn-")),
+            request_id
+                .as_str()
+                .is_some_and(|id| id.starts_with("spawn-")),
             "the spawn must carry its own requestId, got {request_id}"
         );
-        spawn.as_object_mut().expect("an object").remove("requestId");
+        spawn
+            .as_object_mut()
+            .expect("an object")
+            .remove("requestId");
         assert_eq!(
             spawn,
             json!({
@@ -1225,15 +1782,22 @@ mod tests {
         // test is about is the args, and they are on the wire either way.
         harness.end_with_error().await;
         let spawn = client.find("session.spawn").expect("a spawn");
-        assert_eq!(spawn["args"], json!({ "model": "opus", "endpoint": "https://p.test" }));
+        assert_eq!(
+            spawn["args"],
+            json!({ "model": "opus", "endpoint": "https://p.test" })
+        );
     }
 
     /// `session-client.test.ts`: "buffers input that arrives before the spawned status".
     #[tokio::test]
     async fn input_that_arrives_before_the_spawned_status_is_buffered_and_then_flushed() {
         let client = Arc::new(FakeTransport::default());
-        let mut harness =
-            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
         flush().await;
         harness.line("early");
         flush().await;
@@ -1258,14 +1822,16 @@ mod tests {
         let client = Arc::new(FakeTransport::default());
         let mut harness = start(
             Arc::clone(&client),
-            RunSessionStart::Attach { session_id: "s-existing".to_string() },
+            RunSessionStart::Attach {
+                session_id: "s-existing".to_string(),
+            },
             PermissionPolicy::Prompt,
             false,
         );
         flush().await;
         assert_eq!(
             client.sent()[0],
-            json!({ "type": "client.hello", "userId": "u", "name": "cli" })
+            json!({ "type": "client.hello", "userId": "u", "name": "cli", "token": "t-0746" })
         );
         assert_eq!(
             client.sent()[1],
@@ -1302,12 +1868,344 @@ mod tests {
         harness.end().await;
     }
 
+    #[tokio::test]
+    async fn simultaneous_approvals_queue_without_overwriting_or_forwarding_answers() {
+        let client = Arc::new(FakeTransport::default());
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Prompt,
+            false,
+        );
+        flush().await;
+        client.emit(&spawned("s-1"));
+        for request in ["r-1", "r-2", "r-2", "r-3"] {
+            client.emit(&session_event(
+                "s-1",
+                EventKind::PermissionRequest,
+                json!({"requestId": request, "tool": request, "input": {"command": request}}),
+            ));
+        }
+        flush().await;
+        assert_eq!(
+            harness
+                .errs()
+                .iter()
+                .filter(|s| s.contains("approve?"))
+                .count(),
+            1
+        );
+        for answer in ["yes", "no", "y"] {
+            harness.line(answer);
+        }
+        flush().await;
+        let prompts: Vec<_> = harness
+            .errs()
+            .into_iter()
+            .filter(|s| s.contains("approve?"))
+            .collect();
+        assert_eq!(prompts.len(), 3);
+        for (index, prompt) in prompts.iter().enumerate() {
+            assert!(prompt.contains(&format!("r-{}", index + 1)));
+        }
+        let decisions: Vec<_> = client
+            .sent()
+            .into_iter()
+            .filter(|c| c["type"] == "permission.decision")
+            .map(|c| (c["requestId"].clone(), c["decision"].clone()))
+            .collect();
+        assert_eq!(
+            decisions,
+            vec![
+                (json!("r-1"), json!("allow")),
+                (json!("r-2"), json!("deny")),
+                (json!("r-3"), json!("allow"))
+            ]
+        );
+        assert!(client.find("session.input").is_none());
+        harness.end().await;
+    }
+
+    #[tokio::test]
+    async fn withdrawn_and_resolved_approvals_retire_only_the_matching_queue_entry() {
+        for (kind, user_id) in [
+            (EventKind::PermissionWithdrawn, "u-2"),
+            (EventKind::ApprovalResolved, "u-2"),
+            (EventKind::ApprovalResolved, "u"),
+        ] {
+            let client = Arc::new(FakeTransport::default());
+            let mut harness = start(
+                Arc::clone(&client),
+                spawn_start(),
+                PermissionPolicy::Prompt,
+                false,
+            );
+            flush().await;
+            client.emit(&spawned("s-1"));
+            for id in ["r-1", "r-2", "r-3"] {
+                client.emit(&session_event(
+                    "s-1",
+                    EventKind::PermissionRequest,
+                    json!({"requestId": id, "tool": id}),
+                ));
+            }
+            for id in ["r-2", "unknown"] {
+                client.emit(&session_event(
+                    "s-1",
+                    kind,
+                    json!({"requestId": id, "userId": user_id, "decision": "allow"}),
+                ));
+            }
+            flush().await;
+            assert_eq!(
+                harness
+                    .errs()
+                    .iter()
+                    .filter(|s| s.contains("approve?"))
+                    .count(),
+                1
+            );
+            // The repeated resolution is an echo, not a second advancement.
+            for _ in 0..2 {
+                client.emit(&session_event(
+                    "s-1",
+                    kind,
+                    json!({"requestId": "r-1", "userId": user_id, "decision": "allow"}),
+                ));
+            }
+            flush().await;
+            let prompts: Vec<_> = harness
+                .errs()
+                .into_iter()
+                .filter(|s| s.contains("approve?"))
+                .collect();
+            assert_eq!(prompts.len(), 2);
+            assert!(prompts[1].contains("r-3"));
+            harness.line("yes \"r-3\"");
+            flush().await;
+            assert_eq!(
+                client
+                    .find("permission.decision")
+                    .map(|c| c["requestId"].clone()),
+                Some(json!("r-3"))
+            );
+            assert!(client.find("session.input").is_none());
+            harness.end().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn approval_broadcasts_from_other_sessions_cannot_be_answered_or_retire_ours() {
+        for policy in [
+            PermissionPolicy::Prompt,
+            PermissionPolicy::Allow,
+            PermissionPolicy::Deny,
+        ] {
+            let client = Arc::new(FakeTransport::default());
+            let mut harness = start(
+                Arc::clone(&client),
+                RunSessionStart::Attach {
+                    session_id: "mine".to_string(),
+                },
+                policy,
+                false,
+            );
+            flush().await;
+            client.emit(&session_event(
+                "other",
+                EventKind::PermissionRequest,
+                json!({"requestId": "same-id", "tool": "foreign"}),
+            ));
+            flush().await;
+            assert!(harness.errs().iter().all(|s| !s.contains("approve?")));
+            assert!(client.find("permission.decision").is_none());
+            client.emit(&session_event(
+                "mine",
+                EventKind::PermissionRequest,
+                json!({"requestId": "same-id", "tool": "own"}),
+            ));
+            for kind in [EventKind::PermissionWithdrawn, EventKind::ApprovalResolved] {
+                client.emit(&session_event(
+                    "other",
+                    kind,
+                    json!({"requestId": "same-id", "userId": "u", "decision": "allow"}),
+                ));
+            }
+            flush().await;
+            if matches!(policy, PermissionPolicy::Prompt) {
+                harness.line("yes");
+                flush().await;
+            }
+            assert_eq!(
+                client
+                    .sent()
+                    .iter()
+                    .filter(|c| c["type"] == "permission.decision")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                client.find("permission.decision").unwrap()["sessionId"],
+                json!("mine")
+            );
+            assert!(client.find("session.input").is_none());
+            harness.end().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn an_external_retirement_requires_the_new_id_even_across_an_empty_queue() {
+        for delayed in [false, true] {
+            let client = Arc::new(FakeTransport::default());
+            let mut harness = start(
+                Arc::clone(&client),
+                spawn_start(),
+                PermissionPolicy::Prompt,
+                false,
+            );
+            flush().await;
+            client.emit(&spawned("s-1"));
+            client.emit(&session_event(
+                "s-1",
+                EventKind::PermissionRequest,
+                json!({"requestId": "old", "tool": "old"}),
+            ));
+            if !delayed {
+                client.emit(&session_event(
+                    "s-1",
+                    EventKind::PermissionRequest,
+                    json!({"requestId": "New", "tool": "new"}),
+                ));
+            }
+            client.emit(&session_event(
+                "s-1",
+                EventKind::PermissionWithdrawn,
+                json!({"requestId": "old", "reason": "expired"}),
+            ));
+            harness.line("y");
+            flush().await;
+            assert!(client.find("permission.decision").is_none());
+            assert!(client.find("session.input").is_none());
+            if delayed {
+                client.emit(&session_event(
+                    "s-1",
+                    EventKind::PermissionRequest,
+                    json!({"requestId": "New", "tool": "new"}),
+                ));
+            }
+            for answer in ["yes", "y \"new\"", "y \"old\""] {
+                harness.line(answer);
+            }
+            flush().await;
+            assert!(client.find("permission.decision").is_none());
+            assert!(harness
+                .errs()
+                .last()
+                .unwrap()
+                .contains("approve? [y \"New\"/N]"));
+            harness.line("yes \"New\"");
+            flush().await;
+            assert_eq!(
+                client.find("permission.decision").unwrap()["requestId"],
+                "New"
+            );
+            client.emit(&session_event(
+                "s-1",
+                EventKind::PermissionRequest,
+                json!({"requestId": "last", "tool": "last"}),
+            ));
+            harness.line("y");
+            flush().await;
+            assert_eq!(
+                client
+                    .sent()
+                    .iter()
+                    .filter(|c| c["type"] == "permission.decision")
+                    .count(),
+                2
+            );
+            harness.end().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn foreign_transcript_events_do_not_mix_with_the_attached_session() {
+        let client = Arc::new(FakeTransport::default());
+        let mut harness = start(
+            Arc::clone(&client),
+            RunSessionStart::Attach {
+                session_id: "mine".to_string(),
+            },
+            PermissionPolicy::Prompt,
+            false,
+        );
+        flush().await;
+        for id in ["other", "mine"] {
+            client.emit(&session_event(
+                id,
+                EventKind::AssistantText,
+                json!({"text": id}),
+            ));
+            client.emit(&session_event(id, EventKind::Error, json!({"message": id})));
+        }
+        assert!(harness.out().iter().all(|s| !s.contains("other")));
+        assert!(harness.errs().iter().all(|s| !s.contains("other")));
+        assert!(harness.out().iter().any(|s| s.contains("mine")));
+        harness.end().await;
+    }
+
+    #[tokio::test]
+    async fn stale_denials_do_not_rearm_bare_approval_and_retired_explicit_answers_are_not_chat() {
+        let client = Arc::new(FakeTransport::default());
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Prompt,
+            false,
+        );
+        flush().await;
+        client.emit(&spawned("s-1"));
+        for id in ["A", "B", "C"] {
+            client.emit(&session_event(
+                "s-1",
+                EventKind::PermissionRequest,
+                json!({"requestId": id, "tool": id}),
+            ));
+        }
+        client.emit(&session_event(
+            "s-1",
+            EventKind::PermissionWithdrawn,
+            json!({"requestId": "A"}),
+        ));
+        harness.line("n");
+        harness.line("y");
+        flush().await;
+        let decisions: Vec<_> = client
+            .sent()
+            .into_iter()
+            .filter(|c| c["type"] == "permission.decision")
+            .collect();
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0]["requestId"], "B");
+        assert_eq!(decisions[0]["decision"], "deny");
+        client.emit(&session_event(
+            "s-1",
+            EventKind::PermissionWithdrawn,
+            json!({"requestId": "C"}),
+        ));
+        harness.line("yes \"C\"");
+        flush().await;
+        assert!(client.find("session.input").is_none());
+        harness.end().await;
+    }
+
     /// `session-client.test.ts`: "auto-allows and auto-denies permission requests per policy".
     #[tokio::test]
     async fn a_policy_of_allow_or_deny_answers_every_request_without_asking() {
-        for (policy, wire) in
-            [(PermissionPolicy::Allow, "allow"), (PermissionPolicy::Deny, "deny")]
-        {
+        for (policy, wire) in [
+            (PermissionPolicy::Allow, "allow"),
+            (PermissionPolicy::Deny, "deny"),
+        ] {
             let client = Arc::new(FakeTransport::default());
             let mut harness = start(Arc::clone(&client), spawn_start(), policy, false);
             flush().await;
@@ -1335,8 +2233,12 @@ mod tests {
     async fn the_prompt_policy_consumes_the_next_line_and_never_sends_it_as_input() {
         for (answer, wire) in [("y", "allow"), ("n", "deny")] {
             let client = Arc::new(FakeTransport::default());
-            let mut harness =
-                start(Arc::clone(&client), spawn_start(), PermissionPolicy::Prompt, false);
+            let mut harness = start(
+                Arc::clone(&client),
+                spawn_start(),
+                PermissionPolicy::Prompt,
+                false,
+            );
             flush().await;
             client.emit(&spawned("s-1"));
             client.emit(&session_event(
@@ -1369,7 +2271,12 @@ mod tests {
     #[tokio::test]
     async fn a_withdrawn_request_takes_the_prompt_back_and_says_so() {
         let client = Arc::new(FakeTransport::default());
-        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Prompt, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Prompt,
+            false,
+        );
         flush().await;
         client.emit(&spawned("s-1"));
         client.emit(&session_event(
@@ -1389,16 +2296,26 @@ mod tests {
             }),
         ));
         flush().await;
-        assert!(harness.errs().iter().any(|line| line.contains("withdrawn")
-            && line.contains("nobody answered within 600s")));
+        assert!(
+            harness
+                .errs()
+                .iter()
+                .any(|line| line.contains("withdrawn")
+                    && line.contains("nobody answered within 600s"))
+        );
 
         harness.line("y");
         flush().await;
         assert_eq!(client.find("permission.decision"), None);
+        assert!(
+            client.find("session.input").is_none(),
+            "a stale approval is not chat input"
+        );
+        harness.line("continue the task");
+        flush().await;
         assert_eq!(
-            client.find("session.input").map(|c| c["text"].clone()),
-            Some(json!("y")),
-            "the next line is the user's message again"
+            client.find("session.input").unwrap()["text"],
+            "continue the task"
         );
         harness.end().await;
     }
@@ -1409,7 +2326,12 @@ mod tests {
     #[tokio::test]
     async fn a_withdrawal_for_another_request_leaves_this_prompt_armed() {
         let client = Arc::new(FakeTransport::default());
-        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Prompt, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Prompt,
+            false,
+        );
         flush().await;
         client.emit(&spawned("s-1"));
         client.emit(&session_event(
@@ -1426,7 +2348,9 @@ mod tests {
         harness.line("y");
         flush().await;
         assert_eq!(
-            client.find("permission.decision").map(|c| c["requestId"].clone()),
+            client
+                .find("permission.decision")
+                .map(|c| c["requestId"].clone()),
             Some(json!("r-mine")),
             "the parked answer still belongs to r-mine"
         );
@@ -1440,7 +2364,12 @@ mod tests {
             connect_error: Some("refused".to_string()),
             ..FakeTransport::default()
         });
-        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
         let err = harness.end_with_error().await;
         assert!(format!("{err}").contains("refused"), "{err}");
 
@@ -1449,21 +2378,32 @@ mod tests {
             EventKind::AssistantText,
             json!({ "text": "leaked" }),
         ));
-        assert!(harness.out().is_empty(), "the handler must have been dropped");
-        assert!(*client.closed.lock().expect("closed"), "and the transport closed");
+        assert!(
+            harness.out().is_empty(),
+            "the handler must have been dropped"
+        );
+        assert!(
+            *client.closed.lock().expect("closed"),
+            "and the transport closed"
+        );
     }
 
     /// `session-client.test.ts`: "sends client.hello with the provided name before spawning".
     #[tokio::test(start_paused = true)]
     async fn the_hello_carries_the_display_name_and_precedes_the_spawn() {
         let client = Arc::new(FakeTransport::default());
-        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Deny, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Deny,
+            false,
+        );
         // A spawn nothing answered, so the run reports it. The order of the two commands — what
         // this test is named for — is unaffected.
         harness.end_with_error().await;
         assert_eq!(
             client.sent()[0],
-            json!({ "type": "client.hello", "userId": "u", "name": "cli" })
+            json!({ "type": "client.hello", "userId": "u", "name": "cli", "token": "t-0746" })
         );
         assert_eq!(client.sent()[1]["type"], json!("session.spawn"));
     }
@@ -1473,7 +2413,12 @@ mod tests {
     #[tokio::test]
     async fn the_lease_is_taken_on_spawn_and_handed_back_on_the_way_out_only_with_lock() {
         let client = Arc::new(FakeTransport::default());
-        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Deny, true);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Deny,
+            true,
+        );
         flush().await;
         client.emit(&spawned("s-1"));
         flush().await;
@@ -1488,7 +2433,12 @@ mod tests {
         );
 
         let quiet = Arc::new(FakeTransport::default());
-        let mut harness = start(Arc::clone(&quiet), spawn_start(), PermissionPolicy::Deny, false);
+        let mut harness = start(
+            Arc::clone(&quiet),
+            spawn_start(),
+            PermissionPolicy::Deny,
+            false,
+        );
         flush().await;
         quiet.emit(&spawned("s-1"));
         flush().await;
@@ -1504,7 +2454,9 @@ mod tests {
         let client = Arc::new(FakeTransport::default());
         let mut harness = start(
             Arc::clone(&client),
-            RunSessionStart::Attach { session_id: "s-existing".to_string() },
+            RunSessionStart::Attach {
+                session_id: "s-existing".to_string(),
+            },
             PermissionPolicy::Deny,
             true,
         );
@@ -1521,7 +2473,12 @@ mod tests {
     #[tokio::test]
     async fn somebody_elses_decision_is_news_and_this_runs_own_is_not() {
         let client = Arc::new(FakeTransport::default());
-        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Deny, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Deny,
+            false,
+        );
         flush().await;
         client.emit(&spawned("s-1"));
         client.emit(&session_event(
@@ -1545,12 +2502,45 @@ mod tests {
         assert_eq!(harness.out(), vec!["Bob approved r-1".to_string()]);
     }
 
+    /// #893: a decision from a local connection names a claimed identity, and says so.
+    #[tokio::test]
+    async fn a_local_decision_is_printed_as_unverified() {
+        let client = Arc::new(FakeTransport::default());
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Deny,
+            false,
+        );
+        flush().await;
+        client.emit(&spawned("s-1"));
+        client.emit(&session_event(
+            "s-1",
+            EventKind::ApprovalResolved,
+            json!({
+                "requestId": "r-1", "userId": "u-2", "name": "Bob",
+                "decision": "allow", "scope": "once", "origin": "local",
+            }),
+        ));
+        flush().await;
+        harness.end().await;
+        assert_eq!(
+            harness.out(),
+            vec!["Bob (local, unverified) approved r-1".to_string()]
+        );
+    }
+
     /// The `denied` half of the same line, and the `String(d.name ?? d.userId ?? "?")` chain —
     /// neither of which the TypeScript suite exercises.
     #[tokio::test]
     async fn a_denial_names_the_decider_falling_back_through_user_id_to_a_question_mark() {
         let client = Arc::new(FakeTransport::default());
-        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Deny, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Deny,
+            false,
+        );
         flush().await;
         client.emit(&spawned("s-1"));
         client.emit(&session_event(
@@ -1576,7 +2566,12 @@ mod tests {
     #[tokio::test]
     async fn turn_changes_are_reported_only_for_a_run_that_is_playing_for_the_lease() {
         let client = Arc::new(FakeTransport::default());
-        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, true);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            true,
+        );
         flush().await;
         client.emit(&spawned("s-1"));
         client.emit(&turn(Some(("u-2", "Bob"))));
@@ -1589,7 +2584,12 @@ mod tests {
         );
 
         let quiet = Arc::new(FakeTransport::default());
-        let mut harness = start(Arc::clone(&quiet), spawn_start(), PermissionPolicy::Allow, false);
+        let mut harness = start(
+            Arc::clone(&quiet),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
         flush().await;
         quiet.emit(&spawned("s-1"));
         quiet.emit(&turn(Some(("u-2", "Bob"))));
@@ -1604,12 +2604,25 @@ mod tests {
     /// waiting. A port that stringified first would adopt a session on `phase: 0`.
     #[tokio::test(start_paused = true)]
     async fn a_phase_that_is_not_the_string_spawned_does_not_start_the_session() {
-        for odd in [json!(0), json!(true), json!(["spawned"]), json!({ "phase": "spawned" })] {
+        for odd in [
+            json!(0),
+            json!(true),
+            json!(["spawned"]),
+            json!({ "phase": "spawned" }),
+        ] {
             let client = Arc::new(FakeTransport::default());
-            let mut harness =
-                start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+            let mut harness = start(
+                Arc::clone(&client),
+                spawn_start(),
+                PermissionPolicy::Allow,
+                false,
+            );
             flush().await;
-            client.emit(&session_event("s-1", EventKind::Status, json!({ "phase": odd })));
+            client.emit(&session_event(
+                "s-1",
+                EventKind::Status,
+                json!({ "phase": odd }),
+            ));
             harness.line("hello");
             flush().await;
             assert_eq!(client.find("session.input"), None, "phase={odd}");
@@ -1623,7 +2636,12 @@ mod tests {
     #[tokio::test]
     async fn a_request_id_of_the_wrong_type_is_stringified_rather_than_dropping_the_event() {
         let client = Arc::new(FakeTransport::default());
-        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
         flush().await;
         client.emit(&spawned("s-1"));
         client.emit(&session_event(
@@ -1633,7 +2651,9 @@ mod tests {
         ));
         flush().await;
         assert_eq!(
-            client.find("permission.decision").map(|c| c["requestId"].clone()),
+            client
+                .find("permission.decision")
+                .map(|c| c["requestId"].clone()),
             Some(json!("42"))
         );
         harness.end().await;
@@ -1650,15 +2670,23 @@ mod tests {
     #[tokio::test]
     async fn a_relay_spawn_attaches_from_its_own_lifecycle_before_it_sends_a_line() {
         let client = Arc::new(FakeTransport::relay());
-        let mut harness =
-            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
         flush().await;
         let request_id = spawn_request_id(&client);
 
         // Typed while the machine was still starting the session: buffered, not sent.
         harness.line("the first thing the user types");
         flush().await;
-        assert_eq!(client.find("session.input"), None, "buffered until a session exists");
+        assert_eq!(
+            client.find("session.input"),
+            None,
+            "buffered until a session exists"
+        );
 
         // The only event a spawn client over a relay ever gets.
         client.emit(&created("s-remote", Some(&request_id)));
@@ -1680,8 +2708,14 @@ mod tests {
             "and the line it buffered must reach the session"
         );
         let types = client.types();
-        let attach = types.iter().position(|kind| kind == "session.attach").expect("an attach");
-        let input = types.iter().position(|kind| kind == "session.input").expect("an input");
+        let attach = types
+            .iter()
+            .position(|kind| kind == "session.attach")
+            .expect("an attach");
+        let input = types
+            .iter()
+            .position(|kind| kind == "session.input")
+            .expect("an input");
         assert!(
             attach < input,
             "the attach must precede the input, or the relay drops it: {types:?}"
@@ -1694,14 +2728,25 @@ mod tests {
     #[tokio::test]
     async fn a_relay_spawn_takes_the_lease_only_after_it_has_attached() {
         let client = Arc::new(FakeTransport::relay());
-        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, true);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            true,
+        );
         flush().await;
         let request_id = spawn_request_id(&client);
         client.emit(&created("s-remote", Some(&request_id)));
         flush().await;
         let types = client.types();
-        let attach = types.iter().position(|kind| kind == "session.attach").expect("an attach");
-        let acquire = types.iter().position(|kind| kind == "turn.acquire").expect("an acquire");
+        let attach = types
+            .iter()
+            .position(|kind| kind == "session.attach")
+            .expect("an attach");
+        let acquire = types
+            .iter()
+            .position(|kind| kind == "turn.acquire")
+            .expect("an acquire");
         assert!(attach < acquire, "{types:?}");
         harness.end().await;
     }
@@ -1712,8 +2757,12 @@ mod tests {
     #[tokio::test]
     async fn a_lifecycle_stamped_with_another_request_is_not_this_runs_session() {
         let client = Arc::new(FakeTransport::relay());
-        let mut harness =
-            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
         flush().await;
         let request_id = spawn_request_id(&client);
 
@@ -1722,13 +2771,23 @@ mod tests {
         client.emit(&created("s-unstamped", None));
         harness.line("hello");
         flush().await;
-        assert_eq!(client.find("session.attach"), None, "neither is this run's session");
-        assert_eq!(client.find("session.input"), None, "and nothing was sent to one");
+        assert_eq!(
+            client.find("session.attach"),
+            None,
+            "neither is this run's session"
+        );
+        assert_eq!(
+            client.find("session.input"),
+            None,
+            "and nothing was sent to one"
+        );
 
         client.emit(&created("s-ours", Some(&request_id)));
         flush().await;
         assert_eq!(
-            client.find("session.attach").map(|c| c["sessionId"].clone()),
+            client
+                .find("session.attach")
+                .map(|c| c["sessionId"].clone()),
             Some(json!("s-ours"))
         );
         assert_eq!(
@@ -1745,7 +2804,12 @@ mod tests {
     #[tokio::test]
     async fn the_replayed_spawned_status_does_not_attach_a_second_time() {
         let client = Arc::new(FakeTransport::relay());
-        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, true);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            true,
+        );
         flush().await;
         let request_id = spawn_request_id(&client);
         client.emit(&created("s-remote", Some(&request_id)));
@@ -1755,7 +2819,12 @@ mod tests {
         // ...and a duplicate lifecycle, which a re-announce on a reconnect would produce.
         client.emit(&created("s-remote", Some(&request_id)));
         flush().await;
-        assert_eq!(client.all("session.attach").len(), 1, "{:?}", client.types());
+        assert_eq!(
+            client.all("session.attach").len(),
+            1,
+            "{:?}",
+            client.types()
+        );
         assert_eq!(client.all("turn.acquire").len(), 1, "{:?}", client.types());
         harness.end().await;
     }
@@ -1766,15 +2835,23 @@ mod tests {
     #[tokio::test]
     async fn a_local_spawn_adopts_without_attaching_to_what_it_already_receives() {
         let client = Arc::new(FakeTransport::default());
-        let mut harness =
-            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
         flush().await;
         let request_id = spawn_request_id(&client);
         client.emit(&created("s-local", Some(&request_id)));
         client.emit(&spawned("s-local"));
         harness.line("hello");
         flush().await;
-        assert_eq!(client.find("session.attach"), None, "a local spawn must not attach");
+        assert_eq!(
+            client.find("session.attach"),
+            None,
+            "a local spawn must not attach"
+        );
         assert_eq!(
             client.find("session.input").map(|c| c["sessionId"].clone()),
             Some(json!("s-local"))
@@ -1791,8 +2868,12 @@ mod tests {
     #[tokio::test]
     async fn a_spawned_status_for_somebody_elses_session_is_not_adopted() {
         let client = Arc::new(FakeTransport::default());
-        let mut harness =
-            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
         flush().await;
         let request_id = spawn_request_id(&client);
 
@@ -1822,8 +2903,12 @@ mod tests {
     #[tokio::test]
     async fn a_local_spawn_still_adopts_a_spawned_status_from_a_daemon_that_echoes_nothing() {
         let client = Arc::new(FakeTransport::default());
-        let mut harness =
-            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
         flush().await;
         client.emit(&created("s-local", None));
         client.emit(&spawned("s-local"));
@@ -1842,14 +2927,21 @@ mod tests {
     #[tokio::test]
     async fn a_refusal_stamped_with_this_runs_request_ends_the_run_at_once() {
         let client = Arc::new(FakeTransport::relay());
-        let mut harness =
-            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
         flush().await;
         let request_id = spawn_request_id(&client);
         harness.line("hello");
         flush().await;
 
-        client.emit(&spawn_refusal(Some(&request_id), "no adapter for vendor claude (id fake)"));
+        client.emit(&spawn_refusal(
+            Some(&request_id),
+            "no adapter for vendor claude (id fake)",
+        ));
         // The input stream is deliberately still open: a terminal's stdin does not close because
         // the spawn failed, and a run that waited for it would hang with the reason on screen.
         let err = harness.await_error().await;
@@ -1865,13 +2957,23 @@ mod tests {
     #[tokio::test]
     async fn a_refusal_for_another_spawn_is_printed_and_does_not_end_this_run() {
         let client = Arc::new(FakeTransport::relay());
-        let mut harness =
-            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
         flush().await;
         let request_id = spawn_request_id(&client);
-        client.emit(&spawn_refusal(Some("spawn-somebody-else"), "their spawn failed"));
+        client.emit(&spawn_refusal(
+            Some("spawn-somebody-else"),
+            "their spawn failed",
+        ));
         flush().await;
-        assert!(harness.errs().iter().any(|line| line.contains("their spawn failed")));
+        assert!(harness
+            .errs()
+            .iter()
+            .any(|line| line.contains("their spawn failed")));
 
         // Still alive, and still able to adopt its own session.
         client.emit(&created("s-ours", Some(&request_id)));
@@ -1894,8 +2996,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn input_that_ends_before_a_session_exists_is_reported_rather_than_discarded() {
         let client = Arc::new(FakeTransport::relay());
-        let mut harness =
-            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
         flush().await;
         harness.line("hi");
         harness.line("are you there");
@@ -1915,7 +3021,9 @@ mod tests {
         let client = Arc::new(FakeTransport::relay());
         let mut harness = start(
             Arc::clone(&client),
-            RunSessionStart::Attach { session_id: "s-existing".to_string() },
+            RunSessionStart::Attach {
+                session_id: "s-existing".to_string(),
+            },
             PermissionPolicy::Allow,
             false,
         );
@@ -1929,8 +3037,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_relay_spawn_the_machine_never_answers_fails_by_deadline() {
         let client = Arc::new(FakeTransport::relay());
-        let mut harness =
-            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
         flush().await;
         harness.line("is anybody there");
         flush().await;
@@ -1949,8 +3061,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_session_adopted_as_the_deadline_fires_is_not_reported_as_a_timeout() {
         let client = Arc::new(FakeTransport::relay());
-        let mut harness =
-            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
         flush().await;
         let request_id = spawn_request_id(&client);
         // Adopted first, then time jumped past the deadline: the guard was armed for the whole
@@ -1959,7 +3075,10 @@ mod tests {
         flush().await;
         tokio::time::advance(SPAWN_DEADLINE * 3).await;
         flush().await;
-        assert!(!harness.run.is_finished(), "an adopted run must survive its own deadline");
+        assert!(
+            !harness.run.is_finished(),
+            "an adopted run must survive its own deadline"
+        );
         harness.line("hello");
         flush().await;
         assert_eq!(
@@ -1974,12 +3093,19 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_local_spawn_arms_no_deadline() {
         let client = Arc::new(FakeTransport::default());
-        let mut harness =
-            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
         flush().await;
         tokio::time::advance(SPAWN_DEADLINE * 10).await;
         flush().await;
-        assert!(!harness.run.is_finished(), "a local spawn must keep waiting");
+        assert!(
+            !harness.run.is_finished(),
+            "a local spawn must keep waiting"
+        );
         // ...and still adopts whenever the daemon gets there.
         let request_id = spawn_request_id(&client);
         client.emit(&created("s-local", Some(&request_id)));
@@ -2006,14 +3132,22 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_pipe_that_closes_before_the_session_exists_still_delivers_its_line() {
         let client = Arc::new(FakeTransport::relay());
-        let mut harness =
-            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
         flush().await;
         let request_id = spawn_request_id(&client);
 
         harness.line("the only thing the user piped in");
         flush().await;
-        assert_eq!(client.find("session.input"), None, "buffered until a session exists");
+        assert_eq!(
+            client.find("session.input"),
+            None,
+            "buffered until a session exists"
+        );
 
         // stdin ends here — the whole of `echo prompt | cadre spawn`.
         harness.input = None;
@@ -2038,7 +3172,10 @@ mod tests {
         // assertion above would hold even if `adopt` never notified `settled`. (Raised by an
         // independent review.)
         let before = tokio::time::Instant::now();
-        (&mut harness.run).await.expect("join").expect("the run must succeed");
+        (&mut harness.run)
+            .await
+            .expect("join")
+            .expect("the run must succeed");
         assert!(
             tokio::time::Instant::now() - before < SPAWN_DEADLINE,
             "the run waited out the deadline instead of waking on the adoption"
@@ -2056,8 +3193,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_refusal_that_lands_after_the_pipe_closed_is_the_error_the_user_gets() {
         let client = Arc::new(FakeTransport::default());
-        let mut harness =
-            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
         flush().await;
         let request_id = spawn_request_id(&client);
 
@@ -2072,7 +3213,10 @@ mod tests {
         ));
 
         let before = tokio::time::Instant::now();
-        let err = (&mut harness.run).await.expect("join").expect_err("the run must reject");
+        let err = (&mut harness.run)
+            .await
+            .expect("join")
+            .expect_err("the run must reject");
         assert!(
             matches!(&err, RunSessionError::Spawn(message)
                 if message.contains("Codex CLI was not found on PATH")),
@@ -2090,8 +3234,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_pipe_that_closes_on_a_spawn_nobody_answers_still_ends() {
         let client = Arc::new(FakeTransport::default());
-        let mut harness =
-            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
         flush().await;
         harness.line("is anybody there");
         flush().await;
@@ -2101,12 +3249,17 @@ mod tests {
         // behaviour: that returned this same error the instant stdin closed, so asserting only the
         // message would pass without any wait at all. (Raised by an independent review.)
         assert!(
-            tokio::time::timeout(SPAWN_DEADLINE / 2, &mut harness.run).await.is_err(),
+            tokio::time::timeout(SPAWN_DEADLINE / 2, &mut harness.run)
+                .await
+                .is_err(),
             "the run must still be waiting for an answer, not have concluded there is none"
         );
 
         tokio::time::advance(SPAWN_DEADLINE).await;
-        let err = (&mut harness.run).await.expect("join").expect_err("the run must reject");
+        let err = (&mut harness.run)
+            .await
+            .expect("join")
+            .expect_err("the run must reject");
         assert!(
             matches!(&err, RunSessionError::Spawn(message) if message.contains("1 line")),
             "the discarded line is still worth naming when nothing ever answered: {err}"
@@ -2123,15 +3276,22 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_pipe_that_outlasts_the_deadline_is_told_the_machine_never_answered() {
         let client = Arc::new(FakeTransport::relay());
-        let mut harness =
-            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
         flush().await;
         harness.line("typed at a machine that is not there");
         flush().await;
         harness.input = None;
 
         tokio::time::advance(SPAWN_DEADLINE + Duration::from_secs(1)).await;
-        let err = (&mut harness.run).await.expect("join").expect_err("the run must reject");
+        let err = (&mut harness.run)
+            .await
+            .expect("join")
+            .expect_err("the run must reject");
         assert!(
             matches!(&err, RunSessionError::Spawn(message)
                 if message.contains("never answered this spawn")),
@@ -2154,7 +3314,9 @@ mod tests {
         let client = Arc::new(FakeTransport::relay_without_the_session_key());
         let mut harness = start(
             Arc::clone(&client),
-            RunSessionStart::Attach { session_id: "s-ended".to_string() },
+            RunSessionStart::Attach {
+                session_id: "s-ended".to_string(),
+            },
             PermissionPolicy::Allow,
             false,
         );
@@ -2177,13 +3339,17 @@ mod tests {
         let before = tokio::time::Instant::now();
         let mut harness = start(
             Arc::clone(&client),
-            RunSessionStart::Attach { session_id: "s-live".to_string() },
+            RunSessionStart::Attach {
+                session_id: "s-live".to_string(),
+            },
             PermissionPolicy::Allow,
             false,
         );
         flush().await;
         assert_eq!(
-            client.find("session.attach").map(|c| c["sessionId"].clone()),
+            client
+                .find("session.attach")
+                .map(|c| c["sessionId"].clone()),
             Some(json!("s-live"))
         );
         // Under one poll interval, which is what "did not wait" means here: the loop sleeps in 20ms
@@ -2206,12 +3372,18 @@ mod tests {
         let client = Arc::new(FakeTransport::relay_without_the_session_key());
         let mut harness = start(
             Arc::clone(&client),
-            RunSessionStart::Attach { session_id: "s-soon".to_string() },
+            RunSessionStart::Attach {
+                session_id: "s-soon".to_string(),
+            },
             PermissionPolicy::Allow,
             false,
         );
         flush().await;
-        assert_eq!(client.find("session.attach"), None, "nothing sent while unready");
+        assert_eq!(
+            client.find("session.attach"),
+            None,
+            "nothing sent while unready"
+        );
 
         client.grant_the_session_key();
         flush().await;
@@ -2220,7 +3392,9 @@ mod tests {
         flush().await;
 
         assert_eq!(
-            client.find("session.attach").map(|c| c["sessionId"].clone()),
+            client
+                .find("session.attach")
+                .map(|c| c["sessionId"].clone()),
             Some(json!("s-soon")),
             "the attach must go out once the key is there: {:?}",
             client.types()

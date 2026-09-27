@@ -26,16 +26,16 @@ mod common;
 
 use std::sync::Arc;
 
-use common::archive::{
-    FixedLocate, RecordingArchiveClient, RecordingRotations, TempDir, TestArchiveEnv,
-};
-use common::{ctx, quiet_ctx, spawn_args, Sink};
 use cadre_daemon::testing::{seq_ids, FakeAdapter, FakeAdapterOptions};
-use cadre_daemon::{AdapterRegistry, Deps, SessionManager, SessionKeyStore};
+use cadre_daemon::{AdapterRegistry, Deps, SessionKeyStore, SessionManager};
 use cadre_protocol::generated::{
     ArchiveKeyWrapRecipientSchema, ClientCommand, SessionRotateKeyEvent, SessionSpawn,
     SessionTakeover, Vendor,
 };
+use common::archive::{
+    FixedLocate, RecordingArchiveClient, RecordingRotations, TempDir, TestArchiveEnv,
+};
+use common::{ctx, quiet_ctx, spawn_args, Sink};
 
 const T: &str = "2026-06-09T00:00:00.000Z";
 
@@ -65,7 +65,11 @@ fn build(with_archive: bool, workspace_known: bool, transcript: bool) -> Built {
     let client = RecordingArchiveClient::shared();
     let keys = Arc::new(SessionKeyStore::new());
     let rotations = RecordingRotations::shared();
-    let locate = if transcript { FixedLocate::at(path) } else { FixedLocate::missing() };
+    let locate = if transcript {
+        FixedLocate::at(path)
+    } else {
+        FixedLocate::missing()
+    };
     let mut deps = Deps::new(Arc::new(registry));
     deps.new_id = seq_ids(&["s-1"]);
     deps.now = Arc::new(|| T.to_string());
@@ -89,7 +93,16 @@ fn build(with_archive: bool, workspace_known: bool, transcript: bool) -> Built {
     let out = Sink::new();
     let sink = out.clone();
     std::mem::forget(manager.on_event(move |event| sink.push(event)));
-    Built { manager, env, client, keys, rotations, locate, out, _dir: dir }
+    Built {
+        manager,
+        env,
+        client,
+        keys,
+        rotations,
+        locate,
+        out,
+        _dir: dir,
+    }
 }
 
 fn spawn(machine: &str) -> ClientCommand {
@@ -116,7 +129,9 @@ fn spawn_args_for_claude() -> cadre_protocol::generated::SpawnArgs {
 #[tokio::test]
 async fn starts_an_archiver_for_a_spawned_session_when_archive_deps_exist() {
     let b = build(true, true, true);
-    b.manager.handle(spawn("m-1"), &quiet_ctx("c-1", Some(("u-owner", "Owner")))).await;
+    b.manager
+        .handle(spawn("m-1"), &quiet_ctx("c-1", Some(("u-owner", "Owner"))))
+        .await;
     b.manager.await_archiver_start("s-1").await;
 
     let creates = b.client.creates();
@@ -127,7 +142,10 @@ async fn starts_an_archiver_for_a_spawned_session_when_archive_deps_exist() {
     assert_eq!(creates[0].workspace_id, "w-1");
     // Asked for the *session's* transcript, with the vendor session id the adapter knows (none, for
     // this double) — the lazy read the Codex case needs.
-    assert_eq!(b.locate.asked(), vec![(Vendor::Claude, "s-1".to_string(), None)]);
+    assert_eq!(
+        b.locate.asked(),
+        vec![(Vendor::Claude, "s-1".to_string(), None)]
+    );
     b.manager.stop_all().await;
 }
 
@@ -150,11 +168,20 @@ async fn starts_an_archiver_for_a_spawned_session_when_archive_deps_exist() {
 #[tokio::test]
 async fn the_archive_tenancy_is_resolved_from_the_name_the_client_sent() {
     let b = build(true, true, true);
-    b.manager.handle(spawn("cli"), &quiet_ctx("c-1", Some(("u-owner", "Owner")))).await;
+    b.manager
+        .handle(spawn("cli"), &quiet_ctx("c-1", Some(("u-owner", "Owner"))))
+        .await;
     b.manager.await_archiver_start("s-1").await;
 
-    let env = b.env.as_ref().expect("this build wires an archive environment");
-    assert_eq!(env.asked(), vec!["cli".to_string()], "the tenancy lookup got the client's claim");
+    let env = b
+        .env
+        .as_ref()
+        .expect("this build wires an archive environment");
+    assert_eq!(
+        env.asked(),
+        vec!["cli".to_string()],
+        "the tenancy lookup got the client's claim"
+    );
     // And it is what the relay is told the archive belongs to.
     assert_eq!(b.client.creates()[0].machine_id.as_deref(), Some("cli"));
     b.manager.stop_all().await;
@@ -165,7 +192,9 @@ async fn the_archive_tenancy_is_resolved_from_the_name_the_client_sent() {
 #[tokio::test]
 async fn publishes_the_owner_wrap_for_the_epoch_the_relay_established() {
     let b = build(true, true, true);
-    b.manager.handle(spawn("m-1"), &quiet_ctx("c-1", Some(("u-owner", "Owner")))).await;
+    b.manager
+        .handle(spawn("m-1"), &quiet_ctx("c-1", Some(("u-owner", "Owner"))))
+        .await;
     b.manager.await_archiver_start("s-1").await;
 
     let wraps = b.client.key_wraps();
@@ -175,19 +204,31 @@ async fn publishes_the_owner_wrap_for_the_epoch_the_relay_established() {
     // A fresh archive is already at an epoch nothing has been written under, so no rotation and the
     // wrap belongs to epoch 0.
     assert_eq!(wraps[0].1.key_id, 0);
-    assert!(b.keys.has_key_id("s-1"), "the epoch is known, so grants may flow");
-    assert!(b.keys.get("s-1").is_some(), "the manager's store holds the key the archiver seals with");
+    assert!(
+        b.keys.has_key_id("s-1"),
+        "the epoch is known, so grants may flow"
+    );
+    assert!(
+        b.keys.get("s-1").is_some(),
+        "the manager's store holds the key the archiver seals with"
+    );
     b.manager.stop_all().await;
 }
 
 #[tokio::test]
 async fn spawns_without_archive_deps_without_failing() {
     let b = build(false, true, true);
-    b.manager.handle(spawn("m-1"), &quiet_ctx("c-1", Some(("u-owner", "Owner")))).await;
+    b.manager
+        .handle(spawn("m-1"), &quiet_ctx("c-1", Some(("u-owner", "Owner"))))
+        .await;
     b.manager.await_archiver_start("s-1").await;
 
     assert_eq!(
-        b.manager.list_session_summaries().iter().map(|s| s.session_id.clone()).collect::<Vec<_>>(),
+        b.manager
+            .list_session_summaries()
+            .iter()
+            .map(|s| s.session_id.clone())
+            .collect::<Vec<_>>(),
         vec!["s-1".to_string()]
     );
     assert!(b.client.creates().is_empty());
@@ -198,7 +239,9 @@ async fn spawns_without_archive_deps_without_failing() {
 #[tokio::test]
 async fn finalizes_the_archiver_when_the_session_is_stopped() {
     let b = build(true, true, true);
-    b.manager.handle(spawn("m-1"), &quiet_ctx("c-1", Some(("u-owner", "Owner")))).await;
+    b.manager
+        .handle(spawn("m-1"), &quiet_ctx("c-1", Some(("u-owner", "Owner"))))
+        .await;
     b.manager.await_archiver_start("s-1").await;
     assert!(!b.client.creates().is_empty());
 
@@ -206,11 +249,17 @@ async fn finalizes_the_archiver_when_the_session_is_stopped() {
 
     assert_eq!(
         b.client.status_patches(),
-        vec![("s-1".to_string(), cadre_protocol::generated::ArchiveStatusSchema::Complete)]
+        vec![(
+            "s-1".to_string(),
+            cadre_protocol::generated::ArchiveStatusSchema::Complete
+        )]
     );
     // Point 4 of the module header: the key goes with the session, so a later resume arrives with a
     // fresh one and the archiver is forced to claim a new epoch.
-    assert!(b.keys.get("s-1").is_none(), "the session key was dropped with the session");
+    assert!(
+        b.keys.get("s-1").is_none(),
+        "the session key was dropped with the session"
+    );
     b.manager.stop_all().await;
 }
 
@@ -249,16 +298,24 @@ async fn starts_an_archiver_under_the_same_id_when_a_discovered_conversation_is_
 
     let creates = b.client.creates();
     assert_eq!(creates.len(), 1);
-    assert_eq!(creates[0].session_id, "mirror-1", "the same session id, not a fork beside it");
+    assert_eq!(
+        creates[0].session_id, "mirror-1",
+        "the same session id, not a fork beside it"
+    );
     assert_eq!(creates[0].machine_id.as_deref(), Some("m-1"));
-    assert!(b.locate.asked().contains(&(Vendor::Claude, "mirror-1".to_string(), None)));
+    assert!(b
+        .locate
+        .asked()
+        .contains(&(Vendor::Claude, "mirror-1".to_string(), None)));
     b.manager.stop_all().await;
 }
 
 #[tokio::test]
 async fn rotates_the_active_archivers_key_and_tells_the_grant_hook() {
     let b = build(true, true, true);
-    b.manager.handle(spawn("m-1"), &quiet_ctx("c-1", Some(("u-owner", "Owner")))).await;
+    b.manager
+        .handle(spawn("m-1"), &quiet_ctx("c-1", Some(("u-owner", "Owner"))))
+        .await;
     b.manager.await_archiver_start("s-1").await;
     let old_key = b.keys.get("s-1").expect("a started archiver minted a key");
 
@@ -296,7 +353,9 @@ async fn rotates_the_active_archivers_key_and_tells_the_grant_hook() {
 #[tokio::test]
 async fn ignores_a_rotation_for_a_session_with_no_archiver() {
     let b = build(false, true, true);
-    b.manager.handle(spawn("m-1"), &quiet_ctx("c-1", Some(("u-owner", "Owner")))).await;
+    b.manager
+        .handle(spawn("m-1"), &quiet_ctx("c-1", Some(("u-owner", "Owner"))))
+        .await;
     b.manager.await_archiver_start("s-1").await;
     b.keys.set_key_id("s-1", 0);
 
@@ -324,7 +383,9 @@ async fn releases_grants_at_epoch_zero_when_there_is_no_archive() {
     let key = b.keys.ensure("s-1");
     assert!(!b.keys.has_key_id("s-1"), "held back before the spawn");
 
-    b.manager.handle(spawn("m-1"), &quiet_ctx("c-1", Some(("u-owner", "Owner")))).await;
+    b.manager
+        .handle(spawn("m-1"), &quiet_ctx("c-1", Some(("u-owner", "Owner"))))
+        .await;
     b.manager.await_archiver_start("s-1").await;
 
     // No yields needed: the release awaits the sink. That it *would* also pass with the sink
@@ -341,7 +402,9 @@ async fn releases_grants_at_epoch_zero_when_the_transcript_cannot_be_located() {
     let b = build(true, true, false);
     b.keys.ensure("s-1");
 
-    b.manager.handle(spawn("m-1"), &quiet_ctx("c-1", Some(("u-owner", "Owner")))).await;
+    b.manager
+        .handle(spawn("m-1"), &quiet_ctx("c-1", Some(("u-owner", "Owner"))))
+        .await;
     b.manager.await_archiver_start("s-1").await;
 
     assert!(b.client.creates().is_empty(), "no transcript, no archive");
@@ -354,7 +417,9 @@ async fn releases_grants_at_epoch_zero_when_the_workspace_cannot_be_named() {
     let b = build(true, false, true);
     b.keys.ensure("s-1");
 
-    b.manager.handle(spawn("m-1"), &quiet_ctx("c-1", Some(("u-owner", "Owner")))).await;
+    b.manager
+        .handle(spawn("m-1"), &quiet_ctx("c-1", Some(("u-owner", "Owner"))))
+        .await;
     b.manager.await_archiver_start("s-1").await;
 
     assert!(b.client.creates().is_empty(), "no workspace, no archive");
@@ -367,14 +432,22 @@ async fn releases_grants_at_epoch_zero_when_the_workspace_cannot_be_named() {
 #[tokio::test]
 async fn finalizes_once_however_many_stops_arrive() {
     let b = build(true, true, true);
-    b.manager.handle(spawn("m-1"), &quiet_ctx("c-1", Some(("u-owner", "Owner")))).await;
+    b.manager
+        .handle(spawn("m-1"), &quiet_ctx("c-1", Some(("u-owner", "Owner"))))
+        .await;
     b.manager.await_archiver_start("s-1").await;
 
     let a = b.manager.clone();
     let c = b.manager.clone();
-    tokio::join!(async move { a.stop("s-1").await }, async move { c.stop("s-1").await });
+    tokio::join!(async move { a.stop("s-1").await }, async move {
+        c.stop("s-1").await
+    });
 
-    assert_eq!(b.client.status_patches().len(), 1, "one archive, one completion");
+    assert_eq!(
+        b.client.status_patches().len(),
+        1,
+        "one archive, one completion"
+    );
     b.manager.stop_all().await;
 }
 
@@ -383,7 +456,12 @@ async fn finalizes_once_however_many_stops_arrive() {
 async fn shutdown_stops_archivers_without_finalizing_them() {
     let b = build(true, true, true);
     let replies = Sink::new();
-    b.manager.handle(spawn("m-1"), &ctx("c-1", Some(("u-owner", "Owner")), &replies)).await;
+    b.manager
+        .handle(
+            spawn("m-1"),
+            &ctx("c-1", Some(("u-owner", "Owner")), &replies),
+        )
+        .await;
     b.manager.await_archiver_start("s-1").await;
 
     b.manager.stop_all().await;

@@ -87,7 +87,7 @@ id: PluginId            // plan 1: /^[a-z0-9][a-z0-9-]{0,63}(\.[a-z0-9][a-z0-9-]
                         // plan 3: the namespace becomes required — publisher.name (§1.3)
 version: /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/  // semver, no build metadata
 engines: { cadre: string }     // semver range, e.g. ">=0.2.0"; required
-icon?: "icon.png" | "icon.svg" // a file at the archive root; nothing else is accepted
+icon?: { glyph, tone }         // plan 2 amendment: a *declared glyph*, not a file name -- see below
 permissions, settings          // unchanged; permissions are declared, shown, and NOT enforced this release
 contributions:
   editor | widget: { kind, id, title, entry: "frame/<file>.html" }
@@ -127,25 +127,71 @@ its `entry` too, and the daemon resolves that child from the package directory l
 `methods` is the whitelist the generic router enforces (§2.4); `access: "write"` methods are refused
 when the resolved workspace is read-only; `secrets: true` methods receive the plugin's secret settings.
 
+**Amended in plan 2 — `icon` is a glyph, and the icon *file* is discovered rather than declared.**
+This design first had `icon` name a file at the archive root (`"icon.png" | "icon.svg"`). While plan 1
+was in flight, `main` landed `PluginIcon = { glyph, tone }` — client-bundled art, chosen from a fixed
+lucide set — and that is the field the manifest keeps. The **file** is not declared at all: the daemon
+probes the package root and reports the name it *actually saw* as
+`MachinePluginState.iconFile` (`"icon.svg"` before `"icon.png"`, absent when neither is there). The
+difference is a security property, not bookkeeping: a declared file name is a string a third-party
+manifest controls, and nothing that comes off a package's own manifest should decide which file the
+daemon serves. See §3.4 for the precedence the client draws with.
+
 `MachinePluginState` gains what the Store needs:
 
 ```ts
 { manifest, enabled,
   installed: { version, source: "bundled" | "registry" | "url" | "path", url?, sha256?, installedAt, platform },
-  shadowed?: { version }   // a bundled copy hidden by a user-installed newer version
+  shadowed?: { version },  // a bundled copy hidden by a user-installed newer version
+  iconFile?: "icon.svg" | "icon.png"   // plan 2: *discovered* at the package root, never declared
 }
 ```
 
 ### 1.3 Ids and the one-time migration
 
 Lands with the registry (plan 3), which is what needs namespaces; until then the built-ins keep
-their flat ids and the regex admits both forms. The six built-ins are then renamed `cadre.asset-studio`, `cadre.3d-previewer`, `cadre.ui-studio`,
-`cadre.godot-play`, `cadre.desktop-pet`, `cadre.zero-theme`. Contribution ids keep their local
-suffix (`cadre.asset-studio.editor`). The daemon migrates on first read, once, the way
-`migrate_pixel_studio` does: the enabled set in `plugins.json`, `<state_dir>/<old>.json` →
-`<state_dir>/<new>.json`, and `<old>.secrets.json` likewise; a new-name file that already exists
-wins and the old one is left. The client's contract constants change in place. The `.dsh/` project
-data directories are the plugin's own and keyed by name, not id; they are untouched.
+their flat ids and the regex admits both forms. The **seven** built-ins are then renamed
+`cadre.asset-studio`, `cadre.3d-previewer`, `cadre.ui-studio`, `cadre.godot-play`,
+`cadre.desktop-pet`, `cadre.zero-theme` and `cadre.gear-zero-sync` — this section said six while
+Gear Zero Sync was in flight beside it, and it is a built-in like the rest, with a compiled-in
+daemon router that has to move with its manifest or install-time validation refuses the package by
+name. Contribution ids keep their local suffix (`cadre.asset-studio.editor`).
+
+The daemon migrates on first read, once, the way `migrate_pixel_studio` does
+(`crate::paths::migrate_plugin_ids`): the enabled set in `plugins.json`, `<state_dir>/<old>.json` →
+`<state_dir>/<new>.json`, `<old>.secrets.json` likewise, and — added in the build —
+`<state_dir>/<old>/`, because Gear Zero Sync keeps a directory of per-project sync state under its
+id and leaving it behind would make every project re-sync from nothing. A new-name file that
+already exists wins and the old one is left. **Leaving that old file standing is what makes the
+migration need a marker** rather than the natural idempotence `migrate_pixel_studio` has: a flat
+file still on disk is a live source, so a second run after the person cleared the new name would
+put the old contents back. `<state_dir>/.plugin-ids-migrated` records that the rename has happened
+and is written even when there was nothing to move.
+
+The client's contract constants change in place. Three things the client persists are keyed by an
+id and the daemon cannot reach, so they migrate on read in `plugins/builtinPluginIds.ts`: the
+app-wide `installedPlugins` set (without which every plugin a person had installed stops being
+offered), the `pluginWidgets` `[pluginId, contributionId]` keys, and `themeId` — a plugin theme's
+client id is derived from its contribution id, so `zero-theme-zero` became
+`cadre-zero-theme-zero`. The `.dsh/` project data directories are the plugin's own and keyed by
+name, not id; they are untouched.
+
+**Shipped in plan 3, with two things worth stating.** The seven ids are
+`cadre.asset-studio`, `cadre.3d-previewer`, `cadre.ui-studio`, `cadre.godot-play`,
+`cadre.desktop-pet`, `cadre.zero-theme`, `cadre.gear-zero-sync`, each contribution keeping its local
+suffix, and the four compiled-in daemon routers moved with their manifests.
+
+- **The `plugins/<dir>/` directories keep their flat names.** Only the manifest's `id` is
+  namespaced. Nothing derives one from the other at runtime — the roster reads whatever
+  `manifest.json` declares — so renaming the directories would have been churn with no reader. A
+  test that built a path as `plugins/<id>/manifest.json` was the one thing that assumed otherwise,
+  and it read seven files that do not exist while claiming to parse seven manifests.
+- **A failed migration is logged, not fatal.** The daemon comes up on un-migrated state, where the
+  roster reports `cadre.*` ids and `plugins.json` still holds flat ones — so every plugin reads as
+  disabled until a later start succeeds. Refusing to start would be worse: the failure modes here are
+  a locked file and a permission, both transient, and a daemon that will not start cannot be reached
+  to be fixed. The whole rename runs inside one hold of the plugin write lock, so two daemons
+  starting together cannot both perform it.
 
 ## 2. Daemon
 
@@ -171,6 +217,24 @@ manifest fails to parse, or names a file that is absent, is reported in the daem
 see why a plugin is missing and remove it (the Store lists them under *Not loaded* with Uninstall).
 The compiled constant `PLUGIN_BUNDLE_IDS` in the Tauri shell and the `include_str!` block go.
 
+**Amended in plan 2 — `broken[].directory` is root-relative, and so is every reason beside it.**
+Plan 1 sent the daemon's own absolute path (`C:\Users\<name>\.cadre\plugins\<id>\<version>`). That
+field reaches **every** relay role, so a roster read handed any collaborator the machine's username
+and the shape of its checkout; the duplicate-id reason carried the same thing by naming the losing
+package's path. Both now carry a path **relative to the root the directory was found under** —
+`<id>/<version>` under the installed root, the package's directory name under a bundled one — and the
+duplicate-id reason names the other package's *id* instead of its path. Two consequences:
+
+- The value is in `PluginPackageDirectory`'s grammar (plain `/`-joined segments, no `..`, no drive,
+  no dotfile), which is exactly what `machine.plugins.uninstall { directory }` takes — so **what the
+  Store lists is what it may send back**, with no path to rewrite in between.
+- The daemon therefore *has no absolute path to leak*, rather than having one it remembers to gate by
+  role. That is the whole point, and it holds only while nothing widens the grammar back into "any
+  string that happens to be under the root".
+
+The same rule governs every refusal these commands answer with (§2.2): the one path a refusal may
+echo is the one the caller sent.
+
 The enable bit stays in `plugins.json` as today: bundled packages are **installed and disabled** by
 default (the current behaviour, where the Store's Install is the enable bit); a downloaded package is
 **installed and enabled** at install time. Uninstalling a bundled plugin disables it; uninstalling a
@@ -184,7 +248,19 @@ downloaded one removes its directory and index entry and disables it.
    manifest and asset list, choose the platform asset, `GET` its `url` through `DaemonHttpTransport`
    (proxy and trust store apply) with `max_bytes = 256 MiB` and the 15-minute timeout;
    `url` → the same download of the URL as given; `path` → read the file. A relative or
-   non-`http(s)` URL is refused.
+   non-`http(s)` URL is refused (the schema's `^https?://` guard, and again by `cadred`'s own
+   HTTP client, which refuses any other scheme by name before it resolves a host).
+
+   **Amended in plan 2 — a `path` source may name an archive *or an unpacked package directory*.**
+   This design said archive. A directory install is what `cadre plugin install ./plugins/x/dist`
+   and the e2e fixture need, it is how a plugin author tries a build without packing it first, and
+   it costs one recursive copy. A directory is **copied, never moved** — the caller's build tree is
+   not the daemon's to consume — and the copy is held to the same rules an archive is: files and
+   directories only (a symlink under the named directory is refused exactly as a symlink *entry* in
+   an archive is, since a `path` a person pasted is no more vetted than a URL they pasted), and the
+   same byte cap counted as it goes. Such an install records `source: "path"` and no `sha256`: a
+   directory is not a published artefact and there is nothing for a re-download to be checked
+   against.
 2. **Verify.** sha256 of the bytes must equal the registry's recorded digest for `registry`
    sources; `url` and `path` sources have nothing to verify against and are recorded as such
    (`source: "url" | "path"`, the Store shows *sideloaded*).
@@ -199,6 +275,30 @@ downloaded one removes its directory and index entry and disables it.
    (the existing disable path: generation bump, child killed), set enabled, bump the roster
    revision, broadcast `machine.plugins.result`.
 
+   **A failed `installed.json` write leaves the world as it was** — either the old directory and the
+   old record, or nothing at all, and never a directory the index disagrees with. A *same-version*
+   reinstall is the case that needs saying so: the copy it displaces is **moved aside**, not deleted,
+   and put back if the write fails. Deleting it and then removing the new directory (which is what
+   plan 2 first did) left the surviving *old* record naming a directory that was gone — the roster
+   reported the plugin broken from then on, and the Store could not clear it, since a `directory`
+   uninstall refuses exactly the directories the index names. Of the two admissible states this
+   restores rather than removes: the write that failed is the one that would have changed the record,
+   so the record that survives is the old one and the only way to make the pair agree is to put its
+   directory back — and removing everything would uninstall a working plugin over a failure nobody
+   asked to be resolved that way. The rollback is a guard (`Publishing`), so a panic between the two
+   renames is covered too, and the index write is a parameter (`InstallDeps::write_index`) so a test
+   can have one refuse — with **unchanged-on-error** as that type's standing requirement, since the
+   restore assumes the surviving record is the old one (`update_installed_plugins` qualifies: scratch
+   file, one atomic `rename`, nothing else touched by a failure).
+
+   The guard's own steps are best-effort — it runs because the disk already refused something — so
+   each failure is **logged rather than swallowed**: a restore that did not happen leaves the one
+   state this exists to prevent, and an aside copy that could not be cleaned up leaks a directory the
+   roster deliberately cannot see. Reported, not swept: a sweeper would have to tell a stale aside
+   from one a concurrent install is holding, and getting that wrong deletes a live package. The
+   refusal the caller reads says the install "was rolled back" rather than promising an outcome the
+   guard cannot guarantee.
+
 Concurrent installs of the same id coalesce onto one; different ids proceed independently.
 `may_write` is unconditional on the local socket and `owner`-only over relay, the rule
 `RelayPluginsHost` already applies to `setEnabled` and `machine.node.install`.
@@ -211,7 +311,15 @@ excluded from fan-out broadcast for the same reason `machine.node.install` is:
 
 - `machine.plugins.install { source: { kind: "registry", registry: url, pluginId, version }
                                     | { kind: "url", url } | { kind: "path", path } }`
-- `machine.plugins.uninstall { pluginId }`
+- `machine.plugins.uninstall { pluginId? , directory? }` — **exactly one of the two** (plan 2).
+  `pluginId` removes whatever provides that id. `directory` is the root-relative package directory
+  §2.1 reports for a package the loader could not read an id out of, which is the only way the
+  Store's *Not loaded* list can offer to remove one. "Exactly one" cannot be said in a schema whose
+  emit is fenced, so it lives in `validateUninstall()` beside the schema (the `validatePluginManifest`
+  pattern) and is **enforced by the daemon**; a client may apply it first. A `directory` the index
+  still names is *refused*, naming the id to uninstall instead — taking it would leave a record
+  pointing at nothing, which the roster then reports as broken forever, and the id is the index key
+  so the advice holds even when the package's own manifest is unparsable.
 - `machine.plugins.asset.read { pluginId, path }` — streams a package file as `binary.frame`
   chunks with the existing `BinaryFrameHeader` (`type: "plugin.asset.chunk"`, `requestId`,
   `machineId`, `seq`, `final`, `contentType`) through `ReplyContext::reply_binary`, 256 KiB per
@@ -221,7 +329,19 @@ excluded from fan-out broadcast for the same reason `machine.node.install` is:
   The resolved file must also lie inside the package directory after symlinks are followed.
   Cap 64 MiB. Any share role may read; a frame document and an icon are what the Store shows.
 - `machine.plugins.result` grows `installing: string[]` (ids with an install in flight) and
-  `broken: [{ directory, reason }]` (§2.1).
+  `broken: [{ directory, reason }]` (§2.1). `installing` carries only the ids that are **known**: a
+  registry install names its id up front, but a URL or a path install has no id until its archive is
+  unpacked and its manifest read, so it is absent from the list while it downloads. That is the
+  honest answer rather than a placeholder — a client showing progress for a URL it pasted knows that
+  from its own pending request.
+- `machine.plugins.result` also grows `installed?: { pluginId, version, replaced? }` — the package an
+  install put there, on the **correlated reply to that install and nowhere else**. Optional because a
+  read, a set-enabled, an uninstall and the uncorrelated post-write broadcast all answer with this
+  same message type and installed nothing, so absent means "not an install's answer". Both clients
+  first reconstructed this by difference — the Store diffed the ids it held, `cadre plugin install`
+  read the roster twice and compared `(version, installedAt, source)` — and both were wrong for a
+  reinstall of a version already recorded, which moves no id and, on a coarse clock, no stamp. The
+  daemon already computes it (`InstallOutcome`); the reply carries it.
 - Refusals travel on the out-of-band error channel every `machine.*` command already uses — the
   `session.event { kind: "error" }` on the `vcs` pseudo-session, correlated by `requestId` — not a
   new event type.
@@ -335,6 +455,23 @@ envelope ceiling applies; binary transfer for third-party services (the `upload`
 `hostRuntime.ts` types for Asset Studio) stays Asset Studio's until the daemon router leaves the
 bundle. The five built-in bridges remain, re-keyed to the new ids.
 
+**Icons: three steps, in this order** (plan 2 amendment; this is the rule §3.5's "Icons" sentence
+now defers to). `pluginIcon.tsx` draws, for one roster entry:
+
+1. the manifest's **declared glyph** (`icon: { glyph, tone }`, §1.2) — client-bundled art, so it
+   costs no round trip and is what all six built-ins use;
+2. else the package's **icon file**, when `MachinePluginState.iconFile` says the daemon saw one, read
+   through `machine.plugins.asset.read` and handed to `<img>` as a blob URL (`img-src blob:` is
+   already in the CSP);
+3. else the **first contribution's kind** (`editor` → `LayoutPanelLeft`, …).
+
+The per-id glyph *table* is what goes; the kind fallback stays. A read that is in flight and a read
+that failed both draw the glyph, so anything waiting for a roster's artwork to stop changing (the
+screenshot capture) needs "the read settled" as a separate fact from "there is a URL" — otherwise it
+waits out its deadline on a package whose icon is never coming. An installed package that ships no
+`icon.*` and declares no glyph lands on step 3, which is a fine outcome and needs no install-time
+refusal.
+
 ### 3.5 Plugin Store
 
 `PluginStorePage.tsx` keeps its layout and grows a source. Two lists: **Installed** (the roster:
@@ -343,26 +480,112 @@ Enable / Disable / Uninstall / *Revert to bundled*, and **Update** when the cata
 compatible version) and **Catalog** (`GET <registry>/registry/v1/plugins?q=` from the page — the
 desktop app has network — showing name, publisher, description, icon from
 `/registry/v1/plugins/<id>/icon`, latest compatible version, and **Install**). Two buttons beside
-the search box: *Install from file…* (`pick_plugin_archive` → `path` source, offered only when the
-target machine is the local one) and *Install from URL…* (a URL prompt → `url` source).
+the search box: *Add from file…* (`pick_plugin_archive` → `path` source, offered only when the target
+machine is the local one **and** the page is running in Tauri — a browser tab has no native dialog
+and nothing honest to put in the field instead) and *Add from URL…* (an inline URL prompt, validated
+before it is sent, → `url` source). A plugin the roster reports in `installing` shows a spinner with
+its own actions disabled. Every refusal — including the daemon's "uninstall `<id>` instead" — is
+shown rather than swallowed. (The verbs were *Install from …* in this design; see the naming
+amendment below.)
 
-Every install path goes through one confirmation dialog: name, publisher, version, source, sha256
-when there is one, the permission list with the sentence *"This release grants every listed
-permission; a service runs with the same access as the daemon."*, and Install. That is the screen
-the deferred permission model will later put its choices on.
+**Amended in plan 2 — the package verbs are named apart from the app-layer ones.** While plan 1 was
+in flight, `main` landed the app-wide installed layer (#645): in this Store, **Install** and
+**Uninstall** already mean *"record this plugin in `installedPlugins` so its contributions are
+offered"* — an app-wide bit, nothing to do with files on a machine. A contribution is offerable iff
+the plugin is installed app-wide **and** enabled on the machine, and the daemon's install sets only
+the second. So:
+
+- the package verbs are **Add from file…** / **Add from URL…** (not "Install…"), **Delete package**
+  on a card, **Delete** on a *Not loaded* row, and **Revert to bundled** where a bundled twin is
+  shadowed. Upstream's Install / Uninstall and the per-machine switch stay exactly as they are,
+  beside them.
+- every i18n key follows the split (`workspace.pluginStore.package*`); the `…install*` keys are
+  upstream's and are never reused for one of these. Two orthogonal questions sharing one word would
+  teach a reader that one control undoes the other.
+- a successful add **also** records the app layer (`setPluginInstalled(id, true)`), or the package is
+  on the machine and offered nowhere. It records the id the daemon named (`installed.pluginId`,
+  §2.3) and it records it **whatever the prior state was**. Plan 2 first did this by difference and
+  deliberately skipped an id that was already present; that was wrong in one sharp case, and this is
+  the amendment. Sideloading a newer version of a *bundled* plugin the person had uninstalled
+  app-wide produced no visible change at all — the id was in the roster all along as the bundled
+  copy, so no difference named it, and the package landed, the machine bit was set, the newer
+  version shadowed the bundled one, and nothing offered it. A record made by difference is an
+  inference; clicking **Add from file…** or **Add from URL…** is an explicit request for that
+  package to be usable, so it is not one.
+
+**And the confirmation names the source, not the plugin.** This design said the dialog shows name,
+publisher, version and the declared permission list. It cannot: the manifest is inside an archive
+**the daemon opens and the page never does** (§2.2, §2.5), so before an install there is no name, no
+version and no permission list to show — and a name taken from a file name is exactly the string an
+attacker controls. What the dialog shows instead is the two things that *are* known:
+
+- **where the package is coming from**, in full and untruncated (a middle ellipsis is precisely where
+  a lookalike hostname hides), plus the machine it is going onto by name, since "this machine" is
+  ambiguous over a relay;
+- **what installing one means in this release**, as the fixed sentence *"This release grants every
+  permission a plugin declares; a service runs with the same access as the daemon."* — said every
+  time, unconditionally, with no branch that omits it and no caller able to suppress it. It is the
+  whole security disclosure at this point in the product's life.
+
+That is still the screen the deferred permission model will later put its choices on; with a registry
+(plan 3) it gains the name, version and digest the *registry* vouches for, which is metadata a server
+asserted rather than an archive claimed.
 
 Update check: when the Store opens (and at most once a day while it stays open) the page fetches
 the catalog entry of every installed `registry`-sourced plugin, compares versions with `semver`,
 filters by `engines.cadre` against the machine's `daemonVersion`, and marks updates; the workspace
 nav's Plugins entry shows a count badge. Nothing installs on its own.
 
-Icons: `pluginIcon.tsx`'s per-id glyph table is deleted; each built-in ships its glyph as
-`icon.svg` in its package; the kind fallback (`editor` → `LayoutPanelLeft` …) stays for a package
-with no icon. The catalog's icons come from the registry, an installed plugin's from the daemon.
+Icons: **superseded by §3.4's three-step precedence** (plan 2). The sentence here used to say the
+per-id glyph table is deleted and each built-in ships its glyph as `icon.svg`; what is true is that
+the *table* is deleted, the glyph is a declared manifest field, and a package's `icon.*` file is the
+second step rather than the only one. The catalog's icons still come from the registry and an
+installed plugin's from the daemon.
 
 Settings › Connection gains **Registry URL** with the official default (`DEFAULT_REGISTRY_URL` in
 `@cadre/protocol`; the dev stack's is `http://localhost:8792`), stored in the `~/.cadre/gui`
 config document like the other GUI settings. One registry at a time.
+
+**Amended in plan 3 — how the catalog actually behaves, in six places.**
+
+- **A catalog icon is fetched as bytes and drawn from a `blob:` URL**, not pointed at with an
+  `<img src>` at the registry. The shipped CSP is `img-src 'self' data: blob:` and the registry's
+  origin is not in it — widening it to a configurable remote host would reopen the hole `Markdown.tsx`
+  relies on that directive to close, and it would do so for every image on every page, not only for a
+  catalog row. So the client reads the bytes with an allowlisted content type (`image/png` or
+  `image/svg+xml`, checked before the body), mints an object URL, and revokes it when the row goes
+  away. A row with no icon falls back to the contribution kind, as §3.4 says. The catalog *icon
+  route* is still the source; the *URL* never reaches the DOM.
+- **The catalog list is filtered in the page, not re-fetched.** The search box narrows the one
+  snapshot already held; `?q=` is never sent. One request per keystroke to a remote service is the
+  shape the update check's own daily bound exists to avoid, and it would be a worse version of it —
+  the registry would see a request per character with nothing throttling it. The cost, stated plainly:
+  only the **first page** is ever fetched, so a registry large enough to paginate would put later
+  plugins beyond both the search box and the update count. `nextCursor` is carried on the wire and
+  is not yet followed.
+- **A catalog row says "On this machine", never "Installed".** The two words name the two
+  independent layers this Store already has: *Installed* is the app-wide `installedPlugins` bit, and a
+  package being present on a machine is the other one. Reusing "Installed" for the second would teach
+  a reader that one control undoes the other. The badge is exact about which version — it means *this
+  release* is on the machine — so a machine holding an older copy shows the *Update to X* button on
+  its Installed row rather than a badge on the catalog row.
+- **The button is *Get***, per the plan-2 naming amendment above, and a successful *Get* records
+  **both** layers: the daemon's install sets the machine bit and the page then sets the app-wide one
+  from the id the daemon named.
+- **The daily bound is across opens, not while one stays open.** There is no timer: a stored
+  timestamp bounds repeat opens within a run, and a fresh process always reads once on the first
+  open, which is the trade — a relaunch is how a person retries a registry that was unreachable.
+  A Store left open past a day does not re-read.
+- **The Registry URL field lives in Settings › This machine › Engine**, not Connection:
+  `ConnectionSettings` was split up before this landed. It refuses a non-http(s) value beside the box
+  without storing it, and it commits a short moment after the last keystroke rather than on each one —
+  a commit clears the catalog and the badge, so committing per character meant a catalog request to
+  every half-typed hostname on the way.
+
+One more divergence worth naming because it is a *weakening*: `engines.cadre` is compared against
+the machine's `daemonVersion` when there is one, and an update is offered when the version is
+**unknown**. A daemon too old to report its version is also too old to have a roster the catalog can
+match, and refusing every update on a missing field would hide them all.
 
 ## 4. Registry service
 
@@ -381,6 +604,37 @@ the object store. Caddy: `@registry path /registry/v1 /registry/v1/*` → `cadre
 `NO_PROXY` lists gain the name; compose gains the service (depends on postgres, cadre-api, minio,
 all `service_healthy`); `deploy/cadre-registry.Dockerfile` is the relay's with the binary name
 changed; `services-image.yml` gains a fourth build step and a health probe.
+
+**Amended in plan 3 — six places the build differs from the paragraph above, each on purpose:**
+
+- **The JWKS is reached from a base URL, not a JWKS URL.** The relay reads a whole
+  `CADRE_API_JWKS_URL`; this service reads `CADRE_API_BASE_URL` and derives
+  `/.well-known/jwks.json` from it (`internal/registry/config.go`, `JWKSPath`), so pointing it at a
+  second api-side endpoint later costs no new variable. There is no `CADRE_API_JWKS_FILE` mode and
+  no `CADRE_REGISTRY_EPOCH_URL`; the lifecycle floor is read from the `api` schema directly and,
+  unlike the relay's, is never nil.
+- **`S3_REGISTRY_BUCKET`, `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` are each required, with no
+  default.** The relay treats the group as optional and refuses only a *partly* configured one,
+  because a relay with no bucket still serves seven archive routes; a registry with no bucket has no
+  route left at all. The service does **not** read the relay's `S3_BUCKET` — `loadStorage` reads its
+  own three names — so the two buckets cannot be conflated by a missing variable. `S3_ENDPOINT`,
+  `S3_REGION` and `CADRE_REGISTRY_URL_TTL` (default 300 s, ceiling SigV4's seven days) are optional.
+- **`CADRE_REGISTRY_DB_SCHEMA` must also differ from `CADRE_API_DB_SCHEMA`**, which defaults to
+  `api`. A service that applied its DDL to the identity schema is the failure the "no default" rule
+  exists to prevent, and naming the same schema is the one way to reach it with both set.
+- **The object store is probed at boot and a failure is fatal**, inside one 30-second startup budget
+  covering the database, the migration, the first JWKS fetch and the probe together. The honest cost
+  is that a deployment with no object store cannot run this service at all; it restart-loops rather
+  than coming up degraded. `minio` is in the `NO_PROXY` lists for this reason and is not in the
+  older two — an injected `HTTP_PROXY` sends the boot probe to a proxy that cannot resolve a compose
+  network name, and the service restart-loops beside a healthy MinIO.
+- **`/health` reports two keys, `postgres` and `objectstore`, and always answers `200`** (it is
+  liveness; `status` is `ok` or `degraded`), behind a TTL and single-flight cache, with no error text
+  in the body. The object-store probe is one signed `ListObjects` under a reserved prefix rather than
+  a `HeadBucket` or a presign round trip: `ListObjects` needs no bucket-level permission a presigner
+  lacks, and unlike a presign it actually reaches the store.
+- **The goose table is `goose_db_version_registry`**, named on the startup line beside the schema and
+  the applied version.
 
 Archives live in the S3 bucket `S3_REGISTRY_BUCKET` (dev: `cadre-plugins`, provisioned by the
 same MinIO entrypoint that creates `cadre-archives`) under
@@ -404,6 +658,38 @@ registry.plugin_asset   (plugin_id, version, platform text, object_key text, sha
 `publisher.name` is the id prefix; one account may own several. Admin is `public."User"."isAdmin"`,
 read by the registry the way the relay reads `api` tables — the first Go route to consult that
 column.
+
+**Amended in plan 3 — the four tables as built carry three things this block does not list.** The
+column names above are all present and none was dropped; what follows are additions.
+
+- **`plugin_version.version_sort text collate "C" not null`.** Postgres cannot order semver, and
+  the text column alone orders `1.0.10` *below* `1.0.9` — so "the latest version" would be a lie
+  that a publisher's tenth patch release is the first to expose. The service writes a normalized,
+  zero-padded key beside the version and orders by that; the collation is pinned in the DDL because
+  a database created under a different `lc_collate` would otherwise sort the key differently from
+  every test. A `check` constraint holds the key's grammar, so a row can only exist with a key the
+  service really produced. The consequence, recorded because it is a real limit rather than an
+  implementation detail: a numeric component or numeric prerelease identifier wider than ten digits
+  cannot be ordered and is refused at publish with `422`.
+- **`plugin_version.icon_object_key` and `.icon_media_type`, added in `00002`.** §4.1 and §4.3 both
+  assume a version's icon exists — it is stored beside the archive and `GET /plugins/{id}/icon`
+  serves it — and the four-table list above had nowhere to record where it went. Nullable and
+  constrained as a pair, so "an icon with no type" is not a state a row can hold.
+- **A unique index on `lower(publisher.name)`.** `Cadre` must not sit beside `cadre`: a publisher
+  name is the trust-bearing half of every plugin id, and two names differing only in case are a
+  namespace collision a reader cannot see. The primary key alone does not give this.
+- Plus the indexes the routes need — `plugin(publisher_name)`, `plugin_version(plugin_id,
+  version_sort desc)`, `plugin_version(plugin_id, published_at desc)` and a `gin` index on
+  `to_tsvector('simple', display_name || ' ' || coalesce(description,''))` for `?q=` (chosen over
+  `pg_trgm`, which is not guaranteed present; the cost is that `?q=` matches whole lexemes and
+  prefixes, never mid-word) — and `check` constraints refusing an empty string wherever a column is
+  meaningful only when non-empty, a non-object manifest, a `sha256` that is not 64 lowercase hex
+  characters, and a non-positive `size_bytes`. `plugin.display_name` is `not null`; `description` is
+  nullable and may not be `''`, so a missing description has one spelling rather than two.
+
+The id-prefix rule is deliberately **not** a `check` constraint. It is enforced in the publish path,
+where the refusal can name the publisher; as DDL it would be a constraint violation nobody could
+read, and it would make the rule impossible to relax without a migration.
 
 ### 4.3 Routes
 
@@ -433,6 +719,82 @@ stored beside the archive. A refused publish stores nothing.
 Refusals are byte-identical across "no such plugin" and "not yours", the discipline
 `internal/server/org_test.go:26-45` explains.
 
+**Amended in plan 3.** The ten routes are the ten routes — `routes.go` registers exactly these
+methods and patterns and nothing else, and `/health` is mounted outside the prefix. The validation
+paragraph, though, is both incomplete and wrong in two places.
+
+**Two sentences above are wrong and are withdrawn:**
+
+- *"every entry, **style**, service entry and icon named must exist"* — there is no `style` field on
+  a manifest. It was designed away before plan 1 shipped (a contribution's frame carries its own
+  CSS), so the emitted schema has no such property and neither does the daemon's own load-time
+  check. Nothing validates a field that cannot be declared.
+- *"every … **icon** named must exist"* — an icon is **discovered, not declared** (plan 2:
+  `MachinePluginState.iconFile`). `icon.svg` then `icon.png` are probed at the package root and the
+  media type comes from the name; a manifest cannot name an icon file, so there is no name to check
+  for. What the registry does instead is store whichever it found, and serve it from
+  `GET /plugins/{id}/icon`.
+
+**And publish applies more than this section lists. The additions, in the order they run:**
+
+- **`?platform=` is held to the wire's platform vocabulary inside `Publish`**, not only at the
+  route: `any` or one of `{win32,darwin,linux}-{x64,arm64}`. The platform becomes part of an S3
+  object key, so a value the wire does not define is both a key this registry would never serve and
+  the shape a traversal attempt takes. Being inside `Publish` rather than beside it is what makes it
+  a property of publishing that a second caller cannot skip. `?platform=` on `PUT` defaults to `any`
+  the way the download row's does.
+- **The id must carry a publisher namespace.** `PluginId` still admits a bare name (plan 1) and the
+  registry does not: `plugin.publisher_name` is written from the prefix, so an unnamespaced id has
+  no publisher to hang off.
+- **The daemon's load-time rules, transcribed from `packages.rs`:** a package declares **at most one
+  service**, and a `node` service must name its `entry` **and** list its `methods`. Without these
+  the registry serves packages that pass its own schema and that no daemon can load — a publisher
+  discovers the refusal once per install instead of once at publish.
+- **A version's sort key must be computable** — see §4.2. `422`, not the `500` an uncatchable store
+  error would produce.
+- **The format is decided by the archive's magic bytes**, never by the declared `Content-Type`; the
+  header is only an allowlist gate (`415` outside `{gzip, x-gzip, zip, octet-stream}` or absent).
+- **The unpacker refuses more than `..`, absolute paths and symlinks** — it is the Go twin of
+  `crates/cadred/src/plugins/unpack.rs` and refuses what that refuses: a `C:`-style drive prefix on
+  every OS, any backslash anywhere in a name (a separator on Windows and an ordinary character on
+  Unix, so one archive would mean two trees), a name that is not valid UTF-8, hard links, device
+  nodes, FIFOs and sockets as well as symlinks, and a **`./` root entry** — the first member
+  `tar -czf x.tgz .` writes, refused because nothing ordinary is left of the name rather than read
+  as "the root, which is fine". That last one is a cross-language invariant with a test on each side
+  that names the other.
+- **Two caps this section does not mention.** `MaxUnpackedBytes` (512 MiB, equal to the daemon's, so
+  the registry cannot accept a package the daemon would refuse to unpack) bounds what the bytes may
+  expand to, enforced on the decompressed stream, on each declared entry size and on the bytes
+  actually produced. `MaxArchiveEntries` (4096) bounds how many members an archive may declare,
+  which neither byte cap reaches: a zip's central directory is read whole before anything is
+  decompressed and costs a header per record.
+- **A second platform's manifest must agree with the first's**, compared structurally rather than
+  byte-wise so a re-serialised build is not refused. Without it the registry would serve one
+  release's metadata with another's bytes. A second platform's icon is dropped rather than
+  overwriting the first's.
+- **`Cache-Control` on the anonymous reads** — `public, max-age=60` for search and plugin detail,
+  `public, max-age=300` for a version document (immutable once published), `no-store` on the
+  redirects and on every refusal.
+- **A second, tighter rate limit on the two writes** (ten per minute per client, inside the auth
+  gate) beside the service-wide one. The two `DELETE`s are deliberately not on it: yanking is the
+  thing a publisher does *under pressure*, and rate-limiting a withdrawal is the wrong trade.
+- Search additionally requires a version that **has an asset** to be visible, so a row whose object
+  never landed is not offered.
+- A malformed `{id}`, `{version}`, `?platform=`, `?limit=` or `?cursor=` is `400`, not the concealed
+  `404` — the concealment exists to hide *whether a plugin exists*, and a value that could not name
+  one either way reveals nothing.
+
+**Two known gaps, recorded rather than fixed** (both are in-code comments too):
+
+- Two publishes racing the same `(id, version, platform)` can both pass the existence check and both
+  `PUT` the same object key; the loser's row insert is refused by the primary key, and the loser
+  deliberately does not delete — so if it wrote last, the row carries the winner's digest and the
+  object carries the loser's bytes, and every download then fails verification. Closing it needs
+  `If-None-Match: *` or a lock the presigning seam does not offer.
+- `UpsertPlugin` commits before `InsertVersion`, so a failed version insert can leave a `plugin` row
+  with no versions and, for a previously unpublished plugin, a cleared `unpublished_at`. The search
+  route's asset requirement hides the first from the catalog; nothing undoes the second.
+
 ### 4.4 CLI
 
 `cadre plugin` gains four verbs in `crates/cadre-cli/src/verbs/plugin_verb.rs`:
@@ -450,6 +812,23 @@ Refusals are byte-identical across "no such plugin" and "not yours", the discipl
 - `list [--machine <id>]` — the roster: id, version, source, enabled.
 
 `argv.rs`'s allowlist in the Tauri shell is untouched; none of these verbs is launched by the app.
+
+**Amended in plan 3.** `publish` lives in `crates/cadre-cli/src/verbs/plugin_publish.rs` rather than
+in `plugin_verb.rs` beside the other three — it is the only one that talks to a relay and a registry
+rather than to the local daemon, and it is longer than the other three together. It takes one flag
+this section does not list, `--relay-url`, to pick the account on a machine signed in to more than
+one relay. It is stricter than "prints the version's download URL and sha256" in two ways: it
+refuses the publish outright if the registry reports a digest that disagrees with the local one, and
+it prints a locally composed download route rather than a `url` the registry returned that is not a
+clean root-relative `/registry/v1/…` path.
+
+**A known limit, not a defect to be surprised by later:** the verb buffers the whole archive and
+sends it as one request through `DaemonHttpTransport`, whose `REQUEST_TIMEOUT` is **30 seconds** for
+the entire exchange — connect, TLS handshake, upload and response. The archive cap it enforces
+locally is the registry's 256 MiB. So a publish anywhere near that cap needs about 70 Mbit/s
+sustained or it fails with a timeout well before the registry could answer. Nothing on this branch
+publishes an archive that large, and the fix is a per-call limit like `DownloadLimits` (which the
+download path already has) rather than a bigger constant.
 
 ## 5. Build
 

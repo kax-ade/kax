@@ -6,6 +6,9 @@ import type {
   RecoveryStatusResponse,
   RecoveryWrapEntry,
   RecoveryWrapResponse,
+  RootWrapKind,
+  RootWrapPutRequest,
+  RootWrapResponse,
 } from "@cadre/protocol";
 import { relayFailure } from "./errors.js";
 
@@ -39,6 +42,139 @@ export async function getRecoveryStatus(
   });
   if (!res.ok) throw await relayFailure("getting recovery status", res);
   return (await res.json()) as RecoveryStatusResponse;
+}
+
+/**
+ * Read one wrap of this account's root, or `null` when there is none of that kind.
+ *
+ * `null` rather than a throw for the 404, because "this account has no password wrap" is an
+ * ordinary answer on the sign-in path -- it is what every account looked like before root wraps
+ * existed -- and a caller that had to catch would be catching the common case.
+ */
+export async function getRootWrap(
+  relayUrl: string,
+  identity: RelayIdentity,
+  kind: RootWrapKind,
+  fetchImpl: typeof fetch = fetch,
+): Promise<RootWrapResponse | null> {
+  const token = await bearer(relayUrl, identity, fetchImpl);
+  const res = await fetchImpl(`${relayUrl}/auth/recovery/root-wrap/${kind}`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw await relayFailure("getting a root wrap", res);
+  return (await res.json()) as RootWrapResponse;
+}
+
+/**
+ * Add or replace one wrap of this account's root.
+ *
+ * `chooseNormalTier` marks a password wrap as the user's explicit switch to normal tier (#872). An
+ * account that chose secure tier refuses a password wrap without it, so only the Settings switch
+ * sets it; automatic adoption and the stale-wrap heal leave it out.
+ */
+export async function putRootWrap(
+  relayUrl: string,
+  identity: RelayIdentity,
+  kind: RootWrapKind,
+  wrap: string,
+  fetchImpl: typeof fetch = fetch,
+  options: { chooseNormalTier?: boolean } = {},
+): Promise<void> {
+  const token = await bearer(relayUrl, identity, fetchImpl);
+  const body: RootWrapPutRequest = options.chooseNormalTier ? { wrap, chooseNormalTier: true } : { wrap };
+  const res = await fetchImpl(`${relayUrl}/auth/recovery/root-wrap/${kind}`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw await relayFailure("storing a root wrap", res);
+}
+
+/**
+ * Remove one wrap of this account's root.
+ *
+ * The relay answers **409** when this is the last remaining wrap, because removing it would
+ * destroy every archive the account owns. That is surfaced as a throw rather than swallowed: a
+ * caller reaching it has got the tier-switch ordering backwards (the incoming wrap must be written
+ * before the outgoing one is dropped), and silently succeeding would hide the bug until someone
+ * tried to read an archive months later.
+ */
+export async function deleteRootWrap(
+  relayUrl: string,
+  identity: RelayIdentity,
+  kind: RootWrapKind,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  const token = await bearer(relayUrl, identity, fetchImpl);
+  const res = await fetchImpl(`${relayUrl}/auth/recovery/root-wrap/${kind}`, {
+    method: "DELETE",
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw await relayFailure("removing a root wrap", res);
+}
+
+/**
+ * Store the account root's signature over a device key.
+ *
+ * A bearer token rather than the challenge/verify handshake the rest of this file uses, because the
+ * caller already holds one -- this runs at the end of enrolment -- and the device being certified
+ * may not be the one signing the request. In the approval flow the approver certifies *another*
+ * device, so a signature-derived identity would be the wrong scope entirely; the relay's gate is
+ * "that device belongs to this token's user".
+ */
+export async function putDeviceCert(
+  relayUrl: string,
+  token: string,
+  deviceId: string,
+  cert: string,
+  sig: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  const res = await fetchImpl(`${relayUrl}/auth/devices/${deviceId}/cert`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify({ cert, sig }),
+  });
+  if (!res.ok) throw await relayFailure("storing a device certificate", res);
+}
+
+/**
+ * One row of `GET /auth/devices`.
+ *
+ * Exported because two callers now need it -- `enrolment.ts`, which had it file-local, and the
+ * approval list, which is a *display* of the same rows. `cert` and `sig` come back with them, so a
+ * screen can say whether a device is certified without a second request per device.
+ */
+export interface DeviceInfoResponse {
+  deviceId: string;
+  publicKey: string;
+  name?: string | null;
+  kind?: string | null;
+  revokedAt?: string | null;
+  createdAt?: string | null;
+  cert?: string | null;
+  sig?: string | null;
+}
+
+/**
+ * Every device the relay lists for this account, revoked ones included.
+ *
+ * Revoked rows are **not** filtered here. The approval list has to be able to say "this device was
+ * revoked" rather than silently omitting a row the user can see on another screen, and a caller that
+ * wants only live devices can say so. Filtering in the fetch is how the two screens end up
+ * disagreeing about what exists.
+ */
+export async function listDevices(
+  relayUrl: string,
+  token: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<DeviceInfoResponse[]> {
+  const res = await fetchImpl(`${relayUrl}/auth/devices`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw await relayFailure("listing devices", res);
+  return (await res.json()) as DeviceInfoResponse[];
 }
 
 export async function getRecoveryWrap(

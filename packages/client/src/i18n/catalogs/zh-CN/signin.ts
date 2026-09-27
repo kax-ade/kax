@@ -34,6 +34,13 @@ export const signin = {
       "{{host}} 需要更新版本的 CADRE。当前版本是 {{version}}；它至少需要 {{minimum}}。",
   },
 
+  legal: {
+    consent: "创建账户即表示你同意<terms>测试版条款</terms>，并确认已阅读<privacy>隐私声明</privacy>（两份文件仅有英文版）。",
+    footer: "<terms>测试版条款</terms> · <privacy>隐私声明</privacy>",
+    hosted: "官方托管中继（{{host}}）：<terms>测试版条款</terms> · <privacy>隐私声明</privacy>",
+    openFailed: "无法打开浏览器。页面地址为 {{url}}",
+  },
+
   credentialsStep: {
     relayLine: "登录到 {{host}}",
     checkEmailTitle: "请查收邮件",
@@ -70,11 +77,20 @@ export const signin = {
     proofVerifying: "正在验证你不是机器人",
   },
 
+  awaitApproval: {
+    title: "在你已在用的机器上添加这台机器",
+    body: "在已登录这个账户的机器上打开「设置 > 账户」，批准这台机器。",
+    codeLabel: "请核对这串数字与那边显示的一致",
+    waiting: "正在等待批准。可以保持这个界面打开，批准后会自动继续。",
+  },
+
   recoveryStep: {
     saveTitle: "保存这个恢复码",
     saveBody: "请保存这个恢复码。如果你丢失了所有设备，它是恢复会话的唯一途径。",
     copyAria: "复制恢复码",
     copyCta: "复制",
+    saveAria: "将恢复码保存到文件",
+    saveCta: "保存到文件",
     acknowledgeCta: "我已保存",
     copyUnavailable: "无法复制",
     copied: "已复制",
@@ -83,11 +99,21 @@ export const signin = {
     recoverBody: "此账户已有恢复密钥。请使用你的恢复码在此设备上解锁恢复功能。",
     recoverStartCta: "使用恢复码恢复",
     skipCta: "不设置恢复直接继续",
+    skipCost:
+      "跳过之后你仍然是登录状态，但一旦有另一台机器完成设置，这台机器就无法打开会话中的数据。你可以稍后在「设置 > 账户」里再来处理。",
     codeLabel: "恢复码",
     codeAria: "恢复码",
     incorrectCode: "恢复码不正确",
     recoveringCta: "恢复中……",
     recoverCta: "恢复",
+    useKeyCta: "改用恢复密钥",
+    useCodeCta: "改用恢复码",
+    keyLabel: "恢复密钥",
+    keyAria: "恢复密钥",
+    keyPlaceholder: "粘贴导出的恢复密钥文件，或只粘贴其中的 Recovery key 一行",
+    noKeyFound: "在这段文字里没有找到恢复密钥。请粘贴整个导出文件，或以 \"Recovery key:\" 开头的那一行。",
+    severalKeys: "这段文字里有不止一个恢复密钥。请只粘贴一个导出文件，并且只粘贴一次。",
+    wrongKey: "这不是此账户的恢复密钥。请确认它是从此服务器上的这个账户导出的。",
   },
 
   recoveryCeremony: {
@@ -102,6 +128,7 @@ export const signin = {
   },
 
   recoveryConfig: {
+    needTwo: "请至少选择两台设备来保管分片。",
     title: "工作区恢复",
     modeAria: "恢复模式",
     modeNone: "无",
@@ -112,6 +139,7 @@ export const signin = {
     deviceAria: "{{label}} {{name}}",
     thresholdLabel: "阈值",
     thresholdAria: "{{label}}阈值",
+    noDevices: "还没有可以保管恢复分片的设备。恢复至少需要此工作区中两台已登录的设备，请先在另一台设备上登录。",
     savingCta: "保存中",
     saveCta: "保存",
     saved: "已保存",

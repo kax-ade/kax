@@ -45,6 +45,12 @@ describe("login", () => {
     await expect(login(RELAY, "a@example.com", "pw", fetch)).rejects.toThrow(/not been confirmed/i);
   });
 
+  it("says an operator suspended the account rather than that the address is unconfirmed", async () => {
+    // The other 403 (#747): clicking a confirmation link does nothing for a suspended account.
+    const { fetch } = stub({ "/auth/login": { status: 403, body: { error: "account suspended" } } });
+    await expect(login(RELAY, "a@example.com", "pw", fetch)).rejects.toThrow(/suspended by the relay's operator/i);
+  });
+
   it("reports a bad credential without guessing which half was wrong", async () => {
     const { fetch } = stub({ "/auth/login": { status: 401, body: { error: "unauthorized" } } });
     await expect(login(RELAY, "a@example.com", "pw", fetch)).rejects.toThrow(/email or password/i);

@@ -5,6 +5,7 @@ import { cn } from "../../lib/utils.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import type { MessageKey } from "../../i18n/index.js";
 import type { AttachBlocker, DraftAttachment } from "./draftAttach.js";
+import { HIT_TARGET_24 } from "../ui/hit-target.js";
 
 /**
  * The paperclip, and the chips for what it has taken.
@@ -128,6 +129,7 @@ export function AttachmentChips({
             onClick={() => onRemove(attachment.id)}
             className={cn(
               "shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground disabled:opacity-40",
+              HIT_TARGET_24,
               FOCUS_RING,
             )}
           >

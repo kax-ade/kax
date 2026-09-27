@@ -73,7 +73,7 @@ describe("levelOf", () => {
 
   it("puts failures at error and the things worth interrupting a reader for at warn", () => {
     expect(status({ phase: "api_error", detail: "529" })).toBe("error");
-    for (const phase of ["wire_drift", "mcp_config_skipped", "rewound"]) {
+    for (const phase of ["wire_drift", "mcp_config_skipped", "rewound", "fs_writes_disabled"]) {
       expect(status({ phase })).toBe("warn");
     }
   });
@@ -250,6 +250,7 @@ describe("phaseLabelKey", () => {
   it("labels the measured phases and leaves the rest to the vendor's own word", () => {
     expect(phaseLabelKey("interrupted")).toBe("session.transcript.log.interrupted");
     expect(phaseLabelKey("compact_boundary")).toBe("session.transcript.log.compactBoundary");
+    expect(phaseLabelKey("fs_writes_disabled")).toBe("session.transcript.log.fsWritesDisabled");
     // Not a gap: the wire name is the string a reader can search the vendor's own source for, where
     // an invented English sentence would be worse than useless.
     expect(phaseLabelKey("some_subtype_from_a_later_release")).toBeUndefined();

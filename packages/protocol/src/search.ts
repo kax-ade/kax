@@ -108,6 +108,13 @@ export const SessionSearchCmd = z.object({
   terms: z.array(z.string().min(1).max(SEARCH_TERM_CHARS_MAX)).max(SEARCH_TERMS_MAX),
   /** Restrict to these sessions. Absent means every session this caller may read. */
   sessionIds: z.array(SessionId).optional(),
+  /**
+   * Leave out sessions the daemon marks `automated` — `claude -p`, Agent SDK jobs, `codex exec`
+   * (#977) — as the client's list does by default. Applied by the daemon **before** `limit`, so a
+   * machine running agent reviews all day does not fill every page with runs the reader hid and
+   * leave their own conversations past the cut. Absent searches everything, as before.
+   */
+  excludeAutomated: z.boolean().optional(),
   /** Restrict to these author classes. Absent means all four. */
   authors: z.array(SearchAuthor).optional(),
   /** Restrict to these raw event kinds. Independent of `authors`; both apply. */

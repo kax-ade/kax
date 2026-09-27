@@ -139,7 +139,10 @@ fn assistant_record(rec: &Value, opts: &TranscriptNormalizeOptions) -> Vec<Norma
                 .get("text")
                 .and_then(Value::as_str)
                 .map(|text| {
-                    vec![NormalizedEvent::new(EventKind::AssistantText, json!({ "text": text }))]
+                    vec![NormalizedEvent::new(
+                        EventKind::AssistantText,
+                        json!({ "text": text }),
+                    )]
                 })
                 .unwrap_or_default(),
             Some("tool_use") => {
@@ -166,7 +169,10 @@ fn assistant_record(rec: &Value, opts: &TranscriptNormalizeOptions) -> Vec<Norma
             // This arm was correct and the live one was not, which is the whole of #402's blind
             // spot: the mirror showed thinking and a spawned session never could.
             Some("thinking") => crate::claude::normalize::thinking_status(
-                block.get("thinking").and_then(Value::as_str).unwrap_or_default(),
+                block
+                    .get("thinking")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
             ),
             // Encrypted by the API: a marker with no text says nothing a reader can use, so it is
             // dropped rather than emitted as a content-free status.
@@ -174,7 +180,11 @@ fn assistant_record(rec: &Value, opts: &TranscriptNormalizeOptions) -> Vec<Norma
             other => {
                 // A block type this build has never seen (a server-side tool block, say). Reported
                 // so a mirror that starts losing content says so in the log.
-                report_unknown(SCOPE, &format!("assistant/{}", other.unwrap_or("undefined")), opts);
+                report_unknown(
+                    SCOPE,
+                    &format!("assistant/{}", other.unwrap_or("undefined")),
+                    opts,
+                );
                 Vec::new()
             }
         })
@@ -210,9 +220,15 @@ fn user_record(rec: &Value, opts: &TranscriptNormalizeOptions) -> Vec<Normalized
         )];
     }
     if let Some(text) = text {
-        return if is_meta { Vec::new() } else { human_turn(text, extract_claude_human_input) };
+        return if is_meta {
+            Vec::new()
+        } else {
+            human_turn(text, extract_claude_human_input)
+        };
     }
-    let Some(blocks) = content.and_then(Value::as_array) else { return Vec::new() };
+    let Some(blocks) = content.and_then(Value::as_array) else {
+        return Vec::new();
+    };
     // The record-level result of an `Agent` (née `Task`) call names the child it started:
     // `toolUseResult.agentId` is the `<agentId>` of `<session>/subagents/agent-<agentId>.jsonl`, which
     // is the transcript discovery adopts as that child's own session. Carried on the event so a
@@ -221,7 +237,10 @@ fn user_record(rec: &Value, opts: &TranscriptNormalizeOptions) -> Vec<Normalized
     // the other way, through the child's `toolUseId` (see `locate_claude`).
     let tool_use_result = rec.get("toolUseResult");
     let record_string = |key: &str| {
-        tool_use_result.and_then(|result| result.get(key)).and_then(Value::as_str).filter(|s| !s.is_empty())
+        tool_use_result
+            .and_then(|result| result.get(key))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
     };
     let agent_id = record_string("agentId");
     // A `Bash` call that runs on in the background names its task the same way, and the id is the
@@ -231,7 +250,8 @@ fn user_record(rec: &Value, opts: &TranscriptNormalizeOptions) -> Vec<Normalized
     // Current Claude launches `Agent` asynchronously. The result then arrives the moment the child
     // exists, and the child's real end is the `<task-notification>` naming this call — so the flag
     // is what tells a board not to read this result as the child's completion.
-    let is_async = tool_use_result.and_then(|result| result.get("isAsync")) == Some(&Value::Bool(true));
+    let is_async =
+        tool_use_result.and_then(|result| result.get("isAsync")) == Some(&Value::Bool(true));
 
     blocks
         .iter()
@@ -266,7 +286,11 @@ fn user_record(rec: &Value, opts: &TranscriptNormalizeOptions) -> Vec<Normalized
             // "[image]" line would be fiction.
             Some("image" | "document") => Vec::new(),
             other => {
-                report_unknown(SCOPE, &format!("user/{}", other.unwrap_or("undefined")), opts);
+                report_unknown(
+                    SCOPE,
+                    &format!("user/{}", other.unwrap_or("undefined")),
+                    opts,
+                );
                 Vec::new()
             }
         })
@@ -292,8 +316,14 @@ fn safe_json(value: &Value) -> String {
 /// Code prints in red (`api_error` and friends), and that belongs in `error`, not in a dim status
 /// line.
 fn system_record(rec: &Value) -> Vec<NormalizedEvent> {
-    let phase = rec.get("subtype").and_then(Value::as_str).unwrap_or("system");
-    let detail = rec.get("content").and_then(Value::as_str).filter(|c| !c.is_empty());
+    let phase = rec
+        .get("subtype")
+        .and_then(Value::as_str)
+        .unwrap_or("system");
+    let detail = rec
+        .get("content")
+        .and_then(Value::as_str)
+        .filter(|c| !c.is_empty());
     if rec.get("level") == Some(&json!("error")) {
         return vec![NormalizedEvent::new(
             EventKind::Error,
@@ -334,7 +364,10 @@ mod tests {
             .with_reporter(move |t| sink.lock().unwrap().push(t.to_string()));
         let line = json!({ "type": "a-type-from-the-future" }).to_string();
         assert!(normalize_claude_transcript_line(&line, &opts).is_empty());
-        assert_eq!(&*seen.lock().unwrap(), &["a-type-from-the-future".to_string()]);
+        assert_eq!(
+            &*seen.lock().unwrap(),
+            &["a-type-from-the-future".to_string()]
+        );
     }
 
     #[test]
@@ -369,9 +402,16 @@ mod tests {
             }] },
         });
         let mirrored = normalize(&record.to_string());
-        assert_eq!(mirrored.len(), 2, "the call is emitted beside the plan: {mirrored:?}");
+        assert_eq!(
+            mirrored.len(),
+            2,
+            "the call is emitted beside the plan: {mirrored:?}"
+        );
         assert_eq!(mirrored[1].kind, EventKind::Plan);
-        assert_eq!(mirrored, crate::claude::normalize::normalize_claude(&record));
+        assert_eq!(
+            mirrored,
+            crate::claude::normalize::normalize_claude(&record)
+        );
     }
 
     #[test]
@@ -394,7 +434,10 @@ mod tests {
         let events = normalize(&line);
         assert_eq!(events[0].kind, EventKind::UserMessage);
         assert_eq!(events[0].data["text"], json!("hello"));
-        assert_eq!(events[0].data["injected"][0]["kind"], json!("task_notification"));
+        assert_eq!(
+            events[0].data["injected"][0]["kind"],
+            json!("task_notification")
+        );
     }
 
     #[test]
@@ -433,7 +476,10 @@ mod tests {
         assert_eq!(events[0].kind, EventKind::ToolResult);
         assert_eq!(events[0].data["toolCallId"], json!("t1"));
         assert_eq!(events[0].data["isError"], json!(true));
-        assert!(events[0].data.get("agentId").is_none(), "an ordinary result names no child");
+        assert!(
+            events[0].data.get("agentId").is_none(),
+            "an ordinary result names no child"
+        );
     }
 
     /// The result of an `Agent` call names the child it started, at the record level; carried on the
@@ -452,7 +498,11 @@ mod tests {
         assert_eq!(events[0].kind, EventKind::ToolResult);
         assert_eq!(events[0].data["agentId"], json!("ac56136c1a1f86095"));
         // A synchronous result is the child's completion; only an async launch says otherwise.
-        assert!(events[0].data.get("async").is_none(), "{:?}", events[0].data);
+        assert!(
+            events[0].data.get("async").is_none(),
+            "{:?}",
+            events[0].data
+        );
     }
 
     /// A `Bash` call moved to the background names its task at the record level, and that id is the
@@ -473,7 +523,10 @@ mod tests {
         assert_eq!(events[0].kind, EventKind::ToolResult);
         assert_eq!(events[0].data["backgroundTaskId"], json!("bn0zrmlgx"));
         // An empty id names no file and is left off rather than carried as "".
-        let blank = line.replace("\"backgroundTaskId\":\"bn0zrmlgx\"", "\"backgroundTaskId\":\"\"");
+        let blank = line.replace(
+            "\"backgroundTaskId\":\"bn0zrmlgx\"",
+            "\"backgroundTaskId\":\"\"",
+        );
         assert_ne!(blank, line, "the fixture must actually have been blanked");
         assert!(normalize(&blank)[0].data.get("backgroundTaskId").is_none());
     }
@@ -548,7 +601,10 @@ mod tests {
         .to_string();
         let events = normalize(&line);
         assert_eq!(events[0].kind, EventKind::UserMessage);
-        assert_eq!(events[0].occurred_at.as_deref(), Some("2026-08-20T12:57:01.144Z"));
+        assert_eq!(
+            events[0].occurred_at.as_deref(),
+            Some("2026-08-20T12:57:01.144Z")
+        );
     }
 
     /// One record, several events, **one** instant: an assistant record holding text beside a tool
@@ -568,7 +624,10 @@ mod tests {
         let events = normalize(&line);
         assert_eq!(events.len(), 2);
         for event in &events {
-            assert_eq!(event.occurred_at.as_deref(), Some("2026-08-20T12:57:01.144Z"));
+            assert_eq!(
+                event.occurred_at.as_deref(),
+                Some("2026-08-20T12:57:01.144Z")
+            );
         }
     }
 
@@ -606,6 +665,9 @@ mod tests {
         // the live adapter does or the same conversation reads differently in mirror and in session.
         let line = json!({ "type": "result", "is_error": false, "result": "done" }).to_string();
         let events = normalize(&line);
-        assert_eq!(events, normalize_claude(&serde_json::from_str::<Value>(&line).unwrap()));
+        assert_eq!(
+            events,
+            normalize_claude(&serde_json::from_str::<Value>(&line).unwrap())
+        );
     }
 }

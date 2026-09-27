@@ -45,7 +45,8 @@ export const workspace = {
     offline: "The project’s machines are offline.",
     loading: "Loading plugins…",
     upgrade: "Update this machine’s background service to open plugins without a chat.",
-    readFailed: "Could not load plugins. Click to retry.",
+    readFailed: "Could not load plugins.",
+    retry: "Try again",
     empty: "No editor plugins are enabled.",
     openFailed: "Could not open the plugin. Please try again.",
     chooseTarget: "Choose a machine and directory",
@@ -54,6 +55,10 @@ export const workspace = {
     cancel: "Cancel",
     send: "Send",
   },
+  /** The page behind the nav's `Archived` row. */
+  archivedPage: {
+    empty: "Nothing archived yet. Filing a conversation from its row in the chat list puts it here.",
+  },
   nav: {
     /** The `aria-label` of the nav region between the workspace title and the chat list. */
     regionAria: "workspace",
@@ -61,6 +66,14 @@ export const workspace = {
     plugins: "Plugin Store",
     settings: "Settings",
     members: "Members",
+    /**
+     * Where archived conversations went.
+     *
+     * A nav row rather than a heading in the list, because the archive is the one place the sidebar
+     * deliberately does *not* show: a list you can finish is the whole point of filing something,
+     * and a collapsed section at the bottom would be the sink `done` already was.
+     */
+    archived: "Archived",
     /**
      * Why all four rows are inert while the engine is down (design 2026-09-06 §D6). Every one of
      * them needs a daemon to answer, so this is a reason rather than a refusal.
@@ -72,8 +85,12 @@ export const workspace = {
    * this machine once they are not. See `components/workspacePages/LocalHomePage.tsx`.
    */
   home: {
+    /** An experimental agent's name inside the agent rows' sentences (#752): Claude and Codex are the alpha's agents. */
+    experimentalVendor: "{{vendor}} (experimental)",
     setupTitle: "Set up this machine",
-    setupLead: "Three things, in order. Only the next one is available.",
+    setupLead: "Three things, in order, for new chats.",
+    /** The same, when the import section below is on the page: it does not wait for the steps. */
+    setupLeadWithImport: "Three things, in order, for new chats. Importing sessions below does not have to wait.",
     readyTitle: "This machine",
     readyLead: "Everything is set up. Start a chat, or change how this machine is configured.",
 
@@ -98,6 +115,7 @@ export const workspace = {
     agentWaiting: "Waiting for the engine.",
     /** The roster has not answered yet, so every agent's state is unknown - said, not left blank. */
     agentChecking: "Asking this machine what it can run…",
+    agentReadFailed: "Could not check the agents on this machine.",
     /** Never composed: `reason` is the daemon's own sentence about why it cannot launch the vendor. */
     agentMissing: "{{vendor}} is not installed — {{reason}}",
     /**
@@ -112,6 +130,15 @@ export const workspace = {
      */
     agentSignedOut: "{{vendor}} is installed, but CADRE found no sign-in for it.",
     agentReady: "{{vendor}} is configured.",
+    /**
+     * The **only** string on this page allowed to say a vendor works, and the difference from
+     * `agentReady` is the whole provider-probe spec: that one reports what a file says, this one
+     * reports that a real turn against the resolved route completed.
+     */
+    agentWorking: "{{vendor}} is working.",
+    /** Never composed: `reason` is the vendor's own error text from the failed turn. */
+    agentBroken: "{{vendor}} is configured but a test message failed — {{reason}}",
+    agentTesting: "Testing {{vendor}}…",
     install: "Install {{vendor}}",
     installAria: "open the {{vendor}} install instructions",
     copyCommandAria: "copy the {{vendor}} sign-in command",
@@ -132,19 +159,74 @@ export const workspace = {
     summary_one: "{{vendors}} ready · {{count}} folder",
     summary_other: "{{vendors}} ready · {{count}} folders",
 
+    /**
+     * The warning banner. Closable, and it returns on the next mount — see `AgentWarning`, where
+     * the dismissal is deliberately component state rather than a stored preference.
+     */
+    warnBrokenTitle: "An agent on this machine is not working",
+    warnBrokenVendor: "{{vendor}}: {{reason}}",
+    warnNoneTitle: "No agent is set up on this machine",
+    warnNoneLead: "CADRE drives an agent you have installed and signed in yourself. Until one is, a chat has nothing to run.",
+    warnConfigure: "Configure",
+    warnRetry: "Test again",
+    warnTesting: "Testing…",
+    warnDismissAria: "hide this warning",
+
+    /**
+     * Projects on this machine (#944). A local workspace no longer makes a project out of every
+     * folder a session ran in, so the page offers the two ways one comes in: create it, or import
+     * the folders the discovered sessions are in.
+     */
+    projectsHeading: "Projects",
+    createProject: "Create project",
+    createProjectAria: "create a project on this machine",
+    importTitle: "Import all local sessions",
+    /**
+     * What the import does, including the part that matters to a machine that is shared: a folder
+     * that is a project may publish its chats (`cadred::mirror::publish_scope`).
+     */
+    importLead: "Adds a project for each folder your Claude and Codex sessions ran in on this machine. A worktree joins its repository, and a folder that is already in a project stays where it is. If this machine is shared with a workspace, chats in these folders can be seen there.",
+    importCta_one: "Import {{count}} folder",
+    importCta_other: "Import {{count}} folders",
+    importAria: "import every folder with local sessions as a project",
+    importNone: "No local sessions outside a project.",
+    importing: "Importing…",
+    importDone_one: "Added {{count}} project.",
+    importDone_other: "Added {{count}} projects.",
+    /** Composed after `importDone`: the folders the daemon refused, each with its own message. */
+    importFailed: "Not added: {{path}} ({{message}})",
+
     linksHeading: "Settings",
     linksAria: "settings for this machine",
     appSettings: "App settings",
     /** The fallback name when the roster has not said what this box is called. */
     thisMachine: "This machine",
   },
+  /**
+   * A shared workspace's start page (#944): what the editor area shows when nothing is open. See
+   * `components/workspacePages/WorkspaceHomePage.tsx`.
+   */
+  start: {
+    title: "Start",
+    lead: "Open a chat from the sidebar, or start something new here.",
+    createProject: "Create project",
+    createProjectAria: "create a project in this workspace",
+    createLead: "A project is a name the workspace shares. Add folders on its machines to it once it exists.",
+    /** The workspace tree has not arrived, so whether this user may create a project is not known yet. */
+    createPending: "Loading this workspace…",
+    createNone: "Your role in this workspace can't create projects.",
+    searchLead: "Find a chat on any machine you can reach.",
+  },
   page: {
     /** The home page's chrome title. It has no back button; see `WorkspacePageHost`'s `backOf`. */
     homeTitle: "This machine",
+    /** The same page in a shared workspace, where it is about the workspace rather than a machine. */
+    startTitle: "Start",
     searchTitle: "Search all chats",
     pluginsTitle: "Plugin Store",
     settingsTitle: "Workspace settings",
     membersTitle: "Members",
+    archivedTitle: "Archived",
     /**
      * The `<` in the header names its destination, not the page it leaves.
      *
@@ -153,6 +235,10 @@ export const workspace = {
      * different places - see `WorkspacePageHost`'s `backOf`.
      */
     backAria: "back to the conversation",
+    /** The same `<` when no conversation or draft is open, so closing the page shows home again. */
+    backToHomeAria: "back to this machine's page",
+    backToStartAria: "back to Start",
+    backToEditorAria: "back to the editor",
     /** The one page reachable from another page goes up to it instead. */
     backToSettingsAria: "back to workspace settings",
   },
@@ -187,6 +273,56 @@ export const workspace = {
     catalogSection: "Official plugins",
     catalogCount_one: "{{count}} available",
     catalogCount_other: "{{count}} available",
+    /*
+      The registry's catalog, under the machine's own list (spec 2026-09-08 §3.5).
+
+      **The button is `catalogGet`, never "Install".** This page already spends Install/Uninstall on
+      the app-wide layer and Add/Delete package on package files, so a third verb is what keeps the
+      three layers tellable apart. `catalogUnreachable` is one sentence for all three
+      `RegistryError` kinds on purpose: offline, refused and malformed are one fact to a reader, and
+      the detail rides in the row's `title` for whoever needs it.
+    */
+    catalogRegistrySection: "From the registry",
+    catalogRegistryCount_one: "{{count}} package",
+    catalogRegistryCount_other: "{{count}} packages",
+    catalogLoading: "Reading the registry…",
+    catalogUnreachable: "The registry could not be reached.",
+    catalogEmpty: "The registry lists no packages yet.",
+    catalogNoMatches: "No packages in the registry match “{{query}}”.",
+    catalogPublisher: "by {{publisher}}",
+    catalogVersion: "v{{version}}",
+    /*
+      **Not "Installed".** This says the package's *files* are on the machine at that version, which
+      is the package layer; whether the plugin is offered anywhere is the app-wide record that
+      Install/Uninstall own, and the two can disagree. A catalog row that borrowed the word would
+      claim the one thing that might be false. Raised by an independent review.
+    */
+    catalogOnMachine: "On this machine",
+    /** A version this daemon could not load, so *Get* would only ever earn a refusal. */
+    catalogIncompatible: "Needs a newer CADRE",
+    catalogIncompatibleAria: "{{plugin}} {{version}} needs a newer version of CADRE",
+    catalogGet: "Get",
+    catalogGetAria: "Get {{plugin}} {{version}} from the registry",
+    catalogGetting: "Getting…",
+    /** The registry answered a version document for a different plugin or version than was asked for. */
+    catalogMismatch: "The registry answered with a different package than {{plugin}}. Nothing was installed.",
+    catalogYanked: "{{plugin}} {{version}} has been withdrawn from the registry. Nothing was installed.",
+    catalogNoAsset: "{{plugin}} {{version}} has no archive to download. Nothing was installed.",
+    /** On an *installed* row, when the catalog has a newer version this daemon can run. */
+    catalogUpdate: "Update to {{version}}",
+    catalogUpdateAria: "Update {{plugin}} to {{version}} from the registry",
+    /** The workspace nav's Plugins badge, and what a screen reader hears instead of a bare number. */
+    catalogUpdatesAria_one: "{{count}} plugin update available",
+    catalogUpdatesAria_other: "{{count}} plugin updates available",
+    /*
+      What the confirmation can say about a registry package that it cannot say about a file or a
+      URL: the registry answered a version document, so there is a name, a publisher, a version and
+      -- when the release ships one archive -- the digest the daemon will verify against.
+    */
+    catalogConfirmPlugin: "Plugin",
+    catalogConfirmPublisher: "Publisher",
+    catalogConfirmVersion: "Version",
+    catalogConfirmDigest: "sha256",
     noMatches: "No plugins match “{{query}}”.",
     noMatchesKind: "No plugins of this type.",
     clearFilters: "Clear search and filters",
@@ -213,6 +349,14 @@ export const workspace = {
     install: "Install",
     installAria: "Install {{plugin}}",
     installing: "Installing…",
+    disable: "Disable",
+    enable: "Enable",
+    disabling: "Disabling…",
+    enabling: "Enabling…",
+    disabled: "Disabled",
+    disableAria: "Disable {{plugin}}",
+    enableAria: "Enable {{plugin}}",
+    statusDisabled: "{{plugin}} disabled",
     uninstall: "Uninstall",
     uninstallAria: "Uninstall {{plugin}}",
     enabledOn: "On {{machine}}",
@@ -259,6 +403,65 @@ export const workspace = {
     secretSet: "Set. Leave blank to keep it.",
     secretUnset: "Not set.",
     secretClear: "Clear the saved value",
+    /*
+      The **package** layer: files on one machine. Named apart from `install*`/`uninstall*` above,
+      which this Store spends on the *app-wide* record of whether a plugin is offered anywhere -- two
+      orthogonal questions that would otherwise share a word and teach a reader that one control
+      undoes the other. Hence "Add"/"Delete package" here and "Install"/"Uninstall" there; never
+      reuse an `install*` key for one of these.
+    */
+    packageAddFromFile: "Add from file…",
+    packageAddFromFileAria: "Add a plugin package from a file on this machine",
+    packageAddFromUrl: "Add from URL…",
+    packageAddFromUrlAria: "Add a plugin package from a URL",
+    /** The inline prompt the URL button opens. Refusals are reported here, beside the box. */
+    packageUrlLabel: "Package URL",
+    packageUrlPlaceholder: "https://example.com/plugin-1.0.0.tgz",
+    packageUrlSubmit: "Add",
+    packageUrlCancel: "Cancel",
+    packageUrlEmpty: "Enter the URL of a plugin package.",
+    packageUrlUnparsable: "That is not a URL CADRE can read.",
+    packageUrlScheme: "Only http and https URLs can be added.",
+    packageUrlTooLong: "That URL is too long to send.",
+    /*
+      The confirmation every add goes through. There is no manifest yet -- the daemon is what opens
+      the archive -- so this confirms the *source* and the permission posture, not a plugin's name.
+      `packageConfirmPermissions` is the release's whole security disclosure at this point: there is
+      no per-permission prompt, so it is said here every time.
+    */
+    packageConfirmTitle: "Add this plugin package?",
+    /*
+      Two leads, because only one of them is true of a given source: a URL is fetched over the
+      daemon's own link, a path is a file already sitting on that machine's disk. One shared "download
+      and unpack" sentence told a person picking a local file that CADRE was about to go to the
+      network, in the one dialog whose job is to say accurately what is about to happen.
+    */
+    packageConfirmLead: "CADRE will download and unpack it on {{machine}}.",
+    packageConfirmLeadFile: "CADRE will read and unpack it on {{machine}}.",
+    packageConfirmSource: "Source",
+    packageConfirmPermissions:
+      "This release grants every permission a plugin declares; a service runs with the same access as the daemon.",
+    packageConfirmAdd: "Add",
+    packageConfirmCancel: "Cancel",
+    /** On an installed package's card: take its files off this machine. Not "Uninstall" -- see above. */
+    packageDelete: "Delete package",
+    packageDeleteAria: "Delete {{plugin}}'s package from this machine",
+    /** Same command, different meaning: deleting the installed copy lets the bundled twin load again. */
+    packageRevert: "Revert to bundled",
+    packageRevertAria: "Revert {{plugin}} to the bundled version on this machine",
+    packageDeleteTitle: "Delete from this machine",
+    packageDeleteBody: "{{plugin}} will be removed from {{machine}}. Its settings are left alone.",
+    packageRevertTitle: "Revert to bundled",
+    packageRevertBody: "The installed copy of {{plugin}} will be removed from {{machine}}, and the bundled version loads again.",
+    packageDeleteConfirm: "Delete",
+    packageDeleteCancel: "Cancel",
+    /** On a *Not loaded* row, which has no id to name it by -- only its root-relative directory. */
+    packageDeleteDirectory: "Delete",
+    packageDeleteDirectoryAria: "Delete the package directory {{directory}} from this machine",
+    packageDeleteDirectoryBody: "{{directory}} will be removed from {{machine}}.",
+    /** An install the daemon says is still running: a spinner, and this plugin's actions disabled. */
+    packageAdding: "Adding…",
+    packageAddingAria: "Adding {{plugin}} to {{machine}}…",
   },
   /**
    * The headings on the settings page, one per section.

@@ -1,3 +1,69 @@
+# ---------------------------------------------------------------------------------------
+# Log rotation and resource limits, shared by every service (#748).
+#
+# Without a `logging:` block Docker's default `json-file` driver grows without bound, one
+# file per container, until the disk fills - and a full disk takes Postgres down with it.
+# Rotating at 10 MiB x 5 files caps each container at 50 MiB of logs. Both are
+# overridable from .env, and `docker compose logs` still reads the rotated files.
+#
+# Limits are per service below, each overridable from .env (the variable name is beside
+# the value). They are not a performance budget: they are the bound that stops one
+# runaway process - a leak, a socket flood, a pathological query - from OOM-killing its
+# neighbours or the host. `deploy.resources.limits` is honoured by `docker compose up`
+# without swarm (compose v2 maps it onto the container's cgroup), and `pids`
+# bounds fork bombs and thread leaks the memory limit would notice too late. No CPU
+# default is above 1, because Docker refuses to start a container whose limit exceeds the
+# host's CPU count - a default of 2 would make the stack unstartable on a 1-vCPU VM. Raise
+# them on a bigger host; deploy/README.md, "Resource limits", has the table.
+# ---------------------------------------------------------------------------------------
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "${CADRE_LOG_MAX_SIZE:-10m}"
+    max-file: "${CADRE_LOG_MAX_FILE:-5}"
+
+# ---------------------------------------------------------------------------------------
+# Archive storage is opt-in, and MinIO with it (#782).
+#
+# The `minio` service below is behind the `minio` profile, so the default stack neither
+# pulls nor starts it. That default is the supported "no archive storage" deployment:
+# every S3_* unset, which both Go services read as "this deployment keeps no objects".
+# It has to be the default because the pinned `minio/minio` image can no longer be pulled
+# (Docker Hub deleted the repository, Quay refuses anonymous pulls of the tag). While
+# MinIO sat in `cadre-relay`'s startup path, a missing image stopped a relay that never
+# touches S3.
+#
+# Turning archive storage on takes three settings in .env, and all three are needed:
+#
+#   S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY / S3_BUCKET   what the relay stores with
+#   COMPOSE_PROFILES=minio                                starts the object store
+#   CADRE_MINIO=true                                      says it is meant to be running
+#
+# CADRE_MINIO looks redundant with the profile, and it exists because compose cannot see
+# its own profiles from inside this file. It does two jobs, and both make a half-enabled
+# deployment refuse to start rather than quietly lose its archives:
+#
+#   - **The guard below.** If any S3_* is set but CADRE_MINIO is not, every compose
+#     command fails with the message below. The case it catches is the upgrade: a .env
+#     written before #782 configures S3 and has never heard of the profile. Without the
+#     guard, that stack would come up with the relay pointed at a `minio` that is no
+#     longer there. It would be healthy, and it would fail every archive upload.
+#     All three variables are checked, not only the bucket, because the relay counts
+#     any one of them as "archive storage is configured".
+#   - **`required` on cadre-relay's edge to minio.** With CADRE_MINIO=true the edge is
+#     required, so a missing `minio` profile fails as
+#     `service "cadre-relay" depends on undefined service "minio"`. Unset, it is `false`,
+#     and compose lets the relay start without the service.
+#
+# CADRE_MINIO=false while S3_* is set is not caught: it says "no bundled object store"
+# out loud, and compose cannot tell that apart from an operator who means it. backup.sh
+# refuses that state (S3 configured, no minio container), so the first scheduled backup
+# names it.
+#
+# `x-` because compose interpolates extension fields and ignores them otherwise. The value
+# is always empty when it does not fail.
+x-archive-guard: "${S3_ACCESS_KEY_ID:+${CADRE_MINIO:?S3_ACCESS_KEY_ID is set, so archive storage is on, but CADRE_MINIO is not. The bundled MinIO is opt-in since #782. To keep archives add COMPOSE_PROFILES=minio and CADRE_MINIO=true to .env. To run without archives, unset S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_BUCKET. See deploy/README.md, Archive storage.}}${S3_SECRET_ACCESS_KEY:+${CADRE_MINIO:?S3_SECRET_ACCESS_KEY is set, so archive storage is on, but CADRE_MINIO is not. The bundled MinIO is opt-in since #782. To keep archives add COMPOSE_PROFILES=minio and CADRE_MINIO=true to .env. To run without archives, unset S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_BUCKET. See deploy/README.md, Archive storage.}}${S3_BUCKET:+${CADRE_MINIO:?S3_BUCKET is set, so archive storage is on, but CADRE_MINIO is not. The bundled MinIO is opt-in since #782. To keep archives add COMPOSE_PROFILES=minio and CADRE_MINIO=true to .env. To run without archives, unset S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_BUCKET. See deploy/README.md, Archive storage.}}"
+
 services:
   # TLS terminator and path-splitting gateway, and the only service that publishes a
   # port (issue #5). See caddy/Caddyfile for the routing table, for why Caddy rather
@@ -19,8 +85,8 @@ services:
       # NO_PROXY covered localhost and 127.0.0.1, neither of which the upstreams are.
       # Only the upstreams are excluded, so ACME still goes out through the proxy on
       # hosts that require it.
-      NO_PROXY: cadre-api,cadre-relay,web
-      no_proxy: cadre-api,cadre-relay,web
+      NO_PROXY: cadre-api,cadre-relay,cadre-registry,web
+      no_proxy: cadre-api,cadre-relay,cadre-registry,web
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       # caddydata holds the issued certificates and the ACME account key, and losing it
@@ -35,8 +101,35 @@ services:
     # services are unhealthy, taking the :80 ACME responder with it - so a stack restarted
     # during an outage could fail to renew a certificate on top of being down. Caddy
     # answering 502 while a service boots is the truthful answer and costs nothing.
-    depends_on: [cadre-api, cadre-relay, web]
+    #
+    # cadre-registry is behind the `registry` profile, so its edge is not required: a stack
+    # without the plugin registry starts caddy as before, and /registry/v1 answers 502.
+    depends_on:
+      cadre-api: { condition: service_started }
+      cadre-relay: { condition: service_started }
+      cadre-registry: { condition: service_started, required: false }
+      web: { condition: service_started }
     restart: unless-stopped
+    logging: *logging
+    deploy:
+      resources:
+        limits: { cpus: "${CADRE_CADDY_CPUS:-1}", memory: "${CADRE_CADDY_MEMORY:-256m}", pids: 256 }
+    # Every proxied WebSocket holds two descriptors here (client side, upstream side), so
+    # this has to clear twice the relay's CADRE_RELAY_MAX_SOCKETS with room for HTTP.
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    # Liveness of the process, from its admin API - which Caddy serves on localhost:2019 by
+    # default and which this Caddyfile does not turn off. Deliberately not a request through
+    # the site: that would go red whenever an upstream is down or a certificate is not yet
+    # issued, and a caddy restarted for either reason stops answering the :80 ACME
+    # challenge, which is the one thing that could fix the certificate. `--proxy=off` for
+    # the reason the cadre-api healthcheck gives.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--proxy=off", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
   # -----------------------------------------------------------------------------------
   # cadre-api: identity, accounts, tokens, devices, recovery, and the org model.
@@ -53,6 +146,12 @@ services:
       # `:8788`, not the in-process default of `127.0.0.1:8788`. The default is right for
       # a developer running the binary directly and unreachable from outside a container.
       CADRE_API_ADDR: ":8788"
+      # Structured JSON logs and the internal metrics listener (#749). The metrics port is
+      # deliberately in neither `expose:` nor `ports:` and caddy does not route it: only a
+      # container on this network -- the monitoring overlay's Prometheus -- can scrape it.
+      # See deploy/monitoring/README.md.
+      CADRE_LOG_LEVEL: ${CADRE_LOG_LEVEL:-info}
+      CADRE_METRICS_ADDR: ${CADRE_METRICS_ADDR:-:9464}
       DATABASE_URL: postgresql://cadre:${POSTGRES_PASSWORD}@postgres:5432/cadre
       # No default, deliberately, in the service as well as here: it names the schema
       # cadre-api owns and creates objects in.
@@ -73,8 +172,12 @@ services:
       # the desktop app opens are built from it, so an unset value is fatal whenever
       # email verification is on.
       WEB_BASE_URL: ${WEB_BASE_URL}
+      # public/private (see .env.example). No default here on purpose: an existing
+      # deployment keeps the behaviour it had until its own .env says `public`.
+      CADRE_API_DEPLOYMENT: ${CADRE_API_DEPLOYMENT:-}
       ALTCHA_HMAC_KEY: ${ALTCHA_HMAC_KEY:-}
       CADRE_API_REQUIRE_EMAIL_VERIFICATION: ${CADRE_API_REQUIRE_EMAIL_VERIFICATION}
+      CADRE_API_REQUIRE_KEY_PROOF: ${CADRE_API_REQUIRE_KEY_PROOF:-}
       EMAIL_TRANSPORT: ${EMAIL_TRANSPORT}
       SMTP_URL: ${SMTP_URL}
       EMAIL_FROM: ${EMAIL_FROM}
@@ -89,11 +192,14 @@ services:
       CADRE_API_RATE_LIMIT_WINDOW: ${CADRE_API_RATE_LIMIT_WINDOW}
       CADRE_API_AUTH_RATE_LIMIT_MAX: ${CADRE_API_AUTH_RATE_LIMIT_MAX}
       CADRE_API_AUTH_RATE_LIMIT_WINDOW: ${CADRE_API_AUTH_RATE_LIMIT_WINDOW}
+      CADRE_API_MAX_MACHINES_PER_ACCOUNT: ${CADRE_API_MAX_MACHINES_PER_ACCOUNT}
       # The org projection bus (spec §7): how a membership change here reaches the live
       # sockets on cadre-relay. Unset is a supported and *degraded* deployment - the
       # mutations commit and nobody is told until the relay's backstop sweep notices - and
       # `/health` reports `orgbus: "disabled"` with `status: "degraded"` when it is.
-      CADRE_RELAY_REDIS_URL: redis://redis:6379
+      # With the password REDIS_PASSWORD sets on the redis service below. Hex, because it is
+      # spliced into a URL unescaped; both services refuse a placeholder or a short one.
+      CADRE_RELAY_REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
       CADRE_RELAY_REDIS_PREFIX: ${CADRE_RELAY_REDIS_PREFIX}
       # The archive credentials are here for one question only: whether this deployment
       # has an object store at all. cadre-api never talks to S3 - it makes
@@ -108,6 +214,12 @@ services:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
     restart: unless-stopped
+    logging: *logging
+    # argon2 is the memory to plan for: ~19 MiB per hash, at most 8 at once
+    # (internal/password's MaxConcurrentHashes), so ~150 MiB of the default is hashing.
+    deploy:
+      resources:
+        limits: { cpus: "${CADRE_API_CPUS:-1}", memory: "${CADRE_API_MEMORY:-512m}", pids: 512 }
     # busybox wget, from the alpine runtime stage - the image ships no curl and adding
     # one to ask a question of localhost is the wrong trade. `GET /health` is liveness,
     # so this goes red only when the process cannot answer at all; the dependency state
@@ -135,6 +247,12 @@ services:
     expose: ["8790"]
     environment:
       CADRE_RELAY_ADDR: ":8790"
+      # Structured JSON logs and the internal metrics listener (#749). The metrics port is
+      # deliberately in neither `expose:` nor `ports:` and caddy does not route it: only a
+      # container on this network -- the monitoring overlay's Prometheus -- can scrape it.
+      # See deploy/monitoring/README.md.
+      CADRE_LOG_LEVEL: ${CADRE_LOG_LEVEL:-info}
+      CADRE_METRICS_ADDR: ${CADRE_METRICS_ADDR:-:9464}
       DATABASE_URL: postgresql://cadre:${POSTGRES_PASSWORD}@postgres:5432/cadre
       CADRE_API_DB_SCHEMA: ${CADRE_API_DB_SCHEMA:-api}
       # Pinned to cadre-api's, from the same variable, so a staging key set can never
@@ -176,21 +294,31 @@ services:
       # `cadre-api`, a name that exists only on this compose network, is dialled through an
       # external proxy that cannot resolve it. This is the third service in this file to
       # meet the same trap: caddy carries these two lines for its upstreams (also Go), and
-      # both healthchecks pass `--proxy=off` to busybox wget for it.
+      # both healthchecks pass `--proxy=off` to busybox wget for it. `cadre-registry` is the
+      # fourth, for the same fetch.
       #
       # NO_PROXY rather than disabling the proxy inside the binary, so a deployment that
       # genuinely serves cadre-api from a public origin behind an egress proxy still works.
       # Both spellings because the resolution order is not worth relying on.
-      NO_PROXY: cadre-api,cadre-relay,web
-      no_proxy: cadre-api,cadre-relay,web
+      #
+      # `minio` was missing here until a review of the registry's copy of these lines noticed
+      # it. Latent rather than fatal on this service - presigning is arithmetic and opens no
+      # socket, so what an injected proxy breaks is the GC sweep's deletes and nothing at boot -
+      # but it is the same compose-network name reached by the same Go transport.
+      NO_PROXY: cadre-api,cadre-relay,cadre-registry,minio,web
+      no_proxy: cadre-api,cadre-relay,cadre-registry,minio,web
       RELAY_TOKEN_AUDIENCE: ${RELAY_TOKEN_AUDIENCE}
       RELAY_UPLINK_AUDIENCE: ${RELAY_UPLINK_AUDIENCE}
-      CADRE_RELAY_REDIS_URL: redis://redis:6379
+      CADRE_RELAY_REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
       CADRE_RELAY_REDIS_PREFIX: ${CADRE_RELAY_REDIS_PREFIX}
       CADRE_RELAY_VISIBILITY_INTERVAL: ${CADRE_RELAY_VISIBILITY_INTERVAL}
       TRUST_PROXY: ${TRUST_PROXY:-1}
       CADRE_RELAY_RATE_LIMIT_MAX: ${CADRE_RELAY_RATE_LIMIT_MAX}
       CADRE_RELAY_RATE_LIMIT_WINDOW: ${CADRE_RELAY_RATE_LIMIT_WINDOW}
+      CADRE_RELAY_MAX_PENDING_SOCKETS_PER_IP: ${CADRE_RELAY_MAX_PENDING_SOCKETS_PER_IP}
+      CADRE_RELAY_MAX_SOCKETS_PER_IP: ${CADRE_RELAY_MAX_SOCKETS_PER_IP}
+      CADRE_RELAY_MAX_SOCKETS: ${CADRE_RELAY_MAX_SOCKETS}
+      CADRE_RELAY_MAX_RUNNING_SESSIONS_PER_MACHINE: ${CADRE_RELAY_MAX_RUNNING_SESSIONS_PER_MACHINE}
       STUN_URL: ${STUN_URL}
       TURN_URL: ${TURN_URL}
       TURN_TLS_URL: ${TURN_TLS_URL}
@@ -240,13 +368,21 @@ services:
       # before the entrypoint below has created the bucket. A client archiving in the first
       # seconds after a cold start would get avoidable failures.
       #
-      # The honest cost, since an earlier draft of this comment got it wrong: this puts
-      # MinIO in the relay's startup path even when no S3_* is configured and the relay
-      # will never touch it. An unpullable image tag therefore still delays the relay. A
-      # deployment that genuinely wants no object store should put `minio` behind a compose
-      # profile rather than rely on this edge being soft.
-      minio: { condition: service_healthy }
+      # Required only when CADRE_MINIO=true. See `x-archive-guard` at the top for why that
+      # switch exists (#782). `minio` is behind a profile. Unset, `required: false` lets
+      # the default stack start the relay without it. Set, a missing profile is a startup
+      # error, not a relay that points at nothing. With the profile on, compose still
+      # waits for `service_healthy` either way.
+      minio: { condition: service_healthy, required: "${CADRE_MINIO:-false}" }
     restart: unless-stopped
+    logging: *logging
+    # Memory scales with open sockets: CADRE_RELAY_MAX_SOCKETS (default 20000) is the node's
+    # ceiling, and a gigabyte covers it with headroom. Raise both together.
+    deploy:
+      resources:
+        limits: { cpus: "${CADRE_RELAY_CPUS:-1}", memory: "${CADRE_RELAY_MEMORY:-1g}", pids: 512 }
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
     # Liveness, exactly like cadre-api's above, and deliberately **not** an assertion on
     # the body. `/health` here answers 200 with `status: "degraded"` in several supported
     # configurations - no Redis, no object store, the GC sweep off - so a check that
@@ -261,6 +397,139 @@ services:
       retries: 3
       start_period: 30s
 
+  # -----------------------------------------------------------------------------------
+  # cadre-registry: the /registry/v1 plugin registry - the catalog, the publish path and
+  # the presigned archive downloads (plugin-packages design §4.1).
+  #
+  # It owns the `registry` schema and migrates it from its own embedded set on every boot,
+  # which does **not** contradict cadre-relay.Dockerfile's "only one container has the
+  # migrations": that rule is about two containers racing `goose up` over *one* schema.
+  # `cadre-api` still owns `api` and is the only thing that touches it; this service reads
+  # the revocation floor from there and writes only its own four tables.
+  #
+  # **Opt-in: `COMPOSE_PROFILES=registry`.** It cannot start without an object store, and the
+  # bundled minio is itself opt-in since #782, so a default stack leaves the registry out
+  # rather than restart-looping it. Its object store is either that minio (the shared S3_*
+  # credentials, CADRE_MINIO=true and the `minio` profile) or an external S3-compatible one
+  # named by the CADRE_REGISTRY_S3_* variables below, which leave the archive switch alone.
+  cadre-registry:
+    profiles: ["registry"]
+    build: { context: .., dockerfile: deploy/cadre-registry.Dockerfile }
+    expose: ["8792"]
+    environment:
+      CADRE_REGISTRY_ADDR: ":8792"
+      DATABASE_URL: postgresql://cadre:${POSTGRES_PASSWORD}@postgres:5432/cadre
+      # The schema this service owns and applies DDL to. No default **in the service**, for
+      # the reason cadre-api's CADRE_API_DB_SCHEMA has none: a default is how a service ends
+      # up creating its tables in a schema somebody else owns. The deployment states it here,
+      # where a reviewer of this file sees it, and the service refuses to invent it.
+      CADRE_REGISTRY_DB_SCHEMA: ${CADRE_REGISTRY_DB_SCHEMA:-registry}
+      # cadre-api's schema, read-only from here: the `authorization_epoch` revocation floor,
+      # and `public."User"."isAdmin"`. Same variable the other two read, so the three cannot
+      # disagree about where the identity tables are.
+      CADRE_API_DB_SCHEMA: ${CADRE_API_DB_SCHEMA:-api}
+      CADRE_API_ISSUER: ${CADRE_API_ISSUER:-cadre-api}
+      RELAY_TOKEN_AUDIENCE: ${RELAY_TOKEN_AUDIENCE}
+      # §4.4: `cadre plugin publish` mints its bearer through the *relay's* user audience, so
+      # this service verifies against the same pair rather than an audience of its own.
+      RELAY_UPLINK_AUDIENCE: ${RELAY_UPLINK_AUDIENCE}
+      # A base URL where cadre-relay takes a full CADRE_API_JWKS_URL, and the difference is
+      # deliberate rather than an inconsistency: this service is pointed at the *service* and
+      # derives /.well-known/jwks.json from it (internal/registry/config.go, JWKSPath), so a
+      # second api-side endpoint costs no new variable here.
+      CADRE_API_BASE_URL: http://cadre-api:8788
+      # The same deployment-asserts-the-link-is-private flag cadre-relay carries above, and it
+      # is true here for the same checkable reason: `cadre-api` resolves only on this compose
+      # network and no service in this file publishes a port except caddy. **Do not set this
+      # where cadre-api is reached over a network anyone else is on** - the JWKS is the trust
+      # anchor, and over plaintext substituting it substitutes the signing key for every token
+      # this service accepts.
+      CADRE_API_JWKS_ALLOW_PLAINTEXT: "true"
+      # The fourth service to meet the injected-proxy trap; see the identical two lines on
+      # cadre-relay above. This one fetches the key set from `cadre-api` at boot and refuses to
+      # start without it, so without these it restart-loops on a 502 from the host's proxy.
+      #
+      # **`minio` is in this list and is not in the older ones**, which is a difference on
+      # purpose rather than a copy that drifted. This service makes a signed round trip to the
+      # bucket before it listens and dies when it fails, and `minio` is a compose-network name
+      # exactly like `cadre-api` - so an injected HTTP_PROXY sends the boot probe to a proxy
+      # that cannot resolve it, and the service restart-loops while MinIO sits there healthy.
+      # Found in review. It is added to cadre-relay above for the same reason, where it is
+      # latent rather than fatal: presigning is offline, so only the GC sweep's deletes go out.
+      NO_PROXY: cadre-api,cadre-relay,cadre-registry,minio,web
+      no_proxy: cadre-api,cadre-relay,cadre-registry,minio,web
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      CADRE_REGISTRY_RATE_LIMIT_MAX: ${CADRE_REGISTRY_RATE_LIMIT_MAX}
+      CADRE_REGISTRY_RATE_LIMIT_WINDOW: ${CADRE_REGISTRY_RATE_LIMIT_WINDOW}
+      # CADRE_REGISTRY_S3_* first, then the shared S3_*. The registry-only names exist so an
+      # external store for plugin archives does not also switch transcript archives on:
+      # S3_ACCESS_KEY_ID alone would trip `x-archive-guard` above and half-configure the relay.
+      S3_ENDPOINT: ${CADRE_REGISTRY_S3_ENDPOINT:-http://minio:9000}
+      S3_REGION: ${CADRE_REGISTRY_S3_REGION:-us-east-1}
+      S3_ACCESS_KEY_ID: ${CADRE_REGISTRY_S3_ACCESS_KEY_ID:-${S3_ACCESS_KEY_ID}}
+      S3_SECRET_ACCESS_KEY: ${CADRE_REGISTRY_S3_SECRET_ACCESS_KEY:-${S3_SECRET_ACCESS_KEY}}
+      # Its own bucket, not the relay's S3_BUCKET, because it is a different bucket reached
+      # with the same credentials: `cadre-archives` holds end-to-end-encrypted transcript
+      # chunks under a retention sweep, and plugin archives are public artefacts nothing
+      # sweeps. One name for both would put them in one lifecycle rule.
+      #
+      # Defaulted here where S3_BUCKET is not, and the asymmetry is the two services'
+      # postures rather than an oversight. "No object store" is a supported *relay*
+      # deployment, so defaulting its bucket would make that impossible to express. There is
+      # no registry without a bucket - every read is a redirect to a presigned URL and every
+      # write is an archive - so this service refuses to start without one, and the value the
+      # minio service below provisions belongs beside it.
+      S3_REGISTRY_BUCKET: ${S3_REGISTRY_BUCKET:-cadre-plugins}
+      CADRE_REGISTRY_URL_TTL: ${CADRE_REGISTRY_URL_TTL}
+    depends_on:
+      postgres: { condition: service_healthy }
+      # `service_healthy` and not `service_started`, because cadre-api's health check is what
+      # reports its migrations done - and this service needs two things from the far side of
+      # them: the key set it fetches at boot (refusing to start without it, exactly as the
+      # relay does) and `api.authorization_epoch`, which its token verifier reads on every
+      # request. Without this edge a cold start races those migrations and restart-loops.
+      cadre-api: { condition: service_healthy }
+      # Harder than the relay's edge to the same service, and for a reason worth stating: the
+      # relay has no boot-time bucket probe at all, while this binary makes one signed round
+      # trip to `S3_REGISTRY_BUCKET` before it listens and **fails the start** when it cannot
+      # (cmd/cadre-registry/main.go, probeObjectStore). So minio being healthy - which is also
+      # when the entrypoint below has finished provisioning the bucket - is a real ordering
+      # constraint here rather than a courtesy against request-time races.
+      #
+      # The honest cost: a deployment with no object store cannot run this service at all. It
+      # will restart-loop on "the object store could not be reached at boot" rather than come
+      # up degraded, because a registry with no bucket is not a degraded registry. Put it
+      # behind a compose profile rather than expect it to be soft.
+      #
+      # Required only with CADRE_MINIO=true, as on cadre-relay: with an external store named by
+      # CADRE_REGISTRY_S3_ENDPOINT there is no minio to wait for. Using the bundled minio means
+      # the shared S3_* credentials, which the archive guard then holds to all three.
+      minio: { condition: service_healthy, required: "${CADRE_MINIO:-false}" }
+    restart: unless-stopped
+    logging: *logging
+    deploy:
+      resources:
+        limits: { cpus: "${CADRE_REGISTRY_CPUS:-1}", memory: "${CADRE_REGISTRY_MEMORY:-256m}", pids: 256 }
+    # Liveness, exactly like the two above, and deliberately **not** an assertion on the body.
+    # `/health` here answers 200 with `degraded` whenever Postgres or the object store stops
+    # answering - which a restart cannot fix - so a check that demanded `"status":"ok"` would
+    # hand the supervisor authority to kill a working process over somebody else's outage.
+    # What is degraded and why is in the body.
+    #
+    # `--proxy=off` for the reason cadre-api's carries it: busybox wget honours the injected
+    # HTTP_PROXY and ignores its own NO_PROXY, so without it this check leaves the container
+    # for the host's proxy and comes back 502 against a healthy service.
+    #
+    # start_period covers this service's own migrations plus the JWKS fetch and the bucket
+    # probe, which all happen before it listens; cmd/cadre-registry bounds the whole sequence
+    # at 30s, so the budget here is that plus room to fail honestly.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--proxy=off", "-O", "-", "http://127.0.0.1:8792/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
   # The browser sign-in surface: /, /login, /register, /verify, and the `cadre login`
   # device-approval page at /device. Static files - see web.Dockerfile for why they are
   # their own container rather than a route on either Go service.
@@ -268,6 +537,10 @@ services:
     build: { context: .., dockerfile: deploy/web.Dockerfile }
     expose: ["8080"]
     restart: unless-stopped
+    logging: *logging
+    deploy:
+      resources:
+        limits: { cpus: "${CADRE_WEB_CPUS:-0.5}", memory: "${CADRE_WEB_MEMORY:-64m}", pids: 256 }
     healthcheck:
       test: ["CMD", "wget", "-q", "--proxy=off", "-O", "-", "http://127.0.0.1:8080/index.html"]
       interval: 30s
@@ -280,9 +553,19 @@ services:
       POSTGRES_USER: cadre
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: cadre
-    ports: ["127.0.0.1:15433:5432"]  # 5432 is taken by a native Windows postgres; the services still use postgres:5432 internally
+    # No `ports:`. The services reach it as postgres:5432 on the compose network, and
+    # backup.sh / restore.sh go through `docker compose exec`, so a host port serves only
+    # local tooling - which is what docker-compose.dev.yml publishes it for, on
+    # 127.0.0.1:15433. On a production host, `docker compose exec postgres psql -U cadre`.
     volumes: ["pgdata:/var/lib/postgresql/data"]
     restart: unless-stopped
+    logging: *logging
+    deploy:
+      resources:
+        limits: { cpus: "${CADRE_POSTGRES_CPUS:-1}", memory: "${CADRE_POSTGRES_MEMORY:-1g}" }
+    # The container default for /dev/shm is 64 MiB, which parallel query workers exhaust
+    # long before the memory limit ("could not resize shared memory segment").
+    shm_size: 256m
     # -h is load-bearing, not decoration. On a first boot the image's entrypoint runs a
     # temporary server with `listen_addresses=''` (verified in docker-entrypoint.sh) to
     # apply initdb: it answers on the unix socket, so a socket-mode pg_isready reports
@@ -297,7 +580,43 @@ services:
 
   redis:
     image: redis:7-alpine
+    # A password even on the private network (#748): every container on this network can
+    # reach it, and it carries the org projection bus that tells a live socket its user was
+    # removed - a forged message there is an authorization decision. `requirepass` rather
+    # than an ACL file because there is one client identity.
+    #
+    # No volume, deliberately. Everything here is ephemeral by design - rate-limit counters,
+    # pub/sub, presence - and is rebuilt within a window of a restart, so persistence would
+    # only add a second copy of nothing to back up. `--save ""` and `--appendonly no` say so
+    # explicitly rather than inheriting the image default (an RDB snapshot to a container
+    # layer nobody reads).
+    #
+    # maxmemory sits under the container limit so Redis refuses writes (and the services fall
+    # back to per-process limiting, see .env.example) instead of being OOM-killed.
+    # volatile-lru evicts only keys with a TTL, which the rate-limit windows all carry.
+    #
+    # Argv rather than a shell, so the image's entrypoint still drops to the `redis` user.
+    command:
+      - redis-server
+      - --requirepass
+      - "${REDIS_PASSWORD:?REDIS_PASSWORD is required: openssl rand -hex 32 (see .env.example)}"
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - "${CADRE_REDIS_MAXMEMORY:-192mb}"
+      - --maxmemory-policy
+      - volatile-lru
+    environment:
+      # redis-cli reads this, so the healthcheck below authenticates without putting the
+      # password on its own command line.
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
     restart: unless-stopped
+    logging: *logging
+    deploy:
+      resources:
+        limits: { cpus: "${CADRE_REDIS_CPUS:-1}", memory: "${CADRE_REDIS_MEMORY:-256m}", pids: 64 }
     # The reply is checked, not just the exit code: `redis-cli ping` exits 0 on an error
     # reply, so a server answering "NOAUTH Authentication required" reads as healthy
     # (measured against redis:7-alpine). grep -q PONG is what makes the check mean it.
@@ -312,46 +631,77 @@ services:
     image: coturn/coturn:4
     network_mode: host  # TURN needs the real interfaces + relay port range
     volumes: ["./coturn/turnserver.conf:/etc/coturn/turnserver.conf:ro"]
-    command: ["-c", "/etc/coturn/turnserver.conf", "--static-auth-secret=${TURN_SECRET}"]
+    # An entrypoint of our own rather than arguments to the image's. That one runs every
+    # argument through `eval "echo $i"` (docker/coturn/rootfs/usr/local/bin/
+    # docker-entrypoint.sh), so the secret compose used to splice into the command line was
+    # *shell-evaluated*: a `$` or a backtick in TURN_SECRET would have been expanded or run.
+    # Here it arrives as an environment variable and goes into a copy of the config file,
+    # mode 0600 in the container's /tmp, rather than onto turnserver's command line - where
+    # any user on the host could read it with `ps`, since a container's processes are
+    # visible from the host. An empty secret still starts coturn (a stack with TURN unset is
+    # supported) and says so, since every credential will then be refused.
+    #
+    # `--log-file=stdout` is the image's own default CMD, which a `command:` replaces - so
+    # the old line silently moved coturn's log into a file inside the container, outside
+    # both `docker compose logs` and the rotation below.
+    #
+    # TURN_EXTERNAL_IP is optional: set it on a host behind 1:1 NAT (most clouds), as
+    # `<public>` or `<public>/<private>`, or coturn advertises its private address as the
+    # relayed one and outside clients cannot use it.
+    entrypoint:
+      - /bin/bash
+      - -c
+      - |
+        set -euo pipefail
+        umask 077
+        conf=/tmp/turnserver.conf
+        cp /etc/coturn/turnserver.conf "$$conf"
+        if [ -n "$$TURN_SECRET" ]; then
+          printf '\nstatic-auth-secret=%s\n' "$$TURN_SECRET" >> "$$conf"
+        else
+          echo "coturn: TURN_SECRET is empty, so every TURN credential will be refused" >&2
+        fi
+        args=(-c "$$conf" --log-file=stdout)
+        if [ -n "$${TURN_EXTERNAL_IP:-}" ]; then args+=("--external-ip=$$TURN_EXTERNAL_IP"); fi
+        exec turnserver "$${args[@]}"
+    environment:
+      TURN_SECRET: ${TURN_SECRET}
+      TURN_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-}
     restart: unless-stopped
+    logging: *logging
+    deploy:
+      resources:
+        limits: { cpus: "${CADRE_COTURN_CPUS:-1}", memory: "${CADRE_COTURN_MEMORY:-512m}", pids: 256 }
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    # A STUN binding request to itself, with the client tool the image ships. STUN needs no
+    # credential, so this proves the listener answers without minting one. On the host's
+    # loopback, because this service shares the host's network namespace.
+    healthcheck:
+      test: ["CMD", "turnutils_stunclient", "-p", "3478", "127.0.0.1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
   minio:
-    # Pinned to an exact release rather than a floating `latest` (issue #25).
+    # Opt-in (#782): see `x-archive-guard` at the top of this file. The default stack has
+    # no object store and never pulls this image.
+    profiles: ["minio"]
+    # **This image cannot be pulled any more.** Docker Hub deleted the `minio/minio`
+    # repository outright, not only this tag, and Quay answers 401 to an anonymous pull of
+    # the tag. MinIO stopped publishing community images in October 2025 and archived its
+    # repository. A host that already cached the image keeps working. A fresh host does not,
+    # so enabling the profile there needs a replacement image first. The candidates, and
+    # what each does to existing `miniodata` volumes and backups, are listed on #782. The
+    # choice is deferred until after the alpha, which runs with archive storage off.
     #
-    # **The pin is NOT checked by CI, despite what this comment used to claim.** It said
-    # ".github/workflows/relay-image.yml now brings this file up on every change under
-    # deploy/, so a dead tag fails in CI in about a minute" - that workflow was deleted in
-    # 0f2581b (the commit that split the stack into two Go services), and no workflow runs
-    # `docker compose` at all today. So the rot this comment was written to prevent is
-    # unguarded again, which is exactly the shape of the original defect: a pinned tag
-    # nothing exercises. `docker compose config` would not close it either - it does not
-    # pull - so closing it needs a job that actually brings the stack up.
-    #
-    # This line used to read RELEASE.2025-06-01T00-00-00Z - an all-zeros timestamp no
-    # MinIO release has ever carried. Nothing caught it because nothing in CI ever ran
-    # this file. The blast radius was smaller than it looks now, and is smaller still
-    # after this change: `cadre-relay` used to wait on a one-shot that waited on minio, so
-    # an unpullable image stopped the relay from starting at all. That chain is gone - the
-    # relay's edge to minio is start-order only - so a dead tag now costs archives rather
-    # than the stack.
-    #
-    # The trade that pin lost is worth stating, because the same trade is being taken
-    # again here. An exact tag is reproducible - two hosts brought up a month apart run
-    # the same object store - but it rots in silence, since nothing about a compose file
-    # notices that a tag stopped existing (or never did). A floating tag mostly does not
-    # rot (it can still be deleted or repointed - `latest` is a mutable pointer, not a
-    # guarantee) but it never reproduces: the deployment changes underneath you on a
-    # `docker compose pull`, which for the component holding transcript archives is the
-    # worse failure. So: exact pin kept, and the rot answered where it belongs -
-    # `.github/workflows/relay-image.yml` now brings this file up on every change under
-    # deploy/, so a dead tag fails in CI in about a minute instead of in someone's first
-    # deployment.
-    #
-    # There is only one image to bump now. `minio/mc` used to be pinned beside this one for
-    # the `minio-bucket-init` one-shot, and the two version independently - one string
-    # could not be correct for both, which is likely how a placeholder timestamp got
-    # written into both lines. Provisioning the bucket from this service removed the second
-    # pin along with the second container.
+    # Pinned to an exact release rather than a floating `latest` (issue #25). An exact tag
+    # is reproducible: two hosts brought up a month apart run the same object store. It
+    # rots in silence, though, and this one did, because nothing about a compose file
+    # notices when a tag stops existing. `.github/workflows/deploy-drill.yml` is the job
+    # that brings the stack up. It runs weekly, and with this profile off, because it
+    # cannot pull the image either.
     #
     # A `-cpuv1` variant of this tag exists for hosts older than x86-64-v2; the default
     # image requires that instruction set.
@@ -361,11 +711,16 @@ services:
     environment:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID}
       MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY}
-      # Read by the entrypoint below, and passed as an environment variable rather than
+      # Read by the entrypoint below, and passed as environment variables rather than
       # interpolated into the command text: compose splits a string command shell-style,
       # so a value containing a space or a quote would break the command apart.
       S3_BUCKET: ${S3_BUCKET}
-    # The bucket is provisioned by the service that owns the data, replacing a `minio/mc`
+      # The plugin registry's bucket (§4.1), provisioned beside the archives one by the same
+      # entrypoint. Defaulted here exactly as it is on cadre-registry above, from the same
+      # variable, so the bucket this creates cannot be a different name from the bucket that
+      # service probes at boot.
+      S3_REGISTRY_BUCKET: ${S3_REGISTRY_BUCKET:-cadre-plugins}
+    # The buckets are provisioned by the service that owns the data, replacing a `minio/mc`
     # one-shot that did the same thing from a second container.
     #
     # MinIO exposes each top-level directory of its data root as a bucket, so `mkdir` is
@@ -374,10 +729,16 @@ services:
     # against the running stack: /data/cadre-archives is a directory and the S3 API
     # answers 403 (credentials required) rather than 404 (no such bucket).
     #
+    # Two buckets now, not one: `cadre-archives` for the relay's encrypted transcript chunks
+    # and `cadre-plugins` for the registry's packages (§4.1). Separate because their
+    # lifecycles are opposite - one is swept on a retention policy, the other holds public
+    # artefacts nothing deletes - so one name for both would put them under one rule.
+    #
     # Running with no object store at all stays supported - hence the guard. An unset
     # S3_BUCKET provisions nothing and MinIO still serves; the relay refuses a partial
     # S3_* configuration on its own side, so the two cannot disagree about whether this
-    # deployment has archive storage.
+    # deployment has archive storage. `cadre-registry` has no such mode and does not start
+    # without its bucket, which is why that one is defaulted where S3_BUCKET is not.
     #
     # `exec` so minio is PID 1 and receives SIGTERM directly, for the reason
     # cadre-api.Dockerfile gives at length: a shell that stays PID 1 forwards nothing, and
@@ -392,6 +753,12 @@ services:
         # data root and provision no bucket at all, and a name S3 considers invalid would
         # produce a directory MinIO never serves.
         #
+        # A function because there are two buckets to provision now and the check is the
+        # load-bearing part: two copies of a validation rule is two places for `../evil` to
+        # stop being caught, and the second copy is the one nobody re-reads. It takes the
+        # variable's *name* as well as its value so the refusal still names the variable an
+        # operator has to go and fix.
+        #
         # `case` rather than `grep`, and that is not style: **this image has no grep**
         # (nor sed, awk or wget - it ships mkdir, curl, ls and a shell). The first version
         # used `grep -Eq` and every container died with "grep: command not found" reported
@@ -401,25 +768,56 @@ services:
         # The patterns are S3's bucket-naming rule: lowercase alphanumeric, dots and
         # hyphens only, not starting or ending with a dot or hyphen, 3-63 characters. `/`
         # and `..` fall out of the character class rather than being blocklisted.
-        if [ -n "$$S3_BUCKET" ]; then
-          case "$$S3_BUCKET" in
+        #
+        # `exit` and not `return` on a bad name: this runs before `exec minio`, so failing
+        # the container is the point - a MinIO that came up having quietly provisioned no
+        # bucket is the outcome the guard exists to prevent.
+        provision_bucket() {
+          bucket_var="$$1"
+          bucket_name="$$2"
+          if [ -z "$$bucket_name" ]; then
+            return 0
+          fi
+          case "$$bucket_name" in
             *[!a-z0-9.-]*|.*|-*|*.|*-)
-              echo "S3_BUCKET=$$S3_BUCKET is not a valid S3 bucket name; refusing" >&2
+              echo "$$bucket_var=$$bucket_name is not a valid S3 bucket name; refusing" >&2
               exit 1;;
           esac
-          if [ $${#S3_BUCKET} -lt 3 ] || [ $${#S3_BUCKET} -gt 63 ]; then
-            echo "S3_BUCKET must be 3-63 characters; refusing" >&2
+          if [ $${#bucket_name} -lt 3 ] || [ $${#bucket_name} -gt 63 ]; then
+            echo "$$bucket_var must be 3-63 characters; refusing" >&2
             exit 1
           fi
-          mkdir -p "/data/$$S3_BUCKET"
+          # Checked, because this shell has no `set -e`: an unchecked mkdir that failed - a
+          # regular file already at that path, a read-only or full volume - let the next call
+          # and then `exec minio` run anyway, and MinIO came up healthy with a bucket that does
+          # not exist. Every service then starts, and the first archive write is where it
+          # surfaces. Raised by an independent review pass.
+          mkdir -p "/data/$$bucket_name" || {
+            echo "$$bucket_var=$$bucket_name could not be created under /data; refusing" >&2
+            exit 1
+          }
+        }
+        # One bucket for both would be accepted by everything above and is wrong: cadre-archives
+        # holds end-to-end-encrypted transcript chunks under a retention sweep and the registry's
+        # holds public artefacts nothing sweeps, so sharing a name puts plugin packages inside the
+        # archive lifecycle rule. Refused here, where the two names are side by side.
+        if [ -n "$$S3_BUCKET" ] && [ "$$S3_BUCKET" = "$$S3_REGISTRY_BUCKET" ]; then
+          echo "S3_BUCKET and S3_REGISTRY_BUCKET name the same bucket ($$S3_BUCKET); refusing" >&2
+          exit 1
         fi
+        provision_bucket S3_BUCKET "$$S3_BUCKET"
+        provision_bucket S3_REGISTRY_BUCKET "$$S3_REGISTRY_BUCKET"
         exec minio server /data --console-address :9001
-    ports:
-      - "127.0.0.1:9000:9000"   # S3 API
-      - "127.0.0.1:9001:9001"   # console (dev only)
+    # No `ports:` here: the relay reaches it as minio:9000 and backup.sh tars its volume.
+    # The S3 API and the console are published on loopback by docker-compose.dev.yml, for
+    # local tooling only.
     volumes:
       - "miniodata:/data"
     restart: unless-stopped
+    logging: *logging
+    deploy:
+      resources:
+        limits: { cpus: "${CADRE_MINIO_CPUS:-1}", memory: "${CADRE_MINIO_MEMORY:-512m}" }
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:9000/minio/health/ready"]
       interval: 10s

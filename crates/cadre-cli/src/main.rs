@@ -34,6 +34,9 @@ fn main() -> ExitCode {
         cadre_adapter::pty::run_approval_shim();
     }
 
+    // Every panic from here on prints a request to report it rather than Rust's raw message.
+    cadre_cli::panic_hook::install();
+
     // `parse` rather than `try_parse`: clap prints its own usage and exits 2, which is §7.9's usage
     // code, and its message names the argument that was wrong — which a re-render here could only
     // make worse.

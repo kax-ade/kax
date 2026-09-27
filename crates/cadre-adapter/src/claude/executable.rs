@@ -33,7 +33,8 @@
 //! in the failure message.
 
 use crate::path_search::{
-    find_executable_on_path, find_refused_shim, is_absolute, PathSearchDeps, Platform, SpawnVia,
+    configured_override, find_executable_on_path, find_refused_shim, is_absolute, OverrideSource,
+    PathSearchDeps, Platform, SpawnVia,
 };
 
 /// The override. Same spelling as `packages/adapter/src/claude/executable.ts` and as
@@ -56,10 +57,10 @@ pub const CLAUDE_PATH_ENV: &str = "CADRE_CLAUDE_PATH";
 /// The message is the user-facing one; it is what [`crate::availability::AdapterAvailability`]
 /// carries verbatim and what a failed spawn reports.
 pub fn resolve_claude_executable(deps: &PathSearchDeps, via: SpawnVia) -> Result<String, String> {
-    if let Some(override_path) = deps.env.get(CLAUDE_PATH_ENV).map(|v| v.trim()) {
-        if !override_path.is_empty() {
-            return check_override(override_path, deps, via);
-        }
+    if let Some((override_path, source)) =
+        configured_override(CLAUDE_PATH_ENV, "Claude Code", deps)?
+    {
+        return check_override(&override_path, source, deps, via);
     }
 
     if let Some(on_path) = find_executable_on_path("claude", deps, via) {
@@ -69,7 +70,9 @@ pub fn resolve_claude_executable(deps: &PathSearchDeps, via: SpawnVia) -> Result
     // Nothing this spawn can launch. If a batch shim is what it refused, say so: "not found" would
     // send someone to reinstall the thing they have already installed.
     if let Some(shim) = find_refused_shim("claude", deps, via) {
-        let ext = shim.rfind('.').map_or_else(String::new, |i| shim[i..].to_string());
+        let ext = shim
+            .rfind('.')
+            .map_or_else(String::new, |i| shim[i..].to_string());
         return Err(format!(
             "The only Claude Code on PATH is {shim}, and a terminal binding runs it through a \
              pseudo-terminal. Windows starts a {ext} by handing the command line to cmd.exe, which \
@@ -81,7 +84,11 @@ pub fn resolve_claude_executable(deps: &PathSearchDeps, via: SpawnVia) -> Result
         ));
     }
 
-    let exe = if deps.platform == Platform::Windows { "claude.exe" } else { "claude" };
+    let exe = if deps.platform == Platform::Windows {
+        "claude.exe"
+    } else {
+        "claude"
+    };
     Err(format!(
         "Claude Code was not found on PATH (looked for {exe}). Install Claude Code \
          (https://docs.claude.com/en/docs/claude-code/setup), or set {CLAUDE_PATH_ENV} to the full \
@@ -94,26 +101,29 @@ pub fn resolve_claude_executable(deps: &PathSearchDeps, via: SpawnVia) -> Result
 /// this spawn method refuses**.
 fn check_override(
     override_path: &str,
+    source: OverrideSource,
     deps: &PathSearchDeps,
     via: SpawnVia,
 ) -> Result<String, String> {
+    let subject = source.subject(CLAUDE_PATH_ENV);
     if !is_absolute(override_path, deps.platform) {
         return Err(format!(
-            "{CLAUDE_PATH_ENV} must be an absolute path to the Claude Code executable (got \
+            "{subject} must be an absolute path to the Claude Code executable (got \
              {override_path})."
         ));
     }
     if via.refuses_path(override_path, deps.platform) {
         return Err(format!(
-            "{CLAUDE_PATH_ENV} points at {override_path}; a batch shim cannot be spawned into a \
+            "{subject} points at {override_path}; a batch shim cannot be spawned into a \
              terminal safely — Windows runs it through cmd.exe, which re-parses the arguments \
-             (CVE-2024-24576). Set it to the executable the shim invokes, or use sdk mode."
+             (CVE-2024-24576). Point it at the executable the shim invokes, or use sdk mode."
         ));
     }
     if !(deps.is_executable)(override_path) {
         return Err(format!(
-            "{CLAUDE_PATH_ENV} points at {override_path}, which is not an executable file. Correct \
-             it, or unset {CLAUDE_PATH_ENV} to search PATH instead."
+            "{subject} points at {override_path}, which is not an executable file. Correct \
+             it, or {}.",
+            source.undo(CLAUDE_PATH_ENV)
         ));
     }
     Ok(override_path.to_string())
@@ -123,21 +133,95 @@ fn check_override(
 mod tests {
     use super::*;
     use crate::path_search::testing::fake;
+    use crate::path_search::ConfiguredExecutable;
 
     fn with_override(mut deps: PathSearchDeps, value: &str) -> PathSearchDeps {
-        deps.env.insert(CLAUDE_PATH_ENV.to_string(), value.to_string());
+        deps.env
+            .insert(CLAUDE_PATH_ENV.to_string(), value.to_string());
         deps
     }
 
     #[test]
     fn the_override_outranks_a_perfectly_good_path_entry() {
         let deps = with_override(
-            fake(Platform::Windows, r"C:\a", &[r"C:\a\claude.exe", r"C:\custom\claude.exe"]),
+            fake(
+                Platform::Windows,
+                r"C:\a",
+                &[r"C:\a\claude.exe", r"C:\custom\claude.exe"],
+            ),
             r"C:\custom\claude.exe",
         );
         assert_eq!(
             resolve_claude_executable(&deps, SpawnVia::StdProcess).unwrap(),
             r"C:\custom\claude.exe"
+        );
+    }
+
+    fn configured(mut deps: PathSearchDeps, choice: ConfiguredExecutable) -> PathSearchDeps {
+        deps.configured.insert(CLAUDE_PATH_ENV.to_string(), choice);
+        deps
+    }
+
+    /// Auto-detect means `PATH` even when the variable is set: the person chose to search.
+    #[test]
+    fn auto_detect_ignores_the_variable() {
+        let deps = configured(
+            with_override(
+                fake(Platform::Posix, "/a", &["/a/claude", "/custom/claude"]),
+                "/custom/claude",
+            ),
+            ConfiguredExecutable::Search,
+        );
+        assert_eq!(
+            resolve_claude_executable(&deps, SpawnVia::StdProcess).unwrap(),
+            "/a/claude"
+        );
+    }
+
+    /// A chosen path outranks both the variable and `PATH`, and a wrong one names the setting —
+    /// not a variable the person never set — as the thing to fix.
+    #[test]
+    fn a_chosen_path_wins_and_a_wrong_one_names_the_setting() {
+        let files = ["/a/claude", "/custom/claude", "/picked/claude"];
+        let deps = configured(
+            with_override(fake(Platform::Posix, "/a", &files), "/custom/claude"),
+            ConfiguredExecutable::Path("/picked/claude".into()),
+        );
+        assert_eq!(
+            resolve_claude_executable(&deps, SpawnVia::StdProcess).unwrap(),
+            "/picked/claude"
+        );
+        let deps = configured(
+            fake(Platform::Posix, "/a", &files),
+            ConfiguredExecutable::Path("/nope/claude".into()),
+        );
+        let err = resolve_claude_executable(&deps, SpawnVia::StdProcess).unwrap_err();
+        assert!(err.contains("Executable / CLI"), "{err}");
+        assert!(err.contains("auto-detect"), "{err}");
+        assert!(!err.contains(CLAUDE_PATH_ENV), "{err}");
+    }
+
+    /// The variable method with the variable unset finds nothing and says so — it does not fall
+    /// back to a `PATH` search the person did not ask for.
+    #[test]
+    fn the_variable_method_does_not_fall_back_to_path() {
+        let deps = configured(
+            fake(Platform::Posix, "/a", &["/a/claude"]),
+            ConfiguredExecutable::Env,
+        );
+        let err = resolve_claude_executable(&deps, SpawnVia::StdProcess).unwrap_err();
+        assert!(err.contains(CLAUDE_PATH_ENV), "{err}");
+        assert!(err.contains("not set"), "{err}");
+        let deps = configured(
+            with_override(
+                fake(Platform::Posix, "/a", &["/a/claude", "/v/claude"]),
+                "/v/claude",
+            ),
+            ConfiguredExecutable::Env,
+        );
+        assert_eq!(
+            resolve_claude_executable(&deps, SpawnVia::StdProcess).unwrap(),
+            "/v/claude"
         );
     }
 
@@ -196,7 +280,10 @@ mod tests {
         );
         let err = resolve_claude_executable(&deps, SpawnVia::StdProcess).unwrap_err();
         assert!(err.contains("is not an executable file"), "{err}");
-        assert!(!err.contains(r"C:\a\claude.exe"), "the search must not have run: {err}");
+        assert!(
+            !err.contains(r"C:\a\claude.exe"),
+            "the search must not have run: {err}"
+        );
     }
 
     #[test]
@@ -237,7 +324,10 @@ mod tests {
         // `?.trim()` plus a length check on the TypeScript side. An exported-but-empty variable is
         // how a shell unsets one by accident, and treating it as "an explicit instruction to use
         // the empty path" would refuse every spawn on that machine.
-        let deps = with_override(fake(Platform::Posix, "/usr/bin", &["/usr/bin/claude"]), "   ");
+        let deps = with_override(
+            fake(Platform::Posix, "/usr/bin", &["/usr/bin/claude"]),
+            "   ",
+        );
         assert_eq!(
             resolve_claude_executable(&deps, SpawnVia::StdProcess).unwrap(),
             "/usr/bin/claude"

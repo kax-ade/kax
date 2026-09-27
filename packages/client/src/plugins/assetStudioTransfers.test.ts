@@ -36,8 +36,8 @@ const ASSET_TRANSFER_CHUNK_BYTES = 256 * 1024;
 const IDENTITY: PluginIdentity = {
   machineId: "machine-1",
   sessionId: "session-1",
-  pluginId: "asset-studio",
-  contributionId: "asset-studio.service",
+  pluginId: "cadre.asset-studio",
+  contributionId: "cadre.asset-studio.service",
   instanceId: "tab-7",
 };
 
@@ -313,8 +313,8 @@ describe("AssetStudioTransfers upload", () => {
       return found;
     });
     expect(command).toMatchObject({
-      pluginId: "asset-studio",
-      contributionId: "asset-studio.service",
+      pluginId: "cadre.asset-studio",
+      contributionId: "cadre.asset-studio.service",
       instanceId: "tab-7",
       method: "importPath",
       params: { projectId: "p1", path: write.path, label: "hero.png" },

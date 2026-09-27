@@ -52,11 +52,14 @@ impl VcsProvider for FakeProvider {
         self.caps
     }
     async fn detect_root(&self, path: &Path) -> VcsResult<Option<DetectResult>> {
-        Ok(path.to_string_lossy().contains("repo").then(|| DetectResult {
-            root: "/repo".into(),
-            config: None,
-            default_ref: Some("main".into()),
-        }))
+        Ok(path
+            .to_string_lossy()
+            .contains("repo")
+            .then(|| DetectResult {
+                root: "/repo".into(),
+                config: None,
+                default_ref: Some("main".into()),
+            }))
     }
     async fn default_ref(&self, _: &Path, _: Option<&serde_json::Value>) -> VcsResult<String> {
         Ok("main".into())
@@ -148,6 +151,7 @@ fn no_sessions() -> SessionActivitySource {
 
 fn sample_project() -> ProjectInfo {
     ProjectInfo {
+        parent_project_id: None,
         project_id: "prj-1".into(),
         machine_id: "m1".into(),
         name: "api".into(),
@@ -166,6 +170,7 @@ fn sample_project() -> ProjectInfo {
 fn watcher_fixture(caps: &'static VcsCapabilities) -> (ProjectInfo, WorktreeInfo) {
     (
         ProjectInfo {
+            parent_project_id: None,
             project_id: "prj-1".into(),
             machine_id: "m1".into(),
             name: "repo".into(),
@@ -271,7 +276,11 @@ async fn adds_a_git_project_persists_lists_removes() {
 #[tokio::test]
 async fn re_adding_a_folder_answers_with_the_project_that_already_holds_it() {
     let (vcs, store) = registry_with(&CAPS);
-    let registry = ProjectRegistry::new(vcs, Arc::clone(&store) as Arc<dyn ProjectStore>, counter_ids());
+    let registry = ProjectRegistry::new(
+        vcs,
+        Arc::clone(&store) as Arc<dyn ProjectStore>,
+        counter_ids(),
+    );
     registry.hydrate().await.unwrap();
 
     let first = registry.add("m1", "/home/repo").await.unwrap();
@@ -323,7 +332,10 @@ async fn two_concurrent_adds_of_one_folder_register_it_once() {
     let a = a.unwrap().unwrap();
     let b = b.unwrap().unwrap();
 
-    assert_eq!(a.project_id, b.project_id, "both callers must be told the same project");
+    assert_eq!(
+        a.project_id, b.project_id,
+        "both callers must be told the same project"
+    );
     assert_eq!(registry.list().len(), 1);
     assert_eq!(store.load().await.unwrap().len(), 1);
 }
@@ -368,7 +380,11 @@ fn slug_reduces_a_ref_to_one_safe_path_segment() {
     // is the layer below defending the layer above. Now a property of `slug` itself.
     assert_eq!(slug(".."), "worktree");
     assert_eq!(slug("."), "worktree");
-    assert_eq!(slug("./../x"), "x", "a leading traversal run, however spelled");
+    assert_eq!(
+        slug("./../x"),
+        "x",
+        "a leading traversal run, however spelled"
+    );
     for git_ref in ["..", ".", "./../x", "../../etc/passwd", ".hidden"] {
         assert!(
             !slug(git_ref).starts_with('.'),
@@ -563,7 +579,9 @@ impl Harness {
         });
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&events);
-        manager.on_event(Arc::new(move |event| sink.lock().unwrap().push(event.clone())));
+        manager.on_event(Arc::new(move |event| {
+            sink.lock().unwrap().push(event.clone())
+        }));
         Self { manager, events }
     }
 
@@ -571,6 +589,7 @@ impl Harness {
         self.manager
             .handle(
                 ProjectCommand::ProjectAdd {
+                    parent_project_id: None,
                     machine_id: "m1".into(),
                     path: root.path().display().to_string(),
                     request_id: request_id.map(str::to_string),
@@ -692,12 +711,14 @@ async fn resolves_spawn_targets_through_projects_and_worktrees() {
 
     let created = h
         .manager
-        .resolve_spawn_target(&SpawnTarget::SpawnTargetWorktreeNew(SpawnTargetWorktreeNew {
-            kind: SpawnTargetWorktreeNew::KIND.into(),
-            project_id: project.project_id.clone(),
-            r#ref: Some("feat/x".into()),
-            base: Some("main".into()),
-        }))
+        .resolve_spawn_target(&SpawnTarget::SpawnTargetWorktreeNew(
+            SpawnTargetWorktreeNew {
+                kind: SpawnTargetWorktreeNew::KIND.into(),
+                project_id: project.project_id.clone(),
+                r#ref: Some("feat/x".into()),
+                base: Some("main".into()),
+            },
+        ))
         .await
         .unwrap();
     assert_eq!(created.project_id, project.project_id);
@@ -865,6 +886,7 @@ async fn refuses_to_remove_the_primary_worktree() {
     let root = TempDir::new("cadre-wm");
     init_repo(root.path()).await;
     let project = ProjectInfo {
+        parent_project_id: None,
         project_id: "prj-1".into(),
         machine_id: "m1".into(),
         name: "repo".into(),
@@ -906,6 +928,7 @@ async fn creates_a_worktree_under_the_worktree_root_and_lists_it_with_a_stable_i
     let root = TempDir::new("cadre-wm");
     init_repo(root.path()).await;
     let project = ProjectInfo {
+        parent_project_id: None,
         project_id: "prj-1".into(),
         machine_id: "m1".into(),
         name: "repo".into(),
@@ -925,7 +948,10 @@ async fn creates_a_worktree_under_the_worktree_root_and_lists_it_with_a_stable_i
         counter_ids(),
         no_sessions(),
     );
-    let created = manager.create(&project, "feat/x", Some("main")).await.unwrap();
+    let created = manager
+        .create(&project, "feat/x", Some("main"))
+        .await
+        .unwrap();
     assert!(
         Path::new(&created.path).starts_with(root.join("wts")),
         "{}",
@@ -1133,7 +1159,10 @@ async fn rebuilding_the_manager_does_not_move_a_worktrees_last_activity() {
     let rebuilt = activity_manager(&worktrees, &sessions);
     let elsewhere = activity_of(&rebuilt.list(&listing_project()).await.unwrap(), "main");
     assert_eq!(once.as_deref(), Some("2026-06-02T10:00:00.000Z"));
-    assert_eq!(once, twice, "a second list of the same worktree re-dated it");
+    assert_eq!(
+        once, twice,
+        "a second list of the same worktree re-dated it"
+    );
     assert_eq!(once, elsewhere, "a rebuilt manager re-dated the worktree");
 }
 
@@ -1363,7 +1392,11 @@ async fn hydrate_fills_the_registry_without_a_command() {
     manager.hydrate().await.expect("hydrate");
 
     let listed = manager.list_projects();
-    assert_eq!(listed.len(), 1, "the registered folder is visible to a synchronous reader");
+    assert_eq!(
+        listed.len(),
+        1,
+        "the registered folder is visible to a synchronous reader"
+    );
     assert_eq!(listed[0].path, sample_project().path);
 }
 
@@ -1387,9 +1420,15 @@ async fn hydrating_twice_reads_the_store_once() {
     manager.hydrate().await.expect("first");
     manager.hydrate().await.expect("second");
     // A command, which goes through `ensure_hydrated` — the same cell.
-    manager.handle(ProjectCommand::ProjectList, &Reply::discarding()).await;
+    manager
+        .handle(ProjectCommand::ProjectList, &Reply::discarding())
+        .await;
 
-    assert_eq!(store.loads.load(Ordering::SeqCst), 1, "the store was read exactly once");
+    assert_eq!(
+        store.loads.load(Ordering::SeqCst),
+        1,
+        "the store was read exactly once"
+    );
 }
 
 #[derive(Default)]
@@ -1406,4 +1445,523 @@ impl ProjectStore for CountingStore {
     async fn save(&self, _projects: &[ProjectInfo]) -> Result<(), StoreError> {
         Ok(())
     }
+}
+
+// ── Over-broad roots (#878) ──────────────────────────────────────────────────────────────────
+
+fn none_only_registry(home: &Path) -> ProjectRegistry {
+    let mut vcs = VcsRegistry::new();
+    vcs.register(Arc::new(cadre_vcs::NoneProvider));
+    ProjectRegistry::new(Arc::new(vcs), Arc::new(MemStore::default()), counter_ids())
+        .with_home(home.to_path_buf())
+}
+
+/// A project root is a write root, so `/`, the home directory and anything above it are refused,
+/// with nothing registered — and an ordinary folder inside home still is.
+#[tokio::test]
+async fn refuses_an_over_broad_project_root_and_registers_nothing() {
+    let base = TempDir::new("cadre-broad");
+    let home = base.join("me");
+    let project = home.join("code").join("app");
+    std::fs::create_dir_all(&project).unwrap();
+    let registry = none_only_registry(&home);
+
+    let fs_root = if cfg!(windows) { "C:\\" } else { "/" };
+    for path in [
+        fs_root.to_string(),
+        home.display().to_string(),
+        base.path().display().to_string(),
+    ] {
+        match registry.add("m1", &path).await {
+            Err(ProjectError::Refused(message)) => {
+                assert!(message.contains("too broad"), "{message}");
+            }
+            other => panic!("{path} should be refused, got {other:?}"),
+        }
+    }
+    assert!(registry.list().is_empty(), "nothing is registered");
+
+    let added = registry
+        .add("m1", &project.display().to_string())
+        .await
+        .expect("a folder inside home is an ordinary project");
+    assert_eq!(added.name, "app");
+}
+
+/// Checked on the resolved root as well as the requested path: a subfolder of a repository whose
+/// root is the home directory resolves to home, and is refused rather than registering home.
+#[tokio::test]
+async fn refuses_a_subfolder_that_resolves_to_an_over_broad_root() {
+    let (vcs, _) = registry_with(&CAPS);
+    // `FakeProvider` resolves any path containing "repo" to `/repo`, so a home of `/repo` makes
+    // `/repo/notes` — an ordinary folder by its own spelling — resolve to the home directory.
+    let registry = ProjectRegistry::new(vcs, Arc::new(MemStore::default()), counter_ids())
+        .with_home(std::path::PathBuf::from("/repo"));
+    match registry.add("m1", "/repo/notes").await {
+        Err(ProjectError::Refused(message)) => {
+            assert!(
+                message.starts_with(
+                    "/repo/notes is inside a repository or workspace rooted at /repo."
+                ),
+                "{message}"
+            );
+            assert!(message.contains("your home directory"), "{message}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert!(registry.list().is_empty());
+}
+
+/// The refusal reaches the connection that asked, as an error reply, and nothing is broadcast.
+#[tokio::test]
+async fn a_refused_project_add_is_answered_to_the_caller_and_not_broadcast() {
+    let root = TempDir::new("cadre-broad-manager");
+    let t = Harness::new(&root, inert_watchers());
+    let errors = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&errors);
+    let reply = Reply {
+        projects: Box::new(|_| {}),
+        worktrees: Box::new(|_, _| {}),
+        error: Box::new(move |message| sink.lock().unwrap().push(message.to_string())),
+    };
+    let fs_root = if cfg!(windows) { "C:\\" } else { "/" };
+    t.manager
+        .handle(
+            ProjectCommand::ProjectAdd {
+                parent_project_id: None,
+                machine_id: "m1".into(),
+                path: fs_root.into(),
+                request_id: Some("r1".into()),
+            },
+            &reply,
+        )
+        .await;
+    let errors = errors.lock().unwrap().clone();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("too broad"), "{errors:?}");
+    assert!(t.events.lock().unwrap().is_empty(), "nothing is broadcast");
+}
+
+// ── Local projects: filing folders (#914) ──────────────────────────────────────────────────────
+
+fn filing_registry() -> ProjectRegistry {
+    none_only_registry(Path::new("/nonexistent-home"))
+}
+
+fn parent_of(registry: &ProjectRegistry, id: &str) -> Option<String> {
+    registry.get(id).expect("registered").parent_project_id
+}
+
+/// The owner's case: a folder that is its project's only folder moves into another project, and its
+/// own project is gone -- no folder is left for it to be listed by.
+#[tokio::test]
+async fn filing_a_solo_folder_under_a_project_empties_its_own_project() {
+    let registry = filing_registry();
+    let a = registry.add("m1", "/plain/a").await.unwrap();
+    let b = registry.add("m1", "/plain/b").await.unwrap();
+
+    let outcome = registry
+        .add_filed("m1", "/plain/b", Some(&a.project_id))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        outcome.project.project_id, b.project_id,
+        "the folder keeps its record"
+    );
+    assert_eq!(
+        outcome.project.parent_project_id.as_deref(),
+        Some(a.project_id.as_str())
+    );
+    assert!(outcome.changed.is_empty());
+    // Only `a` is a root now: `b`'s project, which held nothing else, no longer exists.
+    let roots: Vec<_> = registry
+        .list()
+        .into_iter()
+        .filter(|p| p.parent_project_id.is_none())
+        .map(|p| p.project_id)
+        .collect();
+    assert_eq!(roots, vec![a.project_id]);
+}
+
+/// "Never delete a project that still has other folders": moving the root of a two-folder project
+/// out promotes the other folder, so the project survives under it.
+#[tokio::test]
+async fn moving_the_root_of_a_project_that_has_other_folders_keeps_that_project() {
+    let registry = filing_registry();
+    let a = registry.add("m1", "/plain/a").await.unwrap();
+    let b = registry.add("m1", "/plain/b").await.unwrap();
+    let c = registry.add("m1", "/plain/c").await.unwrap();
+    registry
+        .add_filed("m1", "/plain/c", Some(&b.project_id))
+        .await
+        .unwrap();
+
+    let outcome = registry
+        .add_filed("m1", "/plain/b", Some(&a.project_id))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        parent_of(&registry, &b.project_id),
+        Some(a.project_id.clone())
+    );
+    assert_eq!(
+        parent_of(&registry, &c.project_id),
+        None,
+        "c is its project's root now"
+    );
+    assert_eq!(
+        outcome
+            .changed
+            .iter()
+            .map(|p| p.project_id.clone())
+            .collect::<Vec<_>>(),
+        vec![c.project_id],
+        "the promoted folder is reported so a client can apply the whole move"
+    );
+}
+
+/// One folder, one project: filing a folder already filed elsewhere moves it rather than giving it a
+/// second project -- a folder has exactly one `parentProjectId`.
+#[tokio::test]
+async fn filing_a_folder_held_by_another_project_moves_it() {
+    let registry = filing_registry();
+    let a = registry.add("m1", "/plain/a").await.unwrap();
+    let b = registry.add("m1", "/plain/b").await.unwrap();
+    let c = registry.add("m1", "/plain/c").await.unwrap();
+    registry
+        .add_filed("m1", "/plain/c", Some(&a.project_id))
+        .await
+        .unwrap();
+
+    registry
+        .add_filed("m1", "/plain/c", Some(&b.project_id))
+        .await
+        .unwrap();
+
+    assert_eq!(parent_of(&registry, &c.project_id), Some(b.project_id));
+    assert_eq!(
+        parent_of(&registry, &a.project_id),
+        None,
+        "a keeps its own folder"
+    );
+    assert_eq!(registry.list().len(), 3, "a move registers nothing new");
+}
+
+#[tokio::test]
+async fn filing_under_a_filed_folder_files_under_its_project() {
+    let registry = filing_registry();
+    let a = registry.add("m1", "/plain/a").await.unwrap();
+    let b = registry.add("m1", "/plain/b").await.unwrap();
+    registry
+        .add_filed("m1", "/plain/b", Some(&a.project_id))
+        .await
+        .unwrap();
+
+    let c = registry
+        .add_filed("m1", "/plain/c", Some(&b.project_id))
+        .await
+        .unwrap()
+        .project;
+
+    // One level deep: `c` joins `a`'s project, not a sub-project of `b`.
+    assert_eq!(c.parent_project_id, Some(a.project_id));
+}
+
+/// The idempotent re-add a spawn performs names no parent, and must not un-file anything.
+#[tokio::test]
+async fn re_adding_a_filed_folder_without_a_parent_keeps_its_filing() {
+    let registry = filing_registry();
+    let a = registry.add("m1", "/plain/a").await.unwrap();
+    registry
+        .add_filed("m1", "/plain/b", Some(&a.project_id))
+        .await
+        .unwrap();
+
+    let again = registry.add("m1", "/plain/b").await.unwrap();
+
+    assert_eq!(again.parent_project_id, Some(a.project_id));
+}
+
+#[tokio::test]
+async fn an_unknown_parent_refuses_the_add_and_registers_nothing() {
+    let registry = filing_registry();
+    match registry.add_filed("m1", "/plain/a", Some("nope")).await {
+        Err(ProjectError::Unknown(_)) => {}
+        other => panic!("expected Unknown, got {other:?}"),
+    }
+    assert!(registry.list().is_empty());
+}
+
+#[tokio::test]
+async fn removing_the_root_of_a_project_promotes_its_other_folders() {
+    let registry = filing_registry();
+    let a = registry.add("m1", "/plain/a").await.unwrap();
+    let b = registry
+        .add_filed("m1", "/plain/b", Some("id-1"))
+        .await
+        .unwrap()
+        .project;
+    let c = registry
+        .add_filed("m1", "/plain/c", Some("id-1"))
+        .await
+        .unwrap()
+        .project;
+    assert_eq!(b.parent_project_id.as_deref(), Some(a.project_id.as_str()));
+
+    let changed = registry.remove(&a.project_id).await.unwrap();
+
+    assert_eq!(parent_of(&registry, &b.project_id), None);
+    assert_eq!(
+        parent_of(&registry, &c.project_id),
+        Some(b.project_id.clone())
+    );
+    assert_eq!(changed.len(), 2);
+}
+
+/// Writes the layout `git worktree add` leaves: `<repo>/.git/worktrees/<name>/commondir` and the
+/// worktree's own `.git` file pointing there.
+fn linked_worktree(repo: &Path, worktree: &Path, name: &str) {
+    let private = repo.join(".git").join("worktrees").join(name);
+    std::fs::create_dir_all(&private).unwrap();
+    std::fs::write(private.join("commondir"), "../..\n").unwrap();
+    std::fs::create_dir_all(worktree).unwrap();
+    std::fs::write(
+        worktree.join(".git"),
+        format!("gitdir: {}\n", private.display()),
+    )
+    .unwrap();
+}
+
+/// A spawn in a worktree used to register the worktree as a project of its own. It registers the
+/// repository now -- whether the worktree is inside the repository or anywhere else.
+#[tokio::test]
+async fn adding_a_linked_worktree_registers_its_repository() {
+    let base = TempDir::new("cadre-wt-add");
+    let repo = base.join("cadre");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let inside = repo.join(".claude").join("worktrees").join("fix");
+    let outside = base.join("cadre-sidebar");
+    linked_worktree(&repo, &inside, "fix");
+    linked_worktree(&repo, &outside, "cadre-sidebar");
+    let registry = filing_registry();
+
+    let main = registry
+        .add("m1", &repo.display().to_string())
+        .await
+        .unwrap();
+    let from_inside = registry
+        .add("m1", &inside.display().to_string())
+        .await
+        .unwrap();
+    let from_outside = registry
+        .add("m1", &outside.display().to_string())
+        .await
+        .unwrap();
+
+    assert_eq!(from_inside.project_id, main.project_id);
+    assert_eq!(from_outside.project_id, main.project_id);
+    assert_eq!(registry.list().len(), 1);
+}
+
+fn stored(id: &str, path: &Path, parent: Option<&str>) -> ProjectInfo {
+    ProjectInfo {
+        project_id: id.into(),
+        machine_id: "m1".into(),
+        name: path.file_name().unwrap().to_string_lossy().into_owned(),
+        path: path.display().to_string(),
+        parent_project_id: parent.map(str::to_string),
+        ..sample_project()
+    }
+}
+
+/// Worktree projects registered before the fix are folded into the repository's project on load,
+/// and a folder somebody filed under one is kept, re-filed under the repository's project.
+#[tokio::test]
+async fn hydrate_folds_a_worktree_project_into_its_registered_repository() {
+    let base = TempDir::new("cadre-wt-fold");
+    let repo = base.join("cadre");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let worktree = base.join("cadre-sidebar");
+    linked_worktree(&repo, &worktree, "cadre-sidebar");
+    let other = base.join("notes");
+    let store = Arc::new(MemStore::default());
+    store
+        .save(&[
+            stored("p-repo", &repo, None),
+            stored("p-wt", &worktree, None),
+            stored("p-notes", &other, Some("p-wt")),
+        ])
+        .await
+        .unwrap();
+    let mut vcs = VcsRegistry::new();
+    vcs.register(Arc::new(cadre_vcs::NoneProvider));
+    let registry = ProjectRegistry::new(
+        Arc::new(vcs),
+        Arc::clone(&store) as Arc<dyn ProjectStore>,
+        counter_ids(),
+    );
+
+    registry.hydrate().await.unwrap();
+
+    let ids: Vec<_> = registry.list().into_iter().map(|p| p.project_id).collect();
+    assert_eq!(ids, vec!["p-repo".to_string(), "p-notes".to_string()]);
+    assert_eq!(parent_of(&registry, "p-notes"), Some("p-repo".to_string()));
+    assert_eq!(
+        store.load().await.unwrap().len(),
+        2,
+        "the fold is persisted"
+    );
+}
+
+/// With no project for the repository, the worktree's record becomes it -- same id, the repository's
+/// path and name -- rather than being dropped along with everything filed under it.
+#[tokio::test]
+async fn hydrate_repoints_a_worktree_project_whose_repository_is_not_registered() {
+    let base = TempDir::new("cadre-wt-repoint");
+    let repo = base.join("cadre");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let worktree = repo.join(".claude").join("worktrees").join("fix");
+    linked_worktree(&repo, &worktree, "fix");
+    let store = Arc::new(MemStore::default());
+    store
+        .save(&[stored("p-wt", &worktree, None)])
+        .await
+        .unwrap();
+    let mut vcs = VcsRegistry::new();
+    vcs.register(Arc::new(cadre_vcs::NoneProvider));
+    let registry = ProjectRegistry::new(
+        Arc::new(vcs),
+        Arc::clone(&store) as Arc<dyn ProjectStore>,
+        counter_ids(),
+    );
+
+    registry.hydrate().await.unwrap();
+
+    let project = registry.get("p-wt").expect("kept");
+    assert!(
+        cadre_vcs::path::paths_equal(&project.path, &repo),
+        "{}",
+        project.path
+    );
+    assert_eq!(project.name, "cadre");
+}
+
+/// A daemon with nothing to fold leaves its state file alone.
+#[tokio::test]
+async fn hydrate_without_worktree_projects_changes_nothing() {
+    let store = Arc::new(MemStore::default());
+    store
+        .save(&[stored("p-a", Path::new("/plain/a"), None)])
+        .await
+        .unwrap();
+    let mut vcs = VcsRegistry::new();
+    vcs.register(Arc::new(cadre_vcs::NoneProvider));
+    let registry = ProjectRegistry::new(
+        Arc::new(vcs),
+        Arc::clone(&store) as Arc<dyn ProjectStore>,
+        counter_ids(),
+    );
+    registry.hydrate().await.unwrap();
+    assert_eq!(
+        registry.list(),
+        vec![stored("p-a", Path::new("/plain/a"), None)]
+    );
+}
+
+/// Over the command surface: `project.add{parentProjectId}` moves the folder and announces every
+/// folder the move re-filed *before* the caller's own answer, so a client that settles on its
+/// `requestId` already holds the whole move.
+#[tokio::test]
+async fn project_add_with_a_parent_announces_refiled_folders_before_the_answer() {
+    let mut vcs = VcsRegistry::new();
+    vcs.register(Arc::new(cadre_vcs::NoneProvider));
+    let manager = ProjectManager::new(ProjectManagerDeps {
+        vcs: Arc::new(vcs),
+        store: Arc::new(MemStore::default()),
+        worktree_root: None,
+        new_id: counter_ids(),
+        create_watcher: inert_watchers(),
+    });
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&events);
+    manager.on_event(Arc::new(move |event| {
+        sink.lock().unwrap().push(event.clone())
+    }));
+    let add = |path: &str, parent: Option<&str>, request: &str| ProjectCommand::ProjectAdd {
+        machine_id: "m1".into(),
+        path: path.into(),
+        request_id: Some(request.into()),
+        parent_project_id: parent.map(str::to_string),
+    };
+    let reply = Reply::discarding();
+    manager.handle(add("/plain/a", None, "r1"), &reply).await; // id-1
+    manager.handle(add("/plain/b", None, "r2"), &reply).await; // id-2
+    manager
+        .handle(add("/plain/c", Some("id-2"), "r3"), &reply)
+        .await; // id-3 under b
+    events.lock().unwrap().clear();
+
+    manager
+        .handle(add("/plain/b", Some("id-1"), "r4"), &reply)
+        .await;
+
+    let announced: Vec<_> = events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| match event {
+            ProjectEvent::Project(p) => Some((
+                p.project.project_id.clone(),
+                p.project.parent_project_id.clone(),
+                p.request_id.clone(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        announced,
+        vec![
+            ("id-3".to_string(), None, None),
+            (
+                "id-2".to_string(),
+                Some("id-1".to_string()),
+                Some("r4".to_string())
+            ),
+        ]
+    );
+}
+
+/// #878 holds through the fold: a worktree of a checkout rooted at the home directory is not
+/// re-pointed at home on upgrade, which would silently widen what the machine lets a writer touch.
+#[tokio::test]
+async fn hydrate_never_repoints_a_worktree_project_onto_an_over_broad_root() {
+    let base = TempDir::new("cadre-wt-broad");
+    let home = base.join("me");
+    std::fs::create_dir_all(home.join(".git")).unwrap();
+    let worktree = base.join("dotfiles-wt");
+    linked_worktree(&home, &worktree, "dotfiles-wt");
+    let store = Arc::new(MemStore::default());
+    store
+        .save(&[stored("p-wt", &worktree, None)])
+        .await
+        .unwrap();
+    let mut vcs = VcsRegistry::new();
+    vcs.register(Arc::new(cadre_vcs::NoneProvider));
+    let registry = ProjectRegistry::new(
+        Arc::new(vcs),
+        Arc::clone(&store) as Arc<dyn ProjectStore>,
+        counter_ids(),
+    )
+    .with_home(home.clone());
+
+    registry.hydrate().await.unwrap();
+
+    let project = registry.get("p-wt").expect("kept");
+    assert!(
+        cadre_vcs::path::paths_equal(&project.path, &worktree),
+        "{}",
+        project.path
+    );
 }

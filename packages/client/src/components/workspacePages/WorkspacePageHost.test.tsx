@@ -4,6 +4,7 @@ import { StrictMode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
+import { emptyContext } from "../../store/context.js";
 import { createSessionStore } from "../../store/store.js";
 import {
   getWorkspaceRoute,
@@ -12,7 +13,7 @@ import {
   resetWorkspacePage,
   useWorkspacePage,
 } from "./route.js";
-import { WorkspacePageHost } from "./WorkspacePageHost.js";
+import { pageUnderneathOf, WorkspacePageHost } from "./WorkspacePageHost.js";
 
 vi.mock("./SearchPage.js", () => ({ SearchPage: () => <div>search body</div> }));
 vi.mock("./WorkspaceSettingsPage.js", () => ({
@@ -34,8 +35,15 @@ function Probe() {
 
 const page = () => screen.getByTestId("page").textContent;
 
-function mount({ strict = false }: { strict?: boolean } = {}) {
+function mount({ strict = false, underneath, shared = false }: { strict?: boolean; underneath?: "conversation" | "editor" | "home"; shared?: boolean } = {}) {
   const store = createSessionStore();
+  if (shared) {
+    const context = emptyContext("relay", "srv-1");
+    context.relayUrl = "wss://relay.test";
+    store.getState().addServer({ serverId: "srv-1", relayUrl: "wss://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Me" });
+    store.getState().upsertContext(context);
+    store.getState().setActiveScope({ contextId: "srv-1", workspaceId: "w-1" });
+  }
   const tree = (
     <AppProvider
       value={{
@@ -45,7 +53,7 @@ function mount({ strict = false }: { strict?: boolean } = {}) {
         controller: { readMachineName: async () => ({ name: null, hostname: "studio-host", version: "v1" }) } as unknown as Controller,
       }}
     >
-      <WorkspacePageHost />
+      <WorkspacePageHost {...(underneath === undefined ? {} : { underneath })} />
       <Probe />
     </AppProvider>
   );
@@ -97,13 +105,52 @@ describe("WorkspacePageHost", () => {
     half alone and leave the affordance this replaced still on screen.
   */
   it("goes back to the conversation, and offers no close", async () => {
-    mount();
+    const store = mount();
+    act(() => store.getState().setActiveSession("s-1"));
     act(() => openWorkspacePage("members"));
 
     expect(screen.queryByLabelText("close Members")).toBeNull();
     await userEvent.setup().click(screen.getByLabelText("back to the conversation"));
 
     expect(page()).toBe("none");
+  });
+
+  /*
+    With no conversation and no draft open, closing a page shows home again, so the `<` names home
+    -- "This machine" in a local workspace, "Start" in a shared one -- rather than a conversation that
+    is not there. Opening Search from the Start page is the ordinary way to arrive here.
+  */
+  it("names this machine's page when nothing is open in a local workspace", async () => {
+    mount();
+    act(() => openWorkspacePage("search"));
+
+    await userEvent.setup().click(screen.getByLabelText("back to this machine's page"));
+    expect(page()).toBe("none");
+  });
+
+  it("names Start when nothing is open in a shared workspace", () => {
+    mount({ shared: true });
+    act(() => openWorkspacePage("search"));
+
+    expect(screen.getByLabelText("back to Start")).toBeDefined();
+  });
+
+  // A draft keeps home away just as a conversation does (`AppShell`), so the `<` names it.
+  it("names the conversation while only a draft is open", () => {
+    const store = mount();
+    act(() => store.getState().setActiveDraft("m-1"));
+    expect(store.getState().activeDraftMachineId).toBe("m-1");
+    act(() => openWorkspacePage("search"));
+
+    expect(screen.getByLabelText("back to the conversation")).toBeDefined();
+  });
+
+  // A file or plugin tab keeps home away too, which only `AppShell` can see; it says so.
+  it("names the editor when AppShell reports one underneath", () => {
+    mount({ underneath: "editor" });
+    act(() => openWorkspacePage("search"));
+
+    expect(screen.getByLabelText("back to the editor")).toBeDefined();
   });
 
   /*
@@ -130,7 +177,8 @@ describe("WorkspacePageHost", () => {
 
   /** And a machine page nobody arrived at from Settings has the chat underneath, like the other three. */
   it("goes back to the conversation from a machine page that names no return", async () => {
-    mount();
+    const store = mount();
+    act(() => store.getState().setActiveSession("s-1"));
     act(() =>
       openMachineSettings({ machineId: "m-1", machineName: "Studio", section: "general" }),
     );
@@ -273,5 +321,26 @@ describe("WorkspacePageHost", () => {
 
     expect(page()).toBe("search");
     expect(screen.getByText("search body")).toBeDefined();
+  });
+});
+
+describe("pageUnderneathOf", () => {
+  const facts = { sessionOpen: false, draftOpen: false, editorOpen: false, sessionEditorActive: undefined };
+  // A focused file or plugin tab keeps the remembered session id and clears `sessionEditorActive`:
+  // what dismissing a page shows is that editor, not the conversation behind it.
+  it("names the focused editor over a remembered session", () => {
+    expect(pageUnderneathOf({ ...facts, sessionOpen: true, editorOpen: true, sessionEditorActive: false })).toBe("editor");
+  });
+  it("names the conversation when its editor has focus, even beside another editor", () => {
+    expect(pageUnderneathOf({ ...facts, sessionOpen: true, editorOpen: true, sessionEditorActive: true })).toBe("conversation");
+  });
+  it("names a draft as the conversation", () => {
+    expect(pageUnderneathOf({ ...facts, draftOpen: true })).toBe("conversation");
+  });
+  it("names an editor with no session behind it", () => {
+    expect(pageUnderneathOf({ ...facts, editorOpen: true })).toBe("editor");
+  });
+  it("names home when nothing is open", () => {
+    expect(pageUnderneathOf(facts)).toBe("home");
   });
 });

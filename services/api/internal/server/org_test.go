@@ -13,14 +13,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/db"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/dbtest"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/identity"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/lifecycle"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/org"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/identity"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 /*
@@ -118,6 +118,8 @@ type orgHarnessOptions struct {
 	// invite gets; a test that wants to see the auth-key clamp bite sets it past the 30-day
 	// bound, because the clamp applies to this fallback and not only to a requested ttl.
 	inviteTTL time.Duration
+	// maxMachines is the enrolment quota; zero takes the default.
+	maxMachines int
 }
 
 // recordingEvents captures the fan-out **in order**, which is the only way to assert the one
@@ -219,13 +221,14 @@ func newOrgHarness(t *testing.T, name string, options orgHarnessOptions) *orgHar
 			Credential: ratelimit.Policy{Max: 1_000_000, Window: time.Minute},
 		},
 		Org: &OrgRoutes{
-			Verifier:          verifier,
-			Org:               org.NewRepository(database.Reader),
-			Writes:            writes,
-			Events:            events,
-			InviteTTL:         inviteTTL,
-			ArchiveConfigured: options.archiveConfigured,
-			Presence:          options.presence,
+			Verifier:              verifier,
+			Org:                   org.NewRepository(database.Reader),
+			Writes:                writes,
+			Events:                events,
+			InviteTTL:             inviteTTL,
+			ArchiveConfigured:     options.archiveConfigured,
+			MaxMachinesPerAccount: options.maxMachines,
+			Presence:              options.presence,
 		},
 	})
 	// The account routes are mounted too, because `POST /auth/device/start` and

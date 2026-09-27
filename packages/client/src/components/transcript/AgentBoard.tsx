@@ -6,7 +6,19 @@ import { useT } from "../../i18n/index.js";
 import { useSessionState } from "../../react/context.js";
 import { subagentsOf } from "../../store/subagents.js";
 import { openShell, openSubagent } from "../openSubagent.js";
-import { agentBoard, attachSubagentSessions, planProgress, PLAN_MARK, type ShellRow, type SubagentRow } from "./board.js";
+import {
+  agentBoard,
+  attachSubagentSessions,
+  planProgress,
+  PLAN_MARK,
+  stripOwnsShellRow,
+  stripOwnsSubagentRow,
+  type ShellRow,
+  type SubagentRow,
+} from "./board.js";
+import { FOCUS_RING_ROW } from "../ui/focus.js";
+import { cn } from "../../lib/utils.js";
+import { truncateForTooltip } from "../../lib/tooltip.js";
 
 /**
  * The plan, the sub-agents and the background shells, in one collapsible strip above the activity
@@ -48,12 +60,20 @@ export function AgentBoard({
   // Same memo bargain as `ActivityLine`: `insertBySeq` returns the same array when nothing changed.
   const board = useMemo(() => agentBoard(events), [events]);
   const children = useSessionState(useShallow((s) => subagentsOf(s.sessions.values(), sessionId)));
-  const rows = useMemo(() => attachSubagentSessions(board.subagents, children), [board, children]);
-  const shells = board.shells;
+  // What the strip below draws is **not** drawn here as well: see `stripOwnsSubagentRow`. The board
+  // is the history of what was delegated, the strip is what is running now, and listing a running
+  // child on both put the same row - and the same count - on screen twice.
+  const rows = useMemo(
+    () => attachSubagentSessions(board.subagents, children).filter((row) => !stripOwnsSubagentRow(row)),
+    [board, children],
+  );
+  const shells = board.shells.filter((row) => !stripOwnsShellRow(row));
 
   const plan = board.plan;
+  // The rows left after that filter, so the collapsed line does not state a count the strip is
+  // about to state again. Only a delegation whose child the roster has not adopted can still be
+  // running here; every shell that is left has finished, which is why there is no count for them.
   const running = rows.filter((row) => row.status === "running").length;
-  const shellsRunning = shells.filter((row) => row.status === "running").length;
   if (plan === undefined && rows.length === 0 && shells.length === 0) return null;
 
   const progress = plan === undefined ? undefined : planProgress(plan);
@@ -68,11 +88,7 @@ export function AgentBoard({
       : running > 0
         ? t("session.agent.boardAgentsRunning", { count: running })
         : t("session.agent.boardAgentsDone", { count: rows.length }),
-    shells.length === 0
-      ? undefined
-      : shellsRunning > 0
-        ? t("session.shells.boardRunning", { count: shellsRunning })
-        : t("session.shells.boardDone", { count: shells.length }),
+    shells.length === 0 ? undefined : t("session.shells.boardDone", { count: shells.length }),
   ]
     .filter((part) => part !== undefined)
     .join(" · ");
@@ -90,13 +106,18 @@ export function AgentBoard({
         aria-expanded={open}
         aria-label={open ? t("session.agent.boardCollapse") : t("session.agent.boardExpand")}
         onClick={() => setOpen((was) => !was)}
-        className="flex w-full items-center gap-1.5 px-2 py-1 text-left text-muted-foreground hover:text-foreground"
+        className={`flex w-full items-center gap-1.5 px-2 py-1 text-left text-muted-foreground hover:text-foreground ${FOCUS_RING_ROW}`}
       >
         <Chevron aria-hidden className="size-3.5 shrink-0" />
         <span className="truncate">{summary}</span>
       </button>
       {open ? (
-        <div className="border-t border-border px-2 py-1">
+        <div
+          // Bounded, and focusable so it can be scrolled from the keyboard: the board sits outside the
+          // transcript's scroller, and a long plan used to push the composer down the pane.
+          tabIndex={0}
+          className={`max-h-48 overflow-y-auto border-t border-border px-2 py-1 scrollbar-monaco ${FOCUS_RING_ROW}`}
+        >
           {plan && plan.length > 0 ? (
             <ul role="list" className="font-mono">
               {plan.map((entry, index) => (
@@ -107,7 +128,10 @@ export function AgentBoard({
                   <span aria-hidden className="shrink-0 text-muted-foreground">
                     [{PLAN_MARK[entry.status] ?? "?"}]
                   </span>
-                  <span className={entry.status === "completed" ? "text-muted-foreground line-through" : undefined}>
+                  {/* The mark is drawn, the strike-through is styling: neither reaches a screen reader,
+                      so each task says its state in words too. */}
+                  <span className="sr-only">{planStatusWord(entry.status, t)}</span>
+                  <span className={cn("min-w-0 flex-1 [overflow-wrap:anywhere]", entry.status === "completed" && "text-muted-foreground line-through")}>
                     {entry.content}
                   </span>
                 </li>
@@ -163,9 +187,9 @@ function SubagentLine({ row, onOpen }: { row: SubagentRow; onOpen: (sessionId: s
         type="button"
         data-testid="agent-board-subagent"
         data-session-id={sessionId}
-        title={t("session.subagents.open", { title: row.label })}
+        title={truncateForTooltip(t("session.subagents.open", { title: row.label }))}
         onClick={() => void onOpen(sessionId)}
-        className="flex w-full items-center gap-2 py-0.5 text-left hover:text-foreground"
+        className={`flex w-full items-center gap-2 rounded-sm py-0.5 text-left hover:text-foreground ${FOCUS_RING_ROW}`}
       >
         {body}
       </button>
@@ -196,9 +220,9 @@ function ShellLine({
         type="button"
         data-testid="agent-board-shell"
         data-task-id={row.taskId}
-        title={t("session.shells.open", { title: row.label })}
+        title={truncateForTooltip(t("session.shells.open", { title: row.label }))}
         onClick={() => void onOpen(sessionId, row.taskId)}
-        className="flex w-full items-center gap-2 py-0.5 text-left hover:text-foreground"
+        className={`flex w-full items-center gap-2 rounded-sm py-0.5 text-left hover:text-foreground ${FOCUS_RING_ROW}`}
       >
         <Terminal aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         {/* `input.description`, else the command's first line — model output, rendered as text. */}
@@ -209,4 +233,14 @@ function ShellLine({
       </button>
     </li>
   );
+}
+
+/** A plan task's state in words, for the reader who gets neither the mark nor the strike-through. */
+function planStatusWord(status: string, t: ReturnType<typeof useT>): string {
+  if (status === "completed") return t("session.agent.planTaskDone");
+  if (status === "in_progress") return t("session.agent.planTaskRunning");
+  if (status === "pending") return t("session.agent.planTaskPending");
+  // An open enum on the wire: a status this build does not know is drawn `[?]`, and said as unknown
+  // rather than guessed at.
+  return t("session.agent.planTaskUnknown");
 }

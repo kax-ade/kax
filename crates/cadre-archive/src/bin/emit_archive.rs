@@ -152,7 +152,11 @@ impl ArchiveClientLike for FakeRelay {
         Ok(())
     }
 
-    async fn post_key_wrap(&self, _session_id: &str, body: ArchiveKeyWrapPostRequest) -> Result<()> {
+    async fn post_key_wrap(
+        &self,
+        _session_id: &str,
+        body: ArchiveKeyWrapPostRequest,
+    ) -> Result<()> {
         let recipient = match body.recipient {
             ArchiveKeyWrapRecipientSchema::Owner => "owner",
             ArchiveKeyWrapRecipientSchema::Org => "org",
@@ -264,6 +268,11 @@ async fn main() {
             on_session_key_rotated: None,
             transcript: transcript.clone(),
             now: Arc::new(|| 0),
+            // The fixture relay names the key this binary generated, so it is the trusted one.
+            trusted_recovery_keys: cadre_archive::TrustedRecoveryKeys {
+                owner: Some(owner.public_key.clone()),
+                org: None,
+            },
         },
     );
 

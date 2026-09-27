@@ -155,10 +155,7 @@ pub async fn run_provider_conformance(
     });
 
     for (name, body) in [
-        (
-            case::CLEAN_THEN_DIRTY,
-            reports_clean_then_dirty as CaseBody,
-        ),
+        (case::CLEAN_THEN_DIRTY, reports_clean_then_dirty as CaseBody),
         (case::MODIFIED_FILE, classifies_a_modified_file as CaseBody),
         (
             case::SUMMARY_AGREES_WITH_FILES,
@@ -182,12 +179,11 @@ pub async fn run_provider_conformance(
 }
 
 /// A case body: gets a fresh provider and a fresh project path.
-type CaseBody = fn(
-    Box<dyn VcsProvider>,
-    PathBuf,
-) -> std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<(), String>> + Send>,
->;
+type CaseBody =
+    fn(
+        Box<dyn VcsProvider>,
+        PathBuf,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>;
 
 fn outcome(result: Result<(), String>) -> Outcome {
     match result {
@@ -332,10 +328,7 @@ fn worktree_lifecycle(
             Ok(())
         };
 
-        run_then_clean(body, async {
-            remove_dir_all_if_present(&dest).await
-        })
-        .await
+        run_then_clean(body, async { remove_dir_all_if_present(&dest).await }).await
     })
 }
 
@@ -519,10 +512,7 @@ fn unique_suffix() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos() as u64);
-    format!(
-        "{nanos:x}-{:x}",
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    )
+    format!("{nanos:x}-{:x}", COUNTER.fetch_add(1, Ordering::Relaxed))
 }
 
 #[cfg(test)]
@@ -536,7 +526,10 @@ mod tests {
             finish(Err("assertion".into()), Err("EBUSY".into())),
             Err("assertion".to_string())
         );
-        assert_eq!(finish(Ok(()), Err("EBUSY".into())), Err("EBUSY".to_string()));
+        assert_eq!(
+            finish(Ok(()), Err("EBUSY".into())),
+            Err("EBUSY".to_string())
+        );
         assert_eq!(finish(Ok(()), Ok(())), Ok(()));
     }
 

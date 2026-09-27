@@ -7,6 +7,10 @@ import {
   installAppUpdate,
   type AppUpdateStatus,
 } from "../platform/appUpdate.js";
+import { Button } from "./ui/button.js";
+
+/** The dismissal a failed check records: not a version, so it cannot hide an update banner. */
+const FAILED_DISMISSED = "\u0000failed";
 
 /**
  * "A new version is ready — restart to get it."
@@ -80,6 +84,9 @@ export function AppUpdateNotice({
     fires. The former stays launch; the latter's late result does not, because the window has closed
     by the time it lands.
   */
+  useEffect(() => {
+    if (status.state !== "failed") setDismissed((held) => (held === FAILED_DISMISSED ? null : held));
+  }, [status]);
   const launchWindow = useRef(true);
   const fromLaunch = useRef(false);
   useEffect(() => {
@@ -88,7 +95,9 @@ export function AppUpdateNotice({
       void check().then((next) => {
         if (cancelled) return;
         fromLaunch.current = launchWindow.current;
-        setStatus(next);
+        // A failed re-check does not take down an update already known to exist: a moment offline
+        // an hour in says nothing about whether that release is still there (#750).
+        setStatus((previous) => (next.state === "failed" && previous.state === "available" ? previous : next));
       });
     };
     run();
@@ -129,6 +138,27 @@ export function AppUpdateNotice({
     });
   }, [status, armed, install]);
 
+  if (status.state === "failed") {
+    // Dismissed until a check next succeeds, whatever the wording of the next failure: an offline
+    // laptop's errors vary (DNS, timeout, refused) and each would otherwise bring the line back.
+    if (dismissed === FAILED_DISMISSED) return null;
+    return (
+      <div
+        role="status"
+        aria-label={t("connection.appUpdate.checkFailedAria")}
+        className="m-2 flex items-start gap-2 rounded-md bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+      >
+        <p className="min-w-0 flex-1 break-words">{t("connection.appUpdate.checkFailed", { reason: status.reason })}</p>
+        <Button
+          type="button"
+          size="xs" variant="ghost" className="shrink-0"
+          onClick={() => setDismissed(FAILED_DISMISSED)}
+        >
+          {t("connection.appUpdate.checkFailedDismiss")}
+        </Button>
+      </div>
+    );
+  }
   if (status.state !== "available" || dismissed === status.version) return null;
 
   const onInstall = (): void => {
@@ -155,24 +185,24 @@ export function AppUpdateNotice({
       </p>
       <p className="mt-1 text-muted-foreground">{t("connection.appUpdate.body")}</p>
       {failed ? (
-        <p className="mt-1 text-warn">{t("connection.appUpdate.failed")}</p>
+        <p className="mt-1 text-destructive">{t("connection.appUpdate.failed")}</p>
       ) : null}
-      <div className="mt-2 flex gap-2">
-        <button
+      <div className="mt-2 flex flex-wrap gap-2">
+        <Button
           type="button"
-          className="rounded bg-accent px-2 py-0.5 text-[11px] hover:bg-accent/70"
+          size="xs" variant="outline"
           aria-busy={installing}
           disabled={installing}
           onClick={onInstall}
         >
           {installing ? t("connection.appUpdate.installing") : t("connection.appUpdate.install")}
-        </button>
+        </Button>
         {/* Offered only while the answer is still "ask". Once someone has opted in this branch is
             unreachable anyway, because the effect above installs before the banner renders. */}
         {auto ? null : (
-          <button
+          <Button
             type="button"
-            className="rounded px-2 py-0.5 text-[11px] hover:bg-accent"
+            size="xs" variant="ghost"
             disabled={installing}
             onClick={() => {
               setAuto(true);
@@ -180,15 +210,15 @@ export function AppUpdateNotice({
             }}
           >
             {t("connection.appUpdate.always")}
-          </button>
+          </Button>
         )}
-        <button
+        <Button
           type="button"
-          className="rounded px-2 py-0.5 text-[11px] hover:bg-accent"
+          size="xs" variant="ghost"
           onClick={() => setDismissed(status.version)}
         >
           {t("connection.appUpdate.dismiss")}
-        </button>
+        </Button>
       </div>
     </div>
   );

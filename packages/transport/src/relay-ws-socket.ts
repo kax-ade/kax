@@ -53,6 +53,7 @@
  * the one this file uses.
  */
 import { MAX_RELAY_SOCKET_MESSAGE_BYTES } from "@cadre/protocol";
+import { RelayCredentialRefusedError } from "./credential-refusal.js";
 
 /** The path the raw ingress is served on (§1). Versioned in the path, not negotiated. */
 export const RELAY_WS_PATH = "/relay/v1";
@@ -292,6 +293,8 @@ class RelayWsSocket implements RelaySocket {
   private queuedBytes = 0;
   private nextId = 0;
   private ready = false;
+  /** Whether any attempt ever reached `ready`: a refusal after that is an eviction to announce. */
+  private everReady = false;
   private closedByCaller = false;
   private terminal = false;
   private connecting = false;
@@ -457,6 +460,29 @@ class RelayWsSocket implements RelaySocket {
       token = await this.options.getToken();
     } catch (err) {
       if (generation !== this.generation) return;
+      if (err instanceof RelayCredentialRefusedError) {
+        /*
+         * Terminal, like a failed proof (4403): the relay answered and said this key will never mint
+         * a token (#203 §F), so a redial every interval would only ask again. Emitted as the typed
+         * error itself so a subscriber can say "revoked" rather than "connect failed". An explicit
+         * `connect()` clears the mark, as for every terminal stop.
+         */
+        this.terminal = true;
+        this.connecting = false;
+        if (this.connectDeadline !== undefined) clearTimeout(this.connectDeadline);
+        this.connectDeadline = undefined;
+        this.log(`[cadre:relay-ws] ${err.message}. Not retrying: the relay refused this key for good.`);
+        // A connection that was up before is now gone for good, which callers hear the way they
+        // hear every other terminal stop - or a session transport would hold on to a "connected"
+        // client whose socket will never come back. Before the typed error, so a subscriber that
+        // reads both ends on the refusal's answer.
+        if (this.everReady) {
+          this.settlePendingAcks();
+          this.emitLocal("disconnect", "io server disconnect");
+        }
+        this.emitLocal("connect_error", err);
+        return;
+      }
       this.onAttemptFailed(generation, `relay auth failed: ${err instanceof Error ? err.message : String(err)}`);
       return;
     }
@@ -591,6 +617,7 @@ class RelayWsSocket implements RelaySocket {
   private onReady(): void {
     if (this.ready) return; // a duplicated `ready` is not a second connection
     this.ready = true;
+    this.everReady = true;
     this.connecting = false;
     this.attempts = 0;
     this.startHeartbeat();

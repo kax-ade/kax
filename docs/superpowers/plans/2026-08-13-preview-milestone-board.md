@@ -2,7 +2,7 @@
 
 **Date:** 2026-08-13
 **Status:** draft for review, component by component
-**Board:** [CADRE Development](https://github.com/orgs/AlayaCapybara/projects/1)
+**Board:** [CADRE Development](https://github.com/orgs/AlayaGear/projects/1)
 **Milestone:** `Preview` (one milestone only — everything else carries no milestone)
 
 ## The scope gate
