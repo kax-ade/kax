@@ -688,13 +688,15 @@ jobs:
           # the sharpest case: it downgrades an *unreachable* server to a skip, so a Redis
           # that dies mid-run costs nothing but a quieter log.
           #
-          # An allowlist of names rather than a pattern match on the skip *messages*. Three
+          # An allowlist of names rather than a pattern match on the skip *messages*. Four
           # legitimate skips remain and they are enumerated here, so anything else is red
           # whatever its wording — including `t.Skip("temporarily disabled")`, which is
-          # exactly the edit this guard should not be talked out of by. Adding a fourth is
+          # exactly the edit this guard should not be talked out of by. Adding a fifth is
           # then a deliberate act with a diff to argue for, which is the point.
           #
-          #   - the S3 round trip, opt-in behind CADRE_ARCHIVE_S3_TEST (see below on MinIO)
+          #   - the S3 round trip, opt-in behind CADRE_ARCHIVE_S3_TEST (see below on MinIO),
+          #     twice: the relay's archive store, and cadre-registry's plugin store, whose
+          #     round trip is the same shape against the same absent MinIO
           #   - the `-update` rewriter for the password contract golden file
           #   - the Prisma reference freshness fence, whose second schema was deleted with
           #     the TypeScript relay, so it has nothing left to compare against
@@ -708,7 +710,7 @@ jobs:
           # run is *outside* this allowlist, so any of them ceasing to run is red here for
           # any reason at all — an unset variable, a dead service, or a bare `t.Skip` — and
           # guard two is only the additional fence against the name disappearing entirely.
-          expected='TestThePrismaReferenceIsStillCurrent|TestUpdatePasswordContract|TestPresignedURLsRoundTripThroughRealObjectStorage'
+          expected='TestThePrismaReferenceIsStillCurrent|TestUpdatePasswordContract|TestPresignedURLsRoundTripThroughRealObjectStorage|TestTheS3AdapterWritesThroughToARealObjectStore'
           unexpected=$(grep -E '^[[:space:]]*--- SKIP: ' "$RUNNER_TEMP/go-db.log" \
             | sed -E 's/^[[:space:]]*--- SKIP: ([^ ]+).*/\1/' \
             | grep -vxE "$expected" || true)
