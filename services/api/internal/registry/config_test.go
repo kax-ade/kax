@@ -465,6 +465,7 @@ func TestConfigStringNeverPrintsACredential(t *testing.T) {
 	}
 	// Both spellings, because a `%v` of a *ServiceConfig reaches String() and a caller writing
 	// `%s` or `cfg.String()` must not get a different answer.
+	//lint:ignore S1025 formatting through the %s verb is exactly what this test asserts
 	for _, rendered := range []string{cfg.String(), fmt.Sprintf("%v", cfg), fmt.Sprintf("%s", cfg)} {
 		for _, secret := range []string{"hunter2", "s3cr3t-access-key"} {
 			if strings.Contains(rendered, secret) {

@@ -30,7 +30,7 @@ describe("PluginInstallDialog", () => {
    * on the literal sentence rather than on a key or a test id.
    */
   it("says what installing a package grants, in the words the design mandates", () => {
-    mount({ kind: "path", path: "/home/dee/hello-frame-1.0.0.tgz" });
+    mount({ kind: "path", path: "/home/ann/hello-frame-1.0.0.tgz" });
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByRole("note").textContent).toBe(PERMISSION_SENTENCE);
   });
@@ -46,10 +46,10 @@ describe("PluginInstallDialog", () => {
    * wrong idea here.
    */
   it("names the archive and shows its whole path", () => {
-    mount({ kind: "path", path: "C:\\Users\\dee\\Downloads\\hello-frame-1.0.0.tgz" });
+    mount({ kind: "path", path: "C:\\Users\\ann\\Downloads\\hello-frame-1.0.0.tgz" });
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText("hello-frame-1.0.0.tgz")).toBeDefined();
-    expect(within(dialog).getByText("C:\\Users\\dee\\Downloads\\hello-frame-1.0.0.tgz").tagName).toBe("CODE");
+    expect(within(dialog).getByText("C:\\Users\\ann\\Downloads\\hello-frame-1.0.0.tgz").tagName).toBe("CODE");
   });
 
   it("shows a URL whole, so a lookalike host is visible", () => {
@@ -65,7 +65,7 @@ describe("PluginInstallDialog", () => {
    * picking a local file that CADRE was about to go to the network.
    */
   it("says what it will actually do: read a local file, download a URL", () => {
-    mount({ kind: "path", path: "/home/dee/hello-frame-1.0.0.tgz" });
+    mount({ kind: "path", path: "/home/ann/hello-frame-1.0.0.tgz" });
     expect(within(screen.getByRole("dialog")).getByText("CADRE will read and unpack it on Studio.")).toBeDefined();
     expect(within(screen.getByRole("dialog")).queryByText(/download/)).toBeNull();
   });

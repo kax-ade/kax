@@ -847,6 +847,9 @@ export const PluginRegistryPath = z
   .string()
   .min(1)
   .max(2048)
+  // The `\[` escapes are not useless: this pattern is emitted into the JSON Schema and compiled by
+  // the Go and Rust validators too, and Rust's `regex` reads a bare `[` inside a class as a nested one.
+  // eslint-disable-next-line no-useless-escape
   .regex(/^\/(?:[!-.0-\[\]-~][!-\[\]-~]*)?$/);
 
 /**
