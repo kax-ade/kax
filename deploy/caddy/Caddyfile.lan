@@ -89,7 +89,17 @@ http://:8799 {
 		reverse_proxy cadre-registry:8792
 	}
 
+	# The sandbox is what keeps a publisher's content from running *as this origin*: an icon is
+	# stored as the publisher sent it (`image/svg+xml` included), and without these a user who opens
+	# an icon link directly would run its script where the sign-in token lives. `sandbox` gives a
+	# document opened here an opaque origin and no scripts; `default-src 'none'` stops it loading
+	# anything; `nosniff` stops a package being re-read as HTML. An `<img>` rendering an icon, and a
+	# daemon downloading a package, are unaffected. Found by an independent review.
 	handle @registry_objects {
+		header {
+			Content-Security-Policy "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"
+			X-Content-Type-Options nosniff
+		}
 		reverse_proxy minio:9000
 	}
 

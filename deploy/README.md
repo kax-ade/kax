@@ -32,7 +32,14 @@ or icon request is answered with a redirect to a presigned URL, and without this
 install fails at the client. With it set, the URL is signed for the public origin, and Caddy's
 `@registry_objects` route forwards `GET`/`HEAD` on `/<S3_REGISTRY_BUCKET>/*` to minio with the
 Host and path unchanged, which is what SigV4 needs to verify. Only that one bucket is routed;
-transcript archives are not reachable through the public origin.
+transcript archives are not reachable through the public origin. Responses on that route carry
+a sandboxing `Content-Security-Policy` and `nosniff`, so a publisher's SVG icon opened directly
+cannot run script as this origin.
+
+A proxy in front of Caddy must forward the Host **as the client sent it, port included**: on a
+non-default port, nginx's `$host` drops the port, the signature (made over `relay.example.com:8443`)
+no longer matches what reaches MinIO, and every download answers `SignatureDoesNotMatch`. Use
+`proxy_set_header Host $http_host;` there. On 443 the two are the same.
 
 A registry can also let a GitHub Actions workflow publish with the run's OIDC token instead
 of anyone's account: `CADRE_REGISTRY_TRUSTED_PUBLISHERS` maps a publisher to a repository,
