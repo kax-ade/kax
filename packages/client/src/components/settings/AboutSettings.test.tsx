@@ -1,5 +1,8 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { platform } from "../../platform/index.js";
+import { PlatformProvider } from "../../platform/context.js";
+import type { Platform } from "../../platform/types.js";
 import { AboutSettings } from "./AboutSettings.js";
 import { AppProvider } from "../../react/context.js";
 import { createSessionStore } from "../../store/store.js";
@@ -54,6 +57,44 @@ describe("AboutSettings", () => {
       </AppProvider>,
     );
     expect(screen.queryByRole("link", { name: "Beta terms" })).toBeNull();
+  });
+
+  it("links the alpha's known issues in the browser, and only when the build has an official relay (#756)", () => {
+    const store = createSessionStore();
+    const openExternal: Platform["openExternal"] = vi.fn(async () => {});
+    const { unmount } = render(
+      <PlatformProvider value={{ ...platform, openExternal }}>
+        <AppProvider value={{ store, controller: noop() }}>
+          <AboutSettings officialRelayUrl="https://cadre.example.com" />
+        </AppProvider>
+      </PlatformProvider>,
+    );
+    const link = screen.getByRole("link", { name: "Known issues in this alpha" });
+    expect(link.getAttribute("href")).toBe("https://cadre.example.com/known-issues");
+    fireEvent.click(link);
+    expect(openExternal).toHaveBeenCalledWith("https://cadre.example.com/known-issues");
+    unmount();
+    render(
+      <AppProvider value={{ store, controller: noop() }}>
+        <AboutSettings officialRelayUrl="" />
+      </AppProvider>,
+    );
+    expect(screen.queryByRole("link", { name: "Known issues in this alpha" })).toBeNull();
+  });
+
+  it("prints the known-issues URL when the browser cannot be opened", async () => {
+    const store = createSessionStore();
+    render(
+      <PlatformProvider value={{ ...platform, openExternal: async () => { throw new Error("no browser"); } }}>
+        <AppProvider value={{ store, controller: noop() }}>
+          <AboutSettings officialRelayUrl="https://cadre.example.com" />
+        </AppProvider>
+      </PlatformProvider>,
+    );
+    fireEvent.click(screen.getByRole("link", { name: "Known issues in this alpha" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Could not open your browser. The page is at https://cadre.example.com/known-issues",
+    );
   });
 
   it("shows the bundled THIRD_PARTY_NOTICES on request", async () => {

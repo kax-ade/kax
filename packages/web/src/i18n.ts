@@ -142,10 +142,12 @@ const en = {
     blockedRemedy: "Remove the other members and what they left there, or ask the relay's operator.",
     home: "Back to the start",
   },
-  /* The privacy notice and beta terms (#753). The documents themselves are English-only; see pages/Legal.tsx. */
+  /* The privacy notice and beta terms (#753), and the alpha's known issues (#756). The documents
+     themselves are English-only; see pages/Legal.tsx. */
   legal: {
     terms: "Beta terms",
     privacy: "Privacy notice",
+    knownIssues: "Known issues",
     consent: "By creating an account you agree to the <terms>beta terms</terms> and confirm you have read the <privacy>privacy notice</privacy> (both open in a new tab).",
     footer: "<terms>Beta terms</terms> · <privacy>Privacy notice</privacy>",
     home: "Back to the start",
@@ -279,6 +281,7 @@ const zhCN: typeof en = {
   legal: {
     terms: "测试版条款",
     privacy: "隐私声明",
+    knownIssues: "已知问题",
     consent: "创建账户即表示你同意<terms>测试版条款</terms>，并确认已阅读<privacy>隐私声明</privacy>（两份文件仅有英文版，将在新标签页中打开）。",
     footer: "<terms>测试版条款</terms> · <privacy>隐私声明</privacy>",
     home: "返回首页",

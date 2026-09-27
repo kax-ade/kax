@@ -29,9 +29,11 @@ RUN pnpm install --frozen-lockfile --filter "@cadre/web..."
 COPY packages/crypto packages/crypto
 COPY packages/web packages/web
 # The privacy notice and beta terms are rendered from these files at /privacy and /terms (#753),
-# and the register page compares its origin with the official relay named in distribution.env.
-# Both are read by the vite build, so both are inputs to this image.
+# the alpha's known issues at /known-issues (#756), and the register page compares its origin with
+# the official relay named in distribution.env. All are read by the vite build, so all are inputs
+# to this image.
 COPY docs/legal docs/legal
+COPY docs/alpha/known-issues.md docs/alpha/known-issues.md
 COPY packages/client/distribution.env packages/client/distribution.env
 # Topological, so `@cadre/crypto` is built (tsup, into its `dist/`) before vite resolves its
 # `./altcha` export from the web bundle.

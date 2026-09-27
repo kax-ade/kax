@@ -11,7 +11,7 @@ import { STYLES } from "./styles.js";
 
 const NAVIGATE_EVENT = "cadre:navigate";
 
-/* Lazy: the markdown renderer and both documents are a third of the bundle, and only these two
+/* Lazy: the markdown renderer and the documents are a third of the bundle, and only these three
    routes need them. A chunk that fails to load -- a tab left open across a deploy that renamed it,
    most often -- renders a sentence and a way on, not a blank page: there is no error boundary here,
    so a rejected import would otherwise unmount the whole app. */
@@ -116,6 +116,9 @@ export function App(): JSX.Element {
       break;
     case "/terms":
       page = <Suspense fallback={<LegalLoading />}><Legal doc="terms" navigate={navigate} /></Suspense>;
+      break;
+    case "/known-issues":
+      page = <Suspense fallback={<LegalLoading />}><Legal doc="knownIssues" navigate={navigate} /></Suspense>;
       break;
     default:
       page = <Welcome />;

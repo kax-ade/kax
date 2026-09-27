@@ -48,6 +48,26 @@ describe("the documents render", () => {
     // A link to GitHub keeps its own href and is not routed.
     expect(screen.getByRole("link", { name: /MIT licence/i }).getAttribute("href")).toContain("github.com");
   });
+
+  it("renders the alpha's known issues at /known-issues (#756)", async () => {
+    window.history.replaceState(null, "", "/known-issues");
+    render(<App />);
+    expect(await screen.findByRole("heading", { level: 1, name: /known issues in the alpha/i })).toBeDefined();
+    expect(screen.getByRole("heading", { name: "By design for the alpha" })).toBeDefined();
+    expect(document.title).toBe("Known issues - CADRE");
+  });
+
+  it("sends the known issues' links to other repository files to GitHub, not to this site's start page", () => {
+    render(<Legal doc="knownIssues" navigate={vi.fn()} />);
+    // `./README.md` from `docs/alpha/`: as a bare relative href it would resolve to `/README.md` here.
+    const programme = screen.getByRole("link", { name: /alpha tester programme/i });
+    expect(programme.getAttribute("href")).toBe("https://github.com/AlayaGear/gear-cadre/blob/main/docs/alpha/README.md");
+    expect(programme.getAttribute("target")).toBe("_blank");
+    // `../known-limitations.md#…` climbs out of `docs/alpha/` and keeps its anchor.
+    expect(screen.getByRole("link", { name: "known limitations" }).getAttribute("href")).toBe(
+      "https://github.com/AlayaGear/gear-cadre/blob/main/docs/known-limitations.md#approvals-depend-on-the-agent-asking",
+    );
+  });
 });
 
 /**
