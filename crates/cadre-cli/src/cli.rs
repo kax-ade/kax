@@ -165,7 +165,7 @@ pub struct PluginArgs {
 pub enum PluginVerb {
     /// Validate a package directory and write it out as a `.tgz`, printing its path and sha256.
     Pack(PluginPackArgs),
-    /// Upload a packed archive to a plugin registry. Internal use only in this release.
+    /// Upload a packed archive to a plugin registry, as an account or (in CI) a GitHub workflow.
     Publish(PluginPublishArgs),
     /// Install a package on this machine from an archive, a package directory, or an http(s) URL.
     Install(PluginInstallArgs),
@@ -182,19 +182,25 @@ pub struct PluginPackArgs {
     pub out: Option<PathBuf>,
 }
 
-/// `cadre plugin publish <archive> [--platform ...] [--registry ...]`.
+/// `cadre plugin publish <archive> [--platform ...] [--registry ...] [--github-oidc]`.
 ///
-/// The long help says out loud that **nothing is published to any public registry in this
-/// release**: the verb exists for internal use against the development stack, which is why
-/// `--registry` defaults to it rather than to the official URL.
+/// Two ways to authenticate: as the signed-in account (the default), or -- in a GitHub Actions job
+/// -- as the workflow itself, with the OIDC token GitHub mints for the run (`--github-oidc`). The
+/// second is what the official plugins' CI uses; see `services/api/internal/registry/
+/// trusted_publishing.go` for what the registry checks.
 #[derive(Debug, Args)]
 #[command(long_about = "\
 Upload a packed plugin archive to a registry.
 
-Internal use only in this release: nothing is published to any public registry, and --registry \
-defaults to the development stack on http://127.0.0.1:8792. The id and the version come from the \
-archive's own manifest -- there is nothing to repeat on the command line -- and a version that is \
-already published is refused, because versions are immutable.")]
+The id and the version come from the archive's own manifest -- there is nothing to repeat on the \
+command line -- and a version that is already published for that platform is refused, because \
+versions are immutable. --registry defaults to the development stack on http://127.0.0.1:8792; \
+pass the registry you mean.
+
+By default the publish is made as the signed-in account, which must own the id's publisher. In a \
+GitHub Actions job with `permissions: id-token: write`, --github-oidc publishes as the workflow \
+instead: no account and no stored secret, and the registry admits it only if its \
+CADRE_REGISTRY_TRUSTED_PUBLISHERS grants this repository, ref and workflow that publisher.")]
 pub struct PluginPublishArgs {
     /// The archive to publish: a `.tgz` or a `.zip`, as `cadre plugin pack` writes.
     pub archive: PathBuf,
@@ -206,8 +212,16 @@ pub struct PluginPublishArgs {
     #[arg(long)]
     pub registry: Option<String>,
     /// Which signed-in account to publish as, on a machine signed in to more than one relay.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "github_oidc")]
     pub relay_url: Option<String>,
+    /// Publish as this GitHub Actions workflow, with the run's OIDC token, instead of as an
+    /// account. Only inside a job granted `id-token: write`.
+    #[arg(long)]
+    pub github_oidc: bool,
+    /// The audience to request the OIDC token for; it must equal the registry's
+    /// CADRE_REGISTRY_OIDC_AUDIENCE. Defaults to `cadre-registry`.
+    #[arg(long, requires = "github_oidc")]
+    pub oidc_audience: Option<String>,
 }
 
 #[derive(Debug, Args)]
