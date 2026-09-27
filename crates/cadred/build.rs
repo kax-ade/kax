@@ -53,6 +53,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
+    require_plugins_submodule();
     let (commit, committed_at) = stamp().unwrap_or_default();
     // Always emitted, even empty: `env!` in lib.rs is a compile error for an unset variable, and a
     // build outside a checkout must still compile.
@@ -75,6 +76,25 @@ fn main() {
     // is not something to add to it.
     let kinds: Vec<&str> = watched.iter().map(|(kind, _)| *kind).collect();
     println!("cargo:rustc-env=CADRE_BUILD_WATCHED={}", kinds.join(","));
+}
+
+/// Refuse, by name, a checkout whose `plugins/` submodule was never fetched.
+///
+/// This crate `include_str!`s files out of `plugins/` (`scene_assets.rs` compiles in the 3D
+/// Previewer's Godot helper), and `plugins/` is a git submodule that a plain clone or a new
+/// worktree leaves empty. Without this the failure is an `include_str!` error naming a path four
+/// directories up, which says nothing about submodules. Not watched with `rerun-if-changed`: a
+/// build script that panics is rerun on the next build anyway, which is when the fetch has happened.
+fn require_plugins_submodule() {
+    let probe = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../plugins/3d-previewer/scene-assets.gd");
+    if !probe.is_file() {
+        panic!(
+            "\n\nplugins/ is empty. It is a git submodule (AlayaGear/gear-cadre-plugins), and this \
+             checkout has not fetched it.\nRun: git submodule update --init plugins\n(A fresh clone \
+             needs it once; so does every new git worktree.)\n\n"
+        );
+    }
 }
 
 /// `(abbreviated sha, RFC 3339 commit date)`, or `None` when git cannot answer.

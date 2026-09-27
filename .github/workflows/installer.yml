@@ -70,6 +70,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # plugins/ is a private submodule the checkout above does not fetch; see the action.
+      - uses: ./.github/actions/checkout-plugins
+        with:
+          token: ${{ secrets.PLUGINS_READ_TOKEN }}
+
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
         with:
           # Self-hosted runners sharing a home must not replace each other's pnpm executable.
